@@ -423,6 +423,14 @@ func TestFirestoreDocumentColonIDs(t *testing.T) {
 		{"POST", "/v1/projects/p/databases/db/documents:runQuery", "RunQuery", "databases/db/documents"},
 		{"POST", "/v1/projects/p/databases/db/documents:batchWrite", "BatchWrite", "databases/db/documents"},
 		{"POST", "/v1/projects/p/databases/db/documents:beginTransaction", "BeginTransaction", "databases/db/documents"},
+		// The four document-parent methods (Discovery: v1/{+parent}:verb with a
+		// document parent) split off the final colon on a document ID.
+		{"POST", "/v1/projects/p/databases/db/documents/cities/SF:runQuery", "RunQuery", "databases/db/documents/cities/SF"},
+		{"POST", "/v1/projects/p/databases/db/documents/cities/SF:runAggregationQuery", "RunAggregationQuery", "databases/db/documents/cities/SF"},
+		{"POST", "/v1/projects/p/databases/db/documents/cities/SF:listCollectionIds", "ListCollectionIds", "databases/db/documents/cities/SF"},
+		{"POST", "/v1/projects/p/databases/db/documents/cities/SF:partitionQuery", "PartitionQuery", "databases/db/documents/cities/SF"},
+		// A document id may itself contain ':' before a real verb.
+		{"POST", "/v1/projects/p/databases/db/documents/cities/SF:1:runQuery", "RunQuery", "databases/db/documents/cities/SF:1"},
 		// A document ID that happens to be "documents" is not the method marker.
 		{"GET", "/v1/projects/p/databases/db/documents/cities/documents:1", "GetDocument", "databases/db/documents/cities/documents:1"},
 	}
@@ -445,6 +453,14 @@ func TestFirestoreDocumentColonIDs(t *testing.T) {
 	if _, err := (&JSONCodec{Service: "firestore"}).Decode(
 		httptest.NewRequest("POST", "/v1/projects/p/databases/db/documents:bogus", nil), nil); err == nil {
 		t.Fatal("documents:bogus decoded without error, want unsupported-operation")
+	}
+
+	// Only the four parent-scoped methods are split off a document ID. The
+	// database-scoped verbs stay part of the name (and a plain POST on a
+	// document has no action), so they must not be widened here.
+	if _, err := (&JSONCodec{Service: "firestore"}).Decode(
+		httptest.NewRequest("POST", "/v1/projects/p/databases/db/documents/cities/SF:commit", nil), nil); err == nil {
+		t.Fatal("documents/{doc}:commit decoded without error, want unsupported-operation")
 	}
 }
 

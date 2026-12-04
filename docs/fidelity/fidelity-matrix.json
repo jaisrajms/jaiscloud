@@ -1,9 +1,9 @@
 {
   "version": 1,
   "summary": {
-    "total": 1277,
+    "total": 1278,
     "by_state": {
-      "ga": 1048,
+      "ga": 1049,
       "limited": 163,
       "preview": 14,
       "unsupported": 52
@@ -15,7 +15,7 @@
         "unsupported": 28
       },
       "rest": {
-        "ga": 598,
+        "ga": 599,
         "limited": 140,
         "preview": 14,
         "unsupported": 24
@@ -59,7 +59,7 @@
         "ga": 103
       },
       "firestore": {
-        "ga": 66
+        "ga": 67
       },
       "firestoreadmin": {
         "ga": 27,
@@ -140,7 +140,7 @@
     "evidence": {
       "verified": {
         "grpc": 455,
-        "rest": 714
+        "rest": 715
       },
       "unverified": {
         "grpc": 46,
@@ -509,13 +509,12 @@
       "source": "discovery",
       "source_ref": "firestore.v1",
       "published": 60,
-      "served": 50,
-      "graded": 49,
+      "served": 51,
+      "graded": 50,
       "unserved": [
         "firestore.projects.databases.bulkDeleteDocuments",
         "firestore.projects.databases.clone",
         "firestore.projects.databases.documents.listen",
-        "firestore.projects.databases.documents.runAggregationQuery",
         "firestore.projects.databases.documents.write",
         "firestore.projects.databases.exportDocuments",
         "firestore.projects.databases.importDocuments",
@@ -6973,7 +6972,7 @@
         "discovery=firestore.projects.databases.documents.commit",
         "mutating",
         "postgres=yes",
-        "verified=true (rest, 8 transcript entries)"
+        "verified=true (rest, 9 transcript entries)"
       ]
     },
     {
@@ -7015,7 +7014,7 @@
         "discovery=firestore.projects.databases.create",
         "mutating",
         "postgres=yes",
-        "verified=true (rest, 49 transcript entries)"
+        "verified=true (rest, 50 transcript entries)"
       ]
     },
     {
@@ -7029,7 +7028,7 @@
         "discovery=firestore.projects.databases.documents.createDocument",
         "mutating",
         "postgres=yes",
-        "verified=true (rest, 8 transcript entries)"
+        "verified=true (rest, 9 transcript entries)"
       ]
     },
     {
@@ -7379,7 +7378,7 @@
       "evidence": [
         "discovery=firestore.projects.databases.documents.listCollectionIds",
         "postgres=yes",
-        "verified=true (rest, 1 transcript entries)"
+        "verified=true (rest, 3 transcript entries)"
       ]
     },
     {
@@ -7470,7 +7469,7 @@
       "evidence": [
         "discovery=firestore.projects.databases.documents.partitionQuery",
         "postgres=yes",
-        "verified=true (rest, 1 transcript entries)"
+        "verified=true (rest, 2 transcript entries)"
       ]
     },
     {
@@ -7515,6 +7514,19 @@
     },
     {
       "service": "firestore",
+      "operation": "Firestore.RunAggregationQuery",
+      "transport": "rest",
+      "state": "ga",
+      "discovery": "firestore.projects.databases.documents.runAggregationQuery",
+      "verified": true,
+      "evidence": [
+        "discovery=firestore.projects.databases.documents.runAggregationQuery",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "firestore",
       "operation": "Firestore.RunQuery",
       "transport": "rest",
       "state": "ga",
@@ -7523,7 +7535,7 @@
       "evidence": [
         "discovery=firestore.projects.databases.documents.runQuery",
         "postgres=yes",
-        "verified=true (rest, 1 transcript entries)"
+        "verified=true (rest, 2 transcript entries)"
       ]
     },
     {
