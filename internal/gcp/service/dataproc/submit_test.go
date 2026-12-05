@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"jaiscloud/internal/clock"
 	dpstore "jaiscloud/internal/gcp/store/dataproc"
+	"jaiscloud/internal/platform"
 	"jaiscloud/internal/store"
 )
 
@@ -60,6 +62,68 @@ func TestRunJob_SubmitClientModeWithFakeK8s(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("runJob did not exit after cancel")
 	}
+}
+
+// TestRunJobResyncsPlatformRefsBeforeSubmit proves the per-job re-sync: a job
+// submitted after the source ConfigMap changed sees the new data in the
+// workload namespace before the driver is handed to the executor.
+func TestRunJobResyncsPlatformRefsBeforeSubmit(t *testing.T) {
+	k8s := fake.NewSimpleClientset()
+	ctx := context.Background()
+	source := func(data string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "app-config", Namespace: "jaiscloud-src"},
+			Data:       map[string]string{"key": data},
+		}
+	}
+	_, err := k8s.CoreV1().ConfigMaps("jaiscloud-src").Create(ctx, source("v1"), metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	cfg := &platform.PlatformConfig{
+		ReplicateRefs: true,
+		RefsNamespace: "jaiscloud-src",
+		Volumes: []platform.VolumeSpec{{
+			Name:   "app-config",
+			Source: platform.VolumeSource{Kind: "configMap", ConfigMap: &platform.ConfigMapSource{Name: "app-config"}},
+			Mounts: []platform.MountSpec{{MountPath: "/etc/app"}},
+		}},
+	}
+	fe := &fakeExecutor{}
+	p := NewService(dpstore.NewMemoryStore(), store.NewMemoryResourceStore(),
+		WithK8s(k8s, "jaiscloud", cfg),
+		WithExecutor(fe),
+		WithSparkImage("spark:test"),
+	)
+	t.Cleanup(func() { p.Shutdown(context.Background()) })
+
+	runWithSource := func(jobID string) string {
+		j := newTestJob()
+		j.JobID = jobID
+		j.JobUUID = "uuid-" + jobID
+		require.NoError(t, p.store.CreateJob(ctx, "proj", "us-central1", j))
+
+		var seen string
+		fe.onSubmit = func() {
+			cm, gerr := k8s.CoreV1().ConfigMaps("dest-ns").Get(ctx, "app-config", metav1.GetOptions{})
+			if gerr == nil {
+				seen = cm.Data["key"]
+			}
+		}
+		p.runJobWithCtx(ctx, "proj", "us-central1", j, "", "dest-ns", nil)
+		return seen
+	}
+
+	require.Equal(t, "v1", runWithSource("j-refs-1"),
+		"the copy must exist in the workload namespace before Submit")
+
+	// Rotate the source and submit again: the per-job sync must refresh the copy.
+	cm, err := k8s.CoreV1().ConfigMaps("jaiscloud-src").Get(ctx, "app-config", metav1.GetOptions{})
+	require.NoError(t, err)
+	cm.Data["key"] = "v2"
+	_, err = k8s.CoreV1().ConfigMaps("jaiscloud-src").Update(ctx, cm, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "v2", runWithSource("j-refs-2"),
+		"a changed source must be re-synced before the next Submit")
 }
 
 // TestSubmitJobAsOperation_K8sDoneFalseThenCompletes verifies the CB-2 contract:

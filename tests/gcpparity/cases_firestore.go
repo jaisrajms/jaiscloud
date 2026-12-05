@@ -262,6 +262,129 @@ func firestoreScenario() Scenario {
 			},
 		},
 		{
+			// A document parent scopes the query to the subcollection; the REST
+			// URL carries the document path before ":runQuery".
+			Op: "RunQuery(document parent)",
+			Stream: &StreamParity{
+				GRPC: func(ctx context.Context, e *Env) ([]protoMessage, error) {
+					var frames []protoMessage
+					err := fsDial(ctx, e, func(c firestorepb.FirestoreClient) error {
+						stream, cerr := c.RunQuery(ctx, &firestorepb.RunQueryRequest{
+							Parent: root(e) + "/" + docPath(e),
+							QueryType: &firestorepb.RunQueryRequest_StructuredQuery{StructuredQuery: &firestorepb.StructuredQuery{
+								From: []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: subcollection(e)}},
+							}},
+						})
+						if cerr != nil {
+							return cerr
+						}
+						for {
+							msg, rerr := stream.Recv()
+							if rerr == io.EOF {
+								return nil
+							}
+							if rerr != nil {
+								return rerr
+							}
+							frames = append(frames, msg)
+						}
+					})
+					if err != nil {
+						return nil, err
+					}
+					return frames, nil
+				},
+				REST: func(ctx context.Context, e *Env) (json.RawMessage, error) {
+					body, err := fsMarshal(&firestorepb.RunQueryRequest{
+						QueryType: &firestorepb.RunQueryRequest_StructuredQuery{StructuredQuery: &firestorepb.StructuredQuery{
+							From: []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: subcollection(e)}},
+						}},
+					})
+					if err != nil {
+						return nil, err
+					}
+					return e.Rest(ctx, "POST", fsVerb(e, docPath(e), "runQuery"), body)
+				},
+			},
+		},
+		{
+			// count/sum/avg run through the same shared engine on both transports.
+			Op: "RunAggregationQuery(document parent)",
+			Stream: &StreamParity{
+				GRPC: func(ctx context.Context, e *Env) ([]protoMessage, error) {
+					var frames []protoMessage
+					err := fsDial(ctx, e, func(c firestorepb.FirestoreClient) error {
+						stream, cerr := c.RunAggregationQuery(ctx, &firestorepb.RunAggregationQueryRequest{
+							Parent: root(e) + "/" + docPath(e),
+							QueryType: &firestorepb.RunAggregationQueryRequest_StructuredAggregationQuery{
+								StructuredAggregationQuery: &firestorepb.StructuredAggregationQuery{
+									QueryType: &firestorepb.StructuredAggregationQuery_StructuredQuery{
+										StructuredQuery: &firestorepb.StructuredQuery{
+											From: []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: subcollection(e)}},
+										},
+									},
+									Aggregations: []*firestorepb.StructuredAggregationQuery_Aggregation{
+										{Alias: "total", Operator: &firestorepb.StructuredAggregationQuery_Aggregation_Count_{
+											Count: &firestorepb.StructuredAggregationQuery_Aggregation_Count{},
+										}},
+										{Alias: "sum", Operator: &firestorepb.StructuredAggregationQuery_Aggregation_Sum_{
+											Sum: &firestorepb.StructuredAggregationQuery_Aggregation_Sum{
+												Field: &firestorepb.StructuredQuery_FieldReference{FieldPath: "int"},
+											},
+										}},
+									},
+								},
+							},
+						})
+						if cerr != nil {
+							return cerr
+						}
+						for {
+							msg, rerr := stream.Recv()
+							if rerr == io.EOF {
+								return nil
+							}
+							if rerr != nil {
+								return rerr
+							}
+							frames = append(frames, msg)
+						}
+					})
+					if err != nil {
+						return nil, err
+					}
+					return frames, nil
+				},
+				REST: func(ctx context.Context, e *Env) (json.RawMessage, error) {
+					body, err := fsMarshal(&firestorepb.RunAggregationQueryRequest{
+						QueryType: &firestorepb.RunAggregationQueryRequest_StructuredAggregationQuery{
+							StructuredAggregationQuery: &firestorepb.StructuredAggregationQuery{
+								QueryType: &firestorepb.StructuredAggregationQuery_StructuredQuery{
+									StructuredQuery: &firestorepb.StructuredQuery{
+										From: []*firestorepb.StructuredQuery_CollectionSelector{{CollectionId: subcollection(e)}},
+									},
+								},
+								Aggregations: []*firestorepb.StructuredAggregationQuery_Aggregation{
+									{Alias: "total", Operator: &firestorepb.StructuredAggregationQuery_Aggregation_Count_{
+										Count: &firestorepb.StructuredAggregationQuery_Aggregation_Count{},
+									}},
+									{Alias: "sum", Operator: &firestorepb.StructuredAggregationQuery_Aggregation_Sum_{
+										Sum: &firestorepb.StructuredAggregationQuery_Aggregation_Sum{
+											Field: &firestorepb.StructuredQuery_FieldReference{FieldPath: "int"},
+										},
+									}},
+								},
+							},
+						},
+					})
+					if err != nil {
+						return nil, err
+					}
+					return e.Rest(ctx, "POST", fsVerb(e, docPath(e), "runAggregationQuery"), body)
+				},
+			},
+		},
+		{
 			Op: "BatchGet",
 			Stream: &StreamParity{
 				GRPC: func(ctx context.Context, e *Env) ([]protoMessage, error) {

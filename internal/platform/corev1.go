@@ -237,13 +237,17 @@ func platformVolumeCorev1(vs VolumeSpec) corev1.Volume {
 			vol.VolumeSource = corev1.VolumeSource{
 				ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{Name: src.ConfigMap.Name},
+					Optional:             src.ConfigMap.Optional,
 				},
 			}
 		}
 	case "secret":
 		if src.Secret != nil {
 			vol.VolumeSource = corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{SecretName: src.Secret.Name},
+				Secret: &corev1.SecretVolumeSource{
+					SecretName: src.Secret.Name,
+					Optional:   src.Secret.Optional,
+				},
 			}
 		}
 	case "emptyDir":

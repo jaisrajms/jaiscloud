@@ -31,6 +31,13 @@ func (s *Service) defaultNamespace() string {
 	return "jaiscloud"
 }
 
+// resolveOwnServiceAccount returns the ServiceAccount (name, namespace) this
+// emulator process runs as — the identity a per-cluster namespace's executor
+// RoleBinding must bind. It is a package variable so a test can pin the identity
+// without priming k8shelpers' once-per-process cache; production always uses
+// k8shelpers.ResolveOwnServiceAccount.
+var resolveOwnServiceAccount = k8shelpers.ResolveOwnServiceAccount
+
 // KubernetesNamespaceFromVirtualClusterConfig extracts the effective
 // kubernetesClusterConfig.kubernetesNamespace from a Dataproc-on-GKE
 // VirtualClusterConfig ("" for a GCE-shaped or malformed config, and for a
@@ -83,13 +90,18 @@ func (s *Service) resolveClusterNamespace(ctx context.Context, project, region, 
 	}
 	// Bind the identities that must act in the new namespace: the emulator's own
 	// ServiceAccount (creates the driver Job/pod) and the Spark driver's
-	// ServiceAccount (creates executor pods; "default" when unset).
+	// ServiceAccount (creates executor pods; "default" when unset). The emulator
+	// identity is resolved, not the historical `jaiscloud/jaiscloud` constant: a
+	// GCP substrate pod runs as e.g. `jaiscloud-gcp` in namespace `jaiscloud-gcp`,
+	// and binding the AWS identity would pass at RoleBinding-create time and then
+	// fail Forbidden when the driver pod is created.
 	driverSA := s.serviceAccountName
 	if driverSA == "" {
 		driverSA = "default"
 	}
+	emulatorSA, emulatorSANamespace := resolveOwnServiceAccount()
 	subjects := []k8shelpers.RBACSubject{
-		{Name: k8shelpers.DefaultExecutorServiceAccount, Namespace: k8shelpers.DefaultExecutorServiceAccountNamespace},
+		{Name: emulatorSA, Namespace: emulatorSANamespace},
 		{Name: driverSA, Namespace: candidate},
 	}
 	if rbacErr := k8shelpers.EnsureNamespaceRBACForSubjects(ctx, s.k8sClient, candidate, subjects...); rbacErr != nil {
@@ -103,7 +115,64 @@ func (s *Service) resolveClusterNamespace(ctx context.Context, project, region, 
 		return s.defaultNamespace(), false
 	}
 	s.registerNamespacePatcher(candidate)
+	// Copy the platform overlay's referenced ConfigMaps/Secrets into the new (or
+	// adopted) namespace before any driver pod can be scheduled there. This is
+	// best-effort: a failure is logged and the per-job sync retries, so cluster
+	// create never fails on reference plumbing.
+	s.syncPlatformRefs(ctx, candidate)
 	return candidate, created
+}
+
+// refsSourceNamespace is the namespace ReplicateRefs reads the overlay's
+// referenced objects from: the explicit JAISCLOUD_PLATFORM_REFS_NAMESPACE
+// override, else the namespace this emulator process runs in. platform cannot
+// resolve the default itself (k8shelpers imports platform), so the caller does.
+func (s *Service) refsSourceNamespace() string {
+	if s.platformCfg != nil && s.platformCfg.RefsNamespace != "" {
+		return s.platformCfg.RefsNamespace
+	}
+	_, ns := resolveOwnServiceAccount()
+	return ns
+}
+
+// syncPlatformRefs ensures the emulator may replicate into namespace and
+// re-syncs every ConfigMap/Secret the platform overlay references from the
+// source namespace. It runs when a per-cluster namespace is provisioned and
+// before every driver submit, so a regenerated CA or a rotated Secret reaches a
+// namespace that already exists. It is a no-op unless
+// JAISCLOUD_PLATFORM_REPLICATE_REFS is on, and when the workload namespace is
+// the source namespace itself (the process-wide fallback), where the objects
+// are already visible and copying would write into the source.
+//
+// Errors are logged, never returned: a cluster create must not fail because of
+// reference plumbing, and the next job retries.
+func (s *Service) syncPlatformRefs(ctx context.Context, namespace string) {
+	if s.k8sClient == nil || s.platformCfg == nil || !s.platformCfg.ReplicateRefs {
+		return
+	}
+	src := s.refsSourceNamespace()
+	if namespace == "" || src == "" || src == namespace {
+		return
+	}
+	refs := s.platformCfg.ReferencedObjects()
+	if len(refs) == 0 {
+		// Nothing to copy (TLS off and no Secret/ConfigMap volumes): do not
+		// create the replicator RoleBinding, so the shipped sample's per-job
+		// path stays a no-op until the overlay actually references an object.
+		return
+	}
+	emulatorSA, emulatorSANamespace := resolveOwnServiceAccount()
+	if err := k8shelpers.EnsureNamespaceReplicationRBAC(ctx, s.k8sClient, namespace,
+		k8shelpers.RBACSubject{Name: emulatorSA, Namespace: emulatorSANamespace}); err != nil {
+		// Keep going: an upgraded namespace may already carry the binding or the
+		// ClusterRole permissions, and ReplicateRefs surfaces the real failure.
+		slog.Warn("dataproc: cannot bootstrap reference-replication RBAC",
+			"namespace", namespace, "err", err)
+	}
+	if err := k8shelpers.ReplicateRefs(ctx, s.k8sClient, src, namespace, refs); err != nil {
+		slog.Warn("dataproc: failed to replicate platform-referenced objects",
+			"namespace", namespace, "source", src, "err", err)
+	}
 }
 
 // rollbackNamespace deletes a namespace the emulator just created when the

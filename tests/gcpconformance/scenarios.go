@@ -1763,6 +1763,25 @@ func Scenarios(suffix string) []Scenario {
 			Body: fmt.Sprintf(
 				`{"writes":[{"update":{"name":%q,"fields":{"status":{"stringValue":"closed"},"total":{"integerValue":"7"}}}}]}`,
 				strings.Replace(fsDoc, "order-1", "order-2", 1))},
+		// Document-parent custom methods: a document with a seeded subcollection
+		// is discoverable (listCollectionIds) and queryable (runQuery), and
+		// aggregation works on both the root collection and the subcollection.
+		// The two top-level orders carry total 42 and 7.
+		Scenario{Service: "firestore", Method: "POST", Path: fsBase + "/documents:commit",
+			Body: fmt.Sprintf(
+				`{"writes":[{"update":{"name":%q,"fields":{"qty":{"integerValue":"5"}}}}]}`,
+				fsDoc+"/line-items/item-1")},
+		Scenario{Service: "firestore", Method: "POST",
+			Path: fsBase + "/documents/conf-orders/order-1:listCollectionIds", Body: `{}`},
+		Scenario{Service: "firestore", Method: "POST",
+			Path: fsBase + "/documents/conf-orders/order-1:runQuery",
+			Body: `{"structuredQuery":{"from":[{"collectionId":"line-items"}]}}`},
+		Scenario{Service: "firestore", Method: "POST",
+			Path: fsBase + "/documents:runAggregationQuery",
+			Body: `{"structuredAggregationQuery":{"structuredQuery":{"from":[{"collectionId":"conf-orders"}]},"aggregations":[{"alias":"total","count":{}},{"alias":"sum","sum":{"field":{"fieldPath":"total"}}},{"alias":"avg","avg":{"field":{"fieldPath":"total"}}}]}}`},
+		Scenario{Service: "firestore", Method: "POST",
+			Path: fsBase + "/documents/conf-orders/order-1:runAggregationQuery",
+			Body: `{"structuredAggregationQuery":{"structuredQuery":{"from":[{"collectionId":"line-items"}]},"aggregations":[{"alias":"total","count":{}}]}}`},
 		Scenario{Service: "firestore", Method: "POST", Path: fsBase + "/documents:partitionQuery",
 			Body: `{"structuredQuery":{"from":[{"collectionId":"conf-orders"}]},"partitionCount":"2"}`},
 		Scenario{Service: "firestore", Method: "POST", Path: fsBase + "/backupSchedules",

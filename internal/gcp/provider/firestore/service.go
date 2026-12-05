@@ -626,6 +626,13 @@ func (s *Service) RunQuery(ctx context.Context, project, database, path string, 
 	if err := s.requireActive(transaction); err != nil {
 		return nil, err
 	}
+	// A runQuery parent is the documents root (empty) or a document path, never
+	// a collection: Discovery's parent pattern is documents or documents/*/**.
+	// Rejecting a collection here (both transports) keeps an invalid parent from
+	// matching nothing instead of failing loud.
+	if !validDocumentParent(path) {
+		return nil, model.NewProviderError("InvalidArgument", "invalid query parent path", 400)
+	}
 	parent := resource.ResourceID(project)("firestore-document", "databases/"+database+"/documents")
 	if path != "" {
 		parent += "/" + path

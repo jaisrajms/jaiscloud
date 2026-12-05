@@ -188,6 +188,106 @@ func TestSDKFirestoreRunQuery(t *testing.T) {
 	require.True(t, done)
 }
 
+// TestSDKFirestoreDocumentParentCalls exercises the four document-parent REST
+// methods: listCollectionIds, runQuery, runAggregationQuery and partitionQuery
+// addressed at a document (…/documents/{collection}/{doc}:verb), which the
+// shared JSON codec used to reject with 501.
+func TestSDKFirestoreDocumentParentCalls(t *testing.T) {
+	ctx := context.Background()
+	svc, err := firestore.NewService(ctx, opts()...)
+	require.NoError(t, err)
+
+	coll := unique("cities")
+	sub := unique("landmarks")
+	docParent := fsParent + "/" + coll + "/SF"
+
+	_, err = svc.Projects.Databases.Documents.CreateDocument(fsParent, coll, &firestore.Document{
+		Fields: map[string]firestore.Value{"population": *fsInt(800000)},
+	}).DocumentId("SF").Do()
+	require.NoError(t, err)
+	_, err = svc.Projects.Databases.Documents.CreateDocument(docParent, sub, &firestore.Document{
+		Fields: map[string]firestore.Value{"qty": *fsInt(2)},
+	}).DocumentId("a").Do()
+	require.NoError(t, err)
+
+	// listCollectionIds under a document parent discovers the subcollection.
+	ids, err := svc.Projects.Databases.Documents.ListCollectionIds(docParent, &firestore.ListCollectionIdsRequest{}).Do()
+	require.NoError(t, err)
+	require.Contains(t, ids.CollectionIds, sub)
+
+	// runQuery under the document parent (raw HTTP: the REST response is NDJSON).
+	reqBody, _ := json.Marshal(map[string]any{
+		"structuredQuery": map[string]any{"from": []map[string]any{{"collectionId": sub}}},
+	})
+	url := strings.TrimRight(endpoint(), "/") + "/v1/" + docParent + ":runQuery"
+	resp, err := http.Post(url, "application/json", strings.NewReader(string(reqBody)))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, _ := io.ReadAll(resp.Body)
+	var found, done bool
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var msg map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &msg))
+		if doc, ok := msg["document"].(map[string]any); ok {
+			name, _ := doc["name"].(string)
+			if strings.HasSuffix(name, "/"+coll+"/SF/"+sub+"/a") {
+				found = true
+			}
+		}
+		if d, ok := msg["done"].(bool); ok && d {
+			done = true
+		}
+	}
+	require.True(t, found, "document-parent runQuery did not return the subcollection document")
+	require.True(t, done, "document-parent runQuery did not end with a done frame")
+
+	// runAggregationQuery at the root counts the top-level collection.
+	agg, err := svc.Projects.Databases.Documents.RunAggregationQuery(fsParent, &firestore.RunAggregationQueryRequest{
+		StructuredAggregationQuery: &firestore.StructuredAggregationQuery{
+			StructuredQuery: &firestore.StructuredQuery{
+				From: []*firestore.CollectionSelector{{CollectionId: coll}},
+			},
+			Aggregations: []*firestore.Aggregation{
+				{Alias: "total", Count: &firestore.Count{}},
+				{Alias: "sum", Sum: &firestore.Sum{Field: &firestore.FieldReference{FieldPath: "population"}}},
+			},
+		},
+	}).Do()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, agg.Result.AggregateFields["total"].IntegerValue)
+	require.EqualValues(t, 800000, agg.Result.AggregateFields["sum"].IntegerValue)
+	require.NotEmpty(t, agg.ReadTime)
+
+	// The same aggregation under the document parent counts the subcollection.
+	agg, err = svc.Projects.Databases.Documents.RunAggregationQuery(docParent, &firestore.RunAggregationQueryRequest{
+		StructuredAggregationQuery: &firestore.StructuredAggregationQuery{
+			StructuredQuery: &firestore.StructuredQuery{
+				From: []*firestore.CollectionSelector{{CollectionId: sub}},
+			},
+			Aggregations: []*firestore.Aggregation{
+				{Alias: "total", Count: &firestore.Count{}},
+			},
+		},
+	}).Do()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, agg.Result.AggregateFields["total"].IntegerValue)
+
+	// partitionQuery under the document parent no longer 501s.
+	part, err := svc.Projects.Databases.Documents.PartitionQuery(docParent, &firestore.PartitionQueryRequest{
+		StructuredQuery: &firestore.StructuredQuery{
+			From: []*firestore.CollectionSelector{{CollectionId: sub}},
+		},
+		PartitionCount: 2,
+	}).Do()
+	require.NoError(t, err)
+	require.NotNil(t, part)
+}
+
 // TestSDKFirestoreCompositeIndexRejected verifies strict composite-index
 // enforcement: a multi-field orderBy without a registered index is rejected
 // with FAILED_PRECONDITION (HTTP 400).

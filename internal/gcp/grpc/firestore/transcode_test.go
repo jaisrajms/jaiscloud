@@ -35,6 +35,8 @@ func TestValueRoundTrip(t *testing.T) {
 }
 
 func TestEnumMappings(t *testing.T) {
+	// The proto→string direction lives with the shared query decoder in the
+	// provider package; this transport still owns the string→proto direction.
 	for s, op := range map[string]firestorepb.StructuredQuery_FieldFilter_Operator{
 		"LESS_THAN":             firestorepb.StructuredQuery_FieldFilter_LESS_THAN,
 		"LESS_THAN_OR_EQUAL":    firestorepb.StructuredQuery_FieldFilter_LESS_THAN_OR_EQUAL,
@@ -47,27 +49,12 @@ func TestEnumMappings(t *testing.T) {
 		"ARRAY_CONTAINS_ANY":    firestorepb.StructuredQuery_FieldFilter_ARRAY_CONTAINS_ANY,
 		"NOT_IN":                firestorepb.StructuredQuery_FieldFilter_NOT_IN,
 	} {
-		if got := fieldFilterOpToString(op); got != s {
-			t.Fatalf("fieldFilterOpToString(%v) = %q, want %q", op, got, s)
-		}
 		if got := fieldFilterOpFromString(s); got != op {
 			t.Fatalf("fieldFilterOpFromString(%q) = %v, want %v", s, got, op)
 		}
 	}
-	if directionToString(firestorepb.StructuredQuery_DESCENDING) != "DESCENDING" {
-		t.Fatal("direction DESCENDING mismatch")
-	}
-	if directionToString(firestorepb.StructuredQuery_ASCENDING) != "ASCENDING" {
-		t.Fatal("direction ASCENDING mismatch")
-	}
 	if directionFromString("ASCENDING") != firestorepb.StructuredQuery_ASCENDING {
 		t.Fatal("directionFromString ASCENDING mismatch")
-	}
-	if compositeOpToString(firestorepb.StructuredQuery_CompositeFilter_OR) != "OR" {
-		t.Fatal("compositeOpToString OR mismatch")
-	}
-	if unaryOpToString(firestorepb.StructuredQuery_UnaryFilter_IS_NULL) != "IS_NULL" {
-		t.Fatal("unaryOpToString IS_NULL mismatch")
 	}
 	if serverValueToString(firestorepb.DocumentTransform_FieldTransform_REQUEST_TIME) != "REQUEST_TIME" {
 		t.Fatal("serverValueToString REQUEST_TIME mismatch")

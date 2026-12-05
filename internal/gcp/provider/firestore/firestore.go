@@ -78,24 +78,25 @@ func New(s firestorestore.FirestoreStore, resources store.ResourceStore) *Provid
 
 func (p *Provider) Routes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
-		"Firestore.GetDocument":       p.DocumentsGet,
-		"Firestore.CreateDocument":    p.CreateDocument,
-		"Firestore.PatchDocument":     p.DocumentsPatch,
-		"Firestore.DeleteDocument":    p.DocumentsDelete,
-		"Firestore.ListDocuments":     p.ListDocuments,
-		"Firestore.ListCollectionIds": p.ListCollectionIds,
-		"Firestore.RunQuery":          p.RunQuery,
-		"Firestore.PartitionQuery":    p.PartitionQuery,
-		"Firestore.ExecutePipeline":   p.ExecutePipeline,
-		"Firestore.Commit":            p.Commit,
-		"Firestore.BatchWrite":        p.BatchWrite,
-		"Firestore.BatchGet":          p.BatchGet,
-		"Firestore.BeginTransaction":  p.BeginTransaction,
-		"Firestore.Rollback":          p.Rollback,
-		"Firestore.CreateIndex":       p.CreateIndex,
-		"Firestore.ListIndexes":       p.ListIndexes,
-		"Firestore.GetIndex":          p.GetIndex,
-		"Firestore.DeleteIndex":       p.DeleteIndex,
+		"Firestore.GetDocument":         p.DocumentsGet,
+		"Firestore.CreateDocument":      p.CreateDocument,
+		"Firestore.PatchDocument":       p.DocumentsPatch,
+		"Firestore.DeleteDocument":      p.DocumentsDelete,
+		"Firestore.ListDocuments":       p.ListDocuments,
+		"Firestore.ListCollectionIds":   p.ListCollectionIds,
+		"Firestore.RunQuery":            p.RunQuery,
+		"Firestore.RunAggregationQuery": p.RunAggregationQuery,
+		"Firestore.PartitionQuery":      p.PartitionQuery,
+		"Firestore.ExecutePipeline":     p.ExecutePipeline,
+		"Firestore.Commit":              p.Commit,
+		"Firestore.BatchWrite":          p.BatchWrite,
+		"Firestore.BatchGet":            p.BatchGet,
+		"Firestore.BeginTransaction":    p.BeginTransaction,
+		"Firestore.Rollback":            p.Rollback,
+		"Firestore.CreateIndex":         p.CreateIndex,
+		"Firestore.ListIndexes":         p.ListIndexes,
+		"Firestore.GetIndex":            p.GetIndex,
+		"Firestore.DeleteIndex":         p.DeleteIndex,
 		// Firestore Admin control plane (REST under the `firestore` service; the
 		// gRPC twin is google.firestore.admin.v1.FirestoreAdmin).
 		"Firestore.CreateDatabase":       p.CreateDatabase,
@@ -893,6 +894,49 @@ func (p *Provider) RunQuery(ctx context.Context, nr *model.NormalizedRequest) (*
 	}
 	lines = append(lines, string(b))
 	return provider.OK(map[string]any{wire.RawJSONKey: json.RawMessage(strings.Join(lines, "\n"))}), nil
+}
+
+// RunAggregationQuery implements documents.runAggregationQuery: count/sum/avg
+// over a StructuredQuery, evaluated by the shared provider engine. The response
+// is newline-delimited JSON (server-streaming); RunAggregationQueryResponse has
+// no done field, so the stream is the single result frame.
+func (p *Provider) RunAggregationQuery(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var req firestorepb.RunAggregationQueryRequest
+	if err := decodeProtoBody(nr, &req); err != nil {
+		return nil, err
+	}
+	aq := req.GetStructuredAggregationQuery()
+	if aq == nil {
+		return nil, model.NewProviderError("InvalidArgument", "runAggregationQuery requires a structuredAggregationQuery", 400)
+	}
+
+	database, path, err := relativeName(nr)
+	if err != nil {
+		return nil, err
+	}
+	q, err := StructuredQueryFromProto(aq.GetStructuredQuery())
+	if err != nil {
+		return nil, model.NewProviderError("InvalidArgument", err.Error(), 400)
+	}
+
+	results, err := p.Service.Aggregate(ctx, nr.AccountID, database, path, q,
+		AggregationSpecsFromProto(aq.GetAggregations()), req.GetTransaction())
+	if err != nil {
+		return nil, err
+	}
+
+	fields := make(map[string]any, len(results))
+	for _, r := range results {
+		fields[r.Alias] = r.Value
+	}
+	line, err := json.Marshal(map[string]any{
+		"result":   map[string]any{"aggregateFields": fields},
+		"readTime": timestamp.Canonical(clock.Now()),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{wire.RawJSONKey: json.RawMessage(line)}), nil
 }
 
 // PartitionQuery implements documents.partitionQuery: cursor partition points

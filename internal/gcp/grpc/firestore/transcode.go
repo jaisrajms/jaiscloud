@@ -154,104 +154,11 @@ func encodeDocuments(docs []firestorestore.Document) []*firestorepb.Document {
 // ─── StructuredQuery ──────────────────────────────────────────────────────────
 
 // decodeStructuredQuery converts a protobuf StructuredQuery into the internal
-// structuredQuery wire struct.
+// structuredQuery wire struct. The mapping lives in the provider package (shared
+// with the REST runQuery/runAggregationQuery/partitionQuery handlers), so this
+// is a thin delegate and the two transports cannot decode a query differently.
 func decodeStructuredQuery(pb *firestorepb.StructuredQuery) (*firestoreprovider.StructuredQuery, error) {
-	if pb == nil {
-		return nil, fmt.Errorf("structuredQuery is required")
-	}
-	q := &firestoreprovider.StructuredQuery{}
-	if sel := pb.GetSelect(); sel != nil {
-		proj := &firestoreprovider.Projection{}
-		for _, f := range sel.GetFields() {
-			proj.Fields = append(proj.Fields, firestoreprovider.FieldReference{FieldPath: f.GetFieldPath()})
-		}
-		q.Select = proj
-	}
-	for _, cs := range pb.GetFrom() {
-		q.From = append(q.From, firestoreprovider.CollectionSelector{
-			CollectionID:   cs.GetCollectionId(),
-			AllDescendants: cs.GetAllDescendants(),
-		})
-	}
-	if w := pb.GetWhere(); w != nil {
-		f, err := decodeFilter(w)
-		if err != nil {
-			return nil, err
-		}
-		q.Where = f
-	}
-	for _, o := range pb.GetOrderBy() {
-		q.OrderBy = append(q.OrderBy, firestoreprovider.Order{
-			Field:     firestoreprovider.FieldReference{FieldPath: o.GetField().GetFieldPath()},
-			Direction: directionToString(o.GetDirection()),
-		})
-	}
-	if sa := pb.GetStartAt(); sa != nil {
-		c, err := decodeCursor(sa)
-		if err != nil {
-			return nil, err
-		}
-		q.StartAt = c
-	}
-	if ea := pb.GetEndAt(); ea != nil {
-		c, err := decodeCursor(ea)
-		if err != nil {
-			return nil, err
-		}
-		q.EndAt = c
-	}
-	q.Offset = int64(pb.GetOffset())
-	if l := pb.GetLimit(); l != nil {
-		q.Limit = int64(l.GetValue())
-	}
-	return q, nil
-}
-
-func decodeFilter(pb *firestorepb.StructuredQuery_Filter) (*firestoreprovider.Filter, error) {
-	switch f := pb.FilterType.(type) {
-	case *firestorepb.StructuredQuery_Filter_CompositeFilter:
-		cf := &firestoreprovider.CompositeFilter{Op: compositeOpToString(f.CompositeFilter.GetOp())}
-		for _, c := range f.CompositeFilter.GetFilters() {
-			sub, err := decodeFilter(c)
-			if err != nil {
-				return nil, err
-			}
-			cf.Filters = append(cf.Filters, sub)
-		}
-		return &firestoreprovider.Filter{CompositeFilter: cf}, nil
-	case *firestorepb.StructuredQuery_Filter_FieldFilter:
-		ff := &firestoreprovider.FieldFilter{
-			Field: firestoreprovider.FieldReference{FieldPath: f.FieldFilter.GetField().GetFieldPath()},
-			Op:    fieldFilterOpToString(f.FieldFilter.GetOp()),
-		}
-		if v := f.FieldFilter.GetValue(); v != nil {
-			fv, err := decodeValue(v)
-			if err != nil {
-				return nil, err
-			}
-			ff.Value = fv
-		}
-		return &firestoreprovider.Filter{FieldFilter: ff}, nil
-	case *firestorepb.StructuredQuery_Filter_UnaryFilter:
-		uf := &firestoreprovider.UnaryFilter{
-			Op:    unaryOpToString(f.UnaryFilter.GetOp()),
-			Field: firestoreprovider.FieldReference{FieldPath: f.UnaryFilter.GetField().GetFieldPath()},
-		}
-		return &firestoreprovider.Filter{UnaryFilter: uf}, nil
-	}
-	return nil, fmt.Errorf("unsupported filter type %T", pb.FilterType)
-}
-
-func decodeCursor(c *firestorepb.Cursor) (*firestoreprovider.Cursor, error) {
-	cur := &firestoreprovider.Cursor{Before: c.GetBefore()}
-	for _, v := range c.GetValues() {
-		dv, err := decodeValue(v)
-		if err != nil {
-			return nil, err
-		}
-		cur.Values = append(cur.Values, dv)
-	}
-	return cur, nil
+	return firestoreprovider.StructuredQueryFromProto(pb)
 }
 
 // ─── Write / transform / precondition ────────────────────────────────────────
@@ -394,33 +301,7 @@ func decodeStorePrecondition(pb *firestorepb.Precondition) (*firestorestore.Prec
 	return pre, nil
 }
 
-// ─── enum mappings (proto int → internal JSON string) ────────────────────────
-
-func fieldFilterOpToString(op firestorepb.StructuredQuery_FieldFilter_Operator) string {
-	switch op {
-	case firestorepb.StructuredQuery_FieldFilter_LESS_THAN:
-		return "LESS_THAN"
-	case firestorepb.StructuredQuery_FieldFilter_LESS_THAN_OR_EQUAL:
-		return "LESS_THAN_OR_EQUAL"
-	case firestorepb.StructuredQuery_FieldFilter_GREATER_THAN:
-		return "GREATER_THAN"
-	case firestorepb.StructuredQuery_FieldFilter_GREATER_THAN_OR_EQUAL:
-		return "GREATER_THAN_OR_EQUAL"
-	case firestorepb.StructuredQuery_FieldFilter_EQUAL:
-		return "EQUAL"
-	case firestorepb.StructuredQuery_FieldFilter_NOT_EQUAL:
-		return "NOT_EQUAL"
-	case firestorepb.StructuredQuery_FieldFilter_ARRAY_CONTAINS:
-		return "ARRAY_CONTAINS"
-	case firestorepb.StructuredQuery_FieldFilter_IN:
-		return "IN"
-	case firestorepb.StructuredQuery_FieldFilter_ARRAY_CONTAINS_ANY:
-		return "ARRAY_CONTAINS_ANY"
-	case firestorepb.StructuredQuery_FieldFilter_NOT_IN:
-		return "NOT_IN"
-	}
-	return ""
-}
+// ─── enum mappings (internal JSON string → proto int) ────────────────────────
 
 func fieldFilterOpFromString(s string) firestorepb.StructuredQuery_FieldFilter_Operator {
 	switch s {
@@ -448,15 +329,6 @@ func fieldFilterOpFromString(s string) firestorepb.StructuredQuery_FieldFilter_O
 	return firestorepb.StructuredQuery_FieldFilter_OPERATOR_UNSPECIFIED
 }
 
-func directionToString(d firestorepb.StructuredQuery_Direction) string {
-	switch d {
-	case firestorepb.StructuredQuery_DESCENDING:
-		return "DESCENDING"
-	default:
-		return "ASCENDING"
-	}
-}
-
 func directionFromString(s string) firestorepb.StructuredQuery_Direction {
 	switch s {
 	case "DESCENDING":
@@ -467,15 +339,6 @@ func directionFromString(s string) firestorepb.StructuredQuery_Direction {
 	return firestorepb.StructuredQuery_DIRECTION_UNSPECIFIED
 }
 
-func compositeOpToString(op firestorepb.StructuredQuery_CompositeFilter_Operator) string {
-	switch op {
-	case firestorepb.StructuredQuery_CompositeFilter_OR:
-		return "OR"
-	default:
-		return "AND"
-	}
-}
-
 func compositeOpFromString(s string) firestorepb.StructuredQuery_CompositeFilter_Operator {
 	switch s {
 	case "OR":
@@ -484,20 +347,6 @@ func compositeOpFromString(s string) firestorepb.StructuredQuery_CompositeFilter
 		return firestorepb.StructuredQuery_CompositeFilter_AND
 	}
 	return firestorepb.StructuredQuery_CompositeFilter_OPERATOR_UNSPECIFIED
-}
-
-func unaryOpToString(op firestorepb.StructuredQuery_UnaryFilter_Operator) string {
-	switch op {
-	case firestorepb.StructuredQuery_UnaryFilter_IS_NAN:
-		return "IS_NAN"
-	case firestorepb.StructuredQuery_UnaryFilter_IS_NULL:
-		return "IS_NULL"
-	case firestorepb.StructuredQuery_UnaryFilter_IS_NOT_NAN:
-		return "IS_NOT_NAN"
-	case firestorepb.StructuredQuery_UnaryFilter_IS_NOT_NULL:
-		return "IS_NOT_NULL"
-	}
-	return ""
 }
 
 func unaryOpFromString(s string) firestorepb.StructuredQuery_UnaryFilter_Operator {

@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "notes": "Cited pnpm advisories that cannot be fixed yet. make security-scan-ui runs pnpm audit --json, then scripts/pnpm_audit_allowlist.py: an unlisted finding fails and a stale entry fails, so remove an entry as soon as the advisory is fixed. Do not add an entry without the advisory URL and a reason.",
+  "advisories": []
+}

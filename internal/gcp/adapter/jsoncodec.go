@@ -65,9 +65,11 @@ func (c *JSONCodec) Decode(r *http.Request, body []byte) (*model.NormalizedReque
 	// Split a trailing custom method off the last path segment, but only where
 	// the resource grammar places one. Firestore document IDs may contain ':'
 	// (…/documents/cities/SF:1), so for the documents resource the colon is a
-	// method separator only on the documents collection marker itself
-	// (…/documents:runQuery); on a document ID the colon is part of the name
-	// (TD36).
+	// method separator on the documents collection marker itself
+	// (…/documents:runQuery) and — for the four methods whose Discovery template
+	// is v1/{+parent}:verb with a document parent — on a document ID
+	// (…/documents/cities/SF:listCollectionIds). An unknown verb on a document
+	// ID stays part of the name (TD36).
 	custom := ""
 	resourceType := detectResourceType(rest)
 	if len(rest) > 0 {
@@ -76,10 +78,18 @@ func (c *JSONCodec) Decode(r *http.Request, body []byte) (*model.NormalizedReque
 			candidate := last[:i]
 			rest[len(rest)-1] = candidate
 			splitType := detectResourceType(rest)
-			if splitType != "documents" || isDocumentsMethodMarker(rest) {
+			switch {
+			case splitType != "documents" || isDocumentsMethodMarker(rest):
 				custom = last[i+1:]
 				resourceType = splitType
-			} else {
+			case firestoreDocumentParentVerb(last, r.Method) != "":
+				// A document-parent method. Re-split on the final colon so a
+				// document ID that itself contains ':' (SF:1:runQuery) keeps
+				// every segment before the verb.
+				j := strings.LastIndexByte(last, ':')
+				rest[len(rest)-1] = last[:j]
+				custom = last[j+1:]
+			default:
 				rest[len(rest)-1] = last
 			}
 		}
@@ -1269,6 +1279,39 @@ func isSecretVersionsCollection(name string) bool {
 		return false
 	}
 	return parts[len(parts)-3] == "secrets" && parts[len(parts)-1] == "versions"
+}
+
+// firestoreDocumentParentVerbs are the Firestore documents custom methods whose
+// Discovery path template is v1/{+parent}:verb with the parent allowed to be a
+// document (…/documents/*/**), not only the database's documents root. The
+// database-scoped verbs (commit, batchWrite, batchGet, beginTransaction,
+// rollback) are declared on {+database}/documents and are deliberately absent:
+// on a document ID their colon remains part of the name.
+var firestoreDocumentParentVerbs = map[string]bool{
+	"runQuery":            true,
+	"runAggregationQuery": true,
+	"listCollectionIds":   true,
+	"partitionQuery":      true,
+}
+
+// firestoreDocumentParentVerb returns the trailing custom verb of seg when seg
+// is a Firestore document ID carrying one of the document-parent methods, or ""
+// otherwise. All four are POSTs in the Discovery document. The separator is the
+// final colon so a document ID may itself contain ':' (SF:1:runQuery → parent
+// SF:1); only a known verb is split off, so SF:1 stays a document ID (TD36).
+func firestoreDocumentParentVerb(seg, method string) string {
+	if method != http.MethodPost {
+		return ""
+	}
+	i := strings.LastIndexByte(seg, ':')
+	if i < 0 {
+		return ""
+	}
+	verb := seg[i+1:]
+	if !firestoreDocumentParentVerbs[verb] {
+		return ""
+	}
+	return verb
 }
 
 // isDocumentsMethodMarker reports whether the last segment is the Firestore
