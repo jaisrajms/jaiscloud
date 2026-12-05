@@ -41,6 +41,46 @@ func TestLoadFromEnv_TLSDisabled(t *testing.T) {
 	}
 }
 
+func TestLoadFromEnv_ReplicateRefs(t *testing.T) {
+	t.Setenv("JAISCLOUD_PLATFORM_TLS_ENABLED", "false")
+	t.Setenv("JAISCLOUD_PLATFORM_TLS_CA_SOURCES", "")
+	t.Setenv("JAISCLOUD_PLATFORM_VOLUMES", "")
+	t.Setenv("JAISCLOUD_PLATFORM_ENV", "")
+	t.Setenv("JAISCLOUD_PLATFORM_REPLICATE_REFS", "true")
+	t.Setenv("JAISCLOUD_PLATFORM_REFS_NAMESPACE", "jaiscloud-gcp")
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv: %v", err)
+	}
+	if !cfg.ReplicateRefs {
+		t.Error("ReplicateRefs should be on")
+	}
+	if cfg.RefsNamespace != "jaiscloud-gcp" {
+		t.Errorf("RefsNamespace: got %q", cfg.RefsNamespace)
+	}
+}
+
+func TestLoadFromEnv_ReplicateRefsDefaultsOff(t *testing.T) {
+	t.Setenv("JAISCLOUD_PLATFORM_TLS_ENABLED", "false")
+	t.Setenv("JAISCLOUD_PLATFORM_TLS_CA_SOURCES", "")
+	t.Setenv("JAISCLOUD_PLATFORM_VOLUMES", "")
+	t.Setenv("JAISCLOUD_PLATFORM_ENV", "")
+	t.Setenv("JAISCLOUD_PLATFORM_REPLICATE_REFS", "")
+	t.Setenv("JAISCLOUD_PLATFORM_REFS_NAMESPACE", "")
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv: %v", err)
+	}
+	if cfg.ReplicateRefs {
+		t.Error("ReplicateRefs should default off")
+	}
+	if cfg.RefsNamespace != "" {
+		t.Errorf("RefsNamespace: got %q, want empty", cfg.RefsNamespace)
+	}
+}
+
 func TestLoadFromEnv_ExtraEnv(t *testing.T) {
 	t.Setenv("JAISCLOUD_PLATFORM_TLS_ENABLED", "false")
 	t.Setenv("JAISCLOUD_PLATFORM_TLS_CA_SOURCES", "")

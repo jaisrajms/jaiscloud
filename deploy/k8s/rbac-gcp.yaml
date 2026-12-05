@@ -31,6 +31,25 @@ roleRef:
   name: jaiscloud-executor
   apiGroup: rbac.authorization.k8s.io
 ---
+# Source-side read access for reference replication: the platform overlay's CA
+# ConfigMap/Secret (and any extra Secret/ConfigMap volume) lives in this
+# namespace, and the emulator copies it into each per-cluster namespace when
+# JAISCLOUD_PLATFORM_REPLICATE_REFS=true. Per-namespace RoleBindings to the same
+# ClusterRole are created by the emulator in the destination namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jaiscloud-ref-replicator
+  namespace: jaiscloud-gcp
+subjects:
+  - kind: ServiceAccount
+    name: jaiscloud-gcp
+    namespace: jaiscloud-gcp
+roleRef:
+  kind: ClusterRole
+  name: jaiscloud-ref-replicator
+  apiGroup: rbac.authorization.k8s.io
+---
 # Cluster-wide namespace lifecycle for the GCP substrate only: Dataproc
 # per-cluster namespaces and Managed Kafka broker namespaces created from within
 # `jaiscloud-gcp`. The AWS substrate binds jaiscloud-namespace-admin-aws

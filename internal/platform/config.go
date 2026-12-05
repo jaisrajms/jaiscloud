@@ -20,6 +20,19 @@ type PlatformConfig struct {
 	Env               map[string]string
 	HostPathAllowlist []string // allowed hostPath prefixes; empty = hostPath disabled
 
+	// ReplicateRefs copies every ConfigMap/Secret the overlay references from
+	// the emulator's own namespace into a per-workload namespace before a pod is
+	// created there. A Kubernetes volume source is namespace-local, so a driver
+	// pod placed in a per-cluster namespace cannot mount an object that exists
+	// only in the emulator namespace. Off by default: enabling it lets the
+	// emulator write Secret/ConfigMap copies into every namespace it manages.
+	ReplicateRefs bool
+	// RefsNamespace overrides the source namespace ReplicateRefs reads from.
+	// Empty means "the namespace the emulator process runs in", which is
+	// resolved by the caller (internal/k8shelpers.ResolveOwnServiceAccount):
+	// this package cannot import k8shelpers (k8shelpers imports platform).
+	RefsNamespace string
+
 	// bundle caches the Docker-mode PEM bundle; scoped here so different
 	// PlatformConfig instances (e.g. in tests) get independent caches.
 	bundle pemBundleCache
@@ -104,6 +117,15 @@ func LoadFromEnv() (*PlatformConfig, error) {
 			}
 		}
 	}
+
+	// ── Reference replication ────────────────────────────────────────────────
+	// Opt-in: the emulator may write ConfigMap/Secret copies into the namespaces
+	// it manages, so a deployment that has not granted that RBAC keeps the old
+	// behaviour (a pod that cannot mount the object) instead of failing writes.
+	if v := os.Getenv("JAISCLOUD_PLATFORM_REPLICATE_REFS"); v != "" {
+		cfg.ReplicateRefs = strings.EqualFold(v, "true") || v == "1"
+	}
+	cfg.RefsNamespace = strings.TrimSpace(os.Getenv("JAISCLOUD_PLATFORM_REFS_NAMESPACE"))
 
 	if err := validate(cfg); err != nil {
 		return nil, err
@@ -207,6 +229,10 @@ func logStartup(cfg *PlatformConfig) {
 		"materializers", []string{"jvm-truststore", "pem-bundle"},
 		"ca-sources", aliases,
 		"client-cert", clientCert,
+	)
+	slog.Info("platform overlay: reference replication",
+		"enabled", cfg.ReplicateRefs,
+		"refs-namespace", cfg.RefsNamespace,
 	)
 }
 

@@ -43,6 +43,8 @@ topology:
       name: jaiscloud-executor
     - kind: ClusterRole
       name: jaiscloud-namespace-admin
+    - kind: ClusterRole
+      name: jaiscloud-ref-replicator
     - kind: ClusterRoleBinding
       name: jaiscloud-namespace-admin-aws
       roleRef:
@@ -293,6 +295,8 @@ topology:
               value: jaiscloud-gcp.jaiscloud-gcp.svc.cluster.local:9083
             - name: JAISCLOUD_PLATFORM_TLS_ENABLED
               value: "false"
+            - name: JAISCLOUD_PLATFORM_REPLICATE_REFS
+              value: "true"
             - name: JAISCLOUD_KAFKA_BROKER_MODE
               value: k8s
             - name: JAISCLOUD_CLOUDRUN_EXECUTOR_MODE
@@ -318,6 +322,16 @@ topology:
       roleRef:
         kind: ClusterRole
         name: jaiscloud-executor
+      subjects:
+        - kind: ServiceAccount
+          name: jaiscloud-gcp
+          namespace: jaiscloud-gcp
+    - kind: RoleBinding
+      name: jaiscloud-ref-replicator
+      namespace: jaiscloud-gcp
+      roleRef:
+        kind: ClusterRole
+        name: jaiscloud-ref-replicator
       subjects:
         - kind: ServiceAccount
           name: jaiscloud-gcp
@@ -421,6 +435,7 @@ env:
       JAISCLOUD_K8S_SPARK_IMAGE: apache/spark:3.5.0
       JAISCLOUD_K8S_SPARK_SUBMIT_PATH: /opt/spark/bin/spark-submit
       JAISCLOUD_KAFKA_BROKER_MODE: k8s
+      JAISCLOUD_PLATFORM_REPLICATE_REFS: "true"
       JAISCLOUD_PLATFORM_TLS_ENABLED: "false"
       JAISCLOUD_SPARK_EXECUTOR_MODE: k8s
       JAISCLOUD_STATE_DIR: /data/state

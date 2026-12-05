@@ -207,6 +207,13 @@ func (s *Service) runJobWithCtx(ctx context.Context, project, region string, j d
 		}
 		clientJob.Attempt = attempt
 
+		// Re-sync the platform overlay's referenced ConfigMaps/Secrets before
+		// the driver pod is created, so a regenerated CA or a rotated Secret
+		// reaches a namespace that already exists (and an adopted namespace
+		// created before this feature). Best-effort: a failure is logged and the
+		// job still runs, exactly as a missing source did before replication.
+		s.syncPlatformRefs(runCtx, ns)
+
 		handle, err := s.executor.Submit(runCtx, clientJob)
 		if err != nil {
 			if runCtx.Err() != nil {

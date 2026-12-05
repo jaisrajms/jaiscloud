@@ -73,6 +73,16 @@ const (
 	ExecutorClusterRoleName = "jaiscloud-executor"
 	// ExecutorRoleBindingName is the RoleBinding created in each new namespace.
 	ExecutorRoleBindingName = "jaiscloud-executor"
+
+	// ReplicatorClusterRoleName is the ClusterRole that lets the emulator copy
+	// the platform overlay's referenced ConfigMaps/Secrets into a managed
+	// namespace (deploy/k8s/rbac-shared.yaml). It is bound to the emulator's own
+	// ServiceAccount only — never the Spark driver — because a driver does not
+	// need to read the copies (the kubelet mounts them).
+	ReplicatorClusterRoleName = "jaiscloud-ref-replicator"
+	// ReplicatorRoleBindingName is the per-namespace RoleBinding for
+	// ReplicatorClusterRoleName.
+	ReplicatorRoleBindingName = "jaiscloud-ref-replicator"
 	// DefaultExecutorServiceAccount / ...Namespace are the fallback identity the
 	// emulator runs as (the AWS substrate's ServiceAccount, declared in
 	// deploy/k8s/rbac-aws.yaml) when nothing else identifies it —
@@ -505,6 +515,28 @@ func EnsureNamespaceRBAC(ctx context.Context, client kubernetes.Interface, names
 // ErrNamespaceForbidden so the caller can fall back to the process-wide
 // namespace.
 func EnsureNamespaceRBACForSubjects(ctx context.Context, client kubernetes.Interface, namespace string, subjects ...RBACSubject) error {
+	return ensureRoleBindingForSubjects(ctx, client, namespace,
+		ExecutorRoleBindingName, ExecutorClusterRoleName, subjects...)
+}
+
+// EnsureNamespaceReplicationRBAC creates the per-namespace RoleBinding that
+// lets the emulator copy the platform overlay's referenced ConfigMaps/Secrets
+// into namespace (ReplicatorClusterRoleName, which grants read on the source
+// plus create/update on the copies). It binds the emulator's own ServiceAccount
+// only. It is idempotent and is called both when a namespace is provisioned and
+// before every driver submit, so a namespace created before this feature existed
+// gains the binding on its next job. A Forbidden create returns
+// ErrNamespaceForbidden.
+func EnsureNamespaceReplicationRBAC(ctx context.Context, client kubernetes.Interface, namespace string, subjects ...RBACSubject) error {
+	return ensureRoleBindingForSubjects(ctx, client, namespace,
+		ReplicatorRoleBindingName, ReplicatorClusterRoleName, subjects...)
+}
+
+// ensureRoleBindingForSubjects is the shared RoleBinding primitive: one binding
+// named bindingName in namespace, referencing clusterRoleName, with every
+// subject deduplicated. The ownership/identity labels are required by the
+// ValidatingAdmissionPolicy for a RoleBinding created by a substrate identity.
+func ensureRoleBindingForSubjects(ctx context.Context, client kubernetes.Interface, namespace, bindingName, clusterRoleName string, subjects ...RBACSubject) error {
 	if namespace == "" {
 		return nil
 	}
@@ -532,17 +564,14 @@ func EnsureNamespaceRBACForSubjects(ctx context.Context, client kubernetes.Inter
 	}
 	_, err := client.RbacV1().RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      ExecutorRoleBindingName,
+			Name:      bindingName,
 			Namespace: namespace,
-			// Same ownership/identity labels as the namespace: the admission
-			// policy requires a RoleBinding created by a substrate identity to
-			// carry its substrate label.
-			Labels: OwnerNamespaceLabels(""),
+			Labels:    OwnerNamespaceLabels(""),
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
 			Kind:     "ClusterRole",
-			Name:     ExecutorClusterRoleName,
+			Name:     clusterRoleName,
 		},
 		Subjects: rbacSubjects,
 	}, metav1.CreateOptions{})
@@ -550,7 +579,7 @@ func EnsureNamespaceRBACForSubjects(ctx context.Context, client kubernetes.Inter
 		return nil
 	}
 	if k8serrors.IsForbidden(err) {
-		return fmt.Errorf("%w: rolebinding %s/%s", ErrNamespaceForbidden, namespace, ExecutorRoleBindingName)
+		return fmt.Errorf("%w: rolebinding %s/%s", ErrNamespaceForbidden, namespace, bindingName)
 	}
 	return err
 }

@@ -2573,6 +2573,51 @@ export JAISCLOUD_PLATFORM_ENV_FILE=/etc/jaiscloud/extra-env.json
 | `JAISCLOUD_PLATFORM_ENV` | _(empty)_ | JSON/YAML `{"KEY":"VALUE"}` map |
 | `JAISCLOUD_PLATFORM_ENV_FILE` | _(empty)_ | File-based variant |
 | `JAISCLOUD_PLATFORM_HOSTPATH_ALLOWLIST` | _(empty)_ | Comma-separated allowed `hostPath` prefixes; empty = hostPath disabled |
+| `JAISCLOUD_PLATFORM_REPLICATE_REFS` | `false` | Copy the referenced ConfigMaps/Secrets into each per-resource (per-cluster) namespace before a pod is created there |
+| `JAISCLOUD_PLATFORM_REFS_NAMESPACE` | emulator's own namespace | Source namespace for the copies (see below) |
+
+### Per-namespace reference replication
+
+A Kubernetes volume source is namespace-local. Dataproc places each cluster's
+driver and executor pods in their own namespace (`gcp-dataproc-<project>-<cluster>-<hash>`),
+and Managed Kafka does the same for brokers, so a CA ConfigMap/Secret or an extra
+Secret/ConfigMap volume that exists only in the emulator's namespace cannot be
+mounted: the pod stays in `Init` with `FailedMount`.
+
+Set `JAISCLOUD_PLATFORM_REPLICATE_REFS=true` to have the emulator copy every
+object the overlay references — `TLS.CASources`, `TLS.ClientCert`, and the
+`secret`/`configMap` volumes (including projected elements) — into the workload
+namespace before the driver pod is created. The source namespace is the
+emulator's own ServiceAccount namespace, or `JAISCLOUD_PLATFORM_REFS_NAMESPACE`
+when set.
+
+Behaviour:
+
+- Copies are created when missing and updated when the source's data, binary
+  data or Secret type changes. The copy is re-synced on every job submit, so a
+  regenerated CA or a rotated Secret reaches a namespace that already exists.
+- Copies carry `jaiscloud.io/replicated-from=<source-namespace>` plus the
+  emulator's ownership/identity labels. Source labels, annotations,
+  ownerReferences and the `immutable` flag are not copied (an immutable copy
+  could never be re-synced).
+- A referenced source that is missing is logged and skipped; the pod then fails
+  to mount it exactly as it did before. A replication error never fails a
+  cluster create or a job.
+- The emulator never writes into the source namespace. Teardown needs nothing:
+  the copies are deleted with an emulator-owned namespace; an adopted namespace
+  keeps them, identified by the `replicated-from` label.
+
+RBAC required (`deploy/k8s/rbac-shared.yaml` + `deploy/k8s/rbac-gcp.yaml`):
+
+- a `jaiscloud-ref-replicator` ClusterRole (get/list/watch/create/update/patch
+  on `configmaps` and `secrets`) bound to the emulator ServiceAccount in each
+  managed namespace, and in the emulator's own namespace for the source reads;
+- `bind` on that ClusterRole on `jaiscloud-namespace-admin`, so the emulator can
+  create the per-namespace RoleBinding (RBAC escalation prevention).
+- It is deliberately bound only to the emulator's ServiceAccount, never the
+  Spark driver's: the kubelet mounts the objects, so a driver needs no read
+  permission. The shipped `deploy/k8s/jaiscloud-gcp.yaml` enables the flag; it
+  is a no-op while platform TLS is off and no Secret/ConfigMap volumes are set.
 
 ### Docker mode behaviour
 

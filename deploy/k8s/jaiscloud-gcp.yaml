@@ -209,6 +209,16 @@ spec:
               value: jaiscloud-gcp.jaiscloud-gcp.svc.cluster.local:9083
             - name: JAISCLOUD_PLATFORM_TLS_ENABLED
               value: "false"
+            # Copy the ConfigMaps/Secrets the platform overlay references into
+            # each per-cluster Dataproc namespace before its driver pod is
+            # created (a volume source cannot cross namespaces). A no-op while
+            # platform TLS is off and no Secret/ConfigMap volumes are configured,
+            # but ready for an operator who turns the overlay on. The source
+            # namespace defaults to this pod's own (`jaiscloud-gcp`); override
+            # with JAISCLOUD_PLATFORM_REFS_NAMESPACE. Needs the
+            # jaiscloud-ref-replicator ClusterRole from rbac-shared.yaml.
+            - name: JAISCLOUD_PLATFORM_REPLICATE_REFS
+              value: "true"
             # Managed Kafka broker topology: k8s starts a single-node Redpanda
             # (rpk) Pod + Service per cluster (namespace jaiscloud-gcp) and
             # renders its in-cluster endpoint as bootstrapAddress. The

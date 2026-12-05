@@ -184,7 +184,7 @@ JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
         test-e2e-lakehouse-k3d \
         test-e2e-gcp-samples-k3d \
         test-dataproc-streaming-k8s test-dataproc-streaming-kafka \
-        test-dataproc-namespace-k8s \
+        test-dataproc-namespace-k8s test-dataproc-refs-k8s \
         test-managedkafka-broker-k8s \
         test-managedkafka-broker-docker \
         test-e2e-cloudrun-k8s test-e2e-cloudrun-java test-e2e-cloudrun-docker \
@@ -2488,6 +2488,13 @@ test-dataproc-namespace-k8s: _check-dataproc-namespace-k8s-prereq _refresh-gcp-i
 	kubectl apply -f $(K8S_RBAC_GCP)
 	K8S_NAMESPACE=$(K8S_NAMESPACE_GCP) DATAPROC_NAMESPACE_E2E=1 \
 	  go test -v -tags dataproc_namespace_e2e -run '^TestDataprocNamespaceIsolationK3d$$' -timeout 30m ./tests/persistent_mode/gcp/dataproc/
+
+test-dataproc-refs-k8s: _check-dataproc-namespace-k8s-prereq _refresh-gcp-image ## Real-K8s Dataproc platform-reference replication e2e on k3d (tag: dataproc_namespace_e2e; rolls the emulator with TLS on + a Secret volume; SKIP_GCP_IMAGE_REBUILD=1 to reuse the deployed emulator). Applies $(K8S_RBAC_SHARED) + $(K8S_RBAC_GCP) for the replicator ClusterRole/bindings.
+	go clean -testcache
+	kubectl apply -f $(K8S_RBAC_SHARED)
+	kubectl apply -f $(K8S_RBAC_GCP)
+	K8S_NAMESPACE=$(K8S_NAMESPACE_GCP) DATAPROC_NAMESPACE_E2E=1 \
+	  go test -v -tags dataproc_namespace_e2e -run '^TestDataprocReplicateRefsK3d$$' -timeout 30m ./tests/persistent_mode/gcp/dataproc/
 
 # The whole Dataproc-on-GKE demo as one lifecycle (DGD6): Terraform on the host
 # -> the submitter image -> Helm -> the Java app inside the cluster -> assertions

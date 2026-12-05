@@ -27,12 +27,19 @@ type fakeExecutor struct {
 	final     sparkhelpers.Final
 	waitErr   error
 
+	// onSubmit, when set, runs at the start of Submit. A test uses it to assert
+	// state that must be in place before the driver pod is created.
+	onSubmit func()
+
 	reaped    int
 	reset     int
 	reapClust []string
 }
 
 func (f *fakeExecutor) Submit(_ context.Context, job sparkhelpers.ClientModeJob) (driverHandle, error) {
+	if f.onSubmit != nil {
+		f.onSubmit()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.submitted = append(f.submitted, job)

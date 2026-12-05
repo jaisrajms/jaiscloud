@@ -1489,6 +1489,11 @@ patches:
     target:
       kind: RoleBinding
       name: jaiscloud-executor
+  # The source-side reference-replication binding in rbac-gcp.yaml.
+  - path: patches/rolebinding-subject.yaml
+    target:
+      kind: RoleBinding
+      name: jaiscloud-ref-replicator
   - path: patches/clusterrolebinding-subject.yaml
     target:
       kind: ClusterRoleBinding
