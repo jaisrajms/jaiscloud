@@ -27,6 +27,11 @@ type BlobStore interface {
 	// GetStream opens the object for reading. offset is the byte offset to start
 	// at; length is the number of bytes to read (-1 means read to end). The
 	// caller must close the returned ReadCloser.
+	//
+	// The bytes the reader yields must be the caller's to consume: they must not
+	// alias the store's own buffers, because callers may transform them in place
+	// (the GCS object read decrypts its ciphertext buffer in place). Implement
+	// with a copy where the backing storage would otherwise be shared.
 	GetStream(ctx context.Context, bucket, key string, offset, length int64) (io.ReadCloser, error)
 	Delete(ctx context.Context, bucket, key string) error
 	List(ctx context.Context, bucket, prefix string) ([]string, error)

@@ -116,6 +116,50 @@ func EncryptData(key, pt, additionalData []byte) ([]byte, error) {
 	return gcm.Seal(iv, iv, pt, additionalData), nil
 }
 
+// gcmTagLen is the AES-GCM authentication tag size Seal appends.
+const gcmTagLen = 16
+
+// EncryptDataInPlace encrypts pt with AES-256-GCM in place using key, binding
+// additionalData as the AEAD associated data. The result has the same iv || ct
+// layout as EncryptData, but no second object-sized buffer is allocated: the
+// caller provides a buffer holding ivLen bytes of headroom followed by the
+// plaintext (buf[ivLen:]) with at least gcmTagLen bytes of spare capacity after
+// it, so the IV is written into the headroom and the tag into the spare
+// capacity.
+//
+// The returned slice aliases buf and is only as long as iv || ciphertext+tag;
+// the caller's plaintext window is unusable afterwards. A buffer without the
+// spare capacity (or shorter than the IV) falls back to a copying encryption,
+// leaving the input untouched.
+func EncryptDataInPlace(key, buf, additionalData []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(buf) < ivLen {
+		return nil, errors.New("kms: plaintext buffer shorter than the initialization vector")
+	}
+	if cap(buf) < len(buf)+gcmTagLen {
+		// No room for the tag after the plaintext: fall back to a copy.
+		iv := make([]byte, ivLen)
+		if _, err := io.ReadFull(rand.Reader, iv); err != nil {
+			return nil, err
+		}
+		return gcm.Seal(iv, iv, buf[ivLen:], additionalData), nil
+	}
+	if _, err := io.ReadFull(rand.Reader, buf[:ivLen]); err != nil {
+		return nil, err
+	}
+	// Sealing over the plaintext in place: the ciphertext starts at the IV's end
+	// and the tag lands in the spare capacity after it.
+	sealed := gcm.Seal(buf[ivLen:ivLen], buf[:ivLen], buf[ivLen:], additionalData)
+	return buf[:ivLen+len(sealed)], nil
+}
+
 // DecryptData decrypts an iv || ct blob produced by EncryptData.
 func DecryptData(key, ct, additionalData []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
@@ -130,6 +174,32 @@ func DecryptData(key, ct, additionalData []byte) ([]byte, error) {
 		return nil, errors.New("kms: ciphertext too short")
 	}
 	return gcm.Open(nil, ct[:ivLen], ct[ivLen:], additionalData)
+}
+
+// DecryptDataInPlace decrypts an iv || ct blob produced by EncryptData, writing
+// the plaintext over the ciphertext buffer instead of allocating a second
+// buffer. The returned plaintext aliases ct[ivLen:], so the caller must own ct
+// (never the store's bytes) and must not use ct after the call.
+//
+// This is the documented in-place form of AEAD.Open: dst is the ciphertext
+// slice truncated to zero length (ct[ivLen:ivLen]) and the same slice is the
+// ciphertext input, so plaintext overwrites ciphertext from its first byte. A
+// failed authentication may have written partial bytes into the buffer; the
+// error means they must be discarded.
+func DecryptDataInPlace(key, ct, additionalData []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(ct) < ivLen {
+		return nil, errors.New("kms: ciphertext too short")
+	}
+	sealed := ct[ivLen:]
+	return gcm.Open(sealed[:0], ct[:ivLen], sealed, additionalData)
 }
 
 // RawEncryptGCM encrypts pt with AES-GCM using the caller-supplied nonce iv,

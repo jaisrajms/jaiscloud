@@ -301,6 +301,8 @@ topology:
               value: k8s
             - name: JAISCLOUD_CLOUDRUN_EXECUTOR_MODE
               value: k8s
+            - name: GOMEMLIMIT
+              value: 2560MiB
       claims:
         - jaiscloud-gcp-blobs-pvc
         - jaiscloud-gcp-state-pvc
@@ -424,6 +426,7 @@ env:
       JAISCLOUD_STATE_DIR: /data/state
   - workload: jaiscloud-gcp
     values:
+      GOMEMLIMIT: 2560MiB
       JAISCLOUD_CLOUDRUN_EXECUTOR_MODE: k8s
       JAISCLOUD_DATAPROC_HMS_ENDPOINT: jaiscloud-gcp.jaiscloud-gcp.svc.cluster.local:9083
       JAISCLOUD_DSN: <secret:jaiscloud-gcp-dsn/dsn>
