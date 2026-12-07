@@ -153,6 +153,49 @@ func TestBidiReadObjectMultipleRanges(t *testing.T) {
 	}
 }
 
+// TestBidiReadObjectMultiRangeAcrossChunks serves several ranges from one
+// multi-range request where each range spans record boundaries, pinning that
+// every range opens its own OpenRange stream and is reassembled byte-exactly.
+func TestBidiReadObjectMultiRangeAcrossChunks(t *testing.T) {
+	client, cleanup := storageTestService(t)
+	defer cleanup()
+	createBucket(t, client, "bucket-a", "US")
+
+	payload := patternedPayload(2<<20 + 512<<10) // three 1 MiB records
+	writeSingleShot(t, client, testBucket, "bidi-ranges-chunked", "text/plain", payload)
+
+	spanningStart := int64(100)          // inside record 1
+	spanningLength := int64(2<<20 + 500) // ends inside record 3
+	tailStart := int64(2<<20 + 700)      // inside record 3
+	tailLength := int64(4096)
+
+	stream, err := client.BidiReadObject(context.Background())
+	if err != nil {
+		t.Fatalf("BidiReadObject: %v", err)
+	}
+	res := drainBidi(t, stream, &storagepb.BidiReadObjectRequest{
+		ReadObjectSpec: bidiObjectSpec(testBucket, "bidi-ranges-chunked"),
+		ReadRanges: []*storagepb.ReadRange{
+			{ReadOffset: spanningStart, ReadLength: spanningLength, ReadId: 1},
+			{ReadOffset: tailStart, ReadLength: tailLength, ReadId: 2},
+		},
+	})
+	if got, want := res.data[1], payload[spanningStart:spanningStart+spanningLength]; !bytes.Equal(got, want) {
+		t.Fatalf("spanning range length = %d, want %d (content mismatch)", len(got), len(want))
+	}
+	if got, want := res.data[2], payload[tailStart:tailStart+tailLength]; !bytes.Equal(got, want) {
+		t.Fatalf("tail range = %q, want %q", got, want)
+	}
+	if res.dataMsgs < 2 {
+		t.Fatalf("spanning range delivered %d data message(s), want >1 chunk", res.dataMsgs)
+	}
+	for _, id := range []int64{1, 2} {
+		if !res.end[id] {
+			t.Fatalf("range %d missing range_end", id)
+		}
+	}
+}
+
 func TestBidiReadObjectNegativeOffsetAndZeroLength(t *testing.T) {
 	client, cleanup := storageTestService(t)
 	defer cleanup()
