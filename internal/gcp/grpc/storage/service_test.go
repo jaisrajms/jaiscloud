@@ -204,6 +204,17 @@ func readObject(t *testing.T, client storagepb.StorageClient, bucket, object str
 	return out
 }
 
+// patternedPayload returns n deterministic, position-dependent bytes, so a
+// range read can be asserted byte-for-byte and a mis-sliced chunk cannot pass
+// by accident.
+func patternedPayload(n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = byte((i*31 + 7) % 251)
+	}
+	return out
+}
+
 func TestWriteReadRoundTrip(t *testing.T) {
 	client, cleanup := storageTestService(t)
 	defer cleanup()
@@ -231,6 +242,54 @@ func TestWriteReadRoundTrip(t *testing.T) {
 	}
 	if meta.GetContentType() != "text/plain" {
 		t.Fatalf("GetObject contentType = %q, want text/plain", meta.GetContentType())
+	}
+}
+
+// TestWriteObjectStreamsLargeObject writes an object larger than the provider's
+// 1 MiB chunked-AEAD record in two streamed messages, then reads it back whole.
+// It pins that WriteObject's finalize streams the session (never materializing
+// it in memory) and that ReadObject reassembles every decrypted chunk.
+func TestWriteObjectStreamsLargeObject(t *testing.T) {
+	client, cleanup := storageTestService(t)
+	defer cleanup()
+	createBucket(t, client, "bucket-a", "US")
+
+	// 2.5 MiB spans three 1 MiB records, the last one partial.
+	payload := patternedPayload(2<<20 + 512<<10)
+	split := 1<<20 + 12345 // inside the second record
+
+	stream, err := client.WriteObject(context.Background())
+	if err != nil {
+		t.Fatalf("WriteObject: %v", err)
+	}
+	if err := stream.Send(&storagepb.WriteObjectRequest{
+		FirstMessage: &storagepb.WriteObjectRequest_WriteObjectSpec{
+			WriteObjectSpec: &storagepb.WriteObjectSpec{
+				Resource: &storagepb.Object{Name: "large-streamed", Bucket: testBucket, ContentType: "text/plain"},
+			},
+		},
+		WriteOffset: 0,
+		Data:        &storagepb.WriteObjectRequest_ChecksummedData{ChecksummedData: &storagepb.ChecksummedData{Content: payload[:split]}},
+	}); err != nil {
+		t.Fatalf("WriteObject send first piece: %v", err)
+	}
+	if err := stream.Send(&storagepb.WriteObjectRequest{
+		WriteOffset: int64(split),
+		Data:        &storagepb.WriteObjectRequest_ChecksummedData{ChecksummedData: &storagepb.ChecksummedData{Content: payload[split:]}},
+		FinishWrite: true,
+	}); err != nil {
+		t.Fatalf("WriteObject send second piece: %v", err)
+	}
+	resp, err := stream.CloseAndRecv()
+	if err != nil {
+		t.Fatalf("WriteObject CloseAndRecv: %v", err)
+	}
+	if resp.GetResource().GetSize() != int64(len(payload)) {
+		t.Fatalf("WriteObject size = %d, want %d", resp.GetResource().GetSize(), len(payload))
+	}
+
+	if got := readObject(t, client, testBucket, "large-streamed"); !bytes.Equal(got, payload) {
+		t.Fatalf("streamed round-trip length = %d, want %d (content mismatch)", len(got), len(payload))
 	}
 }
 
@@ -1301,6 +1360,59 @@ func TestReadObjectRange(t *testing.T) {
 	}
 	if zeroMsgs != 1 {
 		t.Fatalf("zero-length range messages = %d, want 1 (metadata only)", zeroMsgs)
+	}
+}
+
+// TestReadObjectRangeAcrossChunks requests a window that starts in the middle of
+// one chunked-AEAD record and ends inside a later one, pinning that OpenRange
+// seeks into the record and the response is stitched from the decrypted chunks.
+func TestReadObjectRangeAcrossChunks(t *testing.T) {
+	client, cleanup := storageTestService(t)
+	defer cleanup()
+	ctx := context.Background()
+	createBucket(t, client, "bucket-a", "US")
+
+	payload := patternedPayload(2<<20 + 512<<10) // three 1 MiB records
+	writeSingleShot(t, client, testBucket, "range-chunked", "text/plain", payload)
+
+	const chunkSize = 1 << 20
+	start := int64(chunkSize + 512<<10 - 333) // mid second record
+	limit := int64(900000)                    // crosses into the third record
+
+	stream, err := client.ReadObject(ctx, &storagepb.ReadObjectRequest{
+		Bucket: testBucket, Object: "range-chunked", ReadOffset: start, ReadLimit: limit,
+	})
+	if err != nil {
+		t.Fatalf("ReadObject: %v", err)
+	}
+	var out []byte
+	first := true
+	var cr *storagepb.ContentRange
+	for {
+		msg, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("ReadObject Recv: %v", err)
+		}
+		if first {
+			first = false
+			cr = msg.GetContentRange()
+			if msg.GetMetadata() == nil {
+				t.Fatal("ReadObject first message missing metadata")
+			}
+		}
+		if cd := msg.GetChecksummedData(); cd != nil {
+			out = append(out, cd.GetContent()...)
+		}
+	}
+	want := payload[start : start+limit]
+	if !bytes.Equal(out, want) {
+		t.Fatalf("range read length = %d, want %d (content mismatch)", len(out), len(want))
+	}
+	if cr.GetStart() != start || cr.GetEnd() != start+limit || cr.GetCompleteLength() != int64(len(payload)) {
+		t.Fatalf("content range = %+v, want start=%d end=%d complete=%d", cr, start, start+limit, len(payload))
 	}
 }
 

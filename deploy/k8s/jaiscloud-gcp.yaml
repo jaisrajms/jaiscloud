@@ -242,8 +242,9 @@ spec:
             # Soft heap limit: the GC works harder as the heap approaches it and
             # an allocation is never failed, so it cannot break a request — it
             # only bounds the headroom Go's GC would otherwise allow (GOGC=100
-            # lets live object buffers double). GCS reads and uploads hold one
-            # object-sized buffer each; see the object-memory fix (GOM1/GOM2).
+            # lets live buffers double). GCS reads and writes stream one chunked
+            # record at a time (GOM1–GOM3), so this now bounds the other
+            # services' heaps rather than the object path.
             - name: GOMEMLIMIT
               value: 2560MiB
           readinessProbe:

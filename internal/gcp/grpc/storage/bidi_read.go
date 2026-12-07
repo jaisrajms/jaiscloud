@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -43,15 +44,11 @@ const maxBidiReadRanges = 100
 // the official client always sends bucket/object with a handle and needs the
 // metadata to size the read.
 //
-// Range-serve note (mirrors ReadObject): objects are stored as a single
-// AES-256-GCM blob (`iv || ciphertext+tag`) for both CSEK and the server/CMEK
-// envelope. One GCM tag authenticates the whole ciphertext, so a byte window
-// cannot be decrypted without processing the entire object; true partial
-// decryption is not possible for the on-disk format. The plaintext is therefore
-// fetched through the provider (which reads the blob with blobfs.GetStream) and
-// decrypted at most once per stream, then each requested range is streamed as a
-// zero-copy slice in bounded chunks and never copied into a whole-object
-// response message. Unsupported request surface fails loud (see below).
+// Range-serve note: objects are stored in a chunked AEAD format, so each
+// requested range opens its own provider.OpenRange stream and decrypts only the
+// records it overlaps. Ranges are streamed in bounded chunks and never copied
+// into a whole-object response message. Unsupported request surface fails loud
+// (see below).
 func (s *Service) BidiReadObject(stream storagepb.Storage_BidiReadObjectServer) error {
 	ctx := stream.Context()
 
@@ -119,20 +116,15 @@ func (s *Service) BidiReadObject(stream storagepb.Storage_BidiReadObjectServer) 
 		return err
 	}
 
-	// Decrypt the object at most once per stream: a multi-range stream reuses the
-	// same plaintext for every range instead of re-reading the blob.
-	var plain []byte
-	plainLoaded := false
-	loadPlain := func() ([]byte, error) {
-		if plainLoaded {
-			return plain, nil
-		}
-		_, p, derr := s.provider.GetObjectData(ctx, project, bucket, object, meta.Generation, cseKey)
+	// Each range opens its own range stream: a chunked blob decrypts only the
+	// records the range overlaps, and a multi-range stream never materializes
+	// the whole object.
+	loadRange := func(start, end int64) (io.ReadCloser, error) {
+		_, rc, derr := s.provider.OpenRange(ctx, project, bucket, object, meta.Generation, cseKey, start, end)
 		if derr != nil {
 			return nil, mapError(derr)
 		}
-		plain, plainLoaded = p, true
-		return plain, nil
+		return rc, nil
 	}
 
 	serve := func(req *storagepb.BidiReadObjectRequest) error {
@@ -151,7 +143,7 @@ func (s *Service) BidiReadObject(stream storagepb.Storage_BidiReadObjectServer) 
 				return mapError(model.NewProviderError("InvalidArgument", "read_id values must be unique among a message's read_ranges", 400))
 			}
 			inFlight[r.GetReadId()] = true
-			if err := serveBidiReadRange(stream, meta, r, loadPlain); err != nil {
+			if err := serveBidiReadRange(stream, meta, r, loadRange); err != nil {
 				return err
 			}
 		}
@@ -179,7 +171,9 @@ func (s *Service) BidiReadObject(stream storagepb.Storage_BidiReadObjectServer) 
 }
 
 // serveBidiReadRange streams one ReadRange as bounded ObjectRangeData messages.
-func serveBidiReadRange(stream storagepb.Storage_BidiReadObjectServer, meta gcs.ObjectMeta, r *storagepb.ReadRange, loadPlain func() ([]byte, error)) error {
+// loadRange opens the plaintext bytes [start, end] (inclusive) of the object as
+// a stream; the caller's range stream is closed when the range completes.
+func serveBidiReadRange(stream storagepb.Storage_BidiReadObjectServer, meta gcs.ObjectMeta, r *storagepb.ReadRange, loadRange func(start, end int64) (io.ReadCloser, error)) error {
 	start, end, perr := bidiRangeBounds(meta.Size, r.GetReadOffset(), r.GetReadLength())
 	if perr != nil {
 		return mapError(perr)
@@ -201,39 +195,51 @@ func serveBidiReadRange(stream storagepb.Storage_BidiReadObjectServer, meta gcs.
 		return sendEnd()
 	}
 
-	plain, err := loadPlain()
+	rc, err := loadRange(start, end-1)
 	if err != nil {
 		return err
 	}
-	// Defensive clamp: metadata size and the decrypted length should agree, but
-	// never index past the plaintext actually in hand.
-	if end > int64(len(plain)) {
-		end = int64(len(plain))
-	}
-	if start > end {
-		start = end
-	}
-	if start == end {
-		return sendEnd()
-	}
+	defer rc.Close()
 
-	data := plain[start:end]
-	for len(data) > 0 {
-		n := min(bidiReadChunkSize, len(data))
-		content := data[:n]
-		data = data[n:]
+	// The buffered peek below detects EOF exactly at a chunk boundary, so the
+	// last data message carries range_end rather than requiring an extra
+	// empty terminal message.
+	br := bufio.NewReaderSize(rc, 64<<10)
+	buf := make([]byte, bidiReadChunkSize)
+	for {
+		n, rerr := io.ReadFull(br, buf)
+		if n == 0 {
+			if rerr == nil || errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return mapError(rerr)
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return mapError(rerr)
+		}
+		last := rerr != nil
+		if !last {
+			// A full chunk does not prove the stream continues: peeking one
+			// byte distinguishes "more data" from "exactly at EOF".
+			if _, perr := br.Peek(1); errors.Is(perr, io.EOF) {
+				last = true
+			}
+		}
+		content := buf[:n]
 		crc := crc32cOf(content)
 		if err := stream.Send(&storagepb.BidiReadObjectResponse{
 			ObjectDataRanges: []*storagepb.ObjectRangeData{{
 				ChecksummedData: &storagepb.ChecksummedData{Content: content, Crc32C: &crc},
 				ReadRange:       echo,
-				RangeEnd:        len(data) == 0,
+				RangeEnd:        last,
 			}},
 		}); err != nil {
 			return err
 		}
+		if last {
+			return nil
+		}
 	}
-	return nil
 }
 
 // bidiRangeBounds resolves a ReadRange's read_offset/read_length into a

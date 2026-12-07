@@ -267,6 +267,41 @@ func (a *GCPAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 	return nr, codec, nil
 }
 
+// IsStreamingUpload reports whether r carries a raw object body that the
+// provider should stream rather than have the gateway buffer. The XML API
+// object upload is PUT /{bucket}/{object...}, which DetectService routes to
+// storage as the raw-media fallback; the JSON API upload paths stay buffered
+// (their codec reads the body).
+func (a *GCPAdapter) IsStreamingUpload(r *http.Request) bool {
+	if r.Method != http.MethodPut {
+		return false
+	}
+	// Mirror isS3StreamingUpload: a misconfigured proxy must not make an S3
+	// PUT stream into the GCP codec.
+	if strings.Contains(r.Header.Get("Authorization"), "/s3/aws4_request") ||
+		r.URL.Query().Get("X-Amz-Credential") != "" {
+		return false
+	}
+	// Only paths the router leaves to the XML raw-media fallback are object
+	// uploads; /v1/..., host-detected routes and the JSON API prefixes are not.
+	if service, _ := DetectService(r); service != "storage" {
+		return false
+	}
+	path := r.URL.EscapedPath()
+	for _, prefix := range []string{
+		"/upload/storage/v1/", "/resumable/upload/storage/v1/",
+		"/download/storage/v1/", "/storage/v1/",
+	} {
+		if strings.HasPrefix(path, prefix) {
+			return false
+		}
+	}
+	// The raw-media form is /{bucket}/{object...}: two non-empty segments after
+	// the leading slash, with the object name free to contain further slashes.
+	seg := splitEscaped(path)
+	return len(seg) >= 2 && seg[0] != "" && seg[1] != ""
+}
+
 // applyMethodOverride honors the X-HTTP-Method-Override header, which Google's
 // HTTP clients send when they tunnel a PATCH through POST (the Java
 // google-http-client does this for GCS object/bucket PATCH requests). Real GCP

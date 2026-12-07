@@ -2194,23 +2194,22 @@ func spillUploadSession(sess *uploadSession) error {
 	return nil
 }
 
-// sessionBytes returns the session's accumulated bytes, reading them back from
-// the spill file when the session spilled. It runs under s.mu so a concurrent
-// resume stream's append cannot race the read (appendData takes the same lock).
-func (s *Service) sessionBytes(sess *uploadSession) ([]byte, error) {
+// sessionReader returns the session's accumulated bytes as a stream for
+// PutObjectStream, snapshotting the spill state under s.mu. A spilled session
+// is exposed as a SectionReader over its temp file, so finalize streams the
+// upload and never materializes it in memory. The SectionReader bounds the read
+// to the snapshotted length, so a later append (which writes past it) cannot
+// disturb the bytes being committed.
+func (s *Service) sessionReader(sess *uploadSession) (io.Reader, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if sess.invalidated {
+		return nil, model.NewProviderError("NotFound", "bucket not found", 404)
+	}
 	if sess.tmpFile == nil {
-		return sess.buf, nil
+		return bytes.NewReader(sess.buf), nil
 	}
-	if _, err := sess.tmpFile.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("resumable upload: seek spill file: %w", err)
-	}
-	data, err := io.ReadAll(sess.tmpFile)
-	if err != nil {
-		return nil, fmt.Errorf("resumable upload: read spill file: %w", err)
-	}
-	return data, nil
+	return io.NewSectionReader(sess.tmpFile, 0, sess.length), nil
 }
 
 // applyDefaultEventBasedHold sets meta.EventBasedHold from the bucket's
@@ -2269,11 +2268,11 @@ func (s *Service) finalize(ctx context.Context, project string, sess *uploadSess
 	if meta.ContentType == "" {
 		meta.ContentType = "application/octet-stream"
 	}
-	raw, err := s.sessionBytes(sess)
+	body, err := s.sessionReader(sess)
 	if err != nil {
 		return nil, err
 	}
-	finalMeta, err := s.provider.PutObjectData(ctx, project, meta, raw, versioned, priorBlobKey, true, sess.kmsKeyName, sess.cseKey, sess.cseKeySHA256, sess.precondition)
+	finalMeta, err := s.provider.PutObjectStream(ctx, project, meta, body, versioned, priorBlobKey, true, sess.kmsKeyName, sess.cseKey, sess.cseKeySHA256, sess.precondition)
 	if err != nil {
 		// The caller maps the result to a gRPC status.
 		return nil, preconditionResult(err)
@@ -2510,15 +2509,11 @@ func (s *Service) BidiWriteObject(stream storagepb.Storage_BidiWriteObjectServer
 
 // ReadObject streams an object (or a byte range of it) to the client.
 //
-// Range handling note: objects are stored as a single AES-256-GCM blob
-// (iv || ciphertext || tag) for both CSEK and the server/CMEK envelope. GCM
-// authenticates the entire ciphertext with one tag, so the requested window
-// cannot be decrypted without processing the whole blob — true partial
-// decryption is not feasible for the on-disk format. The closest safe
-// improvement is therefore: (1) decrypt exactly once per request (the provider
-// returns the full plaintext and the range is sliced as a view, with no copy),
-// and (2) detect a zero-byte range from the metadata and skip the blob read and
-// decryption entirely. Both paths preserve correctness.
+// Range handling note: objects are stored in a chunked AEAD format, so a byte
+// window decrypts only the records it overlaps (provider.OpenRange). The
+// provider also returns the generation metadata, which the response envelope is
+// rebuilt from. A zero-byte range is detected from the metadata and skips the
+// blob read and decryption entirely.
 func (s *Service) ReadObject(req *storagepb.ReadObjectRequest, stream storagepb.Storage_ReadObjectServer) error {
 	ctx := stream.Context()
 	bucket := parseBucketName(req.GetBucket())
@@ -2573,28 +2568,21 @@ func (s *Service) ReadObject(req *storagepb.ReadObjectRequest, stream storagepb.
 	if cop := req.GetCommonObjectRequestParams(); cop != nil {
 		cseKey, _ = cseKeyFromParams(cop)
 	}
-	readMeta, plain, err := s.provider.GetObjectData(ctx, project, bucket, req.GetObject(), gen, cseKey)
+	// OpenRange takes an inclusive end. The metadata it returns is authoritative
+	// for the envelope (a chunked read may have decrypted only the overlapping
+	// records, so there is no whole plaintext length to clamp against).
+	readMeta, rc, err := s.provider.OpenRange(ctx, project, bucket, req.GetObject(), gen, cseKey, start, end-1)
 	if err != nil {
 		return mapError(err)
 	}
+	defer rc.Close()
 	meta = readMeta
-	// Defensive clamp: metadata size and the decrypted length should agree, but
-	// never index past the plaintext actually in hand.
-	if int64(len(plain)) < end {
-		end = int64(len(plain))
-	}
-	if start > end {
-		start = end
-	}
-	// Rebuild the envelope from the decrypted plaintext (the authoritative
-	// length) rather than the pre-decrypt metadata snapshot.
 	first.Metadata = objectToProto(meta)
 	first.ObjectChecksums = objectChecksumsFromMeta(meta)
-	first.ContentRange = &storagepb.ContentRange{Start: start, End: end, CompleteLength: int64(len(plain))}
+	first.ContentRange = &storagepb.ContentRange{Start: start, End: end, CompleteLength: meta.Size}
 	if err := stream.Send(first); err != nil {
 		return err
 	}
-	data := plain[start:end]
 
 	// Stream the data in bounded chunks. Each chunk carries its own CRC32C of
 	// the content field: real GCS always sets it, and the official Go client's
@@ -2602,21 +2590,26 @@ func (s *Service) ReadObject(req *storagepb.ReadObjectRequest, stream storagepb.
 	// the content ends exactly on a message boundary (otherwise it advances its
 	// buffer cursor past the last buffer and panics on the next read).
 	const chunk = 2 << 20 // 2 MiB
-	for len(data) > 0 {
-		n := chunk
-		if n > len(data) {
-			n = len(data)
+	buf := make([]byte, chunk)
+	for {
+		n, rerr := io.ReadFull(rc, buf)
+		if n > 0 {
+			content := buf[:n]
+			crc := crc32cOf(content)
+			if err := stream.Send(&storagepb.ReadObjectResponse{
+				ChecksummedData: &storagepb.ChecksummedData{Content: content, Crc32C: &crc},
+			}); err != nil {
+				return err
+			}
 		}
-		content := data[:n]
-		crc := crc32cOf(content)
-		if err := stream.Send(&storagepb.ReadObjectResponse{
-			ChecksummedData: &storagepb.ChecksummedData{Content: content, Crc32C: &crc},
-		}); err != nil {
-			return err
+		if rerr == nil {
+			continue
 		}
-		data = data[n:]
+		if errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return nil
+		}
+		return mapError(rerr)
 	}
-	return nil
 }
 
 // crc32cOf returns the CRC32C-Castagnoli checksum of data, the digest GCS
