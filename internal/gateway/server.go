@@ -197,6 +197,15 @@ func (s *Server) buildRouter() {
 	s.router = r
 }
 
+// StreamingUploadDetector is an optional capability of a CloudAdapter: it
+// reports whether a request's body is raw object bytes that the gateway must
+// leave unread for the provider to stream, beyond the built-in cloud
+// predicates. It exists because the decision depends on the adapter's own
+// routing (an XML object path is whatever the router does not claim).
+type StreamingUploadDetector interface {
+	IsStreamingUpload(*http.Request) bool
+}
+
 // isS3StreamingUpload returns true for S3 PutObject and UploadPart requests —
 // the two actions whose body is raw object data that should not be buffered.
 // Detection is done purely from headers/path/query so no body is read first.
@@ -313,6 +322,9 @@ func (s *Server) handleCloudRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	streaming := isS3StreamingUpload(r) || isGCSStreamingUpload(r) || isBigQueryStreamingUpload(r)
+	if su, ok := s.cloudAdapter.(StreamingUploadDetector); ok && su.IsStreamingUpload(r) {
+		streaming = true
+	}
 
 	// For streaming S3 uploads we intentionally leave r.Body unread here so
 	// the provider can stream directly from it. Always drain+close on exit so
