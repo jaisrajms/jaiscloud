@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	objectstore "jaiscloud/internal/aws/store/object"
+	"jaiscloud/internal/blobfs"
+	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 )
@@ -26,14 +27,46 @@ func (p *ObjectProvider) CreateMultipartUpload(ctx context.Context, nr *model.No
 	if um := extractUserMetadata(nr.Params); len(um) > 0 {
 		uploadMeta["user-metadata"] = um
 	}
+	// SSE is chosen when the upload is created, as in real S3: the
+	// CompleteMultipartUpload request carries no SSE selection of its own. The
+	// SSE-C key itself is never stored, only its MD5.
+	enc, kmsKey, ssecMD5, err := p.resolveSSE(ctx, nr, bucket)
+	if err != nil {
+		return nil, err
+	}
+	uploadMeta[uploadMetaSSE] = enc
+	if kmsKey != "" {
+		uploadMeta[uploadMetaKMSKeyID] = kmsKey
+	}
+	if ssecMD5 != "" {
+		uploadMeta[uploadMetaSSECKeyMD5] = ssecMD5
+	}
 	if err := p.meta.InitMultipart(ctx, bucket, key, uploadID, uploadMeta); err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{
+	respData := map[string]any{
 		"Bucket":   bucket,
 		"Key":      key,
 		"UploadId": uploadID,
-	}), nil
+	}
+	sseResponseData(respData, enc, kmsKey, ssecMD5)
+	return provider.OK(respData), nil
+}
+
+// Upload-meta keys recording the SSE selection of a multipart upload.
+const (
+	uploadMetaSSE        = "sse-algorithm"
+	uploadMetaKMSKeyID   = "sse-kms-key-id"
+	uploadMetaSSECKeyMD5 = "ssec-key-md5"
+)
+
+// uploadSSE returns the SSE selection recorded by CreateMultipartUpload. ok is
+// false for an upload created before the selection was recorded.
+func uploadSSE(uploadMeta map[string]any) (enc, kmsKey, ssecMD5 string, ok bool) {
+	enc, ok = uploadMeta[uploadMetaSSE].(string)
+	kmsKey, _ = uploadMeta[uploadMetaKMSKeyID].(string)
+	ssecMD5, _ = uploadMeta[uploadMetaSSECKeyMD5].(string)
+	return enc, kmsKey, ssecMD5, ok
 }
 
 func (p *ObjectProvider) UploadPart(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -45,6 +78,15 @@ func (p *ObjectProvider) UploadPart(ctx context.Context, nr *model.NormalizedReq
 			"Part number must be an integer between 1 and 10000, inclusive", 400)
 	}
 	partKey := fmt.Sprintf("%s/part%d", uploadID, partNumber)
+
+	// An SSE-C upload needs the same customer key on every part.
+	if _, _, uploadMeta, err := p.meta.GetMultipartMeta(ctx, uploadID); err == nil {
+		if _, _, ssecMD5, _ := uploadSSE(uploadMeta); ssecMD5 != "" {
+			if err := checkSSECKey(nr, objectstore.ObjectMeta{SSECKeyMD5: ssecMD5}, "_"); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	var etagVal string
 	var size int64
@@ -110,13 +152,11 @@ func (p *ObjectProvider) CompleteMultipartUpload(ctx context.Context, nr *model.
 
 	// Stream parts sequentially into the final object, computing ETag+CRC32
 	// in a single pass with no in-memory accumulation.
-	seq := &seqPartReader{
-		ctx:      ctx,
-		blobs:    p.blobs,
-		bucket:   bucket,
-		uploadID: uploadID,
-		parts:    parts,
+	partKeys := make([]string, len(parts))
+	for i, part := range parts {
+		partKeys[i] = fmt.Sprintf("%s/part%d", uploadID, part.PartNumber)
 	}
+	seq := blobfs.OpenConcat(ctx, p.blobs, bucket+"/__parts__", partKeys)
 	defer seq.Close()
 
 	partETags := make([]string, len(parts))
@@ -136,8 +176,11 @@ func (p *ObjectProvider) CompleteMultipartUpload(ctx context.Context, nr *model.
 	}
 
 	ct, userMeta := extractUploadMeta(uploadMeta)
-	// P2-1: SSE for completed multipart
-	enc, kmsKey, ssecMD5, _ := p.resolveSSE(ctx, nr, bucket)
+	// P2-1: SSE for completed multipart, as selected at CreateMultipartUpload.
+	enc, kmsKey, ssecMD5, recorded := uploadSSE(uploadMeta)
+	if !recorded {
+		enc, kmsKey, ssecMD5, _ = p.resolveSSE(ctx, nr, bucket)
+	}
 	finalMeta := objectstore.ObjectMeta{
 		Key: key, ETag: multipartETag, CRC32: crc32Val, Size: totalSize,
 		ContentType: ct, Metadata: userMeta, LastModified: clock.Now(),
@@ -220,12 +263,16 @@ func (p *ObjectProvider) UploadPartCopy(ctx context.Context, nr *model.Normalize
 	}
 	srcBucket, srcKey := parts[0], parts[1]
 
+	srcMeta, err := p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
+	if err != nil {
+		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
+	}
+	if err := checkSSECKey(nr, srcMeta, "_copy_source_"); err != nil {
+		return nil, err
+	}
+
 	var offset, length int64 = 0, -1
 	if rng := strParam(nr.Params, "_copy_source_range"); rng != "" {
-		srcMeta, err := p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
-		if err != nil {
-			return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
-		}
 		if s, e, ok := parseByteRange(rng, srcMeta.Size); ok {
 			offset, length = s, e-s+1
 		}

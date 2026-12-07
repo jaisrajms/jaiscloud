@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	objectstore "jaiscloud/internal/aws/store/object"
+	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 )
@@ -48,6 +48,25 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 	case objectstore.VersioningSuspended:
 		preVersionID = "null"
 		blobKey = blobKeyForVersion(key, "null")
+	}
+
+	// Validate tags and resolve SSE before any bytes are written: a rejected
+	// request must neither leave an orphaned blob nor overwrite the bytes of
+	// an existing object at the same key.
+	// P2-7: Tagging
+	var tags map[string]string
+	if tagging := strParam(nr.Params, "_tagging"); tagging != "" {
+		if parsed, err := parseTaggingHeader(tagging); err == nil {
+			if err := validateTags(parsed, 10); err != nil {
+				return nil, model.NewProviderError("InvalidTag", err.Error(), 400)
+			}
+			tags = parsed
+		}
+	}
+	// P2-1: SSE
+	enc, kmsKey, ssecMD5, sseErr := p.resolveSSE(ctx, nr, bucket)
+	if sseErr != nil {
+		return nil, sseErr
 	}
 
 	var etagVal, crc32Val string
@@ -116,20 +135,7 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 			meta.ChecksumValue = expectedChecksum
 		}
 	}
-	// P2-7: Tagging
-	if tagging := strParam(nr.Params, "_tagging"); tagging != "" {
-		if tags, err := parseTaggingHeader(tagging); err == nil {
-			if err := validateTags(tags, 10); err != nil {
-				return nil, model.NewProviderError("InvalidTag", err.Error(), 400)
-			}
-			meta.Tags = tags
-		}
-	}
-	// P2-1: SSE
-	enc, kmsKey, ssecMD5, sseErr := p.resolveSSE(ctx, nr, bucket)
-	if sseErr != nil {
-		return nil, sseErr
-	}
+	meta.Tags = tags
 	meta.Encryption = enc
 	meta.KMSKeyID = kmsKey
 	meta.SSECKeyMD5 = ssecMD5
@@ -279,16 +285,8 @@ func (p *ObjectProvider) GetObject(ctx context.Context, nr *model.NormalizedRequ
 		}
 	}
 	// P4.2: SSE-C re-validation — the caller must supply the matching key
-	if m.SSECKeyMD5 != "" {
-		requestedKeyMD5 := strParam(nr.Params, "_server_side_encryption_customer_key_md5")
-		if requestedKeyMD5 == "" {
-			return nil, model.NewProviderError("InvalidRequest",
-				"The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object.", 400)
-		}
-		if requestedKeyMD5 != m.SSECKeyMD5 {
-			return nil, model.NewProviderError("AccessDenied",
-				"Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key.", 403)
-		}
+	if err := checkSSECKey(nr, m, "_"); err != nil {
+		return nil, err
 	}
 
 	if resp304, pe := checkConditions(nr, objectCondMeta{ETag: m.ETag, LastModified: m.LastModified, ContentType: m.ContentType}); pe != nil {
@@ -471,6 +469,10 @@ func (p *ObjectProvider) HeadObject(ctx context.Context, nr *model.NormalizedReq
 			return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
 		}
 	}
+	// SSE-C: HeadObject requires the customer key exactly as GetObject does.
+	if err := checkSSECKey(nr, m, "_"); err != nil {
+		return nil, err
+	}
 
 	if resp304, pe := checkConditions(nr, objectCondMeta{ETag: m.ETag, LastModified: m.LastModified, ContentType: m.ContentType}); pe != nil {
 		return nil, pe
@@ -596,10 +598,17 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	if _, pe := checkCopySourceConditions(nr, srcMeta); pe != nil {
 		return nil, pe
 	}
+	// An SSE-C source is readable only with its key, supplied in the
+	// x-amz-copy-source-server-side-encryption-customer-* headers.
+	if err := checkSSECKey(nr, srcMeta, "_copy_source_"); err != nil {
+		return nil, err
+	}
 
-	data, err := p.blobs.Get(ctx, srcBucket, srcKey)
-	if err != nil {
-		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
+	// P2-1: SSE on destination. Resolved before any bytes are written so an
+	// invalid request leaves no orphaned destination blob.
+	enc, kmsKey, ssecMD5, sseErr := p.resolveSSE(ctx, nr, dstBucket)
+	if sseErr != nil {
+		return nil, sseErr
 	}
 
 	// P2-2: Determine dest blob key before writing.
@@ -615,11 +624,21 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 		dstBlobKey = blobKeyForVersion(dstKey, "null")
 	}
 
-	_ = p.blobs.Put(ctx, dstBucket, dstBlobKey, data)
-	etagVal := etag(data)
+	// Stream the source blob into the destination, computing the ETag and
+	// CRC32 in the same pass, so a copy holds O(buffer) memory rather than the
+	// whole object.
+	srcRC, err := p.blobs.GetStream(ctx, srcBucket, srcKey, 0, -1)
+	if err != nil {
+		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
+	}
+	etagVal, crc32Val, _, size, err := p.writeChecksums(ctx, dstBucket, dstBlobKey, srcRC, "")
+	srcRC.Close()
+	if err != nil {
+		return nil, err
+	}
 	now := clock.Now()
 	dstMeta := objectstore.ObjectMeta{
-		Key: dstKey, ETag: etagVal, CRC32: crc32Base64(data), Size: srcMeta.Size,
+		Key: dstKey, ETag: etagVal, CRC32: crc32Val, Size: size,
 		LastModified: now, StorageClass: "STANDARD",
 	}
 	if strParam(nr.Params, "_metadata_directive") == "REPLACE" {
@@ -641,11 +660,6 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 		}
 	} else {
 		dstMeta.Tags = srcMeta.Tags
-	}
-	// P2-1: SSE on destination
-	enc, kmsKey, ssecMD5, sseErr := p.resolveSSE(ctx, nr, dstBucket)
-	if sseErr != nil {
-		return nil, sseErr
 	}
 	dstMeta.Encryption = enc
 	dstMeta.KMSKeyID = kmsKey

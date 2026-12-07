@@ -1105,3 +1105,43 @@ func TestGCSCodecEncodeErrorPreconditionReason(t *testing.T) {
 		t.Fatalf("reason = %v, want conditionNotMet", first["reason"])
 	}
 }
+
+// TestGCSCodecResumableChunkStreams: when the gateway left the body unread
+// (body == nil), a resumable chunk is handed to the provider as a stream on
+// both session URI forms; a buffered body still goes in MediaKey.
+func TestGCSCodecResumableChunkStreams(t *testing.T) {
+	c := &GCSCodec{}
+	for _, target := range []string{
+		"/upload/storage/v1/b/bkt/o?uploadType=resumable&upload_id=u1",
+		"/storage/v1/b/bkt/o?uploadType=resumable&upload_id=u1",
+	} {
+		r := httptest.NewRequest("PUT", target, strings.NewReader("chunk"))
+		r.Header.Set("Content-Range", "bytes 0-4/5")
+		nr, err := c.Decode(r, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		if nr.Action != "ObjectsInsertResumable" {
+			t.Fatalf("%s: action %q", target, nr.Action)
+		}
+		rd, ok := nr.Params[wire.StreamKey].(io.Reader)
+		if !ok {
+			t.Fatalf("%s: chunk not streamed: %#v", target, nr.Params)
+		}
+		if b, _ := io.ReadAll(rd); string(b) != "chunk" {
+			t.Fatalf("%s: streamed %q", target, b)
+		}
+		if _, buffered := nr.Params[wire.MediaKey]; buffered {
+			t.Fatalf("%s: chunk also set as MediaKey", target)
+		}
+
+		r = httptest.NewRequest("PUT", target, strings.NewReader("chunk"))
+		nr, err = c.Decode(r, []byte("chunk"))
+		if err != nil {
+			t.Fatalf("%s buffered: %v", target, err)
+		}
+		if b, _ := nr.Params[wire.MediaKey].([]byte); string(b) != "chunk" {
+			t.Fatalf("%s buffered: MediaKey %q", target, b)
+		}
+	}
+}

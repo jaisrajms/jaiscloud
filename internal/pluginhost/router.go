@@ -119,6 +119,27 @@ func (m *matcher) PluginPaths() []adapter.PluginPath {
 	return append([]adapter.PluginPath(nil), m.paths...)
 }
 
+// OwnsPath reports whether any declared pattern's shape matches r's path,
+// whatever the method. It reads no body, so the GCP adapter can rule out a
+// plugin claim before it lets the gateway stream a request body.
+func (m *matcher) OwnsPath(r *http.Request) bool {
+	if m == nil {
+		return false
+	}
+	segs := requestSegments(r.URL.EscapedPath())
+	if len(segs) == 0 {
+		return false
+	}
+	for _, svc := range m.services {
+		for _, p := range svc.paths {
+			if _, shape := p.matchPath(segs); shape {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Match reports whether r belongs to a declared service. A matching path with a
 // method no declared pattern uses is an owned 404: the plugin owns the path, so
 // the built-in must not see it.

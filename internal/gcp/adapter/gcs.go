@@ -491,7 +491,7 @@ func (c *GCSCodec) decodeStorageResumable(r *http.Request, body []byte, seg []st
 	}
 	if id, _ := nr.Params["upload_id"].(string); id != "" {
 		nr.Action = "ObjectsInsertResumable"
-		nr.Params[wire.MediaKey] = body
+		setChunkBody(r, body, nr.Params)
 		if cr := r.Header.Get("Content-Range"); cr != "" {
 			nr.Params["contentRange"] = cr
 		}
@@ -513,6 +513,17 @@ func (c *GCSCodec) decodeStorageResumable(r *http.Request, body []byte, seg []st
 		nr.Params[wire.ContentTypeKey] = ct
 	}
 	return nr, nil
+}
+
+// setChunkBody passes a resumable chunk to the provider. When the gateway
+// left the body unread (body == nil, see isGCSStreamingUpload) the chunk is
+// streamed via wire.StreamKey; otherwise the buffered bytes go in MediaKey.
+func setChunkBody(r *http.Request, body []byte, params map[string]any) {
+	if body == nil && r.Body != nil {
+		params[wire.StreamKey] = r.Body
+		return
+	}
+	params[wire.MediaKey] = body
 }
 
 // decodeUpload handles the media API under /upload/storage/v1/.
@@ -561,7 +572,7 @@ func (c *GCSCodec) decodeUpload(r *http.Request, body []byte, rest string) (*mod
 		// upload or status query; one without is the session start.
 		if id, _ := nr.Params["upload_id"].(string); id != "" {
 			nr.Action = "ObjectsInsertResumable"
-			nr.Params[wire.MediaKey] = body
+			setChunkBody(r, body, nr.Params)
 			if cr := r.Header.Get("Content-Range"); cr != "" {
 				nr.Params["contentRange"] = cr
 			}

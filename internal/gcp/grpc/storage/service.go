@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +28,7 @@ import (
 
 	iampb "cloud.google.com/go/iam/apiv1/iampb"
 
+	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/downscope"
 	grpcutil "jaiscloud/internal/gcp/grpc"
@@ -85,11 +85,11 @@ type uploadSession struct {
 	temporaryHold  bool
 	eventBasedHold *bool
 	precondition   *gcs.Precondition // from WriteObjectSpec's if_* fields; checked atomically at finalize
-	buf            []byte
-	tmpPath        string   // spill file path once the threshold is exceeded
-	tmpFile        *os.File // open handle for appending spilled bytes
-	length         int64
-	lastAccess     time.Time
+	// spool accumulates the session's bytes in memory, spilling to a temp
+	// file past resumableSpillThreshold. nil until the first byte arrives.
+	spool      *blobfs.Spool
+	length     int64
+	lastAccess time.Time
 	// invalidated marks a session whose bucket was deleted. It is removed from
 	// the uploads map, but a stream that already adopted it may still hold it:
 	// appendData/finalize refuse an invalidated session, and its spill file is
@@ -102,11 +102,9 @@ type uploadSession struct {
 // closeSpill closes and removes the session's spill file, if any. It is
 // idempotent and safe to call on both the finalize and error/reset paths.
 func (sess *uploadSession) closeSpill() {
-	if sess.tmpFile != nil {
-		sess.tmpFile.Close()
-		os.Remove(sess.tmpPath)
-		sess.tmpFile = nil
-		sess.tmpPath = ""
+	if sess.spool != nil {
+		sess.spool.Close()
+		sess.spool = nil
 	}
 }
 
@@ -681,6 +679,20 @@ func cseKeyFromParams(params *storagepb.CommonObjectRequestParams) ([]byte, stri
 	}
 	sum := sha256.Sum256(key)
 	return key, base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// checkResumeKey validates the CommonObjectRequestParams a resumed write stream
+// carries. The session keeps the key StartResumableWrite was given; a resumed
+// stream may omit it, but a key it does send must be well formed and must be
+// the session's, so a different key is never silently ignored.
+func checkResumeKey(sess *uploadSession, cop *storagepb.CommonObjectRequestParams) error {
+	if err := validateCommonObjectParams(cop); err != nil {
+		return err
+	}
+	if _, sha := cseKeyFromParams(cop); sha != "" && sha != sess.cseKeySHA256 {
+		return mapError(model.NewProviderError("InvalidArgument", "the encryption key does not match the key the resumable write was started with", 400))
+	}
+	return nil
 }
 
 // ─── IAM (bucket + object policies over the shared ResourceStore) ─────────────
@@ -1797,9 +1809,12 @@ func (s *Service) ComposeObject(ctx context.Context, req *storagepb.ComposeObjec
 	// GCS requires for every source of a customer-supplied-key compose; the
 	// resulting composite object is encrypted with the same key. Sources are
 	// read (and the destination written) with it.
+	if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
+		return nil, err
+	}
 	cseKey, cseKeySHA := cseKeyFromParams(req.GetCommonObjectRequestParams())
 
-	var buf bytes.Buffer
+	refs := make([]storageprovider.ObjectRef, 0, len(sources))
 	for _, src := range sources {
 		if src.GetName() == "" {
 			return nil, mapError(model.NewProviderError("InvalidArgument", "compose source object missing name", 400))
@@ -1808,12 +1823,15 @@ func (s *Service) ComposeObject(ctx context.Context, req *storagepb.ComposeObjec
 		if src.GetGeneration() > 0 {
 			gen = int64ToGen(src.GetGeneration())
 		}
-		_, raw, err := s.provider.GetObjectData(ctx, project, bucket, src.GetName(), gen, cseKey)
-		if err != nil {
-			return nil, mapError(err)
-		}
-		buf.Write(raw)
+		refs = append(refs, storageprovider.ObjectRef{Name: src.GetName(), Generation: gen})
 	}
+	// Every source is checked up front; the bytes are then streamed into the
+	// destination one source at a time.
+	composed, err := s.provider.OpenObjectsConcat(ctx, project, bucket, refs, cseKey)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer composed.Close()
 
 	versioned := s.provider.BucketVersioned(ctx, bucket)
 	priorBlobKey := ""
@@ -1835,7 +1853,7 @@ func (s *Service) ComposeObject(ctx context.Context, req *storagepb.ComposeObjec
 	// (ComposeObjectRequest has no not-match variants) guard the write
 	// atomically via the store's *Checked path.
 	pre := grpcObjectPrecondition(req.IfGenerationMatch, nil, req.IfMetagenerationMatch, nil)
-	finalMeta, err := s.provider.PutObjectData(ctx, project, meta, buf.Bytes(), versioned, priorBlobKey, false, meta.KmsKeyName, cseKey, cseKeySHA, pre)
+	finalMeta, err := s.provider.PutObjectStream(ctx, project, meta, composed, versioned, priorBlobKey, false, meta.KmsKeyName, cseKey, cseKeySHA, pre)
 	if err != nil {
 		return nil, mapError(preconditionResult(err))
 	}
@@ -1926,6 +1944,15 @@ func (s *Service) RewriteObject(ctx context.Context, req *storagepb.RewriteObjec
 	if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
 		return nil, err
 	}
+	// The source key gets the same checks, so a malformed or mismatched one is
+	// INVALID_ARGUMENT rather than being read as "no source key".
+	if err := validateCommonObjectParams(&storagepb.CommonObjectRequestParams{
+		EncryptionAlgorithm:      req.GetCopySourceEncryptionAlgorithm(),
+		EncryptionKeyBytes:       req.GetCopySourceEncryptionKeyBytes(),
+		EncryptionKeySha256Bytes: req.GetCopySourceEncryptionKeySha256Bytes(),
+	}); err != nil {
+		return nil, err
+	}
 
 	srcProject := s.projectForBucket(ctx, srcBucket)
 	srcGen := ""
@@ -1933,10 +1960,11 @@ func (s *Service) RewriteObject(ctx context.Context, req *storagepb.RewriteObjec
 		srcGen = int64ToGen(req.GetSourceGeneration())
 	}
 	srcKey := copySourceKey(req)
-	srcMeta, raw, err := s.provider.GetObjectData(ctx, srcProject, srcBucket, srcObject, srcGen, srcKey)
+	srcMeta, src, err := s.provider.OpenObjectRange(ctx, srcProject, srcBucket, srcObject, srcGen, srcKey, 0, -1)
 	if err != nil {
 		return nil, mapError(err)
 	}
+	defer src.Close()
 	if err := checkObjectPreconditions(srcMeta, req.IfSourceGenerationMatch, req.IfSourceGenerationNotMatch, req.IfSourceMetagenerationMatch, req.IfSourceMetagenerationNotMatch); err != nil {
 		return nil, mapError(err)
 	}
@@ -1947,7 +1975,7 @@ func (s *Service) RewriteObject(ctx context.Context, req *storagepb.RewriteObjec
 	meta := rewriteDestinationMeta(srcMeta, req.GetDestination(), dstBucket, dstObject, s.provider.NextGen(), req.GetDestinationKmsKey())
 
 	pre := grpcObjectPrecondition(req.IfGenerationMatch, req.IfGenerationNotMatch, req.IfMetagenerationMatch, req.IfMetagenerationNotMatch)
-	finalMeta, err := s.provider.PutObjectData(ctx, dstProject, meta, raw, versioned, s.priorBlobKeyFor(ctx, dstBucket, dstObject), true, meta.KmsKeyName, dstKey, dstKeySHA, pre)
+	finalMeta, err := s.provider.PutObjectStream(ctx, dstProject, meta, src, versioned, s.priorBlobKeyFor(ctx, dstBucket, dstObject), true, meta.KmsKeyName, dstKey, dstKeySHA, pre)
 	if err != nil {
 		return nil, mapError(preconditionResult(err))
 	}
@@ -1989,10 +2017,11 @@ func (s *Service) MoveObject(ctx context.Context, req *storagepb.MoveObjectReque
 	}
 
 	project := s.projectForBucket(ctx, bucket)
-	srcMeta, raw, err := s.provider.GetObjectData(ctx, project, bucket, srcObject, "", nil)
+	srcMeta, src, err := s.provider.OpenObjectRange(ctx, project, bucket, srcObject, "", nil, 0, -1)
 	if err != nil {
 		return nil, mapError(err)
 	}
+	defer src.Close()
 
 	srcPre := grpcObjectPrecondition(req.IfSourceGenerationMatch, req.IfSourceGenerationNotMatch, req.IfSourceMetagenerationMatch, req.IfSourceMetagenerationNotMatch)
 	if err := checkObjectPreconditions(srcMeta, req.IfSourceGenerationMatch, req.IfSourceGenerationNotMatch, req.IfSourceMetagenerationMatch, req.IfSourceMetagenerationNotMatch); err != nil {
@@ -2002,7 +2031,7 @@ func (s *Service) MoveObject(ctx context.Context, req *storagepb.MoveObjectReque
 	versioned := s.provider.BucketVersioned(ctx, bucket)
 	meta := rewriteDestinationMeta(srcMeta, nil, bucket, dstObject, s.provider.NextGen(), "")
 	destPre := grpcObjectPrecondition(req.IfGenerationMatch, req.IfGenerationNotMatch, req.IfMetagenerationMatch, req.IfMetagenerationNotMatch)
-	finalMeta, err := s.provider.PutObjectData(ctx, project, meta, raw, versioned, s.priorBlobKeyFor(ctx, bucket, dstObject), true, "", nil, "", destPre)
+	finalMeta, err := s.provider.PutObjectStream(ctx, project, meta, src, versioned, s.priorBlobKeyFor(ctx, bucket, dstObject), true, "", nil, "", destPre)
 	if err != nil {
 		return nil, mapError(preconditionResult(err))
 	}
@@ -2024,6 +2053,9 @@ func (s *Service) StartResumableWrite(ctx context.Context, req *storagepb.StartR
 		return nil, mapError(model.NewProviderError("InvalidArgument", "missing bucket or object name", 400))
 	}
 	if err := s.requireDownscope(ctx, downscope.WriteObject, bucket, object); err != nil {
+		return nil, err
+	}
+	if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
 		return nil, err
 	}
 
@@ -2142,10 +2174,10 @@ func (s *Service) CancelResumableWrite(ctx context.Context, req *storagepb.Cance
 // GCS. It runs under s.mu so a concurrent QueryWriteStatus read of sess.length
 // never races with an active write stream.
 //
-// Bytes accumulate in memory until they would cross resumableSpillThreshold, at
-// which point the buffer is flushed to a temp file and subsequent bytes are
-// appended there (mirroring the REST provider's spill model), so a large upload
-// never holds its whole payload in memory.
+// Bytes accumulate in a blobfs.Spool, which keeps up to resumableSpillThreshold
+// in memory and then moves to a temp file (the REST provider's resumable
+// sessions use the same Spool), so a large upload never holds its whole payload
+// in memory; finalize streams the spool into the object.
 func (s *Service) appendData(sess *uploadSession, writeOffset int64, content []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2158,59 +2190,26 @@ func (s *Service) appendData(sess *uploadSession, writeOffset int64, content []b
 	if writeOffset != sess.length {
 		return model.NewProviderError("OutOfRange", "write offset does not match the persisted size", 400).WithStatus("OUT_OF_RANGE")
 	}
-	if sess.tmpFile != nil {
-		if _, err := sess.tmpFile.Write(content); err != nil {
-			return fmt.Errorf("resumable upload: write spill file: %w", err)
-		}
-	} else if int64(len(sess.buf))+int64(len(content)) > resumableSpillThreshold {
-		if err := spillUploadSession(sess); err != nil {
-			return err
-		}
-		if _, err := sess.tmpFile.Write(content); err != nil {
-			return fmt.Errorf("resumable upload: write spill file: %w", err)
-		}
-	} else {
-		sess.buf = append(sess.buf, content...)
+	if sess.spool == nil {
+		sess.spool = blobfs.NewSpool("jaiscloud-gcp-grpc-resumable-*", resumableSpillThreshold)
+	}
+	if _, err := sess.spool.Write(content); err != nil {
+		return fmt.Errorf("resumable upload: %w", err)
 	}
 	sess.length += int64(len(content))
 	return nil
 }
 
-// spillUploadSession flushes the in-memory buffer to a temp file and switches
-// the session to file-backed accumulation. The caller must hold s.mu.
-func spillUploadSession(sess *uploadSession) error {
-	f, err := os.CreateTemp("", "jaiscloud-gcp-grpc-resumable-*")
-	if err != nil {
-		return fmt.Errorf("resumable upload: create spill file: %w", err)
-	}
-	if _, err := f.Write(sess.buf); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return fmt.Errorf("resumable upload: flush spill file: %w", err)
-	}
-	sess.tmpFile = f
-	sess.tmpPath = f.Name()
-	sess.buf = nil
-	return nil
-}
-
-// sessionBytes returns the session's accumulated bytes, reading them back from
-// the spill file when the session spilled. It runs under s.mu so a concurrent
-// resume stream's append cannot race the read (appendData takes the same lock).
-func (s *Service) sessionBytes(sess *uploadSession) ([]byte, error) {
+// sessionReader returns a reader over the bytes the session holds now. It is
+// taken under s.mu; the reader stays valid while a concurrent resume appends
+// past it, because a Spool only ever appends.
+func (s *Service) sessionReader(sess *uploadSession) io.Reader {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sess.tmpFile == nil {
-		return sess.buf, nil
+	if sess.spool == nil {
+		return bytes.NewReader(nil)
 	}
-	if _, err := sess.tmpFile.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("resumable upload: seek spill file: %w", err)
-	}
-	data, err := io.ReadAll(sess.tmpFile)
-	if err != nil {
-		return nil, fmt.Errorf("resumable upload: read spill file: %w", err)
-	}
-	return data, nil
+	return sess.spool.Reader()
 }
 
 // applyDefaultEventBasedHold sets meta.EventBasedHold from the bucket's
@@ -2269,11 +2268,7 @@ func (s *Service) finalize(ctx context.Context, project string, sess *uploadSess
 	if meta.ContentType == "" {
 		meta.ContentType = "application/octet-stream"
 	}
-	raw, err := s.sessionBytes(sess)
-	if err != nil {
-		return nil, err
-	}
-	finalMeta, err := s.provider.PutObjectData(ctx, project, meta, raw, versioned, priorBlobKey, true, sess.kmsKeyName, sess.cseKey, sess.cseKeySHA256, sess.precondition)
+	finalMeta, err := s.provider.PutObjectStream(ctx, project, meta, s.sessionReader(sess), versioned, priorBlobKey, true, sess.kmsKeyName, sess.cseKey, sess.cseKeySHA256, sess.precondition)
 	if err != nil {
 		// The caller maps the result to a gRPC status.
 		return nil, preconditionResult(err)
@@ -2332,6 +2327,13 @@ func (s *Service) WriteObject(stream storagepb.Storage_WriteObjectServer) error 
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
 					return err
 				}
+				// The client-streaming write carries its CSEK on the first
+				// message, like BidiWriteObject; without this the object was
+				// stored under the server key.
+				if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
+					return err
+				}
+				sess.cseKey, sess.cseKeySHA256 = cseKeyFromParams(req.GetCommonObjectRequestParams())
 			case *storagepb.WriteObjectRequest_UploadId:
 				resumable = true
 				uploadID = fm.UploadId
@@ -2347,6 +2349,9 @@ func (s *Service) WriteObject(stream storagepb.Storage_WriteObjectServer) error 
 				sess = existing
 				project = s.projectForBucket(ctx, sess.bucket)
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
+					return err
+				}
+				if err := checkResumeKey(sess, req.GetCommonObjectRequestParams()); err != nil {
 					return err
 				}
 			default:
@@ -2437,11 +2442,14 @@ func (s *Service) BidiWriteObject(stream storagepb.Storage_BidiWriteObjectServer
 				if sess.contentType == "" {
 					sess.contentType = "application/octet-stream"
 				}
-				sess.cseKey, sess.cseKeySHA256 = cseKeyFromParams(req.GetCommonObjectRequestParams())
 				project = s.projectForBucket(ctx, sess.bucket)
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
 					return err
 				}
+				if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
+					return err
+				}
+				sess.cseKey, sess.cseKeySHA256 = cseKeyFromParams(req.GetCommonObjectRequestParams())
 			case *storagepb.BidiWriteObjectRequest_UploadId:
 				resumable = true
 				uploadID = fm.UploadId
@@ -2458,6 +2466,9 @@ func (s *Service) BidiWriteObject(stream storagepb.Storage_BidiWriteObjectServer
 				sess = existing
 				project = s.projectForBucket(ctx, sess.bucket)
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
+					return err
+				}
+				if err := checkResumeKey(sess, req.GetCommonObjectRequestParams()); err != nil {
 					return err
 				}
 			default:
@@ -2510,15 +2521,9 @@ func (s *Service) BidiWriteObject(stream storagepb.Storage_BidiWriteObjectServer
 
 // ReadObject streams an object (or a byte range of it) to the client.
 //
-// Range handling note: objects are stored as a single AES-256-GCM blob
-// (iv || ciphertext || tag) for both CSEK and the server/CMEK envelope. GCM
-// authenticates the entire ciphertext with one tag, so the requested window
-// cannot be decrypted without processing the whole blob — true partial
-// decryption is not feasible for the on-disk format. The closest safe
-// improvement is therefore: (1) decrypt exactly once per request (the provider
-// returns the full plaintext and the range is sliced as a view, with no copy),
-// and (2) detect a zero-byte range from the metadata and skip the blob read and
-// decryption entirely. Both paths preserve correctness.
+// The byte range is resolved from metadata first, so a zero-byte range skips
+// the blob entirely; otherwise only the requested window is opened through the
+// provider's OpenObjectRange and streamed in bounded chunks.
 func (s *Service) ReadObject(req *storagepb.ReadObjectRequest, stream storagepb.Storage_ReadObjectServer) error {
 	ctx := stream.Context()
 	bucket := parseBucketName(req.GetBucket())
@@ -2538,7 +2543,7 @@ func (s *Service) ReadObject(req *storagepb.ReadObjectRequest, stream storagepb.
 	}
 
 	// Resolve the byte range from metadata before touching the blob so a
-	// zero-length read never decrypts the object.
+	// zero-length read never opens it.
 	var meta gcs.ObjectMeta
 	var err error
 	if req.GetGeneration() > 0 {
@@ -2565,7 +2570,7 @@ func (s *Service) ReadObject(req *storagepb.ReadObjectRequest, stream storagepb.
 		},
 	}
 	if start == end {
-		// Zero-byte range: metadata-only response; no blob read/decrypt.
+		// Zero-byte range: metadata-only response; no blob read.
 		return stream.Send(first)
 	}
 
@@ -2573,50 +2578,57 @@ func (s *Service) ReadObject(req *storagepb.ReadObjectRequest, stream storagepb.
 	if cop := req.GetCommonObjectRequestParams(); cop != nil {
 		cseKey, _ = cseKeyFromParams(cop)
 	}
-	readMeta, plain, err := s.provider.GetObjectData(ctx, project, bucket, req.GetObject(), gen, cseKey)
+	// Open only the requested window; the bytes are streamed from the blob
+	// store, so a read holds one chunk buffer however large the object is.
+	// The generation is pinned to the one the range was resolved against.
+	readMeta, rc, err := s.provider.OpenObjectRange(ctx, project, bucket, req.GetObject(), meta.Generation, cseKey, start, end-start)
 	if err != nil {
 		return mapError(err)
 	}
+	defer rc.Close()
 	meta = readMeta
-	// Defensive clamp: metadata size and the decrypted length should agree, but
-	// never index past the plaintext actually in hand.
-	if int64(len(plain)) < end {
-		end = int64(len(plain))
-	}
-	if start > end {
-		start = end
-	}
-	// Rebuild the envelope from the decrypted plaintext (the authoritative
-	// length) rather than the pre-decrypt metadata snapshot.
 	first.Metadata = objectToProto(meta)
 	first.ObjectChecksums = objectChecksumsFromMeta(meta)
-	first.ContentRange = &storagepb.ContentRange{Start: start, End: end, CompleteLength: int64(len(plain))}
+	first.ContentRange = &storagepb.ContentRange{Start: start, End: end, CompleteLength: meta.Size}
 	if err := stream.Send(first); err != nil {
 		return err
 	}
-	data := plain[start:end]
 
 	// Stream the data in bounded chunks. Each chunk carries its own CRC32C of
 	// the content field: real GCS always sets it, and the official Go client's
 	// zero-copy ReadObject decoder requires a field to follow the content when
 	// the content ends exactly on a message boundary (otherwise it advances its
 	// buffer cursor past the last buffer and panics on the next read).
-	const chunk = 2 << 20 // 2 MiB
-	for len(data) > 0 {
-		n := chunk
-		if n > len(data) {
-			n = len(data)
-		}
-		content := data[:n]
-		crc := crc32cOf(content)
-		if err := stream.Send(&storagepb.ReadObjectResponse{
+	return sendReadChunks(rc, func(content []byte, crc uint32) error {
+		return stream.Send(&storagepb.ReadObjectResponse{
 			ChecksummedData: &storagepb.ChecksummedData{Content: content, Crc32C: &crc},
-		}); err != nil {
-			return err
+		})
+	})
+}
+
+// readChunkSize bounds one ReadObject/BidiReadObject data message.
+const readChunkSize = 2 << 20 // 2 MiB
+
+// sendReadChunks reads rc to the end in readChunkSize pieces and hands each to
+// send with its CRC32C. A fresh buffer per message keeps a sent message's
+// content from being overwritten by the next read (gRPC may still be
+// marshalling it).
+func sendReadChunks(rc io.Reader, send func(content []byte, crc uint32) error) error {
+	for {
+		buf := make([]byte, readChunkSize)
+		n, err := io.ReadFull(rc, buf)
+		if n > 0 {
+			if serr := send(buf[:n], crc32cOf(buf[:n])); serr != nil {
+				return serr
+			}
 		}
-		data = data[n:]
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil
+		}
+		if err != nil {
+			return mapError(err)
+		}
 	}
-	return nil
 }
 
 // crc32cOf returns the CRC32C-Castagnoli checksum of data, the digest GCS

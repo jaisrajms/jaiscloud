@@ -961,7 +961,7 @@ func TestResumableUploadSpillsToTempFile(t *testing.T) {
 	// Session must have spilled to a temp file, not held bytes in memory.
 	p.mu.Lock()
 	sess := p.uploads[uploadID]
-	spilled := sess != nil && sess.tmpFile != nil && sess.buf == nil
+	spilled := sess != nil && sess.spool != nil && sess.spool.Spilled()
 	p.mu.Unlock()
 	if !spilled {
 		t.Fatal("expected session to spill to temp file after large chunk")
@@ -1667,11 +1667,11 @@ func TestResetCleansSpilledSessions(t *testing.T) {
 	}
 	p.mu.Lock()
 	sess := p.uploads[uploadID]
-	if sess == nil || sess.tmpFile == nil {
+	if sess == nil || sess.spool == nil || !sess.spool.Spilled() {
 		p.mu.Unlock()
 		t.Fatal("expected an active spilled session")
 	}
-	tmpPath := sess.tmpPath
+	tmpPath := sess.spool.Path()
 	p.mu.Unlock()
 
 	// Reset closes and removes the spill file.
@@ -1713,12 +1713,12 @@ func TestResumableSessionTTLSweep(t *testing.T) {
 	// Age the session past the TTL and capture its spill path.
 	p.mu.Lock()
 	sess := p.uploads[staleID]
-	if sess == nil || sess.tmpFile == nil {
+	if sess == nil || sess.spool == nil || !sess.spool.Spilled() {
 		p.mu.Unlock()
 		t.Fatal("expected an active spilled session")
 	}
 	sess.lastAccess = clock.RealNow().Add(-2 * resumableSessionTTL)
-	tmpPath := sess.tmpPath
+	tmpPath := sess.spool.Path()
 	p.mu.Unlock()
 
 	// Starting a new session triggers the sweep of the stale one.

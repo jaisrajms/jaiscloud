@@ -236,18 +236,31 @@ func isS3StreamingUpload(r *http.Request) bool {
 
 // isGCSStreamingUpload returns true for GCS uploads whose body is raw object
 // data that should be streamed, not buffered. Detection is purely from
-// path/method/query so no body is read first. Both simple media uploads and
+// path/method/query so no body is read first. Simple media uploads and
 // multipart/related uploads stream (multipart metadata is small and read first;
-// the media part is streamed). Resumable chunks are bounded and excluded here —
-// their accumulation is handled by the provider's spill-to-file session.
+// the media part is streamed). Resumable chunk uploads (identified by
+// upload_id) stream too: the provider copies each chunk straight into the
+// session's spool, so a large chunk is never held in memory. The resumable
+// session start carries JSON metadata and stays buffered.
 func isGCSStreamingUpload(r *http.Request) bool {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		return false
 	}
-	if !strings.HasPrefix(r.URL.Path, "/upload/storage/v1/") {
+	path := r.URL.Path
+	q := r.URL.Query()
+	if q.Get("upload_id") != "" {
+		// Chunk upload or status query on any session URI form, including
+		// the client-rewritten /storage/v1/ form the adapter accepts. S3
+		// names its multipart upload parameter uploadId, never upload_id, so
+		// an S3 bucket named "storage" is not caught here.
+		return strings.HasPrefix(path, "/upload/storage/v1/") ||
+			strings.HasPrefix(path, "/resumable/upload/storage/v1/") ||
+			strings.HasPrefix(path, "/storage/v1/")
+	}
+	if r.Method != http.MethodPost || !strings.HasPrefix(path, "/upload/storage/v1/") {
 		return false
 	}
-	switch r.URL.Query().Get("uploadType") {
+	switch q.Get("uploadType") {
 	case "media", "multipart":
 		return true
 	}
@@ -312,9 +325,9 @@ func (s *Server) handleCloudRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	streaming := isS3StreamingUpload(r) || isGCSStreamingUpload(r) || isBigQueryStreamingUpload(r)
+	streaming := s.isStreamingUpload(r)
 
-	// For streaming S3 uploads we intentionally leave r.Body unread here so
+	// For streaming uploads we intentionally leave r.Body unread here so
 	// the provider can stream directly from it. Always drain+close on exit so
 	// the HTTP connection stays reusable regardless of what the provider does.
 	// Flush the response to TCP first so the client receives it before we spend
