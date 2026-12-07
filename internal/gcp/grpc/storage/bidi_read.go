@@ -17,9 +17,9 @@ import (
 )
 
 // bidiReadChunkSize bounds the object bytes carried by a single
-// BidiReadObjectResponse message. It matches the ReadObject chunk size so the
-// two read paths put the same message-size pressure on clients.
-const bidiReadChunkSize = 2 << 20 // 2 MiB
+// BidiReadObjectResponse message. It is the ReadObject chunk size, so the two
+// read paths put the same message-size pressure on clients.
+const bidiReadChunkSize = readChunkSize
 
 // maxBidiReadRanges is the documented upper bound on the number of ranges a
 // single BidiReadObjectRequest may carry (google.storage.v2.ReadRange list).

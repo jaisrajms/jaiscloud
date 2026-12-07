@@ -3,9 +3,9 @@ package storage
 import (
 	"context"
 	"errors"
-	"io"
 	"time"
 
+	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/store/gcs"
 	"jaiscloud/internal/model"
@@ -78,20 +78,18 @@ func (p *Provider) RestoreObjectCore(ctx context.Context, bucket, object, genera
 
 	project := p.bucketProject(ctx, bucket)
 	newGeneration := p.nextGen()
-	// Copy the stored ciphertext so the restored object keeps the tombstone's
-	// envelope encryption (server DEK, CMEK or CSEK) without re-encrypting.
+	// Copy the stored bytes as they are (plaintext, or a legacy encrypted
+	// blob), streamed, so the restored generation reads exactly like the
+	// tombstone did and memory does not grow with the object.
 	oldBlob := blobKey(bucket, object, target.Generation)
+	newBlob := blobKey(bucket, object, newGeneration)
 	rc, err := p.blobs.GetStream(ctx, blobsNamespace, oldBlob, 0, -1)
 	if err != nil {
 		return gcs.ObjectMeta{}, model.NewProviderError("NotFound", "object not found", 404)
 	}
-	ciphertext, err := io.ReadAll(rc)
+	_, err = blobfs.PutStreamHashed(ctx, p.blobs, blobsNamespace, newBlob, rc)
 	rc.Close()
 	if err != nil {
-		return gcs.ObjectMeta{}, err
-	}
-	newBlob := blobKey(bucket, object, newGeneration)
-	if err := p.blobs.Put(ctx, blobsNamespace, newBlob, ciphertext); err != nil {
 		return gcs.ObjectMeta{}, err
 	}
 

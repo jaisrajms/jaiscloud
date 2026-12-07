@@ -209,18 +209,6 @@ func window(b []byte, offset, length int64) []byte {
 	return b[offset:end]
 }
 
-// readObjectBytes returns the whole of an object's bytes. It is for the
-// callers that need a slice (the gRPC compose, Cloud Functions sources); the
-// network read paths stream with openObjectStream instead.
-func (p *Provider) readObjectBytes(ctx context.Context, project string, meta gcs.ObjectMeta, cseKey []byte) ([]byte, error) {
-	rc, err := p.openObjectStream(ctx, project, meta, cseKey, 0, -1)
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-	return io.ReadAll(rc)
-}
-
 // concatReaders returns one reader over the readers the openers produce, in
 // order. Each is opened only when the previous one is exhausted, so at most
 // one source is open (and, for a legacy object, decrypted in memory) at a time.

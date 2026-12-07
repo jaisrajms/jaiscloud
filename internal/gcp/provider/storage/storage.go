@@ -261,8 +261,8 @@ type uploadSession struct {
 	// kmsKeyName). Clients such as the Go SDK send it only on the initiation
 	// request, so it is carried to the finalize rather than re-read from the
 	// last chunk. nil when the start named no key (the bucket default, if any,
-	// is resolved at finalize). The CSEK stays in memory only: a session
-	// resumed after a restart without it falls back to the finalize request.
+	// is resolved at finalize). The key is held in memory only and never
+	// written to the durable session mirror.
 	key *writeKey
 	// appending marks a chunk being copied into the spool outside p.mu;
 	// dropped marks a session removed (sweep, reset, bucket delete) while a
@@ -2767,25 +2767,26 @@ func (p *Provider) PutObjectStream(ctx context.Context, project string, meta gcs
 	var wrappedDEK []byte
 	if cseKey != nil {
 		meta.CSEKeySHA256 = cseKeySHA256
-	} else {
+	} else if kmsKeyName != "" {
+		// Objects are stored as plaintext, so the wrapped DEK is only the
+		// CMEK key-state check (unwrapped again on read); a server-DEK
+		// object needs none.
 		_, wd, err := p.encryptor.Wrap(ctx, project, kmsKeyName)
 		if err != nil {
 			return meta, gcsCMEKError(err)
 		}
 		wrappedDEK = wd
-		if kmsKeyName != "" {
-			// Real GCS reports the CryptoKeyVersion that protects the object
-			// (…/cryptoKeys/k/cryptoKeyVersions/N), not the CryptoKey name: it
-			// is how objects are found when a version is being retired, and
-			// what clients read back and must strip before re-using as a write
-			// key. Wrap tags the wrapped DEK with the version it used, so the
-			// version is read back from there rather than re-resolving the
-			// primary (which a concurrent rotation could have moved).
-			if used, _, derr := kmsstore.DecodeVersionedCiphertext(wd); derr == nil && used != "" {
-				meta.KmsKeyName = kmsKeyName + "/cryptoKeyVersions/" + used
-			} else {
-				meta.KmsKeyName = kmsKeyName
-			}
+		// Real GCS reports the CryptoKeyVersion that protects the object
+		// (…/cryptoKeys/k/cryptoKeyVersions/N), not the CryptoKey name: it
+		// is how objects are found when a version is being retired, and
+		// what clients read back and must strip before re-using as a write
+		// key. Wrap tags the wrapped DEK with the version it used, so the
+		// version is read back from there rather than re-resolving the
+		// primary (which a concurrent rotation could have moved).
+		if used, _, derr := kmsstore.DecodeVersionedCiphertext(wd); derr == nil && used != "" {
+			meta.KmsKeyName = kmsKeyName + "/cryptoKeyVersions/" + used
+		} else {
+			meta.KmsKeyName = kmsKeyName
 		}
 	}
 
@@ -3235,23 +3236,6 @@ func (p *Provider) openSourceObject(ctx context.Context, nr *model.NormalizedReq
 		return gcs.ObjectMeta{}, nil, err
 	}
 	return meta, rc, nil
-}
-
-// GetObjectData returns an object's metadata and its whole contents.
-// generation selects a specific revision when non-empty (empty = live); cseKey
-// is required when the object is CSEK-encrypted. It buffers the object, so it
-// is for callers that need a slice; streaming readers use OpenObjectRange.
-func (p *Provider) GetObjectData(ctx context.Context, project, bucket, object, generation string, cseKey []byte) (gcs.ObjectMeta, []byte, error) {
-	meta, rc, err := p.OpenObjectRange(ctx, project, bucket, object, generation, cseKey, 0, -1)
-	if err != nil {
-		return gcs.ObjectMeta{}, nil, err
-	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return gcs.ObjectMeta{}, nil, err
-	}
-	return meta, data, nil
 }
 
 // OpenObjectRange resolves an object generation (empty = live), checks the
@@ -5469,6 +5453,13 @@ func (p *Provider) ObjectsInsertResumable(ctx context.Context, nr *model.Normali
 		p.mu.Unlock()
 		return nil, model.NewProviderError("InvalidRequest", "Invalid Content-Range", 400)
 	}
+	if sess.appending {
+		// Another request is still copying a chunk into this session's spool
+		// outside p.mu. A status query, rewind or finalize must not read the
+		// spool meanwhile, so it is refused like a concurrent chunk.
+		p.mu.Unlock()
+		return nil, chunkInFlightError()
+	}
 	if ct, _ := nr.Params[wire.ContentTypeKey].(string); ct != "" {
 		sess.ContentType = ct
 	}
@@ -5490,11 +5481,6 @@ func (p *Provider) ObjectsInsertResumable(ctx context.Context, nr *model.Normali
 		// end; a rewind (start < length) ignores re-sent bytes (the gateway
 		// drains the unread body).
 		if start == sess.length {
-			if sess.appending {
-				p.mu.Unlock()
-				return nil, model.NewProviderError("InvalidRequest", "another chunk of this upload is still being received", 503).
-					WithStatus(gcperr.Unavailable).WithData(map[string]any{"errorFormat": "plain"})
-			}
 			if err := p.appendChunk(sess, chunk); err != nil {
 				p.mu.Unlock()
 				return nil, err
@@ -5601,6 +5587,14 @@ func (p *Provider) ObjectsInsertResumable(ctx context.Context, nr *model.Normali
 	return resp, nil
 }
 
+// chunkInFlightError is the plain-text 503 for a request that arrives while
+// another chunk of the same session is still being received. 503 tells the
+// SDKs to query status and resume.
+func chunkInFlightError() *model.ProviderError {
+	return model.NewProviderError("InvalidRequest", "another chunk of this upload is still being received", 503).
+		WithStatus(gcperr.Unavailable).WithData(map[string]any{"errorFormat": "plain"})
+}
+
 // appendChunk copies a chunk into the session's spool. The copy runs outside
 // p.mu, so a large chunk streamed off the network does not stall every other
 // request; sess.appending keeps a second chunk (and the sweep) off the spool
@@ -5625,7 +5619,10 @@ func (p *Provider) appendChunk(sess *uploadSession, chunk io.Reader) error {
 		return model.NewProviderError("NotFound", "unknown upload_id", 404)
 	}
 	if err != nil {
-		return fmt.Errorf("resumable upload: receive chunk: %w", err)
+		// The bytes read so far are kept; the client resumes from them after
+		// a status query. A body that cannot be read (for example a client
+		// that disconnected mid-chunk) is the client's error, not the server's.
+		return model.NewProviderError("InvalidRequest", "resumable upload: could not read chunk body: "+err.Error(), 400)
 	}
 	return nil
 }

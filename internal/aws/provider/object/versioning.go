@@ -246,26 +246,29 @@ func checkSSECKey(nr *model.NormalizedRequest, m objectstore.ObjectMeta, prefix 
 	}
 	keyMD5 := strParam(nr.Params, prefix+"server_side_encryption_customer_key_md5")
 	keyB64 := strParam(nr.Params, prefix+"server_side_encryption_customer_key")
-	if keyMD5 == "" && keyB64 == "" {
+	// The key itself is required: its MD5 alone is not a secret (S3 echoes it
+	// in every response), so an MD5 without the key is a missing key.
+	if keyB64 == "" {
 		return model.NewProviderError("InvalidRequest", ssecMissingKeyMsg, 400)
 	}
-	if keyB64 != "" {
-		// A supplied key must hash to the supplied MD5 (or stand in for a
-		// missing one); the stored MD5 is then compared against it.
-		keyBytes, err := base64.StdEncoding.DecodeString(keyB64)
-		if err != nil || len(keyBytes) != 32 {
-			return model.NewProviderError("InvalidArgument",
-				"The secret key was invalid for the specified algorithm", 400)
-		}
-		h := md5.Sum(keyBytes)
-		computed := base64.StdEncoding.EncodeToString(h[:])
-		if keyMD5 != "" && keyMD5 != computed {
-			return model.NewProviderError("InvalidArgument",
-				"The calculated MD5 hash of the key did not match the hash that was provided", 400)
-		}
-		keyMD5 = computed
+	// A supplied key must hash to the supplied MD5 (or stand in for a missing
+	// one); the stored MD5 is then compared against it.
+	keyBytes, err := base64.StdEncoding.DecodeString(keyB64)
+	if err != nil || len(keyBytes) != 32 {
+		return model.NewProviderError("InvalidArgument",
+			"The secret key was invalid for the specified algorithm", 400)
 	}
-	if keyMD5 != m.SSECKeyMD5 {
+	h := md5.Sum(keyBytes)
+	computed := base64.StdEncoding.EncodeToString(h[:])
+	if keyMD5 != "" && keyMD5 != computed {
+		return model.NewProviderError("InvalidArgument",
+			"The calculated MD5 hash of the key did not match the hash that was provided", 400)
+	}
+	if alg := strParam(nr.Params, prefix+"server_side_encryption_customer_algorithm"); alg != "AES256" {
+		return model.NewProviderError("InvalidArgument",
+			"Requests specifying Server Side Encryption with Customer provided keys must provide a valid encryption algorithm.", 400)
+	}
+	if computed != m.SSECKeyMD5 {
 		return model.NewProviderError("AccessDenied", ssecWrongKeyMsg, 403)
 	}
 	return nil

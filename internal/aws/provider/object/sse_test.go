@@ -130,8 +130,11 @@ func TestSSEC_RoundTripAndReadErrors(t *testing.T) {
 	if r.Data["_ssec_key_md5"] != key.md5 {
 		t.Fatalf("GET lacks SSE-C MD5 header: %v", r.Data)
 	}
-	// The key alone (no MD5 header) is accepted.
-	if _, err := get(map[string]any{"_server_side_encryption_customer_key": key.b64}); err != nil {
+	// The key and algorithm without the MD5 header are accepted.
+	if _, err := get(map[string]any{
+		"_server_side_encryption_customer_algorithm": "AES256",
+		"_server_side_encryption_customer_key":       key.b64,
+	}); err != nil {
 		t.Fatalf("GET with key only: %v", err)
 	}
 	// Correct key: HEAD succeeds.
@@ -147,7 +150,12 @@ func TestSSEC_RoundTripAndReadErrors(t *testing.T) {
 	}{
 		{"no key", map[string]any{}, "InvalidRequest", 400},
 		{"wrong key", withSSEC(map[string]any{}, "_", other), "AccessDenied", 403},
-		{"wrong md5 only", map[string]any{"_server_side_encryption_customer_key_md5": other.md5}, "AccessDenied", 403},
+		{"md5 only", map[string]any{"_server_side_encryption_customer_key_md5": key.md5}, "InvalidRequest", 400},
+		{"key without algorithm", map[string]any{"_server_side_encryption_customer_key": key.b64}, "InvalidArgument", 400},
+		{"wrong algorithm", map[string]any{
+			"_server_side_encryption_customer_algorithm": "AES128",
+			"_server_side_encryption_customer_key":       key.b64,
+		}, "InvalidArgument", 400},
 		{"key and md5 disagree", map[string]any{
 			"_server_side_encryption_customer_key":     key.b64,
 			"_server_side_encryption_customer_key_md5": other.md5,

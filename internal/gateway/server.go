@@ -250,7 +250,9 @@ func isGCSStreamingUpload(r *http.Request) bool {
 	q := r.URL.Query()
 	if q.Get("upload_id") != "" {
 		// Chunk upload or status query on any session URI form, including
-		// the client-rewritten /storage/v1/ form the adapter accepts.
+		// the client-rewritten /storage/v1/ form the adapter accepts. S3
+		// names its multipart upload parameter uploadId, never upload_id, so
+		// an S3 bucket named "storage" is not caught here.
 		return strings.HasPrefix(path, "/upload/storage/v1/") ||
 			strings.HasPrefix(path, "/resumable/upload/storage/v1/") ||
 			strings.HasPrefix(path, "/storage/v1/")
