@@ -1,6 +1,9 @@
 package gcp_test
 
 import (
+	"bytes"
+	"crypto/md5"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
@@ -162,4 +165,38 @@ func TestGCSSignedURLPutStoresObject(t *testing.T) {
 
 	_, body = do(t, "GET", "/storage/v1/b/sgn-put-bucket/o/o.txt?alt=media", nil, nil)
 	require.Equal(t, "signed bytes", string(body))
+}
+
+// TestGCSXMLPutStreamsLargeObject: an XML API PUT larger than any buffer the
+// gateway keeps is stored whole with the right size and MD5 and reads back
+// byte for byte.
+func TestGCSXMLPutStreamsLargeObject(t *testing.T) {
+	resetState(t)
+	createBucket(t, "xml-stream-bucket")
+
+	payload := make([]byte, 24<<20)
+	for i := range payload {
+		payload[i] = byte(i*31 + i>>13)
+	}
+	resp, body := do(t, "PUT", "/xml-stream-bucket/dir/large.bin", payload, map[string]string{"Content-Type": "application/octet-stream"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
+
+	_, body = do(t, "GET", "/storage/v1/b/xml-stream-bucket/o/dir%2Flarge.bin", nil, nil)
+	obj := jsonMap(t, body)
+	require.Equal(t, fmt.Sprint(len(payload)), obj["size"])
+	sum := md5.Sum(payload)
+	require.Equal(t, base64.StdEncoding.EncodeToString(sum[:]), obj["md5Hash"])
+
+	_, body = do(t, "GET", "/xml-stream-bucket/dir/large.bin", nil, nil)
+	require.True(t, bytes.Equal(payload, body), "XML GET returned different bytes")
+
+	// A PUT rejected before its body is read (missing bucket) answers the XML
+	// NoSuchBucket error, and the client can carry on: the server closes the
+	// connection rather than read a body it will discard (Go's server does this
+	// for an unread body past 256 KiB), and the next request succeeds.
+	resp, body = do(t, "PUT", "/no-such-xml-bucket/o.bin", payload[:4<<20], nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	require.Contains(t, string(body), "<Code>NoSuchBucket</Code>")
+	resp, body = do(t, "PUT", "/xml-stream-bucket/after.bin", []byte("after"), nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
 }

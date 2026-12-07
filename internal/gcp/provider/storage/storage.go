@@ -2572,7 +2572,10 @@ func (p *Provider) ObjectsInsert(ctx context.Context, nr *model.NormalizedReques
 	}
 	if err := p.scopeToBucket(ctx, nr, bucket); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, model.NewProviderError("NotFound", "bucket not found", 404)
+			// The XML API names a missing bucket NoSuchBucket, not the
+			// NoSuchKey a canonical NotFound maps to; JSON callers ignore it.
+			return nil, model.NewProviderError("NotFound", "bucket not found", 404).
+				WithData(map[string]any{"xmlCode": "NoSuchBucket"})
 		}
 		return nil, err
 	}

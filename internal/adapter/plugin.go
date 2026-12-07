@@ -36,3 +36,14 @@ type PluginPath struct {
 type PluginServicePaths interface {
 	PluginPaths() []PluginPath
 }
+
+// PluginPathOwner is an optional interface a PluginServiceMatcher implements so
+// an adapter can ask, before the body is read, whether a plugin owns a
+// request's path. A plugin codec decodes a buffered body, so an adapter that
+// classifies a request as a streaming upload must first rule out a plugin
+// claim. OwnsPath is true for any declared pattern whose shape matches r, even
+// when no pattern uses r's method (Match answers such a request with an owned
+// 404, still without reaching the built-in).
+type PluginPathOwner interface {
+	OwnsPath(r *http.Request) bool
+}

@@ -325,9 +325,9 @@ func (s *Server) handleCloudRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	streaming := isS3StreamingUpload(r) || isGCSStreamingUpload(r) || isBigQueryStreamingUpload(r)
+	streaming := s.isStreamingUpload(r)
 
-	// For streaming S3 uploads we intentionally leave r.Body unread here so
+	// For streaming uploads we intentionally leave r.Body unread here so
 	// the provider can stream directly from it. Always drain+close on exit so
 	// the HTTP connection stays reusable regardless of what the provider does.
 	// Flush the response to TCP first so the client receives it before we spend

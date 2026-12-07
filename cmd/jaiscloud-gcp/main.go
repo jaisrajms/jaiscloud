@@ -1045,6 +1045,7 @@ func startCmd() *cobra.Command {
 			// One plugin chain serves every caller that bypasses the registry: gRPC and the console.
 			var pluginChain *pluginchain.Chain
 			if pluginHost != nil {
+				cloudAdapter.SetPluginCovers(pluginHost.Covers)
 				// Plugin-declared services are detected by the REST adapter, and the
 				// matcher exists only once the host has finished apply. Only the REST
 				// gateway dispatches those provider keys, so a gRPC-only run would

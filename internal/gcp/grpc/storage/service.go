@@ -681,6 +681,20 @@ func cseKeyFromParams(params *storagepb.CommonObjectRequestParams) ([]byte, stri
 	return key, base64.StdEncoding.EncodeToString(sum[:])
 }
 
+// checkResumeKey validates the CommonObjectRequestParams a resumed write stream
+// carries. The session keeps the key StartResumableWrite was given; a resumed
+// stream may omit it, but a key it does send must be well formed and must be
+// the session's, so a different key is never silently ignored.
+func checkResumeKey(sess *uploadSession, cop *storagepb.CommonObjectRequestParams) error {
+	if err := validateCommonObjectParams(cop); err != nil {
+		return err
+	}
+	if _, sha := cseKeyFromParams(cop); sha != "" && sha != sess.cseKeySHA256 {
+		return mapError(model.NewProviderError("InvalidArgument", "the encryption key does not match the key the resumable write was started with", 400))
+	}
+	return nil
+}
+
 // ─── IAM (bucket + object policies over the shared ResourceStore) ─────────────
 
 // parseIamResource resolves a gRPC Storage IAM resource name to the bucket and
@@ -1795,6 +1809,9 @@ func (s *Service) ComposeObject(ctx context.Context, req *storagepb.ComposeObjec
 	// GCS requires for every source of a customer-supplied-key compose; the
 	// resulting composite object is encrypted with the same key. Sources are
 	// read (and the destination written) with it.
+	if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
+		return nil, err
+	}
 	cseKey, cseKeySHA := cseKeyFromParams(req.GetCommonObjectRequestParams())
 
 	refs := make([]storageprovider.ObjectRef, 0, len(sources))
@@ -1927,6 +1944,15 @@ func (s *Service) RewriteObject(ctx context.Context, req *storagepb.RewriteObjec
 	if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
 		return nil, err
 	}
+	// The source key gets the same checks, so a malformed or mismatched one is
+	// INVALID_ARGUMENT rather than being read as "no source key".
+	if err := validateCommonObjectParams(&storagepb.CommonObjectRequestParams{
+		EncryptionAlgorithm:      req.GetCopySourceEncryptionAlgorithm(),
+		EncryptionKeyBytes:       req.GetCopySourceEncryptionKeyBytes(),
+		EncryptionKeySha256Bytes: req.GetCopySourceEncryptionKeySha256Bytes(),
+	}); err != nil {
+		return nil, err
+	}
 
 	srcProject := s.projectForBucket(ctx, srcBucket)
 	srcGen := ""
@@ -2027,6 +2053,9 @@ func (s *Service) StartResumableWrite(ctx context.Context, req *storagepb.StartR
 		return nil, mapError(model.NewProviderError("InvalidArgument", "missing bucket or object name", 400))
 	}
 	if err := s.requireDownscope(ctx, downscope.WriteObject, bucket, object); err != nil {
+		return nil, err
+	}
+	if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
 		return nil, err
 	}
 
@@ -2298,6 +2327,13 @@ func (s *Service) WriteObject(stream storagepb.Storage_WriteObjectServer) error 
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
 					return err
 				}
+				// The client-streaming write carries its CSEK on the first
+				// message, like BidiWriteObject; without this the object was
+				// stored under the server key.
+				if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
+					return err
+				}
+				sess.cseKey, sess.cseKeySHA256 = cseKeyFromParams(req.GetCommonObjectRequestParams())
 			case *storagepb.WriteObjectRequest_UploadId:
 				resumable = true
 				uploadID = fm.UploadId
@@ -2313,6 +2349,9 @@ func (s *Service) WriteObject(stream storagepb.Storage_WriteObjectServer) error 
 				sess = existing
 				project = s.projectForBucket(ctx, sess.bucket)
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
+					return err
+				}
+				if err := checkResumeKey(sess, req.GetCommonObjectRequestParams()); err != nil {
 					return err
 				}
 			default:
@@ -2403,11 +2442,14 @@ func (s *Service) BidiWriteObject(stream storagepb.Storage_BidiWriteObjectServer
 				if sess.contentType == "" {
 					sess.contentType = "application/octet-stream"
 				}
-				sess.cseKey, sess.cseKeySHA256 = cseKeyFromParams(req.GetCommonObjectRequestParams())
 				project = s.projectForBucket(ctx, sess.bucket)
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
 					return err
 				}
+				if err := validateCommonObjectParams(req.GetCommonObjectRequestParams()); err != nil {
+					return err
+				}
+				sess.cseKey, sess.cseKeySHA256 = cseKeyFromParams(req.GetCommonObjectRequestParams())
 			case *storagepb.BidiWriteObjectRequest_UploadId:
 				resumable = true
 				uploadID = fm.UploadId
@@ -2424,6 +2466,9 @@ func (s *Service) BidiWriteObject(stream storagepb.Storage_BidiWriteObjectServer
 				sess = existing
 				project = s.projectForBucket(ctx, sess.bucket)
 				if err := s.requireDownscope(ctx, downscope.WriteObject, sess.bucket, sess.object); err != nil {
+					return err
+				}
+				if err := checkResumeKey(sess, req.GetCommonObjectRequestParams()); err != nil {
 					return err
 				}
 			default:

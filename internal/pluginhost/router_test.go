@@ -456,3 +456,33 @@ func TestPluginServiceValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestMatcherOwnsPath: OwnsPath answers from the path shape alone, whatever the
+// method, so the GCP adapter can rule out a plugin claim before the body is
+// read.
+func TestMatcherOwnsPath(t *testing.T) {
+	m := mustMatcher(t, widgetServices()...)
+	cases := []struct {
+		method, path string
+		want         bool
+	}{
+		{"GET", "/v1/projects/p/widgets/w", true},
+		{"PUT", "/v1/projects/p/widgets/w", true}, // no PUT declared: still owned
+		{"POST", "/v1/projects/p/runs/r:cancel", true},
+		{"PUT", "/bkt/obj", false},
+		{"PUT", "/v1/projects/p/gadgets/g", false},
+		{"PUT", "/", false},
+	}
+	for _, tc := range cases {
+		if got := m.OwnsPath(matchRequest(tc.method, tc.path, "")); got != tc.want {
+			t.Errorf("OwnsPath(%s %s) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+	var nilM *matcher
+	if nilM.OwnsPath(matchRequest("PUT", "/v1/projects/p/widgets/w", "")) {
+		t.Error("nil matcher owns a path")
+	}
+	if _, ok := adapter.PluginServiceMatcher(m).(adapter.PluginPathOwner); !ok {
+		t.Error("matcher does not implement adapter.PluginPathOwner")
+	}
+}

@@ -55,6 +55,10 @@ type GCPAdapter struct {
 	// It sits between host detection and the path grammar (host > plugin >
 	// path), and nil keeps the pipeline byte-identical to the pre-plugin one.
 	pluginServices adapter.PluginServiceMatcher
+	// pluginCovers reports whether a plugin replaces or hooks a registry key.
+	// A plugin sees an upload's bytes only when they were buffered, so
+	// IsStreamingUpload keeps a covered upload action buffered. Nil = no plugins.
+	pluginCovers func(key string) bool
 }
 
 // New returns a GCPAdapter with the default codec set and a blank default
@@ -95,6 +99,13 @@ func (a *GCPAdapter) SetContainerClusterProbe(probe func(ctx context.Context, pr
 // holds only GKE clusters becomes GKE's.
 func (a *GCPAdapter) SetManagedKafkaClusterProbe(probe func(ctx context.Context, project, location string) bool) {
 	a.managedKafkaClusterProbe = probe
+}
+
+// SetPluginCovers installs the plugin host's coverage check (Host.Covers), so
+// an upload whose provider action a plugin replaces or hooks stays buffered and
+// the plugin keeps receiving its bytes.
+func (a *GCPAdapter) SetPluginCovers(covers func(key string) bool) {
+	a.pluginCovers = covers
 }
 
 // SetPluginServices installs the matcher for plugin-declared services. It is

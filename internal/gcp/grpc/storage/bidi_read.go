@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -326,11 +328,15 @@ func (s *Service) bidiReadObjectMeta(ctx context.Context, bucket, object, genera
 }
 
 // validateCommonObjectParams rejects an encryption algorithm the emulator
-// cannot honor and a malformed key/hash length. The official clients only ever
-// send "AES256" (alongside the raw CSEK) or leave it unset. J62: the unary
+// cannot honor, a malformed key/hash length, and a hash that is not the key's.
+// The official clients only ever send "AES256" (alongside the raw CSEK) or
+// leave it unset. J62: the unary
 // ReadObject/RewriteObject paths run the same validation as BidiReadObject so a
 // malformed CommonObjectRequestParams is rejected up front rather than being
 // silently treated as "no key" (or skipped entirely on a zero-length read).
+// The write paths (StartResumableWrite, WriteObject, BidiWriteObject,
+// ComposeObject) run it too, so a malformed key never stores an object under
+// the server key that the client believes is customer-key encrypted.
 func validateCommonObjectParams(cop *storagepb.CommonObjectRequestParams) error {
 	if cop == nil {
 		return nil
@@ -345,6 +351,13 @@ func validateCommonObjectParams(cop *storagepb.CommonObjectRequestParams) error 
 	}
 	if s := cop.GetEncryptionKeySha256Bytes(); len(s) != 0 && len(s) != 32 {
 		return mapError(model.NewProviderError("InvalidArgument", "encryption_key_sha256_bytes must be 32 bytes", 400))
+	}
+	// A hash sent with the key must be the key's: real GCS rejects a mismatch
+	// instead of trusting either value.
+	if k, h := cop.GetEncryptionKeyBytes(), cop.GetEncryptionKeySha256Bytes(); len(k) == 32 && len(h) == 32 {
+		if sum := sha256.Sum256(k); !bytes.Equal(sum[:], h) {
+			return mapError(model.NewProviderError("InvalidArgument", "encryption_key_sha256_bytes does not match encryption_key_bytes", 400))
+		}
 	}
 	return nil
 }
