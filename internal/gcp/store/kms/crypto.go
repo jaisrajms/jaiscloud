@@ -14,6 +14,9 @@ import (
 // key package's encryptData/decryptData).
 const ivLen = 12
 
+// gcmTagLen is the AES-GCM authentication tag size Seal appends.
+const gcmTagLen = 16
+
 // DEK blob version bytes (mirror AWS key package).
 const (
 	versionPlaintext byte = 0x00
@@ -116,50 +119,6 @@ func EncryptData(key, pt, additionalData []byte) ([]byte, error) {
 	return gcm.Seal(iv, iv, pt, additionalData), nil
 }
 
-// gcmTagLen is the AES-GCM authentication tag size Seal appends.
-const gcmTagLen = 16
-
-// EncryptDataInPlace encrypts pt with AES-256-GCM in place using key, binding
-// additionalData as the AEAD associated data. The result has the same iv || ct
-// layout as EncryptData, but no second object-sized buffer is allocated: the
-// caller provides a buffer holding ivLen bytes of headroom followed by the
-// plaintext (buf[ivLen:]) with at least gcmTagLen bytes of spare capacity after
-// it, so the IV is written into the headroom and the tag into the spare
-// capacity.
-//
-// The returned slice aliases buf and is only as long as iv || ciphertext+tag;
-// the caller's plaintext window is unusable afterwards. A buffer without the
-// spare capacity (or shorter than the IV) falls back to a copying encryption,
-// leaving the input untouched.
-func EncryptDataInPlace(key, buf, additionalData []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	if len(buf) < ivLen {
-		return nil, errors.New("kms: plaintext buffer shorter than the initialization vector")
-	}
-	if cap(buf) < len(buf)+gcmTagLen {
-		// No room for the tag after the plaintext: fall back to a copy.
-		iv := make([]byte, ivLen)
-		if _, err := io.ReadFull(rand.Reader, iv); err != nil {
-			return nil, err
-		}
-		return gcm.Seal(iv, iv, buf[ivLen:], additionalData), nil
-	}
-	if _, err := io.ReadFull(rand.Reader, buf[:ivLen]); err != nil {
-		return nil, err
-	}
-	// Sealing over the plaintext in place: the ciphertext starts at the IV's end
-	// and the tag lands in the spare capacity after it.
-	sealed := gcm.Seal(buf[ivLen:ivLen], buf[:ivLen], buf[ivLen:], additionalData)
-	return buf[:ivLen+len(sealed)], nil
-}
-
 // DecryptData decrypts an iv || ct blob produced by EncryptData.
 func DecryptData(key, ct, additionalData []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
@@ -186,6 +145,9 @@ func DecryptData(key, ct, additionalData []byte) ([]byte, error) {
 // ciphertext input, so plaintext overwrites ciphertext from its first byte. A
 // failed authentication may have written partial bytes into the buffer; the
 // error means they must be discarded.
+//
+// It is the legacy whole-object read path: blobs written before the chunked
+// format still decrypt through it, with one buffer instead of two.
 func DecryptDataInPlace(key, ct, additionalData []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {

@@ -62,7 +62,10 @@ func putTestObject(t *testing.T, p *Provider, bucket, object string, data []byte
 	nr := bucketParams()
 	nr.Params["body"] = map[string]any{"name": bucket}
 	if _, err := p.BucketsInsert(ctx, nr); err != nil {
-		t.Fatalf("insert bucket: %v", err)
+		var perr *model.ProviderError
+		if !errors.As(err, &perr) || perr.HTTPStatus != 409 {
+			t.Fatalf("insert bucket: %v", err)
+		}
 	}
 	nr = bucketParams()
 	nr.Params["bucket"] = bucket
@@ -129,38 +132,6 @@ func (o *oneByteReader) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	return o.r.Read(p[:1])
-}
-
-func TestReadStagedPlaintext(t *testing.T) {
-	body := []byte("the bytes an upload stages")
-	cases := []struct {
-		name string
-		hint int64
-	}{
-		{"exact", int64(len(body))},
-		{"too small", 3},
-		{"too large", int64(len(body)) + 100},
-		{"zero", 0},
-		{"negative", -1},
-	}
-	for _, tc := range cases {
-		buf, plain, err := readStagedPlaintext(bytes.NewReader(body), tc.hint)
-		if err != nil {
-			t.Errorf("%s: readStagedPlaintext: %v", tc.name, err)
-			continue
-		}
-		if !bytes.Equal(plain, body) {
-			t.Errorf("%s: plaintext = %q, want %q", tc.name, plain, body)
-		}
-		if len(buf) != gcmIVLen+len(body) {
-			t.Errorf("%s: buffer length = %d, want %d", tc.name, len(buf), gcmIVLen+len(body))
-		}
-		// The staged buffer must leave room for the tag so the encrypt seals in
-		// place rather than falling back to a copy.
-		if cap(buf) < len(buf)+gcmTagLen {
-			t.Errorf("%s: spare capacity = %d, want >= %d", tc.name, cap(buf)-len(buf), gcmTagLen)
-		}
-	}
 }
 
 // TestLoadPlaintextSharesConcurrentReads pins the two halves of the coalescing
@@ -253,17 +224,17 @@ func TestLoadPlaintextBufferSizedFromMetadata(t *testing.T) {
 	if len(plain) != len(data) {
 		t.Fatalf("plaintext length = %d, want %d", len(plain), len(data))
 	}
-	if got, want := cap(plain), len(data)+gcmTagLen; got != want {
+	if got, want := cap(plain), len(data); got != want {
 		t.Fatalf("plaintext capacity = %d, want %d (one buffer sized from metadata)", got, want)
 	}
 
-	// The stored blob is the ciphertext: plaintext size + IV + tag.
-	ciphertext, err := blobs.BlobStore.Get(ctx, blobsNamespace, blobKey("bkt", "sized", meta.Generation))
+	// The stored blob is the chunked format, not a whole-object iv||ct blob.
+	blob, err := blobs.BlobStore.Get(ctx, blobsNamespace, blobKey("bkt", "sized", meta.Generation))
 	if err != nil {
 		t.Fatalf("get stored blob: %v", err)
 	}
-	if got, want := len(ciphertext), len(data)+gcmOverhead; got != want {
-		t.Fatalf("ciphertext length = %d, want %d", got, want)
+	if !kms.IsChunkedBlob(blob) {
+		t.Fatal("stored blob is not in the chunked format")
 	}
 }
 
@@ -335,20 +306,18 @@ func TestLoadPlaintextMissingBlob(t *testing.T) {
 	}
 }
 
-// TestObjectsInsertStreamedSealsInPlace covers the upload path end to end: a
-// streamed body (XML PUT / multipart / resumable finalize) is read into a staged
-// buffer and encrypted in place. Both a known Content-Length and an unknown one
-// must produce a valid object.
-func TestObjectsInsertStreamedSealsInPlace(t *testing.T) {
+// TestObjectsInsertStreamed covers the upload path end to end: a streamed body
+// (XML PUT / multipart / resumable finalize) is read through the chunked
+// encryptor, never buffered whole. Both a known Content-Length and an unknown
+// one must produce a valid object.
+func TestObjectsInsertStreamed(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name    string
-		raw     *http.Request
-		useHint bool
+		name string
+		raw  *http.Request
 	}{
-		{"known content length", &http.Request{ContentLength: int64(len("streamed body bytes"))}, false},
-		{"unknown content length", &http.Request{ContentLength: -1}, false},
-		{"resumable session length", nil, true},
+		{"known content length", &http.Request{ContentLength: int64(len("streamed body bytes"))}},
+		{"unknown content length", &http.Request{ContentLength: -1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newBlobReadTestProvider(blobfs.NewMemoryBlobStore())
@@ -363,9 +332,6 @@ func TestObjectsInsertStreamedSealsInPlace(t *testing.T) {
 			nr.Params["bucket"] = "bkt"
 			nr.Params["object"] = "streamed.txt"
 			nr.Params[wire.StreamKey] = bytes.NewReader(body)
-			if tc.useHint {
-				nr.Params[streamLengthKey] = int64(len(body))
-			}
 			if _, err := p.ObjectsInsert(ctx, nr); err != nil {
 				t.Fatalf("insert streamed object: %v", err)
 			}
@@ -381,8 +347,8 @@ func TestObjectsInsertStreamedSealsInPlace(t *testing.T) {
 			if err != nil {
 				t.Fatalf("get stored blob: %v", err)
 			}
-			if len(stored) != len(body)+gcmOverhead {
-				t.Fatalf("stored ciphertext length = %d, want %d", len(stored), len(body)+gcmOverhead)
+			if !kms.IsChunkedBlob(stored) {
+				t.Fatal("streamed upload did not store the chunked format")
 			}
 
 			_, plain, err := p.GetObjectData(ctx, "proj", "bkt", "streamed.txt", "", nil)
@@ -410,11 +376,8 @@ func TestReadHelpersPropagateErrors(t *testing.T) {
 	if _, err := readSized(errReader{err: boom}, 0); !errors.Is(err, boom) {
 		t.Fatalf("readSized (unknown hint) error = %v, want boom", err)
 	}
-	if _, _, err := readStagedPlaintext(errReader{err: boom}, 16); !errors.Is(err, boom) {
-		t.Fatalf("readStagedPlaintext error = %v, want boom", err)
-	}
-	if _, _, err := readStagedPlaintext(errReader{err: boom}, -1); !errors.Is(err, boom) {
-		t.Fatalf("readStagedPlaintext (unknown hint) error = %v, want boom", err)
+	if _, err := readAllSized(errReader{err: boom}, 16); !errors.Is(err, boom) {
+		t.Fatalf("readAllSized error = %v, want boom", err)
 	}
 }
 
@@ -453,32 +416,5 @@ func TestLoadPlaintextCanceledWaiter(t *testing.T) {
 	}
 	if got := <-first; !bytes.Equal(got, data) {
 		t.Fatalf("first reader bytes = %q", got)
-	}
-}
-
-// TestPutObjectDataIgnoresMismatchedStagedBuffer covers the defensive fallback:
-// a staged buffer whose length does not match the plaintext must not be sealed.
-func TestPutObjectDataIgnoresMismatchedStagedBuffer(t *testing.T) {
-	ctx := context.Background()
-	p := newBlobReadTestProvider(blobfs.NewMemoryBlobStore())
-	putTestObject(t, p, "bkt", "anchor", []byte("anchor"))
-
-	body := []byte("the real object bytes")
-	meta := gcs.ObjectMeta{
-		Bucket:         "bkt",
-		Name:           "mismatched",
-		Generation:     p.NextGen(),
-		Metageneration: "1",
-		ContentType:    "text/plain",
-		StorageClass:   "STANDARD",
-		TimeCreated:    time.Now(),
-		Updated:        time.Now(),
-	}
-	staged := make([]byte, gcmIVLen+len(body)+1) // wrong: one byte too long
-	if _, err := p.putObjectData(ctx, "proj", meta, writeBody{plain: body, staged: staged}, false, "", true, "", nil, "", nil); err != nil {
-		t.Fatalf("put object data: %v", err)
-	}
-	if _, got, err := p.GetObjectData(ctx, "proj", "bkt", "mismatched", meta.Generation, nil); err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("read back = %q, %v", got, err)
 	}
 }

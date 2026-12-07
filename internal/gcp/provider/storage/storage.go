@@ -2654,24 +2654,18 @@ func (p *Provider) ObjectsInsert(ctx context.Context, nr *model.NormalizedReques
 		}
 	}
 
-	// Read the raw object bytes. Envelope encryption is whole-object AES-GCM
-	// (TODO(streaming-AEAD), tracked as the chunked-format follow-up), so the
-	// plaintext is buffered; a streamed body is read straight into a buffer that
-	// carries the IV headroom and tag capacity, letting the encrypt below seal it
-	// in place. One object-sized buffer per upload rather than plaintext plus
-	// ciphertext.
-	var wb writeBody
+	// Stream the object body through the chunked envelope encryptor: the write
+	// core reads it record by record, so an upload never holds the object whole
+	// (a streamed body is read straight from the request, a buffered one from
+	// its slice).
+	var objReader io.Reader
 	if stream, ok := nr.Params[wire.StreamKey].(io.Reader); ok {
-		buf, plain, rerr := readStagedPlaintext(stream, uploadLengthHint(nr))
-		if rerr != nil {
-			return nil, rerr
-		}
-		wb = writeBody{plain: plain, staged: buf}
+		objReader = stream
 	} else {
-		wb = writeBody{plain: media}
+		objReader = bytes.NewReader(media)
 	}
 
-	final, err := p.writeObjectRaw(ctx, nr, bucket, object, o, wb, versioned, priorBlobKey, true)
+	final, err := p.writeObjectStream(ctx, nr, bucket, object, o, objReader, versioned, priorBlobKey, true)
 	if err != nil {
 		return nil, err
 	}
@@ -2685,17 +2679,18 @@ func (p *Provider) ObjectsInsert(ctx context.Context, nr *model.NormalizedReques
 	return resp, nil
 }
 
-// writeObjectRaw computes checksums over the plaintext, envelope-encrypts it,
-// and persists a new object generation (metadata + blob). md5Enabled controls
-// whether an MD5 checksum is computed (compose leaves MD5 empty). It returns the
-// finalized objectMeta with checksums/size populated.
-func (p *Provider) writeObjectRaw(ctx context.Context, nr *model.NormalizedRequest, bucket, object string, o objectMeta, body writeBody, versioned bool, priorBlobKey string, md5Enabled bool) (objectMeta, error) {
+// writeObjectStream reads the plaintext from r, computes its checksums, writes
+// it through the chunked envelope encryption into the blob store, and persists a
+// new object generation (metadata + blob). md5Enabled controls whether an MD5
+// checksum is computed (compose leaves MD5 empty). It returns the finalized
+// objectMeta with checksums/size populated.
+func (p *Provider) writeObjectStream(ctx context.Context, nr *model.NormalizedRequest, bucket, object string, o objectMeta, r io.Reader, versioned bool, priorBlobKey string, md5Enabled bool) (objectMeta, error) {
 	bmeta, _ := p.objects.GetBucket(ctx, bucket)
 	kmsKeyName, cseKey, cseKeySHA256, err := p.resolveWriteKey(ctx, nr, bucket, bmeta)
 	if err != nil {
 		return o, err
 	}
-	finalMeta, err := p.putObjectData(ctx, nr.AccountID, toStoreObject(o), body, versioned, priorBlobKey, md5Enabled, kmsKeyName, cseKey, cseKeySHA256, objectPrecondition(nr))
+	finalMeta, err := p.putObjectStream(ctx, nr.AccountID, toStoreObject(o), r, versioned, priorBlobKey, md5Enabled, kmsKeyName, cseKey, cseKeySHA256, objectPrecondition(nr))
 	if err != nil {
 		if errors.Is(err, gcs.ErrPreconditionFailed) {
 			return o, model.NewProviderError("PreconditionFailed", "At least one of the pre-conditions you specified did not hold", 412)
@@ -2705,73 +2700,30 @@ func (p *Provider) writeObjectRaw(ctx context.Context, nr *model.NormalizedReque
 	return fromStoreObject(nr, finalMeta), nil
 }
 
-// writeBody is the bytes of an object write.
-//
-// plain is the plaintext and is always present (checksums and the object's size
-// come from it). staged is set only by the streamed-upload path: the
-// caller-owned buffer readStagedPlaintext produced — gcmIVLen bytes of headroom
-// followed by plain, with gcmTagLen spare capacity — so the envelope encryption
-// can seal in place instead of allocating a second object-sized ciphertext
-// buffer. Sealing consumes staged, so it must not be shared with any other
-// caller (in particular never with the shared plaintext loadPlaintext returns).
-type writeBody struct {
-	plain  []byte
-	staged []byte
-}
-
-// streamLengthKey carries the accumulated length of a resumable upload session
-// to ObjectsInsert as an int64, so the finalize path sizes its read buffer from
-// the object length rather than the final chunk's Content-Length.
-const streamLengthKey = "jaiscloud:stream-length"
-
-// uploadLengthHint returns the expected length of a streamed upload body, or -1
-// when it is unknown. A resumable finalize supplies the session length; a plain
-// streamed request supplies its Content-Length (which covers the whole request
-// for a multipart body — only an allocation hint, so an over-estimate is fine).
-func uploadLengthHint(nr *model.NormalizedRequest) int64 {
-	if n, ok := nr.Params[streamLengthKey].(int64); ok {
-		return n
-	}
-	if nr.Raw != nil {
-		return nr.Raw.ContentLength
-	}
-	return -1
-}
-
 // PutObjectData writes an object's plaintext bytes through the shared envelope-
-// encryption + blob-store path and persists the object metadata. It is the
-// transport-agnostic core shared by the REST ObjectsInsert and the gRPC
-// WriteObject, so both transports stay byte-compatible. meta carries the new
-// generation and metadata; checksums/size are computed here and stamped onto
-// the returned metadata. project is the owning project (account scope) used for
-// envelope DEK wrapping.
+// encryption + blob-store path and persists the object metadata. meta carries
+// the new generation and metadata; checksums/size are computed here and stamped
+// onto the returned metadata. project is the owning project (account scope) used
+// for envelope DEK wrapping.
 // precondition is GCS's ifGenerationMatch/ifGenerationNotMatch/
 // ifMetagenerationMatch/ifMetagenerationNotMatch, checked atomically with the
 // metadata write (see gcs.ObjectStore's *Checked methods) — nil for a caller
 // (currently: the gRPC Storage service) that doesn't yet parse one.
 func (p *Provider) PutObjectData(ctx context.Context, project string, meta gcs.ObjectMeta, raw []byte, versioned bool, priorBlobKey string, md5Enabled bool, kmsKeyName string, cseKey []byte, cseKeySHA256 string, precondition *gcs.Precondition) (gcs.ObjectMeta, error) {
-	return p.putObjectData(ctx, project, meta, writeBody{plain: raw}, versioned, priorBlobKey, md5Enabled, kmsKeyName, cseKey, cseKeySHA256, precondition)
+	return p.putObjectStream(ctx, project, meta, bytes.NewReader(raw), versioned, priorBlobKey, md5Enabled, kmsKeyName, cseKey, cseKeySHA256, precondition)
 }
 
-// putObjectData is PutObjectData with the write body carried whole, so the
-// streamed-upload path can hand over a buffer that is already staged for
-// in-place encryption. Callers that pass a plain body never have their input
-// mutated.
-func (p *Provider) putObjectData(ctx context.Context, project string, meta gcs.ObjectMeta, body writeBody, versioned bool, priorBlobKey string, md5Enabled bool, kmsKeyName string, cseKey []byte, cseKeySHA256 string, precondition *gcs.Precondition) (gcs.ObjectMeta, error) {
-	raw := body.plain
-	staged := body.staged
-	if staged != nil && len(staged)-gcmIVLen != len(raw) {
-		// Not the buffer readStagedPlaintext promises: fall back to a copy rather
-		// than sealing over the wrong bytes.
-		staged = nil
-	}
-	encrypt := func(key []byte) ([]byte, error) {
-		if staged != nil {
-			return kmsstore.EncryptDataInPlace(key, staged, nil)
-		}
-		return kmsstore.EncryptData(key, raw, nil)
-	}
+// PutObjectStream is PutObjectData for a caller that already has the plaintext
+// as a stream — a REST upload body, a resumable spill file, a copy or a compose
+// source. It is the transport-agnostic write core shared by the REST
+// ObjectsInsert, the gRPC WriteObject and the copy/compose paths, so they all
+// store the same format. The stream is consumed once and never buffered whole:
+// the chunked encryptor reads it record by record.
+func (p *Provider) PutObjectStream(ctx context.Context, project string, meta gcs.ObjectMeta, r io.Reader, versioned bool, priorBlobKey string, md5Enabled bool, kmsKeyName string, cseKey []byte, cseKeySHA256 string, precondition *gcs.Precondition) (gcs.ObjectMeta, error) {
+	return p.putObjectStream(ctx, project, meta, r, versioned, priorBlobKey, md5Enabled, kmsKeyName, cseKey, cseKeySHA256, precondition)
+}
 
+func (p *Provider) putObjectStream(ctx context.Context, project string, meta gcs.ObjectMeta, r io.Reader, versioned bool, priorBlobKey string, md5Enabled bool, kmsKeyName string, cseKey []byte, cseKeySHA256 string, precondition *gcs.Precondition) (gcs.ObjectMeta, error) {
 	// A write always re-encrypts, so encryption metadata inherited from a
 	// source object (copy/rewrite/move) or a prior generation must not leak onto
 	// the new object. The key branches below re-populate exactly the metadata
@@ -2791,29 +2743,13 @@ func (p *Provider) putObjectData(ctx context.Context, project string, meta gcs.O
 		prev := existing
 		prevMeta = &prev
 	}
-	// Plaintext checksums/size (GCS reports the logical object, not the
-	// ciphertext).
-	if md5Enabled {
-		sum := md5.Sum(raw)
-		meta.MD5Hash = base64.StdEncoding.EncodeToString(sum[:])
-	}
-	crc := crc32.Checksum(raw, crc32.MakeTable(crc32.Castagnoli))
-	crcBytes := make([]byte, 4)
-	binary.BigEndian.PutUint32(crcBytes, crc)
-	meta.CRC32C = base64.StdEncoding.EncodeToString(crcBytes)
-	meta.Size = int64(len(raw))
 
-	// Encrypt and store the ciphertext blob.
+	// Resolve the key the blob is encrypted with: the customer-supplied key, or
+	// the object's envelope DEK.
 	id := blobKey(meta.Bucket, meta.Name, meta.Generation)
+	key := cseKey
 	var wrappedDEK []byte
 	if cseKey != nil {
-		ciphertext, err := encrypt(cseKey)
-		if err != nil {
-			return meta, err
-		}
-		if err := p.blobs.Put(ctx, blobsNamespace, id, ciphertext); err != nil {
-			return meta, err
-		}
 		meta.CSEKeySHA256 = cseKeySHA256
 	} else {
 		rawDEK, wd, err := p.encryptor.Wrap(ctx, project, kmsKeyName)
@@ -2821,13 +2757,7 @@ func (p *Provider) putObjectData(ctx context.Context, project string, meta gcs.O
 			return meta, gcsCMEKError(err)
 		}
 		wrappedDEK = wd
-		ciphertext, err := encrypt(rawDEK)
-		if err != nil {
-			return meta, err
-		}
-		if err := p.blobs.Put(ctx, blobsNamespace, id, ciphertext); err != nil {
-			return meta, err
-		}
+		key = rawDEK
 		// Real GCS reports the CryptoKeyVersion that actually encrypted the
 		// object (…/cryptoKeys/k/cryptoKeyVersions/N), not the CryptoKey name:
 		// it is how objects are found when a version is being retired, and what
@@ -2842,6 +2772,21 @@ func (p *Provider) putObjectData(ctx context.Context, project string, meta gcs.O
 		}
 	}
 
+	// Stream the plaintext through the chunked encryptor into the blob store and
+	// compute the plaintext checksums and size on the way (GCS reports the
+	// logical object, not the ciphertext).
+	size, md5Sum, crc, err := p.writeEncryptedBlob(ctx, id, key, r, md5Enabled)
+	if err != nil {
+		return meta, err
+	}
+	meta.Size = size
+	if md5Enabled {
+		meta.MD5Hash = base64.StdEncoding.EncodeToString(md5Sum)
+	}
+	crcBytes := make([]byte, 4)
+	binary.BigEndian.PutUint32(crcBytes, crc)
+	meta.CRC32C = base64.StdEncoding.EncodeToString(crcBytes)
+
 	meta.WrappedDEK = wrappedDEK
 	// In a non-versioned bucket with soft delete enabled, an overwrite does not
 	// drop the replaced generation: real GCS retains it as a soft-deleted copy
@@ -2852,7 +2797,7 @@ func (p *Provider) putObjectData(ctx context.Context, project string, meta gcs.O
 			softPriorWindow = softDeleteWindow(bmeta)
 		}
 	}
-	err := p.putLiveObject(ctx, meta, versioned, softPriorWindow, precondition)
+	err = p.putLiveObject(ctx, meta, versioned, softPriorWindow, precondition)
 	if err != nil {
 		// Roll back the just-written blob so a failed metadata write does not
 		// leave an orphaned object (metadata absent, blob present).
@@ -2878,6 +2823,59 @@ func (p *Provider) putObjectData(ctx context.Context, project string, meta gcs.O
 	}
 	p.publishObjectEvent(ctx, project, meta.Bucket, meta.Name, "OBJECT_FINALIZE", meta, meta.TimeCreated, finalizeAttrs)
 	return meta, nil
+}
+
+// writeEncryptedBlob streams plaintext from r through the chunked envelope
+// encryptor into the blob store, computing the plaintext size, CRC32C and
+// (optionally) MD5 in the same pass. The encryptor writes into an io.Pipe that
+// the blob store drains with PutStream, so neither the plaintext nor the
+// ciphertext is ever held whole: one record-sized buffer is in flight.
+func (p *Provider) writeEncryptedBlob(ctx context.Context, id string, key []byte, r io.Reader, md5Enabled bool) (size int64, md5Sum []byte, crc uint32, err error) {
+	type result struct {
+		n   int64
+		md5 []byte
+		crc uint32
+		err error
+	}
+	pr, pw := io.Pipe()
+	resCh := make(chan result, 1)
+	go func() {
+		md5h := md5.New()
+		crcH := crc32.New(crc32.MakeTable(crc32.Castagnoli))
+		var counters io.Writer = crcH
+		if md5Enabled {
+			counters = io.MultiWriter(md5h, crcH)
+		}
+		ew, werr := kmsstore.NewChunkEncryptWriter(pw, key)
+		var n int64
+		if werr == nil {
+			n, werr = io.Copy(ew, io.TeeReader(r, counters))
+			if werr == nil {
+				// Only a complete stream gets its final record; an error must not
+				// seal a truncated object as complete.
+				werr = ew.Close()
+			}
+		}
+		var sum []byte
+		if md5Enabled && werr == nil {
+			sum = md5h.Sum(nil)
+		}
+		pw.CloseWithError(werr)
+		resCh <- result{n: n, md5: sum, crc: crcH.Sum32(), err: werr}
+	}()
+	_, putErr := p.blobs.PutStream(ctx, blobsNamespace, id, pr)
+	if putErr != nil {
+		// Unblock the writer and let it observe the failure.
+		pr.CloseWithError(putErr)
+	}
+	res := <-resCh
+	if res.err != nil {
+		return 0, nil, 0, res.err
+	}
+	if putErr != nil {
+		return 0, nil, 0, putErr
+	}
+	return res.n, res.md5, res.crc, nil
 }
 
 // putLiveObject stores meta as the object's live generation. A versioned bucket
@@ -2974,18 +2972,12 @@ func (p *Provider) ObjectsGetMedia(ctx context.Context, nr *model.NormalizedRequ
 		return resp, perr
 	}
 	id := blobKey(bucket, object, meta.Generation)
-	// Resolve the CSEK key material first (it decides whether the read can be
-	// shared) and then load the plaintext. Non-CSEK reads of the same generation
-	// coalesce: concurrent readers of a large object share one decrypted buffer.
+	// Every read is a plaintext stream: a chunked blob decrypts record by
+	// record, so a download holds one record, not the object, and a range read
+	// decrypts only the records it overlaps. A legacy whole-object blob is
+	// still served, materialized once (shared between concurrent readers).
 	cseKey, err := csekKeyFor(nr, meta)
 	if err != nil {
-		return nil, err
-	}
-	plain, err := p.loadPlaintext(ctx, nr.AccountID, meta, id, cseKey)
-	if err != nil {
-		if errors.Is(err, errBlobMissing) {
-			return nil, model.NewProviderError("NotFound", "object not found", 404)
-		}
 		return nil, err
 	}
 	status := 200
@@ -2995,20 +2987,23 @@ func (p *Provider) ObjectsGetMedia(ctx context.Context, nr *model.NormalizedRequ
 			headers["x-goog-expiration"] = exp
 		}
 	}
-	body := plain
+	var body io.ReadCloser
 	// Honor HTTP Range requests (the gcs-connector uses them to fetch object
 	// footers and read large objects in chunks); otherwise the gcs-connector's
 	// GoogleCloudStorageReadChannel NPEs on a 200-with-full-body response.
 	if nr.Raw != nil {
 		if rng := nr.Raw.Header.Get("Range"); rng != "" {
-			total := int64(len(plain))
+			total := meta.Size
 			start, end, res := parseByteRange(rng, total)
 			switch res {
 			case rangeOK:
-				body = plain[start : end+1]
+				body, err = p.openPlaintextRange(ctx, nr.AccountID, meta, id, cseKey, start, end)
+				if err != nil {
+					return nil, mediaReadError(err)
+				}
 				status = http.StatusPartialContent
 				headers["Content-Range"] = fmt.Sprintf("bytes %d-%d/%d", start, end, total)
-				headers["Content-Length"] = strconv.Itoa(len(body))
+				headers["Content-Length"] = strconv.FormatInt(end-start+1, 10)
 			case rangeUnsatisfiable:
 				// A syntactically valid but unsatisfiable range (start at or past
 				// the end, or a zero-length suffix) is 416 Range Not Satisfiable
@@ -3027,14 +3022,30 @@ func (p *Provider) ObjectsGetMedia(ctx context.Context, nr *model.NormalizedRequ
 			}
 		}
 	}
+	if body == nil {
+		body, err = p.openPlaintext(ctx, nr.AccountID, meta, id, cseKey)
+		if err != nil {
+			return nil, mediaReadError(err)
+		}
+		headers["Content-Length"] = strconv.FormatInt(meta.Size, 10)
+	}
 	return &model.ProviderResponse{
 		HTTPStatus: status,
 		Data: map[string]any{
-			"_stream":           io.NopCloser(bytes.NewReader(body)),
+			"_stream":           body,
 			wire.ContentTypeKey: meta.ContentType,
 			wire.HeadersKey:     headers,
 		},
 	}, nil
+}
+
+// mediaReadError keeps the media download's 404 contract: a blob whose
+// metadata exists but whose bytes are gone is "object not found".
+func mediaReadError(err error) error {
+	if errors.Is(err, errBlobMissing) {
+		return model.NewProviderError("NotFound", "object not found", 404)
+	}
+	return err
 }
 
 // rangeParse is the outcome of parsing an HTTP Range header.
@@ -3255,23 +3266,11 @@ func (p *Provider) GetBucketCORSRules(bucket string) []map[string]any {
 	return nil
 }
 
-// readSourceRaw reads and decrypts an object's plaintext bytes.
-func (p *Provider) readSourceRaw(ctx context.Context, nr *model.NormalizedRequest, bucket, object string, params map[string]any) (gcs.ObjectMeta, []byte, error) {
-	meta, err := p.getObjectForRead(ctx, bucket, object, params)
-	if err != nil {
-		return gcs.ObjectMeta{}, nil, err
-	}
-	plain, err := p.readDecrypt(ctx, nr.AccountID, bucket, object, meta, params)
-	if err != nil {
-		return gcs.ObjectMeta{}, nil, err
-	}
-	return meta, plain, nil
-}
-
 // GetObjectData reads and decrypts an object's plaintext bytes, returning its
 // metadata and the full plaintext. generation selects a specific revision when
 // non-empty (empty = live); cseKey is required when the object is CSEK-
-// encrypted. Shared by the REST read path and the gRPC ReadObject.
+// encrypted. Shared by the REST read path and the gRPC ReadObject; the callers
+// that can stream should use OpenObject/OpenObjectRange instead.
 //
 // Without a CSEK key the plaintext is shared between concurrent readers of the
 // generation and is read-only: callers must not modify it or hold it past their
@@ -3295,22 +3294,28 @@ func (p *Provider) GetObjectData(ctx context.Context, project, bucket, object, g
 	return meta, plain, nil
 }
 
-// readDecrypt reads the ciphertext blob and decrypts it to plaintext, resolving
-// the CSEK key from params (empty when the object is server-DEK/CMEK encrypted).
-func (p *Provider) readDecrypt(ctx context.Context, project, bucket, object string, meta gcs.ObjectMeta, params map[string]any) ([]byte, error) {
-	nr := &model.NormalizedRequest{AccountID: project, Params: params}
-	cseKey, err := csekKeyFor(nr, meta)
-	if err != nil {
-		return nil, err
+// OpenRange returns the plaintext bytes [start, end] (inclusive) of an object
+// generation as a stream. The metadata lookup, generation selection and CSEK
+// key material are the caller's, as in GetObjectData. It is the streaming form
+// the gRPC read surfaces use: a chunked blob decrypts only the records the
+// range overlaps.
+func (p *Provider) OpenRange(ctx context.Context, project, bucket, object, generation string, cseKey []byte, start, end int64) (gcs.ObjectMeta, io.ReadCloser, error) {
+	params := map[string]any{}
+	if generation != "" {
+		params["generation"] = generation
 	}
-	plain, err := p.loadPlaintext(ctx, project, meta, blobKey(bucket, object, meta.Generation), cseKey)
+	meta, err := p.getObjectForRead(ctx, bucket, object, params)
+	if err != nil {
+		return gcs.ObjectMeta{}, nil, err
+	}
+	rc, err := p.openPlaintextRange(ctx, project, meta, blobKey(bucket, object, meta.Generation), cseKey, start, end)
 	if err != nil {
 		if errors.Is(err, errBlobMissing) {
-			return nil, model.NewProviderError("NotFound", "object not found", 404)
+			return gcs.ObjectMeta{}, nil, model.NewProviderError("NotFound", "object not found", 404)
 		}
-		return nil, err
+		return gcs.ObjectMeta{}, nil, err
 	}
-	return plain, nil
+	return meta, rc, nil
 }
 
 // ObjectsRewrite implements objects.rewrite (the GCS JSON API copy action used
@@ -3375,10 +3380,11 @@ func (p *Provider) copyObject(ctx context.Context, nr *model.NormalizedRequest) 
 	if g, _ := nr.Params["sourceGeneration"].(string); g != "" {
 		srcParams["generation"] = g
 	}
-	srcMeta, raw, err := p.readSourceRaw(ctx, nr, srcBucket, srcObject, srcParams)
+	srcMeta, srcReader, err := p.openSourceStream(ctx, nr.AccountID, srcBucket, srcObject, srcParams)
 	if err != nil {
 		return objectMeta{}, err
 	}
+	defer srcReader.Close()
 	if !objectMetaPreconditionMatches(srcMeta, sourcePrecondition(nr)) {
 		return objectMeta{}, model.NewProviderError("PreconditionFailed", "At least one of the pre-conditions you specified did not hold", 412)
 	}
@@ -3417,7 +3423,7 @@ func (p *Provider) copyObject(ctx context.Context, nr *model.NormalizedRequest) 
 	o.SelfLink = objectSelfLink(base, dstBucket, dstObject)
 	o.MediaLink = objectMediaLink(base, dstBucket, dstObject, o.Generation)
 
-	final, err := p.writeObjectRaw(ctx, nr, dstBucket, dstObject, o, writeBody{plain: raw}, p.bucketVersioned(ctx, dstBucket), "", true)
+	final, err := p.writeObjectStream(ctx, nr, dstBucket, dstObject, o, srcReader, p.bucketVersioned(ctx, dstBucket), "", true)
 	if err != nil {
 		return objectMeta{}, err
 	}
@@ -3539,10 +3545,11 @@ func (p *Provider) ObjectsMove(ctx context.Context, nr *model.NormalizedRequest)
 		return nil, err
 	}
 
-	srcMeta, raw, err := p.readSourceRaw(ctx, nr, srcBucket, srcObject, copySourceCSEKParams(nr))
+	srcMeta, srcReader, err := p.openSourceStream(ctx, nr.AccountID, srcBucket, srcObject, copySourceCSEKParams(nr))
 	if err != nil {
 		return nil, err
 	}
+	defer srcReader.Close()
 	if !objectMetaPreconditionMatches(srcMeta, sourcePrecondition(nr)) {
 		return nil, model.NewProviderError("PreconditionFailed", "At least one of the pre-conditions you specified did not hold", 412)
 	}
@@ -3563,9 +3570,14 @@ func (p *Provider) ObjectsMove(ctx context.Context, nr *model.NormalizedRequest)
 	o.SelfLink = objectSelfLink(base, dstBucket, dstObject)
 	o.MediaLink = objectMediaLink(base, dstBucket, dstObject, o.Generation)
 
-	final, err := p.writeObjectRaw(ctx, nr, dstBucket, dstObject, o, writeBody{plain: raw}, p.bucketVersioned(ctx, dstBucket), "", true)
+	final, err := p.writeObjectStream(ctx, nr, dstBucket, dstObject, o, srcReader, p.bucketVersioned(ctx, dstBucket), "", true)
 	if err != nil {
 		return nil, err
+	}
+	// The destination is durable; release the source stream before removing the
+	// source object.
+	if cerr := srcReader.Close(); cerr != nil {
+		return nil, cerr
 	}
 	if err := p.DeleteObjectData(ctx, srcBucket, srcObject, "", objectPrecondition(nr)); err != nil {
 		return nil, err
@@ -3634,7 +3646,10 @@ func (p *Provider) ObjectsCompose(ctx context.Context, nr *model.NormalizedReque
 		}
 	}
 
-	var buf bytes.Buffer
+	// Stream the sources into the destination in order: each source is a
+	// plaintext reader that decrypts record by record, so a compose holds one
+	// record per open source rather than the concatenated object.
+	var readers []io.ReadCloser
 	for _, s := range sources {
 		sm, _ := s.(map[string]any)
 		name, _ := sm["name"].(string)
@@ -3645,18 +3660,20 @@ func (p *Provider) ObjectsCompose(ctx context.Context, nr *model.NormalizedReque
 		// compose to be encrypted with the same key the caller supplies for the
 		// destination, and encrypts the resulting composite object with it. The
 		// request's x-goog-encryption-* headers therefore apply to the source
-		// reads as well as the destination write (writeObjectRaw resolves the
+		// reads as well as the destination write (writeObjectStream resolves the
 		// destination key independently).
 		srcParams := csekParamsFrom(nr.Params, wire.CSEKAlgorithm, wire.CSEKKey, wire.CSEKKeySHA256)
 		if g, _ := sm["generation"].(string); g != "" {
 			srcParams["generation"] = g
 		}
-		_, raw, err := p.readSourceRaw(ctx, nr, bucket, name, srcParams)
+		_, rc, err := p.openSourceStream(ctx, nr.AccountID, bucket, name, srcParams)
 		if err != nil {
 			return nil, err
 		}
-		buf.Write(raw)
+		readers = append(readers, rc)
 	}
+	composeBody := &multiReadCloser{readers: readers}
+	defer composeBody.Close()
 
 	now := clock.Now()
 	o := objectMeta{
@@ -3700,7 +3717,7 @@ func (p *Provider) ObjectsCompose(ctx context.Context, nr *model.NormalizedReque
 	o.SelfLink = objectSelfLink(base, bucket, object)
 	o.MediaLink = objectMediaLink(base, bucket, object, o.Generation)
 
-	final, err := p.writeObjectRaw(ctx, nr, bucket, object, o, writeBody{plain: buf.Bytes()}, p.bucketVersioned(ctx, bucket), "", false)
+	final, err := p.writeObjectStream(ctx, nr, bucket, object, o, composeBody, p.bucketVersioned(ctx, bucket), "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -3908,38 +3925,6 @@ func csekKeyFor(nr *model.NormalizedRequest, meta gcs.ObjectMeta) ([]byte, error
 	return key, nil
 }
 
-// decryptObjectWithKey returns the plaintext for a stored ciphertext given the
-// already-resolved CSEK key (nil for server-DEK/CMEK-encrypted objects). This
-// is the transport-agnostic core shared by the REST read path and the gRPC
-// ReadObject. cseKey is non-nil only when the caller supplied CSEK material.
-//
-// The decrypt is in place: ciphertext must be a buffer the caller owns (the one
-// readCiphertext allocated) and is unusable afterwards, because the plaintext
-// overwrites it. This is what keeps a read to one object-sized buffer.
-func (p *Provider) decryptObjectWithKey(ctx context.Context, project string, meta gcs.ObjectMeta, ciphertext []byte, cseKey []byte) ([]byte, error) {
-	if meta.CSEKeySHA256 == "" {
-		if len(cseKey) != 0 {
-			return nil, csekError(csekReasonResourceNotEncrypted,
-				"the resource is not encrypted with a customer-supplied encryption key")
-		}
-		rawDEK, err := p.encryptor.Unwrap(ctx, project, meta.KmsKeyName, meta.WrappedDEK)
-		if err != nil {
-			return nil, err
-		}
-		return kmsstore.DecryptDataInPlace(rawDEK, ciphertext, nil)
-	}
-	if len(cseKey) != 32 {
-		return nil, csekError(csekReasonKeyFormatInvalid,
-			"invalid customer-supplied encryption key")
-	}
-	sum := sha256.Sum256(cseKey)
-	if base64.StdEncoding.EncodeToString(sum[:]) != meta.CSEKeySHA256 {
-		return nil, csekError(csekReasonKeyIncorrect,
-			"the provided customer-supplied encryption key is incorrect")
-	}
-	return kmsstore.DecryptDataInPlace(cseKey, ciphertext, nil)
-}
-
 // OpenObject opens the plaintext of the live generation of bucket/object as a
 // stream. It is the server-side object read used by other emulated services
 // (BigQuery gs:// load sources) that hold a plain gs://bucket/object reference
@@ -3950,11 +3935,10 @@ func (p *Provider) decryptObjectWithKey(ctx context.Context, project string, met
 // encryption key cannot be supplied: a CSEK-encrypted object is rejected.
 // gcs.ErrNoSuchObject is returned when the object (or its bytes) is absent.
 //
-// Envelope encryption is whole-object AES-GCM (TODO(streaming-AEAD), tracked as
-// the chunked-format follow-up), so the plaintext is decrypted to one buffer
-// before it is handed over as a reader; concurrent OpenObject calls for the
-// same live generation share that buffer through loadPlaintext. The stream
-// boundary keeps the load pipeline from holding more than this one object.
+// The plaintext is decrypted as a stream (one chunked record at a time), so a
+// gs:// load pipeline reads the object without the provider holding it whole; a
+// legacy whole-object blob is materialized once and shared with concurrent
+// readers.
 func (p *Provider) OpenObject(ctx context.Context, bucket, object string) (io.ReadCloser, error) {
 	meta, err := p.objects.GetObjectMeta(ctx, bucket, object)
 	if err != nil {
@@ -3963,14 +3947,14 @@ func (p *Provider) OpenObject(ctx context.Context, bucket, object string) (io.Re
 	if meta.CSEKeySHA256 != "" {
 		return nil, fmt.Errorf("storage: object %s/%s is customer-supplied-encryption encrypted; server-side fetch is unsupported", bucket, object)
 	}
-	plain, err := p.loadPlaintext(ctx, "", meta, BlobKey(bucket, object, meta.Generation), nil)
+	rc, err := p.openPlaintext(ctx, "", meta, BlobKey(bucket, object, meta.Generation), nil)
 	if err != nil {
 		if errors.Is(err, errBlobMissing) {
 			return nil, gcs.ErrNoSuchObject
 		}
 		return nil, err
 	}
-	return io.NopCloser(bytes.NewReader(plain)), nil
+	return rc, nil
 }
 
 // FetchObjectBytes returns the plaintext bytes of the live generation of
@@ -5641,9 +5625,6 @@ func (p *Provider) ObjectsInsertResumable(ctx context.Context, nr *model.Normali
 	nr.Params["bucket"] = bucket
 	nr.Params["object"] = object
 	nr.Params[wire.StreamKey] = stream
-	// The session length sizes the finalize read buffer: the request's own
-	// Content-Length covers only the last chunk.
-	nr.Params[streamLengthKey] = length
 	nr.Params[wire.ContentTypeKey] = contentType
 	if contentEncoding != "" {
 		nr.Params["contentEncoding"] = contentEncoding
