@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	objectstore "jaiscloud/internal/aws/store/object"
+	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 )
@@ -224,6 +224,51 @@ func (p *ObjectProvider) resolveSSE(ctx context.Context, nr *model.NormalizedReq
 		}
 	}
 	return "AES256", "", "", nil // AWS default since Jan 2023
+}
+
+// SSE-C read errors, as real S3 reports them for GetObject, HeadObject and a
+// copy source (CopyObject, UploadPartCopy).
+const (
+	ssecMissingKeyMsg = "The object was stored using a form of Server Side Encryption. The correct parameters must be provided to retrieve the object."
+	ssecWrongKeyMsg   = "Requests specifying Server Side Encryption with Customer provided keys must provide the correct secret key."
+)
+
+// checkSSECKey enforces the SSE-C contract for reading an object: an object
+// stored with a customer-provided key can only be read with the same key. The
+// emulator stores object bytes unencrypted, so this metadata check is the whole
+// of SSE-C on read: a missing key is 400 InvalidRequest and a different key is
+// 403 AccessDenied. prefix selects the request headers: "_" for the object's
+// own x-amz-server-side-encryption-customer-* headers, "_copy_source_" for the
+// x-amz-copy-source-server-side-encryption-customer-* headers of a copy.
+func checkSSECKey(nr *model.NormalizedRequest, m objectstore.ObjectMeta, prefix string) error {
+	if m.SSECKeyMD5 == "" {
+		return nil
+	}
+	keyMD5 := strParam(nr.Params, prefix+"server_side_encryption_customer_key_md5")
+	keyB64 := strParam(nr.Params, prefix+"server_side_encryption_customer_key")
+	if keyMD5 == "" && keyB64 == "" {
+		return model.NewProviderError("InvalidRequest", ssecMissingKeyMsg, 400)
+	}
+	if keyB64 != "" {
+		// A supplied key must hash to the supplied MD5 (or stand in for a
+		// missing one); the stored MD5 is then compared against it.
+		keyBytes, err := base64.StdEncoding.DecodeString(keyB64)
+		if err != nil || len(keyBytes) != 32 {
+			return model.NewProviderError("InvalidArgument",
+				"The secret key was invalid for the specified algorithm", 400)
+		}
+		h := md5.Sum(keyBytes)
+		computed := base64.StdEncoding.EncodeToString(h[:])
+		if keyMD5 != "" && keyMD5 != computed {
+			return model.NewProviderError("InvalidArgument",
+				"The calculated MD5 hash of the key did not match the hash that was provided", 400)
+		}
+		keyMD5 = computed
+	}
+	if keyMD5 != m.SSECKeyMD5 {
+		return model.NewProviderError("AccessDenied", ssecWrongKeyMsg, 403)
+	}
+	return nil
 }
 
 func sseResponseData(data map[string]any, enc, kmsKey, ssecMD5 string) {

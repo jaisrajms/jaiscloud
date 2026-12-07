@@ -266,8 +266,6 @@ func computeChecksumValue(data []byte, algo string) string {
 func (p *ObjectProvider) writeChecksums(ctx context.Context, bucket, key string, r io.Reader, extraAlgo string) (etagVal, crc32Val, extraChecksum string, n int64, err error) {
 	md5h := md5.New()
 	crc32h := newCRC32()
-	writers := []io.Writer{md5h, crc32h}
-
 	var extraH hash.Hash
 	var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
 	switch extraAlgo {
@@ -278,12 +276,12 @@ func (p *ObjectProvider) writeChecksums(ctx context.Context, bucket, key string,
 	case "SHA256":
 		extraH = sha256.New()
 	}
-	if extraH != nil {
-		writers = append(writers, extraH)
-	}
 
-	tee := io.TeeReader(r, io.MultiWriter(writers...))
-	n, err = p.blobs.PutStream(ctx, bucket, key, tee)
+	hashers := []io.Writer{md5h, crc32h}
+	if extraH != nil {
+		hashers = append(hashers, extraH)
+	}
+	n, err = blobfs.PutStreamHashed(ctx, p.blobs, bucket, key, r, hashers...)
 	if err != nil {
 		return "", "", "", 0, err
 	}
@@ -366,56 +364,6 @@ func (a *awsChunkedReader) Read(p []byte) (int, error) {
 		a.r.ReadString('\n')
 	}
 	return n, err
-}
-
-// ─── seqPartReader ────────────────────────────────────────────────────────────
-//
-// Reads multipart upload parts sequentially, opening one at a time to keep
-// the number of concurrent open file descriptors to O(1).
-
-type seqPartReader struct {
-	ctx      context.Context
-	blobs    blobfs.BlobStore
-	bucket   string
-	uploadID string
-	parts    []objectstore.PartMeta
-	idx      int
-	current  io.ReadCloser
-}
-
-func (s *seqPartReader) Read(p []byte) (int, error) {
-	for {
-		if s.current == nil {
-			if s.idx >= len(s.parts) {
-				return 0, io.EOF
-			}
-			part := s.parts[s.idx]
-			s.idx++
-			partKey := fmt.Sprintf("%s/part%d", s.uploadID, part.PartNumber)
-			rc, err := s.blobs.GetStream(s.ctx, s.bucket+"/__parts__", partKey, 0, -1)
-			if err != nil {
-				return 0, err
-			}
-			s.current = rc
-		}
-		n, err := s.current.Read(p)
-		if err == io.EOF {
-			s.current.Close()
-			s.current = nil
-			if n > 0 {
-				return n, nil
-			}
-			continue
-		}
-		return n, err
-	}
-}
-
-func (s *seqPartReader) Close() error {
-	if s.current != nil {
-		return s.current.Close()
-	}
-	return nil
 }
 
 // ─── shared helpers used across files ────────────────────────────────────────

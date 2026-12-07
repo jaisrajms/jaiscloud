@@ -229,6 +229,9 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 		"x-amz-server-side-encryption-customer-algorithm",
 		"x-amz-server-side-encryption-customer-key",
 		"x-amz-server-side-encryption-customer-key-MD5",
+		"x-amz-copy-source-server-side-encryption-customer-algorithm",
+		"x-amz-copy-source-server-side-encryption-customer-key",
+		"x-amz-copy-source-server-side-encryption-customer-key-MD5",
 	} {
 		if v := r.Header.Get(hdr); v != "" {
 			paramKey := "_" + strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(hdr, "x-amz-"), "-", "_"))
