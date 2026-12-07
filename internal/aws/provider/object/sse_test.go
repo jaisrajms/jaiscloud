@@ -469,3 +469,66 @@ func TestPutObject_RejectedSSEKeepsExistingObject(t *testing.T) {
 		t.Fatalf("a rejected PutObject replaced the stored bytes: %q", stored)
 	}
 }
+
+// TestSSEC_RangeReadRequiresKey: a ranged GET of an SSE-C object enforces the
+// key like a full read and serves the window from the plaintext blob.
+func TestSSEC_RangeReadRequiresKey(t *testing.T) {
+	ctx := context.Background()
+	p, _, _ := newSSEProvider(t)
+	key := newSSEKey(12)
+	streamingPut(t, p, withSSEC(map[string]any{"_bucket": "b", "_key": "k"}, "_", key), []byte("0123456789abcdef"))
+
+	_, err := p.GetObject(ctx, &model.NormalizedRequest{Params: map[string]any{"_bucket": "b", "_key": "k", "_range": "bytes=4-7"}})
+	wantProviderError(t, err, "InvalidRequest", 400)
+	_, err = p.GetObject(ctx, &model.NormalizedRequest{Params: withSSEC(map[string]any{"_bucket": "b", "_key": "k", "_range": "bytes=4-7"}, "_", newSSEKey(13))})
+	wantProviderError(t, err, "AccessDenied", 403)
+
+	resp, err := p.GetObject(ctx, &model.NormalizedRequest{Params: withSSEC(map[string]any{"_bucket": "b", "_key": "k", "_range": "bytes=4-7"}, "_", key)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readBody(t, resp); string(got) != "4567" {
+		t.Fatalf("ranged SSE-C read %q, want %q", got, "4567")
+	}
+}
+
+// TestMultipart_SSECWrongPartKeyAndPlaintextAtRest: a part sent with a
+// different SSE-C key than the upload's is refused, and the completed object
+// is stored as plaintext.
+func TestMultipart_SSECWrongPartKeyAndPlaintextAtRest(t *testing.T) {
+	ctx := context.Background()
+	p, _, blobs := newSSEProvider(t)
+	key := newSSEKey(14)
+	cr, err := p.CreateMultipartUpload(ctx, &model.NormalizedRequest{Params: withSSEC(map[string]any{"_bucket": "b", "_key": "mp"}, "_", key)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadID := cr.Data["UploadId"].(string)
+	part := func(n string, k sseKey, body string) error {
+		params := withSSEC(map[string]any{"_bucket": "b", "_key": "mp", "uploadId": uploadID, "partNumber": n, "_body": []byte(body)}, "_", k)
+		_, err := p.UploadPart(ctx, &model.NormalizedRequest{Params: params})
+		return err
+	}
+	wantProviderError(t, part("1", newSSEKey(15), "x"), "AccessDenied", 403)
+	if err := part("1", key, "hello world"); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, "http://localhost/b/mp", nil)
+	if _, err := p.CompleteMultipartUpload(ctx, &model.NormalizedRequest{
+		Params: map[string]any{"_bucket": "b", "_key": "mp", "uploadId": uploadID},
+		Raw:    req,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := blobs.Get(ctx, "b", "mp")
+	if err != nil || string(stored) != "hello world" {
+		t.Fatalf("stored multipart object %q (err=%v), want plaintext", stored, err)
+	}
+	head, err := p.HeadObject(ctx, &model.NormalizedRequest{Params: withSSEC(map[string]any{"_bucket": "b", "_key": "mp"}, "_", key)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Data["_ssec_key_md5"] != key.md5 {
+		t.Fatalf("HEAD lost the SSE-C key MD5: %v", head.Data)
+	}
+}

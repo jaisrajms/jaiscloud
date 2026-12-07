@@ -1127,10 +1127,10 @@ func TestResumableUploadSpillsToTempFileAndCleansUp(t *testing.T) {
 	// The session must have spilled: bytes live in a temp file, not memory.
 	svc.mu.Lock()
 	sess := svc.uploads[uploadID]
-	spilled := sess != nil && sess.tmpFile != nil && sess.buf == nil
+	spilled := sess != nil && sess.spool != nil && sess.spool.Spilled()
 	var tmpPath string
 	if spilled {
-		tmpPath = sess.tmpPath
+		tmpPath = sess.spool.Path()
 	}
 	svc.mu.Unlock()
 	if !spilled {
@@ -1205,8 +1205,8 @@ func TestResetRemovesSpillFiles(t *testing.T) {
 	svc.mu.Lock()
 	sess := svc.uploads[uploadID]
 	var tmpPath string
-	if sess != nil {
-		tmpPath = sess.tmpPath
+	if sess != nil && sess.spool != nil {
+		tmpPath = sess.spool.Path()
 	}
 	svc.mu.Unlock()
 	if tmpPath == "" {
@@ -2092,14 +2092,17 @@ func TestDropBucketUploadsSpillLifecycle(t *testing.T) {
 	_, svc, cleanup := newStorageTestServer(t)
 	defer cleanup()
 
-	unclaimed := &uploadSession{bucket: "bucket-a", object: "a"}
-	if err := spillUploadSession(unclaimed); err != nil {
-		t.Fatalf("spill unclaimed: %v", err)
+	// A threshold of 1 byte forces each spool to spill on its first write.
+	spilled := func() *blobfs.Spool {
+		sp := blobfs.NewSpool("jaiscloud-gcp-grpc-resumable-*", 1)
+		if _, err := sp.Write([]byte("spilled")); err != nil || !sp.Spilled() {
+			t.Fatalf("spool did not spill: %v", err)
+		}
+		return sp
 	}
-	claimed := &uploadSession{bucket: "bucket-a", object: "b", streams: 1}
-	if err := spillUploadSession(claimed); err != nil {
-		t.Fatalf("spill claimed: %v", err)
-	}
+	unclaimed := &uploadSession{bucket: "bucket-a", object: "a", spool: spilled()}
+	claimed := &uploadSession{bucket: "bucket-a", object: "b", streams: 1, spool: spilled()}
+	unclaimedPath, claimedPath := unclaimed.spool.Path(), claimed.spool.Path()
 	svc.mu.Lock()
 	svc.uploads["u1"] = unclaimed
 	svc.uploads["u2"] = claimed
@@ -2107,17 +2110,17 @@ func TestDropBucketUploadsSpillLifecycle(t *testing.T) {
 
 	svc.dropBucketUploads("bucket-a")
 
-	if _, err := os.Stat(unclaimed.tmpPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(unclaimedPath); !os.IsNotExist(err) {
 		t.Fatalf("unclaimed session spill survived invalidation (stat err=%v)", err)
 	}
-	if _, err := os.Stat(claimed.tmpPath); err != nil {
+	if _, err := os.Stat(claimedPath); err != nil {
 		t.Fatalf("a stream-claimed session's spill must survive until release: %v", err)
 	}
 	if err := svc.appendData(claimed, 0, []byte("x")); !isHTTPNotFound(err) {
 		t.Fatalf("appendData on an invalidated claimed session = %v, want NotFound", err)
 	}
 	svc.releaseStream(claimed)
-	if _, err := os.Stat(claimed.tmpPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(claimedPath); !os.IsNotExist(err) {
 		t.Fatalf("claimed session spill survived release (stat err=%v)", err)
 	}
 }

@@ -236,18 +236,29 @@ func isS3StreamingUpload(r *http.Request) bool {
 
 // isGCSStreamingUpload returns true for GCS uploads whose body is raw object
 // data that should be streamed, not buffered. Detection is purely from
-// path/method/query so no body is read first. Both simple media uploads and
+// path/method/query so no body is read first. Simple media uploads and
 // multipart/related uploads stream (multipart metadata is small and read first;
-// the media part is streamed). Resumable chunks are bounded and excluded here —
-// their accumulation is handled by the provider's spill-to-file session.
+// the media part is streamed). Resumable chunk uploads (identified by
+// upload_id) stream too: the provider copies each chunk straight into the
+// session's spool, so a large chunk is never held in memory. The resumable
+// session start carries JSON metadata and stays buffered.
 func isGCSStreamingUpload(r *http.Request) bool {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		return false
 	}
-	if !strings.HasPrefix(r.URL.Path, "/upload/storage/v1/") {
+	path := r.URL.Path
+	q := r.URL.Query()
+	if q.Get("upload_id") != "" {
+		// Chunk upload or status query on any session URI form, including
+		// the client-rewritten /storage/v1/ form the adapter accepts.
+		return strings.HasPrefix(path, "/upload/storage/v1/") ||
+			strings.HasPrefix(path, "/resumable/upload/storage/v1/") ||
+			strings.HasPrefix(path, "/storage/v1/")
+	}
+	if r.Method != http.MethodPost || !strings.HasPrefix(path, "/upload/storage/v1/") {
 		return false
 	}
-	switch r.URL.Query().Get("uploadType") {
+	switch q.Get("uploadType") {
 	case "media", "multipart":
 		return true
 	}
