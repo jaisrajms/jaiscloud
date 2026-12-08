@@ -9,6 +9,10 @@ import (
 // ProviderInterface is the subset of *firestore.Provider used by the Firestore
 // UI handlers. It keeps the UI decoupled from the provider package.
 type ProviderInterface interface {
+	// ListDatabases returns the project's Firestore databases, including the
+	// implicit (default) database.
+	ListDatabases(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error)
+
 	// ListCollectionIds returns the top-level collection IDs of the database.
 	ListCollectionIds(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error)
 

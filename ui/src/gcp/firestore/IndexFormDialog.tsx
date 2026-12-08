@@ -20,6 +20,7 @@ import {
   type CreateIndexRequest,
   type FirestoreQueryScope,
 } from '../../api/gcp/firestore'
+import { useFirestoreDatabase } from './database'
 import { indexFieldFromRow, type IndexFieldMode, type IndexFieldRow } from './indexes'
 
 const FIELD_MODES: { value: IndexFieldMode; label: string }[] = [
@@ -47,6 +48,7 @@ export interface IndexFormDialogProps {
  * server-side core. */
 export function IndexFormDialog({ open, onClose }: IndexFormDialogProps) {
   const queryClient = useQueryClient()
+  const { database } = useFirestoreDatabase()
   const [collectionGroup, setCollectionGroup] = useState('')
   const [queryScope, setQueryScope] = useState<FirestoreQueryScope>('COLLECTION')
   const [rows, setRows] = useState<IndexFieldRow[]>([newRow(), newRow()])
@@ -66,7 +68,7 @@ export function IndexFormDialog({ open, onClose }: IndexFormDialogProps) {
   }
 
   const create = useMutation({
-    mutationFn: (body: CreateIndexRequest) => createIndex(body),
+    mutationFn: (body: CreateIndexRequest) => createIndex(body, { database }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['gcp', 'firestore', 'indexes'] })
       onClose()

@@ -36,6 +36,8 @@ import { useAccount } from '../../context/AccountContext'
 import { GcpCodeEditor } from '../common/GcpCodeEditor'
 import { GcpDataTable, type GcpColumn } from '../common/GcpDataTable'
 import { GcpPageHeader } from '../common/GcpPageHeader'
+import { FirestoreDatabasePicker } from './DatabasePicker'
+import { useFirestoreDatabase, withDatabase } from './database'
 import { FirestoreTabs } from './FirestoreTabs'
 import {
   buildStructuredQuery,
@@ -59,6 +61,7 @@ const DEFAULT_RAW = `{
  * raw StructuredQuery editor, rendering the matching documents. */
 export function QueryPage() {
   const { accountId } = useAccount()
+  const { database } = useFirestoreDatabase()
   const [searchParams] = useSearchParams()
   const [mode, setMode] = useState<'builder' | 'raw'>('builder')
   const [scope, setScope] = useState('')
@@ -89,7 +92,7 @@ export function QueryPage() {
   }, [collectionParam])
 
   const execute = useMutation({
-    mutationFn: (body: RunQueryRequest) => runQuery(body),
+    mutationFn: (body: RunQueryRequest) => runQuery(body, { database }),
   })
 
   // Collection-id suggestions: the root collections, or the parent scope's
@@ -97,8 +100,8 @@ export function QueryPage() {
   // typable so a not-yet-created id (and a collection group) still works.
   const scopeTarget = scopeDocumentTarget(scope.trim())
   const rootCollections = useQuery({
-    queryKey: ['gcp', 'firestore', 'collections', accountId],
-    queryFn: () => listCollections(),
+    queryKey: ['gcp', 'firestore', 'collections', accountId, database],
+    queryFn: () => listCollections({ database }),
     enabled: !scopeTarget,
   })
   const subcollections = useQuery({
@@ -109,8 +112,9 @@ export function QueryPage() {
       scopeTarget?.collection,
       scopeTarget?.document,
       accountId,
+      database,
     ],
-    queryFn: () => listSubcollections(scopeTarget!.collection, scopeTarget!.document),
+    queryFn: () => listSubcollections(scopeTarget!.collection, scopeTarget!.document, { database }),
     enabled: Boolean(scopeTarget),
   })
   const collectionOptions =
@@ -170,7 +174,10 @@ export function QueryPage() {
       render: (document) => (
         <Link
           component={RouterLink}
-          to={`/gcp/firestore/collections/${encodeFirestorePath(document.collection)}/documents/${encodeFirestoreId(document.id)}`}
+          to={withDatabase(
+            `/gcp/firestore/collections/${encodeFirestorePath(document.collection)}/documents/${encodeFirestoreId(document.id)}`,
+            database,
+          )}
         >
           {document.id}
         </Link>
@@ -242,7 +249,8 @@ export function QueryPage() {
       <GcpPageHeader
         id="firestore"
         title="Query"
-        subtitle={`Firestore query runner · project ${accountId || '—'}`}
+        subtitle={`Firestore query runner · project ${accountId || '—'} · database ${database}`}
+        actions={<FirestoreDatabasePicker />}
       >
         <FirestoreTabs />
       </GcpPageHeader>

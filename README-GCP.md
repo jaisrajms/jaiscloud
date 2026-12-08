@@ -673,7 +673,7 @@ The console is a single React app embedded in the binary (no separate server or 
 
 - **Cloud Storage** — full bucket and object management over `/api/ui/v1/gcp/storage`: list/create/delete buckets; browse objects and folders; upload, download, inspect, update (holds/metadata) and delete objects; list and restore noncurrent versions; and configure bucket versioning, lifecycle, retention (including locking), default event-based holds, IAM policies and ACLs.
 - **Pub/Sub** — topics and subscriptions over `/api/ui/v1/gcp/pubsub`: list/create/delete, topic/subscription detail, publish, subscription updates, and topic/subscription IAM.
-- **Firestore** — collections and documents over `/api/ui/v1/gcp/firestore`: browse root collections and documents, and create/update/delete documents with the typed field encoding.
+- **Firestore** — collections and documents over `/api/ui/v1/gcp/firestore`: browse root collections and documents, and create/update/delete documents with the typed field encoding. A database picker scopes the Collections, Query and Indexes pages to any database in the project (the implicit `(default)` or a named database).
 - **Compute Engine** — instances over `/api/ui/v1/gcp/compute`: an aggregated list across zones with detail, start, stop and delete.
 - **Cloud Run** — services and revisions over `/api/ui/v1/gcp/run`: services aggregated across regions, service/revision detail, and delete.
 - **BigQuery** — datasets, tables and jobs over `/api/ui/v1/gcp/bigquery`: list/create/delete datasets and tables, view a table's schema and a read-only row preview, and list/inspect/cancel/delete jobs.

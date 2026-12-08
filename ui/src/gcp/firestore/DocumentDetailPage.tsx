@@ -25,6 +25,8 @@ import {
   type Collection,
 } from '../../api/gcp/firestore'
 import { useAccount } from '../../context/AccountContext'
+import { FirestoreDatabasePicker } from './DatabasePicker'
+import { useFirestoreDatabase, withDatabase } from './database'
 import { JsonEditor } from './JsonEditor'
 import { parseJsonObject, decodeFirestoreId, decodeFirestorePath, encodeFirestorePath } from './util'
 import { CreateDocumentDialog } from './CreateDocumentDialog'
@@ -43,6 +45,7 @@ export function DocumentDetailPage() {
   const collection = decodeFirestorePath(collectionParam)
   const documentId = decodeFirestoreId(documentParam)
   const { accountId } = useAccount()
+  const { database } = useFirestoreDatabase()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [text, setText] = useState('')
@@ -51,14 +54,22 @@ export function DocumentDetailPage() {
   const [startCollectionOpen, setStartCollectionOpen] = useState(false)
 
   const query = useQuery({
-    queryKey: ['gcp', 'firestore', 'document', collection, documentId, accountId],
-    queryFn: () => getDocument(collection, documentId),
+    queryKey: ['gcp', 'firestore', 'document', collection, documentId, accountId, database],
+    queryFn: () => getDocument(collection, documentId, { database }),
     enabled: Boolean(collection && documentId),
   })
 
   const subcollections = useQuery({
-    queryKey: ['gcp', 'firestore', 'subcollections', collection, documentId, accountId],
-    queryFn: () => listSubcollections(collection, documentId),
+    queryKey: [
+      'gcp',
+      'firestore',
+      'subcollections',
+      collection,
+      documentId,
+      accountId,
+      database,
+    ],
+    queryFn: () => listSubcollections(collection, documentId, { database }),
     // Load unconditionally: a missing parent document (404 on GET) still has
     // subcollections, and they are what let the user browse below it.
     enabled: Boolean(collection && documentId),
@@ -75,7 +86,12 @@ export function DocumentDetailPage() {
 
   const save = useMutation({
     mutationFn: (fields: Record<string, unknown>) =>
-      updateDocument(collection, documentId, { fields, updateTime: query.data?.updateTime }),
+      updateDocument(
+        collection,
+        documentId,
+        { fields, updateTime: query.data?.updateTime },
+        { database },
+      ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['gcp', 'firestore'] })
       setSaved(true)
@@ -83,10 +99,12 @@ export function DocumentDetailPage() {
   })
 
   const remove = useMutation({
-    mutationFn: () => deleteDocument(collection, documentId),
+    mutationFn: () => deleteDocument(collection, documentId, { database }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['gcp', 'firestore'] })
-      navigate(`/gcp/firestore/collections/${encodeFirestorePath(collection)}`)
+      navigate(
+        withDatabase(`/gcp/firestore/collections/${encodeFirestorePath(collection)}`, database),
+      )
     },
   })
 
@@ -114,9 +132,10 @@ export function DocumentDetailPage() {
       render: (sub) => (
         <Link
           component={RouterLink}
-          to={`/gcp/firestore/collections/${encodeFirestorePath(
-            `${collection}/${documentId}/${sub.id}`,
-          )}`}
+          to={withDatabase(
+            `/gcp/firestore/collections/${encodeFirestorePath(`${collection}/${documentId}/${sub.id}`)}`,
+            database,
+          )}
         >
           {sub.id}
         </Link>
@@ -133,7 +152,10 @@ export function DocumentDetailPage() {
       >
         <IconButton
           component={RouterLink}
-          to={`/gcp/firestore/collections/${encodeFirestorePath(collection)}`}
+          to={withDatabase(
+            `/gcp/firestore/collections/${encodeFirestorePath(collection)}`,
+            database,
+          )}
           aria-label="Back to documents"
         >
           <ArrowBackIcon />
@@ -141,9 +163,10 @@ export function DocumentDetailPage() {
         <Box sx={{ flexGrow: 1, minWidth: 0 }}>
           <GcpPageTitle id="firestore">{documentId}</GcpPageTitle>
           <Typography variant="body2" color="text.secondary">
-            {collection} · project {accountId || '—'}
+            {collection} · project {accountId || '—'} · database {database}
           </Typography>
         </Box>
+        <FirestoreDatabasePicker />
         <Button
           variant="contained"
           startIcon={<SaveOutlinedIcon />}
@@ -257,7 +280,12 @@ export function DocumentDetailPage() {
         collectionPrefix={`${collection}/${documentId}`}
         onCreated={(createdCollection) => {
           // The dialog already invalidates the firestore queries on success.
-          navigate(`/gcp/firestore/collections/${encodeFirestorePath(createdCollection)}`)
+          navigate(
+            withDatabase(
+              `/gcp/firestore/collections/${encodeFirestorePath(createdCollection)}`,
+              database,
+            ),
+          )
         }}
       />
     </Box>

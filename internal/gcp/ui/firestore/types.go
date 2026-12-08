@@ -10,7 +10,24 @@
 // integer.
 package firestoreui
 
-// Collection is the UI representation of a top-level Firestore collection.
+// Database is the UI representation of a Firestore database in the selected
+// project. ID is the short database id — "(default)" or a named database such
+// as "orders-db" — and is the value sent back as the ?database= query param.
+type Database struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Type       string `json:"type,omitempty"`
+	LocationID string `json:"locationId,omitempty"`
+}
+
+// ListDatabasesResponse is the response for GET /databases.
+type ListDatabasesResponse struct {
+	Databases []Database `json:"databases"`
+	Total     int        `json:"total"`
+}
+
+// Collection is the UI representation of a top-level Firestore collection
+// within the selected database.
 type Collection struct {
 	ID string `json:"id"`
 }
