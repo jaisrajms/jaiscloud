@@ -12,18 +12,21 @@ import { GcpPageHeader } from '../common/GcpPageHeader'
 import { GcpRowDetail } from '../common/GcpRowDetail'
 import { GcpToolbar } from '../common/GcpToolbar'
 import { filterRows } from '../common/pagination'
+import { FirestoreDatabasePicker } from './DatabasePicker'
+import { useFirestoreDatabase, withDatabase } from './database'
 import { encodeFirestorePath } from './util'
 
 /** Firestore root collections. Clicking a collection browses its documents. */
 export function CollectionsPage() {
   const { accountId } = useAccount()
+  const { database } = useFirestoreDatabase()
   const [createOpen, setCreateOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<string[]>([])
 
   const collections = useQuery({
-    queryKey: ['gcp', 'firestore', 'collections', accountId],
-    queryFn: () => listCollections(),
+    queryKey: ['gcp', 'firestore', 'collections', accountId, database],
+    queryFn: () => listCollections({ database }),
   })
 
   const rows = filterRows(collections.data?.collections ?? [], filter, (collection) => collection.id)
@@ -37,7 +40,10 @@ export function CollectionsPage() {
       render: (collection) => (
         <Link
           component={RouterLink}
-          to={`/gcp/firestore/collections/${encodeFirestorePath(collection.id)}`}
+          to={withDatabase(
+            `/gcp/firestore/collections/${encodeFirestorePath(collection.id)}`,
+            database,
+          )}
         >
           {collection.id}
         </Link>
@@ -50,7 +56,10 @@ export function CollectionsPage() {
       render: (collection) => (
         <Link
           component={RouterLink}
-          to={`/gcp/firestore/query?collection=${encodeURIComponent(collection.id)}`}
+          to={withDatabase(
+            `/gcp/firestore/query?collection=${encodeURIComponent(collection.id)}`,
+            database,
+          )}
           aria-label={`Query collection ${collection.id}`}
         >
           Query
@@ -64,11 +73,14 @@ export function CollectionsPage() {
       <GcpPageHeader
         id="firestore"
         title="Firestore"
-        subtitle={`Collections · project ${accountId || '—'}`}
+        subtitle={`Collections · project ${accountId || '—'} · database ${database}`}
         actions={
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>
-            Create document
-          </Button>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <FirestoreDatabasePicker />
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>
+              Create document
+            </Button>
+          </Stack>
         }
       >
         <FirestoreTabs />

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"jaiscloud/internal/config"
@@ -16,7 +17,33 @@ import (
 // defaultDatabase is the Firestore default database id.
 const defaultDatabase = "(default)"
 
-const documentsPrefix = "databases/" + defaultDatabase + "/documents"
+// databaseIDRe mirrors the Admin API's named-database constraint
+// (internal/gcp/provider/firestore/admin.go databaseIDRe): 4-63 characters,
+// starting with a lowercase letter, lowercase letters/digits/hyphens. The
+// implicit "(default)" database is handled separately.
+var databaseIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{3,62}$`)
+
+// databaseParam returns the selected database from the ?database= query
+// parameter, defaulting to the implicit (default) database. A malformed id is
+// rejected so a hand-edited URL cannot address an unintended namespace.
+func databaseParam(r *http.Request) (string, bool) {
+	db := r.URL.Query().Get("database")
+	switch db {
+	case "":
+		return defaultDatabase, true
+	case defaultDatabase:
+		return db, true
+	}
+	if !databaseIDRe.MatchString(db) {
+		return "", false
+	}
+	return db, true
+}
+
+// documentsPrefix is the relative resource name of a database's documents root.
+func documentsPrefix(database string) string {
+	return "databases/" + database + "/documents"
+}
 
 // Handler serves Firestore UI API requests by calling the Firestore provider.
 type Handler struct {
@@ -125,21 +152,63 @@ func decodeBody(r *http.Request, v any) error {
 	return nil
 }
 
-func (h *Handler) collectionPath(collection string) string {
-	return documentsPrefix + "/" + collection
+func (h *Handler) collectionPath(database, collection string) string {
+	return documentsPrefix(database) + "/" + collection
 }
 
-func (h *Handler) documentPath(collection, document string) string {
-	return h.collectionPath(collection) + "/" + document
+func (h *Handler) documentPath(database, collection, document string) string {
+	return h.collectionPath(database, collection) + "/" + document
+}
+
+// ─── Databases ───────────────────────────────────────────────────────────────
+
+// GET /databases
+func (h *Handler) ListDatabases(w http.ResponseWriter, r *http.Request) {
+	account := h.account(r)
+	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.ListDatabases", "global", account)
+	nr.Params["name"] = "databases"
+
+	resp, err := h.provider.ListDatabases(r.Context(), nr)
+	if err != nil {
+		uihelper.WriteError(w, err)
+		return
+	}
+	uihelper.WriteJSON(w, databasesFromResponse(resp))
+}
+
+// databasesFromResponse maps a provider ListDatabases response into the UI
+// shape. ID is the short database id the console sends back as ?database=.
+func databasesFromResponse(resp *model.ProviderResponse) ListDatabasesResponse {
+	raw := uihelper.AsSlice(resp.Data["databases"])
+	databases := make([]Database, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := str(m, "name")
+		databases = append(databases, Database{
+			ID:         lastSegment(name),
+			Name:       name,
+			Type:       str(m, "type"),
+			LocationID: str(m, "locationId"),
+		})
+	}
+	return ListDatabasesResponse{Databases: databases, Total: len(databases)}
 }
 
 // ─── Collections ─────────────────────────────────────────────────────────────
 
 // GET /collections
 func (h *Handler) ListCollections(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.ListCollectionIds", "global", account)
-	nr.Params["name"] = documentsPrefix
+	nr.Params["name"] = documentsPrefix(database)
 	pageParams(r, nr.Params)
 
 	resp, err := h.provider.ListCollectionIds(r.Context(), nr)
@@ -169,6 +238,11 @@ func collectionsFromResponse(resp *model.ProviderResponse) ListCollectionsRespon
 
 // GET /collections/{collection}/documents
 func (h *Handler) ListDocuments(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collection, ok := collectionParam(r, "collection")
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection path", http.StatusBadRequest)
@@ -176,7 +250,7 @@ func (h *Handler) ListDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.ListDocuments", "global", account)
-	nr.Params["name"] = h.collectionPath(collection)
+	nr.Params["name"] = h.collectionPath(database, collection)
 	nr.Params["showMissing"] = "true"
 	pageParams(r, nr.Params)
 
@@ -202,6 +276,11 @@ func (h *Handler) ListDocuments(w http.ResponseWriter, r *http.Request) {
 // GET /collections/{collection}/documents/{document}/collections
 // Lists the subcollection IDs of a document. {collection} may itself be nested.
 func (h *Handler) ListSubcollections(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collection, ok := collectionParam(r, "collection")
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection path", http.StatusBadRequest)
@@ -214,7 +293,7 @@ func (h *Handler) ListSubcollections(w http.ResponseWriter, r *http.Request) {
 	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.ListCollectionIds", "global", account)
-	nr.Params["name"] = h.documentPath(collection, document)
+	nr.Params["name"] = h.documentPath(database, collection, document)
 	pageParams(r, nr.Params)
 
 	resp, err := h.provider.ListCollectionIds(r.Context(), nr)
@@ -232,6 +311,11 @@ func (h *Handler) CreateDocument(w http.ResponseWriter, r *http.Request) {
 		uihelper.UIError(w, "BadRequest", "invalid request body", http.StatusBadRequest)
 		return
 	}
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collection, ok := collectionParam(r, "collection")
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection path", http.StatusBadRequest)
@@ -240,7 +324,7 @@ func (h *Handler) CreateDocument(w http.ResponseWriter, r *http.Request) {
 
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.CreateDocument", "global", account)
-	nr.Params["name"] = h.collectionPath(collection)
+	nr.Params["name"] = h.collectionPath(database, collection)
 	if req.DocumentID != "" {
 		if strings.Contains(req.DocumentID, "/") {
 			uihelper.UIError(w, "BadRequest", "document id must not contain '/'", http.StatusBadRequest)
@@ -260,6 +344,11 @@ func (h *Handler) CreateDocument(w http.ResponseWriter, r *http.Request) {
 
 // GET /collections/{collection}/documents/{document}
 func (h *Handler) GetDocument(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collection, ok := collectionParam(r, "collection")
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection path", http.StatusBadRequest)
@@ -272,7 +361,7 @@ func (h *Handler) GetDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.GetDocument", "global", account)
-	nr.Params["name"] = h.documentPath(collection, document)
+	nr.Params["name"] = h.documentPath(database, collection, document)
 
 	resp, err := h.provider.DocumentsGet(r.Context(), nr)
 	if err != nil {
@@ -293,6 +382,11 @@ func (h *Handler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
 		uihelper.UIError(w, "BadRequest", "fields is required", http.StatusBadRequest)
 		return
 	}
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collection, ok := collectionParam(r, "collection")
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection path", http.StatusBadRequest)
@@ -306,7 +400,7 @@ func (h *Handler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
 
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.PatchDocument", "global", account)
-	nr.Params["name"] = h.documentPath(collection, document)
+	nr.Params["name"] = h.documentPath(database, collection, document)
 	// No updateMask: the console editor holds the whole document, so the body
 	// fields fully replace the stored fields (provider applyMask semantics).
 	nr.Params["body"] = map[string]any{"fields": req.Fields}
@@ -326,6 +420,11 @@ func (h *Handler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
 
 // DELETE /collections/{collection}/documents/{document}
 func (h *Handler) DeleteDocument(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collection, ok := collectionParam(r, "collection")
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection path", http.StatusBadRequest)
@@ -338,7 +437,7 @@ func (h *Handler) DeleteDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.DeleteDocument", "global", account)
-	nr.Params["name"] = h.documentPath(collection, document)
+	nr.Params["name"] = h.documentPath(database, collection, document)
 
 	if _, err := h.provider.DocumentsDelete(r.Context(), nr); err != nil {
 		uihelper.WriteError(w, err)
@@ -365,10 +464,15 @@ func (h *Handler) RunQuery(w http.ResponseWriter, r *http.Request) {
 		uihelper.UIError(w, "BadRequest", "invalid scope path", http.StatusBadRequest)
 		return
 	}
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.RunQuery", "global", account)
-	name := documentsPrefix
+	name := documentsPrefix(database)
 	if scope != "" {
 		name += "/" + scope
 	}
@@ -469,12 +573,12 @@ const indexWildcard = "-"
 // indexParentPath is the collection-group index collection name (relative to the
 // project) that the provider expects. A concrete group scopes to that group's
 // indexes; "-" lists the whole database.
-func indexParentPath(collectionGroup string) string {
-	return "databases/" + defaultDatabase + "/collectionGroups/" + collectionGroup + "/indexes"
+func indexParentPath(database, collectionGroup string) string {
+	return "databases/" + database + "/collectionGroups/" + collectionGroup + "/indexes"
 }
 
-func indexResourceName(collectionGroup, id string) string {
-	return indexParentPath(collectionGroup) + "/" + id
+func indexResourceName(database, collectionGroup, id string) string {
+	return indexParentPath(database, collectionGroup) + "/" + id
 }
 
 // validIndexGroup reports whether collectionGroup is usable as a single path
@@ -546,6 +650,11 @@ func indexesFromResponse(resp *model.ProviderResponse) ListIndexesResponse {
 
 // GET /indexes?collectionGroup=&filter=&pageSize=&pageToken=
 func (h *Handler) ListIndexes(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collectionGroup := r.URL.Query().Get("collectionGroup")
 	if collectionGroup == "" {
 		collectionGroup = indexWildcard
@@ -556,7 +665,7 @@ func (h *Handler) ListIndexes(w http.ResponseWriter, r *http.Request) {
 	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.ListIndexes", "global", account)
-	nr.Params["name"] = indexParentPath(collectionGroup)
+	nr.Params["name"] = indexParentPath(database, collectionGroup)
 	if filter := r.URL.Query().Get("filter"); filter != "" {
 		nr.Params["filter"] = filter
 	}
@@ -575,6 +684,11 @@ func (h *Handler) CreateIndex(w http.ResponseWriter, r *http.Request) {
 	var req CreateIndexRequest
 	if err := decodeBody(r, &req); err != nil {
 		uihelper.UIError(w, "BadRequest", "invalid request body", http.StatusBadRequest)
+		return
+	}
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
 		return
 	}
 	if !validIndexGroup(req.CollectionGroup, false) {
@@ -598,7 +712,7 @@ func (h *Handler) CreateIndex(w http.ResponseWriter, r *http.Request) {
 
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.CreateIndex", "global", account)
-	nr.Params["name"] = indexParentPath(req.CollectionGroup)
+	nr.Params["name"] = indexParentPath(database, req.CollectionGroup)
 	body := map[string]any{"fields": req.Fields}
 	if req.QueryScope != "" {
 		body["queryScope"] = req.QueryScope
@@ -622,6 +736,11 @@ func (h *Handler) CreateIndex(w http.ResponseWriter, r *http.Request) {
 
 // GET /indexes/{collectionGroup}/{indexId}
 func (h *Handler) GetIndex(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collectionGroup, ok := indexedGroupParam(r)
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection group", http.StatusBadRequest)
@@ -634,7 +753,7 @@ func (h *Handler) GetIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.GetIndex", "global", account)
-	nr.Params["name"] = indexResourceName(collectionGroup, id)
+	nr.Params["name"] = indexResourceName(database, collectionGroup, id)
 
 	resp, err := h.provider.GetIndex(r.Context(), nr)
 	if err != nil {
@@ -646,6 +765,11 @@ func (h *Handler) GetIndex(w http.ResponseWriter, r *http.Request) {
 
 // DELETE /indexes/{collectionGroup}/{indexId}
 func (h *Handler) DeleteIndex(w http.ResponseWriter, r *http.Request) {
+	database, ok := databaseParam(r)
+	if !ok {
+		uihelper.UIError(w, "BadRequest", "invalid database id", http.StatusBadRequest)
+		return
+	}
 	collectionGroup, ok := indexedGroupParam(r)
 	if !ok {
 		uihelper.UIError(w, "BadRequest", "invalid collection group", http.StatusBadRequest)
@@ -658,7 +782,7 @@ func (h *Handler) DeleteIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	account := h.account(r)
 	nr := uihelper.NR(r.Context(), h.cfg, "firestore", "Firestore.DeleteIndex", "global", account)
-	nr.Params["name"] = indexResourceName(collectionGroup, id)
+	nr.Params["name"] = indexResourceName(database, collectionGroup, id)
 
 	if _, err := h.provider.DeleteIndex(r.Context(), nr); err != nil {
 		uihelper.WriteError(w, err)

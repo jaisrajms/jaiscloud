@@ -5,6 +5,8 @@ import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined'
 import { deleteIndex, listIndexes, type FirestoreIndex } from '../../api/gcp/firestore'
 import { useAccount } from '../../context/AccountContext'
+import { FirestoreDatabasePicker } from './DatabasePicker'
+import { useFirestoreDatabase } from './database'
 import { FirestoreTabs } from './FirestoreTabs'
 import { IndexFormDialog } from './IndexFormDialog'
 import { formatIndexFields } from './indexes'
@@ -24,18 +26,20 @@ function scopeLabel(scope?: string): string {
 /** Firestore composite indexes across every collection group. */
 export function IndexesPage() {
   const { accountId } = useAccount()
+  const { database } = useFirestoreDatabase()
   const queryClient = useQueryClient()
   const [createOpen, setCreateOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<string[]>([])
 
   const indexes = useQuery({
-    queryKey: ['gcp', 'firestore', 'indexes', accountId],
-    queryFn: () => listIndexes(),
+    queryKey: ['gcp', 'firestore', 'indexes', accountId, database],
+    queryFn: () => listIndexes(undefined, { database }),
   })
 
   const remove = useMutation({
-    mutationFn: (index: FirestoreIndex) => deleteIndex(index.collectionGroup, index.id),
+    mutationFn: (index: FirestoreIndex) =>
+      deleteIndex(index.collectionGroup, index.id, { database }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['gcp', 'firestore', 'indexes'] }),
   })
 
@@ -97,11 +101,14 @@ export function IndexesPage() {
       <GcpPageHeader
         id="firestore"
         title="Firestore"
-        subtitle={`Indexes · project ${accountId || '—'}`}
+        subtitle={`Indexes · project ${accountId || '—'} · database ${database}`}
         actions={
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>
-            Create index
-          </Button>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <FirestoreDatabasePicker />
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>
+              Create index
+            </Button>
+          </Stack>
         }
       >
         <FirestoreTabs />

@@ -11,6 +11,9 @@ func BuildRouter(p ProviderInterface, cfg *config.Config) chi.Router {
 	h := NewHandler(p, cfg)
 	r := chi.NewRouter()
 
+	// Databases available in the selected project (the picker on every page).
+	r.Get("/databases", h.ListDatabases)
+
 	r.Get("/collections", h.ListCollections)
 
 	// StructuredQuery runner (structured builder + raw query console).

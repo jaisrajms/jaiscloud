@@ -31,6 +31,9 @@ func (m *mockProvider) reply(nr *model.NormalizedRequest) (*model.ProviderRespon
 	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, m.err
 }
 
+func (m *mockProvider) ListDatabases(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return m.reply(nr)
+}
 func (m *mockProvider) ListCollectionIds(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	return m.reply(nr)
 }
@@ -817,5 +820,183 @@ func TestIndexMutation_RejectsWildcardGroup(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("%s %s: status = %d, want 400", tc.method, tc.path, w.Code)
 		}
+	}
+}
+
+func TestListDatabases_MapsIDs(t *testing.T) {
+	mock := &mockProvider{resp: &model.ProviderResponse{
+		HTTPStatus: 200,
+		Data: map[string]any{
+			"databases": []any{
+				map[string]any{
+					"name": "projects/test-project/databases/(default)",
+					"type": "FIRESTORE_NATIVE",
+				},
+				map[string]any{
+					"name":       "projects/test-project/databases/orders-db",
+					"type":       "FIRESTORE_NATIVE",
+					"locationId": "us-central1",
+				},
+			},
+		},
+	}}
+	w := do(t, mock, http.MethodGet, "/databases", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var resp ListDatabasesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Total != 2 || len(resp.Databases) != 2 {
+		t.Fatalf("got %+v, want 2 databases", resp)
+	}
+	if resp.Databases[0].ID != "(default)" || resp.Databases[1].ID != "orders-db" {
+		t.Fatalf("unexpected databases: %+v", resp.Databases)
+	}
+	if resp.Databases[1].LocationID != "us-central1" || resp.Databases[1].Type != "FIRESTORE_NATIVE" {
+		t.Fatalf("unexpected named database: %+v", resp.Databases[1])
+	}
+	if mock.lastNR.Params["name"] != "databases" {
+		t.Fatalf("name = %v", mock.lastNR.Params["name"])
+	}
+	if mock.lastNR.AccountID != "test-project" {
+		t.Fatalf("account = %q", mock.lastNR.AccountID)
+	}
+}
+
+// TestHandlers_UseSelectedDatabase checks that every document, query and index
+// route addresses the ?database= namespace instead of the hardcoded default.
+func TestHandlers_UseSelectedDatabase(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		want   string
+	}{
+		{"collections", http.MethodGet, "/collections?database=orders-db", "", "databases/orders-db/documents"},
+		{"documents", http.MethodGet, "/collections/users/documents?database=orders-db", "", "databases/orders-db/documents/users"},
+		{"subcollections", http.MethodGet, "/collections/users/documents/alice/collections?database=orders-db", "", "databases/orders-db/documents/users/alice"},
+		{"create", http.MethodPost, "/collections/users/documents?database=orders-db", `{"fields":{}}`, "databases/orders-db/documents/users"},
+		{"get", http.MethodGet, "/collections/users/documents/alice?database=orders-db", "", "databases/orders-db/documents/users/alice"},
+		{"patch", http.MethodPatch, "/collections/users/documents/alice?database=orders-db", `{"fields":{}}`, "databases/orders-db/documents/users/alice"},
+		{"delete", http.MethodDelete, "/collections/users/documents/alice?database=orders-db", "", "databases/orders-db/documents/users/alice"},
+		{"query", http.MethodPost, "/query?database=orders-db", `{"structuredQuery":{}}`, "databases/orders-db/documents"},
+		{"indexes", http.MethodGet, "/indexes?database=orders-db", "", "databases/orders-db/collectionGroups/-/indexes"},
+		{"index-create", http.MethodPost, "/indexes?database=orders-db", `{"collectionGroup":"cities","fields":[{"fieldPath":"a","order":"ASCENDING"},{"fieldPath":"b","order":"ASCENDING"}]}`, "databases/orders-db/collectionGroups/cities/indexes"},
+		{"index-get", http.MethodGet, "/indexes/cities/abc?database=orders-db", "", "databases/orders-db/collectionGroups/cities/indexes/abc"},
+		{"index-delete", http.MethodDelete, "/indexes/cities/abc?database=orders-db", "", "databases/orders-db/collectionGroups/cities/indexes/abc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &mockProvider{}
+			if tc.name == "index-create" {
+				mock.resp = &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{
+					"response": map[string]any{
+						"name":   "projects/test-project/databases/orders-db/collectionGroups/cities/indexes/abc",
+						"fields": []any{},
+					},
+				}}
+			}
+			w := do(t, mock, tc.method, tc.path, tc.body)
+			if w.Code >= 400 {
+				t.Fatalf("status = %d, want < 400: %s", w.Code, w.Body.String())
+			}
+			if got := mock.lastNR.Params["name"]; got != tc.want {
+				t.Fatalf("name = %v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDatabaseParam_DefaultAndValidation(t *testing.T) {
+	// The implicit default is addressable both by omission and explicitly.
+	for _, path := range []string{"/collections", "/collections?database=%28default%29"} {
+		mock := &mockProvider{}
+		w := do(t, mock, http.MethodGet, path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", path, w.Code)
+		}
+		if got := mock.lastNR.Params["name"]; got != "databases/(default)/documents" {
+			t.Fatalf("%s: name = %v", path, got)
+		}
+	}
+	// A malformed named database is rejected before it can address a namespace.
+	for _, path := range []string{
+		"/collections?database=My_DB",       // uppercase
+		"/collections?database=ab",          // too short
+		"/collections?database=..%2Fx",      // traversal
+		"/collections?database=orders%2Fdb", // path separator
+		"/collections?database=-bad",
+	} {
+		w := do(t, &mockProvider{}, http.MethodGet, path, "")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400", path, w.Code)
+		}
+	}
+}
+
+// TestHandlers_RejectInvalidDatabase covers the database validation gate on
+// every route, so a hand-edited URL cannot address an arbitrary namespace.
+func TestHandlers_RejectInvalidDatabase(t *testing.T) {
+	cases := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/collections?database=bad", ""},
+		{http.MethodGet, "/collections/users/documents?database=bad", ""},
+		{http.MethodGet, "/collections/users/documents/alice/collections?database=bad", ""},
+		{http.MethodPost, "/collections/users/documents?database=bad", `{"fields":{}}`},
+		{http.MethodGet, "/collections/users/documents/alice?database=bad", ""},
+		{http.MethodPatch, "/collections/users/documents/alice?database=bad", `{"fields":{}}`},
+		{http.MethodDelete, "/collections/users/documents/alice?database=bad", ""},
+		{http.MethodPost, "/query?database=bad", `{"structuredQuery":{}}`},
+		{http.MethodGet, "/indexes?database=bad", ""},
+		{http.MethodPost, "/indexes?database=bad", `{"collectionGroup":"cities","fields":[{"fieldPath":"a","order":"ASCENDING"},{"fieldPath":"b","order":"ASCENDING"}]}`},
+		{http.MethodGet, "/indexes/cities/abc?database=bad", ""},
+		{http.MethodDelete, "/indexes/cities/abc?database=bad", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			w := do(t, &mockProvider{}, tc.method, tc.path, tc.body)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+// TestHandlers_PropagateProviderErrors covers the provider-error branch on every
+// route; the console must surface the provider envelope, not a half-written body.
+func TestHandlers_PropagateProviderErrors(t *testing.T) {
+	providerErr := model.NewProviderError("InternalError", "boom", http.StatusInternalServerError)
+	cases := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/databases", ""},
+		{http.MethodGet, "/collections", ""},
+		{http.MethodGet, "/collections/users/documents", ""},
+		{http.MethodGet, "/collections/users/documents/alice/collections", ""},
+		{http.MethodPost, "/collections/users/documents", `{"fields":{}}`},
+		{http.MethodGet, "/collections/users/documents/alice", ""},
+		{http.MethodPatch, "/collections/users/documents/alice", `{"fields":{}}`},
+		{http.MethodDelete, "/collections/users/documents/alice", ""},
+		{http.MethodPost, "/query", `{"structuredQuery":{}}`},
+		{http.MethodGet, "/indexes", ""},
+		{http.MethodPost, "/indexes", `{"collectionGroup":"cities","fields":[{"fieldPath":"a","order":"ASCENDING"},{"fieldPath":"b","order":"ASCENDING"}]}`},
+		{http.MethodGet, "/indexes/cities/abc", ""},
+		{http.MethodDelete, "/indexes/cities/abc", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			w := do(t, &mockProvider{err: providerErr}, tc.method, tc.path, tc.body)
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500: %s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

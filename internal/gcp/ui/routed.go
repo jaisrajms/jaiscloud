@@ -328,6 +328,12 @@ func routeFirestore(reg *provider.Registry, p firestoreui.ProviderInterface) fir
 	return routedFirestore{ProviderInterface: p, c: uiCaller{reg: reg}}
 }
 
+func (p routedFirestore) ListDatabases(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "Firestore.ListDatabases", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.ListDatabases(ctx, nr)
+	}, nr)
+}
+
 func (p routedFirestore) ListCollectionIds(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	return p.c.call(ctx, "Firestore.ListCollectionIds", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 		return p.ProviderInterface.ListCollectionIds(ctx, nr)

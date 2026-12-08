@@ -12,6 +12,7 @@ import {
   Typography,
 } from '@mui/material'
 import { createDocument } from '../../api/gcp/firestore'
+import { useFirestoreDatabase } from './database'
 import { JsonEditor } from './JsonEditor'
 import { parseJsonObject, validateCollectionPath } from './util'
 
@@ -40,6 +41,7 @@ export function CreateDocumentDialog({
   onCreated,
 }: CreateDocumentDialogProps) {
   const queryClient = useQueryClient()
+  const { database } = useFirestoreDatabase()
   const [collectionId, setCollectionId] = useState(collection ?? '')
   const [documentId, setDocumentId] = useState('')
   const [text, setText] = useState(EMPTY)
@@ -64,10 +66,14 @@ export function CreateDocumentDialog({
     mutationFn: () => {
       const parsed = parseJsonObject(text)
       if (parsed.error || !parsed.value) throw new Error(parsed.error ?? 'invalid document')
-      return createDocument(collectionPath, {
-        documentId: documentId || undefined,
-        fields: parsed.value,
-      })
+      return createDocument(
+        collectionPath,
+        {
+          documentId: documentId || undefined,
+          fields: parsed.value,
+        },
+        { database },
+      )
     },
     onSuccess: (doc) => {
       void queryClient.invalidateQueries({ queryKey: ['gcp', 'firestore'] })

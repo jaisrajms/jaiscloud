@@ -701,3 +701,65 @@ func TestSubcollectionIDUnder(t *testing.T) {
 		}
 	}
 }
+
+// TestNamedDatabaseIsolation proves the document store scopes every listing by
+// database: a collection written to databases/orders-db is absent from the
+// (default) listing, and vice versa. The console's database picker relies on
+// this; without it, named-database browsing would leak or miss documents.
+func TestNamedDatabaseIsolation(t *testing.T) {
+	ctx := context.Background()
+	p := newTestProvider()
+	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	seed := func(name string) {
+		t.Helper()
+		if err := p.store.CreateDocument(ctx, firestorestore.Document{
+			Name: name, Fields: map[string]*firestorestore.Value{"a": intField(1)},
+			CreateTime: now, UpdateTime: now,
+		}); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	seed("projects/proj/databases/(default)/documents/users/alice")
+	seed("projects/proj/databases/orders-db/documents/orders/o1")
+
+	collections := func(database string) []string {
+		t.Helper()
+		nr := testNR()
+		nr.Params["name"] = "databases/" + database + "/documents"
+		resp, err := p.ListCollectionIds(ctx, nr)
+		if err != nil {
+			t.Fatalf("listCollectionIds(%s): %v", database, err)
+		}
+		ids, _ := resp.Data["collectionIds"].([]string)
+		return ids
+	}
+	if got, want := collections("(default)"), []string{"users"}; len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("(default) collections = %v, want %v", got, want)
+	}
+	if got, want := collections("orders-db"), []string{"orders"}; len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("orders-db collections = %v, want %v", got, want)
+	}
+
+	documents := func(database, collection string) []string {
+		t.Helper()
+		nr := testNR()
+		nr.Params["name"] = "databases/" + database + "/documents/" + collection
+		nr.Params["showMissing"] = "true"
+		resp, err := p.ListDocuments(ctx, nr)
+		if err != nil {
+			t.Fatalf("listDocuments(%s/%s): %v", database, collection, err)
+		}
+		raw := resp.Data["documents"].([]any)
+		out := make([]string, 0, len(raw))
+		for _, item := range raw {
+			out = append(out, item.(map[string]any)["name"].(string))
+		}
+		return out
+	}
+	if got := documents("orders-db", "orders"); len(got) != 1 || got[0] != "projects/proj/databases/orders-db/documents/orders/o1" {
+		t.Fatalf("orders-db documents = %v", got)
+	}
+	if got := documents("(default)", "orders"); len(got) != 0 {
+		t.Fatalf("(default) documents in orders = %v, want none", got)
+	}
+}

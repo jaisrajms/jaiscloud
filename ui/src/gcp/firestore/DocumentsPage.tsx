@@ -13,6 +13,8 @@ import { GcpPageHeader } from '../common/GcpPageHeader'
 import { GcpRowDetail } from '../common/GcpRowDetail'
 import { GcpToolbar } from '../common/GcpToolbar'
 import { filterRows } from '../common/pagination'
+import { FirestoreDatabasePicker } from './DatabasePicker'
+import { useFirestoreDatabase, withDatabase } from './database'
 import {
   collectionId,
   decodeFirestorePath,
@@ -33,19 +35,20 @@ export function DocumentsPage() {
   const { collection: collectionParam = '' } = useParams()
   const collection = decodeFirestorePath(collectionParam)
   const { accountId } = useAccount()
+  const { database } = useFirestoreDatabase()
   const queryClient = useQueryClient()
   const [createOpen, setCreateOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<string[]>([])
 
   const documents = useQuery({
-    queryKey: ['gcp', 'firestore', 'documents', collection, accountId],
-    queryFn: () => listDocuments(collection),
+    queryKey: ['gcp', 'firestore', 'documents', collection, accountId, database],
+    queryFn: () => listDocuments(collection, { database }),
     enabled: Boolean(collection),
   })
 
   const remove = useMutation({
-    mutationFn: (document: string) => deleteDocument(collection, document),
+    mutationFn: (document: string) => deleteDocument(collection, document, { database }),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['gcp', 'firestore'] }),
   })
 
@@ -56,13 +59,16 @@ export function DocumentsPage() {
   // A nested collection (e.g. `users/alice/orders`) backs onto its parent
   // document; a root collection backs onto the collections list.
   const parent = parentDocument(collection)
-  const backTo = parent
-    ? `/gcp/firestore/collections/${encodeFirestorePath(parent.collection)}/documents/${encodeFirestoreId(parent.document)}`
-    : '/gcp/firestore/collections'
+  const backTo = withDatabase(
+    parent
+      ? `/gcp/firestore/collections/${encodeFirestorePath(parent.collection)}/documents/${encodeFirestoreId(parent.document)}`
+      : '/gcp/firestore/collections',
+    database,
+  )
   const backAriaLabel = parent ? `Back to document ${parent.document}` : 'Back to collections'
   const subtitle = isNestedCollection(collection)
-    ? `Firestore subcollection · ${collection} · project ${accountId || '—'}`
-    : `Firestore collection · project ${accountId || '—'}`
+    ? `Firestore subcollection · ${collection} · project ${accountId || '—'} · database ${database}`
+    : `Firestore collection · project ${accountId || '—'} · database ${database}`
 
   const columns: GcpColumn<FirestoreDocument>[] = [
     {
@@ -74,7 +80,10 @@ export function DocumentsPage() {
         <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
           <Link
             component={RouterLink}
-            to={`/gcp/firestore/collections/${encodeFirestorePath(collection)}/documents/${encodeFirestoreId(document.id)}`}
+            to={withDatabase(
+              `/gcp/firestore/collections/${encodeFirestorePath(collection)}/documents/${encodeFirestoreId(document.id)}`,
+              database,
+            )}
           >
             {document.id}
           </Link>
@@ -123,10 +132,14 @@ export function DocumentsPage() {
         backTo={backTo}
         backAriaLabel={backAriaLabel}
         actions={
-          <Stack direction="row" spacing={1}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <FirestoreDatabasePicker />
             <Button
               component={RouterLink}
-              to={`/gcp/firestore/query?collection=${encodeURIComponent(collection)}`}
+              to={withDatabase(
+                `/gcp/firestore/query?collection=${encodeURIComponent(collection)}`,
+                database,
+              )}
             >
               Query this collection
             </Button>

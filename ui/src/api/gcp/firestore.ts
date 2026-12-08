@@ -3,8 +3,48 @@ import { fetchAllPages } from '../paging'
 
 const BASE = '/api/ui/v1/gcp/firestore'
 
-/** A top-level Firestore collection. Collections are implicit (created on the
- * first document write) and have no configuration of their own. */
+/** The implicit database every Firestore project has. Omitted from the wire so
+ * the default-database URLs stay unchanged. */
+export const DEFAULT_DATABASE = '(default)'
+
+/** A database available to the selected project. `id` is `(default)` or a
+ * named database such as `orders-db`; it is sent as `?database=`. */
+export interface FirestoreDatabase {
+  id: string
+  name?: string
+  type?: string
+  locationId?: string
+}
+
+export interface ListDatabasesResponse {
+  databases: FirestoreDatabase[]
+  total: number
+}
+
+/** Selected database plus an optional cursor for a Firestore UI request. */
+export interface FirestoreRequestParams {
+  database?: string
+  pageToken?: string
+}
+
+/** Build the query params for a Firestore UI request. `(default)` and an empty
+ * database are omitted so the default URLs are unchanged. */
+function requestParams(
+  params?: FirestoreRequestParams,
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  if (params?.database && params.database !== DEFAULT_DATABASE) {
+    out.database = params.database
+  }
+  if (params?.pageToken) {
+    out.pageToken = params.pageToken
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** A top-level Firestore collection within the selected database. Collections
+ * are implicit (created on the first document write) and have no configuration
+ * of their own. */
 export interface Collection {
   id: string
 }
@@ -98,18 +138,22 @@ export interface CreateIndexRequest {
   fields: FirestoreIndexField[]
 }
 
-/** List every top-level collection; pass `pageToken` for a single raw page. */
-export async function listCollections(params?: {
-  pageToken?: string
-}): Promise<ListCollectionsResponse> {
+/** Every database in the selected project, including the implicit `(default)`. */
+export const listDatabases = () => api.get<ListDatabasesResponse>(`${BASE}/databases`)
+
+/** List every top-level collection in the selected database; pass `pageToken`
+ * for a single raw page. */
+export async function listCollections(
+  params?: FirestoreRequestParams,
+): Promise<ListCollectionsResponse> {
   if (params?.pageToken) {
-    return api.get<ListCollectionsResponse>(`${BASE}/collections`, { pageToken: params.pageToken })
+    return api.get<ListCollectionsResponse>(`${BASE}/collections`, requestParams(params))
   }
   const collections = await fetchAllPages(
     (pageToken) =>
       api.get<ListCollectionsResponse>(
         `${BASE}/collections`,
-        pageToken ? { pageToken } : undefined,
+        requestParams({ database: params?.database, pageToken }),
       ),
     (page) => page.collections,
   )
@@ -120,41 +164,49 @@ export async function listCollections(params?: {
  * server applies the `-` wildcard). Pass `pageToken` for a single raw page. */
 export async function listIndexes(
   collectionGroup?: string,
-  params?: { pageToken?: string },
+  params?: FirestoreRequestParams,
 ): Promise<ListIndexesResponse> {
+  const path = `${BASE}/indexes`
+  const request = (pageToken?: string) => ({
+    ...(collectionGroup ? { collectionGroup } : {}),
+    ...requestParams({ database: params?.database, pageToken }),
+  })
   if (params?.pageToken) {
-    return api.get<ListIndexesResponse>(`${BASE}/indexes`, {
-      ...(collectionGroup ? { collectionGroup } : {}),
-      pageToken: params.pageToken,
-    })
+    return api.get<ListIndexesResponse>(path, request(params.pageToken))
   }
   const indexes = await fetchAllPages(
-    (pageToken) =>
-      api.get<ListIndexesResponse>(`${BASE}/indexes`, {
-        ...(collectionGroup ? { collectionGroup } : {}),
-        ...(pageToken ? { pageToken } : {}),
-      }),
+    (pageToken) => api.get<ListIndexesResponse>(path, request(pageToken)),
     (page) => page.indexes,
   )
   return { indexes, total: indexes.length }
 }
 
-export const createIndex = (body: CreateIndexRequest) =>
-  api.post<FirestoreIndex>(`${BASE}/indexes`, body)
+export const createIndex = (body: CreateIndexRequest, params?: FirestoreRequestParams) =>
+  api.post<FirestoreIndex>(`${BASE}/indexes`, body, requestParams(params))
 
-export const getIndex = (collectionGroup: string, indexId: string) =>
+export const getIndex = (
+  collectionGroup: string,
+  indexId: string,
+  params?: FirestoreRequestParams,
+) =>
   api.get<FirestoreIndex>(
     `${BASE}/indexes/${encodeURIComponent(collectionGroup)}/${encodeURIComponent(indexId)}`,
+    requestParams(params),
   )
 
-export const deleteIndex = (collectionGroup: string, indexId: string) =>
+export const deleteIndex = (
+  collectionGroup: string,
+  indexId: string,
+  params?: FirestoreRequestParams,
+) =>
   api.delete<void>(
     `${BASE}/indexes/${encodeURIComponent(collectionGroup)}/${encodeURIComponent(indexId)}`,
+    requestParams(params),
   )
 
 /** Run a StructuredQuery. `scope` is a parent document path (see RunQueryRequest). */
-export const runQuery = (body: RunQueryRequest) =>
-  api.post<RunQueryResponse>(`${BASE}/query`, body)
+export const runQuery = (body: RunQueryRequest, params?: FirestoreRequestParams) =>
+  api.post<RunQueryResponse>(`${BASE}/query`, body, requestParams(params))
 
 /** Subcollection IDs of a document. `collection` may itself be a nested
  * collection path (e.g. `users/alice/orders`). Pass `pageToken` for a single
@@ -162,15 +214,18 @@ export const runQuery = (body: RunQueryRequest) =>
 export async function listSubcollections(
   collection: string,
   document: string,
-  params?: { pageToken?: string },
+  params?: FirestoreRequestParams,
 ): Promise<ListCollectionsResponse> {
   const path = `${BASE}/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(document)}/collections`
   if (params?.pageToken) {
-    return api.get<ListCollectionsResponse>(path, { pageToken: params.pageToken })
+    return api.get<ListCollectionsResponse>(path, requestParams(params))
   }
   const collections = await fetchAllPages(
     (pageToken) =>
-      api.get<ListCollectionsResponse>(path, pageToken ? { pageToken } : undefined),
+      api.get<ListCollectionsResponse>(
+        path,
+        requestParams({ database: params?.database, pageToken }),
+      ),
     (page) => page.collections,
   )
   return { collections, total: collections.length }
@@ -181,38 +236,62 @@ export async function listSubcollections(
  * `pageToken` for a single raw page. */
 export async function listDocuments(
   collection: string,
-  params?: { pageToken?: string },
+  params?: FirestoreRequestParams,
 ): Promise<ListDocumentsResponse> {
   const path = `${BASE}/collections/${encodeURIComponent(collection)}/documents`
   if (params?.pageToken) {
-    return api.get<ListDocumentsResponse>(path, { pageToken: params.pageToken })
+    return api.get<ListDocumentsResponse>(path, requestParams(params))
   }
   const documents = await fetchAllPages(
     (pageToken) =>
-      api.get<ListDocumentsResponse>(path, pageToken ? { pageToken } : undefined),
+      api.get<ListDocumentsResponse>(
+        path,
+        requestParams({ database: params?.database, pageToken }),
+      ),
     (page) => page.documents,
   )
   return { documents, total: documents.length }
 }
 
-export const getDocument = (collection: string, document: string) =>
+export const getDocument = (
+  collection: string,
+  document: string,
+  params?: FirestoreRequestParams,
+) =>
   api.get<FirestoreDocument>(
     `${BASE}/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(document)}`,
+    requestParams(params),
   )
 
-export const createDocument = (collection: string, body: CreateDocumentRequest) =>
+export const createDocument = (
+  collection: string,
+  body: CreateDocumentRequest,
+  params?: FirestoreRequestParams,
+) =>
   api.post<FirestoreDocument>(
     `${BASE}/collections/${encodeURIComponent(collection)}/documents`,
     body,
+    requestParams(params),
   )
 
-export const updateDocument = (collection: string, document: string, body: UpdateDocumentRequest) =>
+export const updateDocument = (
+  collection: string,
+  document: string,
+  body: UpdateDocumentRequest,
+  params?: FirestoreRequestParams,
+) =>
   api.patch<FirestoreDocument>(
     `${BASE}/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(document)}`,
     body,
+    requestParams(params),
   )
 
-export const deleteDocument = (collection: string, document: string) =>
+export const deleteDocument = (
+  collection: string,
+  document: string,
+  params?: FirestoreRequestParams,
+) =>
   api.delete<void>(
     `${BASE}/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(document)}`,
+    requestParams(params),
   )
