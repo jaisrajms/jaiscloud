@@ -44,6 +44,7 @@ import { GcpDataTable, type GcpColumn } from '../common/GcpDataTable'
 import { GcpPageHeader } from '../common/GcpPageHeader'
 import { GcpToolbar } from '../common/GcpToolbar'
 import { filterRows } from '../common/pagination'
+import { formatDate } from '../../lib/date'
 import { ObjectTransferDialog, type TransferMode } from './ObjectTransferDialog'
 
 function formatSize(value?: string): string {
@@ -181,7 +182,7 @@ export function ObjectsPage() {
       sortValue: (row) =>
         row.kind === 'object' ? row.object.updated ?? row.object.timeCreated ?? '' : '',
       render: (row) =>
-        row.kind === 'object' ? row.object.updated || row.object.timeCreated || '—' : '—',
+        row.kind === 'object' ? formatDate(row.object.updated || row.object.timeCreated) : '—',
     },
     {
       key: 'actions',
@@ -429,11 +430,11 @@ function ObjectDrawer({ bucket, selection, onClose, onChanged }: ObjectDrawerPro
             <Detail label="Size" value={formatSize(obj.size)} />
             <Detail label="Content type" value={obj.contentType} />
             <Detail label="Storage class" value={obj.storageClass} />
-            <Detail label="Created" value={obj.timeCreated} />
-            <Detail label="Updated" value={obj.updated} />
-            {obj.timeDeleted && <Detail label="Deleted" value={obj.timeDeleted} />}
+            <Detail label="Created" value={formatDate(obj.timeCreated)} />
+            <Detail label="Updated" value={formatDate(obj.updated)} />
+            {obj.timeDeleted && <Detail label="Deleted" value={formatDate(obj.timeDeleted)} />}
             {obj.retentionExpirationTime && (
-              <Detail label="Retention expires" value={obj.retentionExpirationTime} />
+              <Detail label="Retention expires" value={formatDate(obj.retentionExpirationTime)} />
             )}
             <Detail label="MD5" value={obj.md5Hash} />
 

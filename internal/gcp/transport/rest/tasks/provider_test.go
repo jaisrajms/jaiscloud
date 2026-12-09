@@ -354,3 +354,25 @@ func taskNameOf(t *testing.T, full string) string {
 	}
 	return id
 }
+
+// TestCreateQueueHonorsQueueIDQueryParam pins the REST create contract:
+// queues.create carries the queue's id in the required queueId query parameter,
+// which the proto spells as Queue.name instead. Dropping it failed a valid
+// request with "queue name is required".
+func TestCreateQueueHonorsQueueIDQueryParam(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t)
+
+	created, err := p.CreateQueue(ctx, req(map[string]any{
+		"project": "p", "location": "l", "queueId": "q1", "body": map[string]any{},
+	}))
+	if err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+	if name, _ := created.Data["name"].(string); name != "projects/p/locations/l/queues/q1" {
+		t.Fatalf("created name = %q, want the queueId the caller sent", name)
+	}
+	if _, err := p.GetQueue(ctx, req(map[string]any{"project": "p", "location": "l", "queue": "q1"})); err != nil {
+		t.Fatalf("GetQueue(queueId): %v", err)
+	}
+}

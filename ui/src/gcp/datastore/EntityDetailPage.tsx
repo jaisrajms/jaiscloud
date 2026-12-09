@@ -20,6 +20,7 @@ import {
   type DatastoreValue,
 } from '../../api/gcp/datastore'
 import { useAccount } from '../../context/AccountContext'
+import { formatDate } from '../../lib/date'
 import { GcpCodeEditor } from '../common/GcpCodeEditor'
 import { GcpPageHeader } from '../common/GcpPageHeader'
 import { parseKeyParam } from './entityRoute'
@@ -160,7 +161,7 @@ export function EntityDetailPage() {
         </Typography>
         <Typography variant="caption" color="text.secondary" sx={{ mt: 1 }}>
           {query.data?.version ? `Version ${query.data.version}` : ''}
-          {query.data?.updateTime ? ` · updated ${query.data.updateTime}` : ''}
+          {query.data?.updateTime ? ` · updated ${formatDate(query.data.updateTime)}` : ''}
         </Typography>
         <Divider sx={{ mt: 1 }} />
       </Stack>

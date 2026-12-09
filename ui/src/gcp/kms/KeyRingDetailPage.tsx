@@ -22,6 +22,7 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import { Link as RouterLink, useParams } from 'react-router-dom'
 import { getKeyRing, getKeyRingIam, listCryptoKeys, putKeyRingIam } from '../../api/gcp/kms'
 import { useAccount } from '../../context/AccountContext'
+import { formatDate } from '../../lib/date'
 import { IamPolicyPanel } from '../common/IamPolicyPanel'
 import { CreateCryptoKeyDialog } from './CreateCryptoKeyDialog'
 import { GcpPageTitle } from '../common/PageTitle'
@@ -69,7 +70,7 @@ export function KeyRingDetailPage() {
       {detail.data && (
         <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2, mb: 3 }}>
           <Typography variant="body2" color="text.secondary">
-            Created: {detail.data.createTime || '—'}
+            Created: {formatDate(detail.data.createTime)}
           </Typography>
         </Box>
       )}
