@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import ace from 'ace-builds'
+import { ace } from '../../lib/ace'
 import 'ace-builds/src-noconflict/mode-json'
 import 'ace-builds/src-noconflict/mode-yaml'
 import 'ace-builds/src-noconflict/mode-text'
