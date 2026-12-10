@@ -274,7 +274,7 @@ substrates is documented in [README-GCP.md](README-GCP.md#kubernetes-and-the-ist
 The standalone-binary and Docker paths above are unchanged: no cluster, no mesh
 and no Postgres are required, and every executor defaults to `mock`.
 
-### Build from source (requires Go 1.26+)
+### Build from source (requires Go 1.27+)
 
 ```bash
 go build -o jaiscloud-aws ./cmd/jaiscloud-aws/
