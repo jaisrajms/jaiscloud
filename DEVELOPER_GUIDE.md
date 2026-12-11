@@ -97,7 +97,7 @@ Use this path if you are developing JaisCloud itself or need to iterate quickly 
 - [Which setup do I need?](#which-setup-do-i-need)
   - [Installing the pre-built binary](#installing-the-pre-built-binary-no-go-required)
   - [Running via Docker](#running-via-docker-no-go-required)
-  - [Building from source](#building-from-source-requires-go-126)
+  - [Building from source](#building-from-source-requires-go-127)
 - [Service Reference](#service-reference)
 - [Prerequisites](#prerequisites)
 - [Storage Model](#storage-model)
@@ -139,18 +139,13 @@ Use this path if you are developing JaisCloud itself or need to iterate quickly 
   - [JAISCLOUD_EXECUTOR_MODE](#jaiscloud_executor_mode)
   - [JAISCLOUD_K8S_SA vs JAISCLOUD_K8S_SPARK_SA](#jaiscloud_k8s_sa-vs-jaiscloud_k8s_spark_sa)
   - [JAISCLOUD_K8S_NAMESPACE](#jaiscloud_k8s_namespace)
-  - [JAISCLOUD_SPARK_K8S_CLUSTER_MODE](#jaiscloud_spark_k8s_cluster_mode)
-  - [JAISCLOUD_SPARK_K8S_CLUSTER_SHUTDOWN](#jaiscloud_spark_k8s_cluster_shutdown)
-  - [JAISCLOUD_SPARK_K8S_CLUSTER_RESTART_POLICY](#jaiscloud_spark_k8s_cluster_restart_policy)
-  - [JAISCLOUD_SPARK_K8S_RECONCILE_TIMEOUT](#jaiscloud_spark_k8s_reconcile_timeout)
+  - [Spark job lifecycle across restarts](#spark-job-lifecycle-across-restarts)
   - [JAISCLOUD_INSTANCE_ID](#jaiscloud_instance_id)
 - [AWS Emulator Wiring for Spark Driver Pods](#aws-emulator-wiring-for-spark-driver-pods)
   - [IMDS emulator](#imds-emulator)
   - [Spark conf precedence](#spark-conf-precedence)
 - [S3 Virtual-Hosted Style Routing](#s3-virtual-hosted-style-routing)
-- [Multi-Cloud Spark Transforms](#multi-cloud-spark-transforms)
-  - [Azure](#azure-spark-transform)
-  - [GCP](#gcp-spark-transform)
+- [Testing aids: time control and fault injection](#testing-aids-time-control-and-fault-injection)
 - [Plugins](#plugins)
 - [Platform Setup](#platform-setup)
 
@@ -205,13 +200,15 @@ Use this path if you are developing JaisCloud itself or need to iterate quickly 
 | Amazon ECS | ⚙️ Metadata-only | In-memory | In-memory | — |
 | Amazon EKS | ⚙️ Metadata-only | In-memory | In-memory | — |
 | AWS ELBv2 | ⚙️ Metadata-only | In-memory | In-memory | — |
-| Amazon ECR | ⚙️ Metadata-only | In-memory | In-memory | — |
+| Amazon ECR | ⚙️ Metadata-only (real `registry:2` proxy with `--dsn` + `k8s` executor) | In-memory | In-memory | — |
 | AWS ACM | ⚙️ Metadata-only | In-memory | In-memory | — |
 | Amazon Kinesis Firehose | ⚙️ Metadata-only | In-memory | In-memory | — |
 | AWS Config | ⚙️ Metadata-only | In-memory | In-memory | — |
 | AWS Resource Groups | ⚙️ Metadata-only | In-memory | In-memory | — |
 | Amazon Redshift | ⚙️ Metadata-only | In-memory | In-memory | — |
 | Amazon Athena | ⚙️ Metadata-only | In-memory | In-memory | — |
+| Amazon CloudFront | ⚙️ Metadata-only | In-memory | In-memory | — |
+| AWS Resource Groups Tagging API | ⚙️ Metadata-only | In-memory | In-memory | — |
 | Amazon SES | 🔌 Stub | In-memory | In-memory | — |
 | Amazon Cognito | 🔌 Stub | In-memory | In-memory | — |
 
@@ -274,7 +271,7 @@ out, err := lambdaClient.Invoke(ctx, &lambda.InvokeInput{
 |---|---|---|
 | _(empty)_ / `mock` | Steps complete instantly as `COMPLETED` | Job runs complete instantly as `COMPLETED` |
 | `docker` | Each step runs in a Docker container | Each job run runs in a Docker container |
-| `k8s` | Each step runs as a K8s `batch/v1 Job` | Each job run runs as a K8s `batch/v1 Job`; cluster-mode Spark available |
+| `k8s` | Each step runs as a K8s `batch/v1 Job` | Each job run runs as a K8s `batch/v1 Job` (Spark in client mode inside the pod) |
 
 ### What "metadata-only" means in practice
 
@@ -442,8 +439,8 @@ This wipes all in-memory state. Useful between test runs without restarting the 
 | Flag | What it does |
 |---|---|
 | `--port 9000` | Listen on a different port |
-| `--region eu-west-1` | Change the region reported in responses |
-| `--account-id 123456789012` | Set a custom default account ID in ARNs |
+| `JAISCLOUD_REGION=eu-west-1` (env var) | Change the region reported in responses — there is no `--region` flag |
+| `JAISCLOUD_ACCOUNT_ID=123456789012` (env var) | Set a custom default account ID in ARNs — there is no `--account-id` flag |
 | `--data-dir /var/lib/jaiscloud` | Override the directory used for `state.json` and named snapshots |
 | `--fresh-start` | Skip loading existing `state.json` on startup (start clean) |
 | `--ephemeral` | Disable all saves — state is lost on exit (CI / unit tests) |
@@ -1402,89 +1399,19 @@ The namespace must already exist and have the RBAC from `deploy/k8s/rbac-shared.
 
 ---
 
-### `JAISCLOUD_SPARK_K8S_CLUSTER_MODE`
+### Spark job lifecycle across restarts
 
-**What it controls:** when JaisCloud uses Spark's `--deploy-mode client` (driver runs inside the Job pod) vs engages the full K8s cluster deploy-mode (`--deploy-mode cluster`, where the driver spawns independently and Spark manages the pod lifecycle natively).
+Spark always runs in client deploy mode inside the submit pod, with executors created from an injected pod
+template (`internal/sparkhelpers/client_mode.go`). A `--master yarn --deploy-mode cluster` step from EMR on EC2
+is rewritten to that form (`internal/sparkhelpers/emr_yarn_translate.go`).
 
-> **Background:** JaisCloud's `SubmitClientMode` always uses `--deploy-mode client`. "Cluster mode" in this context refers to JaisCloud's own cluster-mode policy — whether to inject pod-template `--conf` entries that activate Spark's native K8s pod-template mechanism.
+On startup the emulator sweeps the Kubernetes Jobs it manages (label `app.kubernetes.io/managed-by=jaiscloud`,
+`internal/k8shelpers/cleanup_orphans.go`): finished Jobs report their final state to the step or job run and are
+deleted, and suspended Jobs are resumed. This behaviour is fixed; there are no environment variables to change it.
 
-| Value | Behaviour | When to use |
-|---|---|---|
-| `auto` *(default)* | Engage cluster deploy-mode only when the job already contains `spark.kubernetes.driver.podTemplateFile` or `spark.kubernetes.executor.podTemplateFile` `--conf` entries | Most setups — the caller controls whether templates are injected |
-| `always` | Always inject pod-template confs, even for jobs that don't include them | When you want JaisCloud to manage pod templates for all jobs, e.g. enforcing a standard TLS template |
-| `never` | Strip any pod-template `--conf` entries and always use bare `spark-submit` | Debugging, or when your Spark image does not support pod templates |
-
-**When does `auto` activate?** When the step args or `sparkSubmitParameters` contain `--conf spark.kubernetes.driver.podTemplateFile=...` or `--conf spark.kubernetes.executor.podTemplateFile=...`. JaisCloud detects those and enables the full template pipeline.
-
----
-
-### `JAISCLOUD_SPARK_K8S_CLUSTER_SHUTDOWN`
-
-**What it controls:** what happens to running Spark `batch/v1 Jobs` when `jaiscloud` process exits cleanly (`Close()` is called, e.g. `SIGTERM`).
-
-| Value | What happens on shutdown | When to use |
-|---|---|---|
-| `leave` *(default)* | Running Jobs are **suspended** (`spec.suspend: true`). Pods stop immediately but the Job object and its status are preserved. On the next startup, JaisCloud re-adopts them (see `CLUSTER_RESTART_POLICY`). | Dev/devbox — you want in-progress jobs to survive a server restart |
-| `delete` | Running Jobs and all their Pods are **deleted immediately**. Steps in `RUNNING` will be marked `FAILED` by the reconcile timeout on next startup (they won't be in K8s anymore). | CI — clean teardown, no orphaned resources between test runs |
-
-**What `leave` looks like:**
-
-```bash
-# After server shutdown with CLUSTER_SHUTDOWN=leave:
-kubectl get jobs -n jaiscloud
-NAME                        COMPLETIONS   DURATION   AGE   SUSPEND
-jc-spark-abc-123            0/1           2m         5m    True   ← suspended, not deleted
-```
-
-On next startup JaisCloud unsuspends these jobs and continues polling them.
-
----
-
-### `JAISCLOUD_SPARK_K8S_CLUSTER_RESTART_POLICY`
-
-**What it controls:** what JaisCloud does with Spark Jobs it finds in Kubernetes at **startup** that belong to the current instance (matching `jaiscloud.io/instance-id` label) but are not yet terminal.
-
-| Value | Behaviour | When to use |
-|---|---|---|
-| `adopt` *(default)* | Suspended Jobs are unsuspended and re-tracked in the poller. Running Jobs are adopted directly. State-change events fire when they complete. | Dev/devbox — you want interrupted jobs to resume and their EMR step states to update correctly |
-| `reap` | All non-terminal Jobs are deleted immediately. The corresponding steps/job-runs are marked `FAILED` in the EMR store. | CI teardown, or when stale jobs from a previous run should never affect the new run |
-
-**The interact with `CLUSTER_SHUTDOWN`:**
-
-| `CLUSTER_SHUTDOWN` | `CLUSTER_RESTART_POLICY` | Net result on restart |
-|---|---|---|
-| `leave` | `adopt` *(default)* | In-progress jobs resume where they left off |
-| `leave` | `reap` | In-progress jobs are deleted and steps marked FAILED |
-| `delete` | `adopt` | Nothing to adopt — no jobs survive shutdown |
-| `delete` | `reap` | Nothing to reap — no jobs survive shutdown |
-
-For most dev workflows, leave both at their defaults (`leave` + `adopt`).
-
----
-
-### `JAISCLOUD_SPARK_K8S_RECONCILE_TIMEOUT`
-
-**What it controls:** how long the poller waits before giving up on a Spark Job that has disappeared from Kubernetes.
-
-**Default:** `10m`
-
-**When it fires:** if a tracked Job returns 404 from the K8s API (e.g. deleted externally with `kubectl delete job`), the poller records `missingSince`. After `RECONCILE_TIMEOUT` of continuous absence, the corresponding EMR step or job run is marked `FAILED`.
-
-This exists because Kubernetes does not guarantee immediate consistency — a 404 might be a brief API hiccup rather than a real deletion. The timeout distinguishes a transient blip from a genuinely missing job.
-
-**When to change it:**
-
-```bash
-# Shorter timeout for CI — fail fast when jobs are externally cleaned up
-JAISCLOUD_SPARK_K8S_RECONCILE_TIMEOUT=2m ./jaiscloud-aws start
-
-# Longer timeout for flaky clusters with intermittent API server unavailability
-JAISCLOUD_SPARK_K8S_RECONCILE_TIMEOUT=30m ./jaiscloud-aws start
-```
-
-If steps are flipping to `FAILED` unexpectedly in a healthy cluster, increase this value. If steps stay `RUNNING` too long after being externally deleted, decrease it.
-
----
+> Earlier releases documented `JAISCLOUD_SPARK_K8S_CLUSTER_MODE`, `JAISCLOUD_SPARK_K8S_CLUSTER_SHUTDOWN`,
+> `JAISCLOUD_SPARK_K8S_CLUSTER_RESTART_POLICY` and `JAISCLOUD_SPARK_K8S_RECONCILE_TIMEOUT`. The current code does
+> not read them.
 
 ### `JAISCLOUD_INSTANCE_ID`
 
@@ -1708,7 +1635,7 @@ s3 = boto3.client(
 Spark's S3A client uses virtual-hosted style by default. Set the endpoint and either configure the base in JaisCloud, or disable virtual-hosted style on the Spark side:
 
 ```
-# Option A — configure the base in JaisCloud (recommended for cluster-mode)
+# Option A — configure the base in JaisCloud (recommended when Spark runs in Kubernetes)
 JAISCLOUD_S3_VIRTUAL_HOST_BASES=jaiscloud.jaiscloud.svc.cluster.local
 
 # Option B — tell Spark to use path-style (no base needed)
@@ -2641,80 +2568,6 @@ RBAC required (`deploy/k8s/rbac-shared.yaml` + `deploy/k8s/rbac-gcp.yaml`):
 
 ---
 
-## Multi-Cloud Spark Transforms
-
-The `CloudSparkTransform` registry (`internal/executor/spark/cloud_transform.go`) decouples cloud-specific Spark contributions from the executor. Each cloud registers itself via `init()` and is selected at manifest build time from `SparkConfig.Cloud`, which is set to the cloud's name by the binary's `main.go` (e.g. `"aws"` for `jaiscloud-aws`, `"azure"` for `jaiscloud-azure`).
-
-| Cloud | Transform | URI validation | Auth mechanism |
-|---|---|---|---|
-| `aws` | `awsTransform` | `s3://`, `s3a://` accepted; others rejected | S3 endpoint env + Hadoop S3A confs |
-| `azure` | `azureTransform` | `abfss://` accepted; `s3a://` rejected | SharedKey or OAuth/Workload Identity |
-| `gcp` | `gcpTransform` | `gs://` accepted; `s3a://` rejected | Service account key file or K8s Secret |
-
-Each transform contributes:
-- `ResolveCommand` — binary path + rewritten `spark-submit` args
-- `SparkConfs` — `--conf` flags injected before the JAR path
-- `PodEnv` — environment variables for the spark-submit container
-- `PodVolumes` — cloud-specific volumes and mounts (credentials, identity tokens)
-
-### Azure Spark transform
-
-Use the `jaiscloud-azure` binary. Configure one of two authentication modes:
-
-**Shared key** (simpler, for dev):
-
-```bash
-export JAISCLOUD_AZURE_STORAGE_ACCOUNT=mystorageacct
-export JAISCLOUD_AZURE_STORAGE_KEY=base64encodedkey==
-```
-
-This injects `fs.azure.account.auth.type.*.dfs.core.windows.net=SharedKey` and the account key into Spark confs. URIs are rewritten `s3a://bucket/key` → `abfss://bucket@mystorageacct.dfs.core.windows.net/key`.
-
-**OAuth / Workload Identity** (for production K8s):
-
-```bash
-export JAISCLOUD_AZURE_STORAGE_ACCOUNT=mystorageacct
-export JAISCLOUD_AZURE_CLIENT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-export JAISCLOUD_AZURE_CLIENT_SECRET=my-client-secret
-export JAISCLOUD_AZURE_TENANT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-```
-
-This injects OAuth confs and mounts a `projected` volume (`serviceAccountToken` + `downwardAPI`) at `/var/run/secrets/azure/identity` for Workload Identity federation.
-
-Optionally override the ADLS endpoint:
-
-```bash
-export JAISCLOUD_AZURE_STORAGE_ENDPOINT=https://mystorageacct.dfs.core.windows.net
-```
-
-### GCP Spark transform
-
-Use the `jaiscloud-gcp` binary. Configure one of two service-account modes:
-
-**Key file path** (the key is already present on the container filesystem):
-
-```bash
-export JAISCLOUD_GCP_PROJECT_ID=my-gcp-project
-export JAISCLOUD_GCP_SA_KEY_PATH=/etc/gcp/key.json
-```
-
-**K8s Secret** (the key is stored in a Kubernetes Secret and mounted by the executor):
-
-```bash
-export JAISCLOUD_GCP_PROJECT_ID=my-gcp-project
-export JAISCLOUD_GCP_SA_SECRET=my-gcp-sa-key-secret   # K8s Secret name in the executor namespace
-```
-
-The executor mounts the Secret at `/etc/gcp` and sets `GOOGLE_APPLICATION_CREDENTIALS=/etc/gcp/key.json`. URIs are rewritten `s3a://bucket/key` → `gs://bucket/key`. GCS Spark confs (`spark.hadoop.google.cloud.auth.service.account.enable=true`, `spark.hadoop.fs.gs.project.id`) are injected automatically.
-
-Optionally override the GCS endpoint (for emulators):
-
-```bash
-export JAISCLOUD_GCP_STORAGE_ENDPOINT=http://fake-gcs-server:4443
-```
-
----
-
 ## Executor Mode Configuration Examples
 
 Complete environment variable sets for each executor mode. Copy the block that matches your setup and adjust paths / names.
@@ -2857,46 +2710,40 @@ kubectl get jobs -n jaiscloud -l app=jaiscloud-spark
 
 ---
 
-### Azure / GCP with K8s executor
+### GCP binary with the K8s executor
 
-Each cloud has its own binary. The Platform layer and K8s executor configuration apply identically regardless of which binary you run.
+The GCP binary uses the same executor and Platform settings for Dataproc (Spark), Cloud Functions and Cloud Run.
+Service-specific variables (`JAISCLOUD_FUNCTIONS_*`, `JAISCLOUD_CLOUDRUN_*`, `JAISCLOUD_KAFKA_BROKER_MODE`) are in
+[README-GCP.md](README-GCP.md#configuration). The Azure binary is a stub and runs no workloads.
 
-**Azure (K8s executor, OAuth auth):**
 ```bash
 export JAISCLOUD_EXECUTOR_MODE=k8s
-export JAISCLOUD_K8S_APISERVER=https://127.0.0.1:6443
-export JAISCLOUD_K8S_TOKEN=$(kubectl create token jaiscloud-sa -n jaiscloud --duration=24h)
 export JAISCLOUD_K8S_NAMESPACE=jaiscloud
-
-export JAISCLOUD_AZURE_STORAGE_ACCOUNT=mystorageacct
-export JAISCLOUD_AZURE_CLIENT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-export JAISCLOUD_AZURE_CLIENT_SECRET=my-client-secret
-export JAISCLOUD_AZURE_TENANT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-
-export JAISCLOUD_PLATFORM_TLS_ENABLED=true
-export JAISCLOUD_PLATFORM_TLS_CA_SOURCES='[
-  {"name":"azure-ca","source":{"kind":"configMap","name":"azure-ca-bundle","key":"ca.crt"}}
-]'
-
-./jaiscloud-azure start --dsn "postgres://..."
-```
-
-**GCP (K8s executor, Secret-based SA key):**
-```bash
-export JAISCLOUD_EXECUTOR_MODE=k8s
-export JAISCLOUD_K8S_APISERVER=https://127.0.0.1:6443
-export JAISCLOUD_K8S_TOKEN=$(kubectl create token jaiscloud-sa -n jaiscloud --duration=24h)
-export JAISCLOUD_K8S_NAMESPACE=jaiscloud
-
 export JAISCLOUD_GCP_PROJECT_ID=my-gcp-project
-export JAISCLOUD_GCP_SA_SECRET=my-gcp-sa-key-secret   # K8s Secret in the executor namespace
-
-export JAISCLOUD_PLATFORM_TLS_ENABLED=false   # GCP root CAs already trusted by default JVM
 
 ./jaiscloud-gcp start --dsn "postgres://..."
 ```
 
 ---
+
+## Testing aids: time control and fault injection
+
+These are documented once, in the user guides; this section points at them.
+
+- **Clock** — `GET` / `POST /_jaiscloud/clock` (`fixed`, `offset`, `real`), or start with
+  `--deterministic --time <RFC3339> --time-mode frozen|offset --seed <n>`. Code: `internal/clock`,
+  `internal/admin/admin.go`. Provider code must take business time from `clock.Now()` (see `CLAUDE.md`).
+- **Synchronous ticks** — `ttl-sweep`, `eb-tick`, `cw-evaluate`, `firehose/flush` (AWS) and `scheduler-tick`,
+  `tasks-tick`, `monitoring-tick` (GCP) run one pass of a background engine. Code: `internal/admin/*_tick.go`,
+  `ttl_sweep.go`, `cw_evaluate.go`. See [README.md](README.md#time-control-and-deterministic-tests).
+- **Fault injection** — GCP has a built-in injector (`internal/gcp/throttle`, `/_jaiscloud/throttle`); AWS
+  uses a plugin `before` hook. See [README.md](README.md#fault-injection) and the
+  [recipe](docs/PLUGINS.md#fault-injection-recipe).
+- **Snapshots on GCP** — `jaiscloud-gcp export` / `import` / `snapshot` behave as on AWS; state is keyed by
+  project instead of account and region.
+
+When you add a background engine, register a ticker in `internal/admin` and wire it in the binary's
+`main.go`, so tests can drive it without waiting on a wall-clock timer.
 
 ## Plugins
 

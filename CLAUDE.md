@@ -7,9 +7,9 @@ JaisCloud is a local cloud emulator written in Go. Each cloud ships as its own s
 **Design decision: per-cloud binaries, not a cloud-agnostic core.**
 Every cloud has its own adapter, its own provider implementations, and its own entry point. Only infrastructure utilities are shared (`gateway`, `store`, `model`, `admin`, `blobfs`, `clock`, `events`, `executor`, `config`). A new cloud's logic lives entirely in `internal/<cloud>/` — no provider code is shared with AWS.
 
-**Implemented AWS services:** SQS, SNS, IAM/STS, DynamoDB (+ Streams), S3, Lambda, KMS, SecretsManager, SSM, API Gateway, CloudFormation, EMR (on EC2), EMR on EKS, EventBridge, CloudWatch, EKS, EC2, Route53, RDS, ElastiCache, ECS, Glue.
+**Implemented AWS services:** full — SQS, SNS, IAM/STS, DynamoDB (+ Streams), S3, Lambda, KMS, SecretsManager, SSM, API Gateway, CloudFormation, EMR (on EC2), EMR on EKS, EventBridge, CloudWatch (+ Logs), Glue, Kinesis, Step Functions; metadata-only — EC2, Route53, RDS, ElastiCache, ECS, EKS, ELBv2, ECR, ACM, Firehose, Config, Resource Groups, Resource Groups Tagging, CloudFront, Redshift, Athena; limited — SES, Cognito. The registry is `awsServices` in `internal/aws/adapter/services.go`.
 
-**GCP:** implemented from `v0.1.1` (26 services, REST + gRPC; per-service tiers in the fidelity matrix — see `README-GCP.md` and `docs/gcp/wire-contract.md`). **Azure** is still a stub.
+**GCP:** implemented from `v0.1.1` (28 services, REST + gRPC; per-service tiers in the fidelity matrix — see `README-GCP.md` and `docs/gcp/wire-contract.md`). **Azure** is still a stub.
 
 ---
 
@@ -304,14 +304,12 @@ JAISCLOUD_KMS_MASTER_KEY=            # 32-byte hex KEK; if unset DEK stored plai
 JAISCLOUD_S3_VIRTUAL_HOST_BASES=     # comma-separated host suffixes
 JAISCLOUD_IMDS_ENABLED=false
 JAISCLOUD_AWS_EMULATOR_ENDPOINT=     # JaisCloud endpoint reachable from Spark pods
-JAISCLOUD_SPARK_K8S_CLUSTER_MODE=auto   # auto | always | never
 JAISCLOUD_INSTANCE_ID=               # override auto-generated instance UUID
 
 # Snapshot / persistence env vars
 JAISCLOUD_DATA_DIR=                  # path for state.json saves and named snapshots (default: ~/.jaiscloud/jaiscloud-aws)
 JAISCLOUD_FRESH_START=false          # if true, skip loading state.json on startup
-JAISCLOUD_SNAPSHOT_INTERVAL=5m      # how often SnapshotLoop saves state.json (default 5m)
-JAISCLOUD_SNAPSHOT_SAVE_TIMEOUT=30s # per-save context deadline (default 30s)
+JAISCLOUD_SNAPSHOT_INTERVAL=30s     # how often SnapshotLoop saves state.json (default 30s)
 JAISCLOUD_EXPORT_SOFT_LIMIT=        # max bytes in export tarball before warning (default unlimited)
 ```
 
@@ -331,7 +329,7 @@ Note: `JAISCLOUD_CLOUD` is **not** an env var. The binary determines the cloud.
 | `export [-o file]` | Export state as a gzip tarball (stdout if no `-o`) |
 | `import [-i file] [--dry-run]` | Restore state from a snapshot tarball |
 | `rotate-master-key --new-key <hex>` | Re-wrap KMS DEK with new KEK |
-| `services` | Print service implementation levels |
+| `agent-guide` | Print the integration brief for an LLM agent (`--json`, `--emit DIR`) |
 | `snapshot create --name <n>` | Create a named on-disk snapshot |
 | `snapshot list` | List named snapshots |
 | `snapshot revert <name>` | Revert to a named snapshot |
@@ -504,4 +502,11 @@ EMR/EMRContainers providers capture `handlerCtx{cloud, region, accountID}` at ha
 | `/_jaiscloud/ttl-sweep` | POST | Synchronous DynamoDB TTL sweep (for deterministic tests) |
 | `/_jaiscloud/eb-tick` | POST | Synchronous EventBridge scheduler evaluation (for deterministic tests) |
 | `/_jaiscloud/monitoring-tick` | POST | Synchronous Cloud Monitoring alert-policy evaluation (for deterministic tests) |
+| `/_jaiscloud/scheduler-tick` | POST | Synchronous Cloud Scheduler evaluation (GCP) |
+| `/_jaiscloud/tasks-tick` | POST | Synchronous Cloud Tasks dispatch pass (GCP) |
+| `/_jaiscloud/cw-evaluate` | POST | Synchronous CloudWatch alarm evaluation (AWS) |
+| `/_jaiscloud/firehose/flush` | POST | Flush Firehose buffers (AWS) |
+| `/_jaiscloud/throttle` | GET/POST | Read/set the GCP throttle/fault injector (`501` on AWS) |
+| `/_jaiscloud/park`, `/_jaiscloud/resume` | POST | Quiesce engines before scale-down / recreate compute |
+| `/_jaiscloud/projects` | GET | Known GCP projects (`501` on AWS) |
 | `/metrics` | GET | Prometheus (requires `--metrics`) |

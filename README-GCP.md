@@ -3,7 +3,7 @@
 > **Early Development Notice**
 > `jaiscloud-gcp` is published from **`v0.1.1`** onward: that release carries the GCP binary, archives, deb/rpm packages, Homebrew cask, Scoop manifest and container image alongside the AWS ones. GCP services are tiered — some are `preview` or `limited` in the [fidelity matrix](docs/fidelity/fidelity-matrix.md), some operations may have incomplete implementations, behavioural differences from real GCP, or known bugs. What the emulator's fidelity matrix actually promises is the [wire contract](docs/gcp/wire-contract.md) ([§1](docs/gcp/wire-contract.md#1-what-ga-means-in-the-matrix) for what `ga` means, [§8](docs/gcp/wire-contract.md#8-accepted-risks) for the accepted risks) — and those two sections are the release notes of record. See [Known Limitations](#known-limitations) below, and please [open a GitHub issue](https://github.com/jaisrajms/jaiscloud/issues) for anything not already listed there.
 
-**JaisCloud — a free GCP emulator for developers and CI.** It implements real GCP wire protocols — both the REST/JSON APIs and the native gRPC APIs official Google clients use (Storage, Pub/Sub, Firestore, Datastore, KMS, Secret Manager, Logging, Monitoring, Dataproc, Eventarc, Functions, Managed Kafka, Metastore, Service Usage, Workflows, Workflow Executions, Resource Manager, IAM, Cloud Scheduler, Cloud Tasks, GKE, Cloud Run) — no SDK shims, no proxy rewrites. Point an official Google client library at it and it works. Where real GCP is REST-only (Compute, Cloud SQL, Cloud DNS, BigQuery, BigLake Iceberg, Memorystore), only REST is exposed; each service row below states its transports.
+**JaisCloud — a free GCP emulator for developers and CI.** It implements real GCP wire protocols — both the REST/JSON APIs and the native gRPC APIs official Google clients use (Storage, Pub/Sub, Firestore, Datastore, KMS, Secret Manager, Logging, Monitoring, Dataproc, Eventarc, Functions, Managed Kafka, Metastore, Service Usage, Workflows, Workflow Executions, Resource Manager, IAM, Cloud Scheduler, Cloud Tasks, GKE, Cloud Run) — no SDK shims, no proxy rewrites. Official Google client libraries connect to it through their usual emulator or endpoint settings (see [Connect your SDK](#connect-your-sdk)); per-method conformance is graded in the [fidelity matrix](docs/fidelity/fidelity-matrix.md). Where real GCP is REST-only (Compute, Cloud SQL, Cloud DNS, BigQuery, BigLake Iceberg, Memorystore), only REST is exposed; each service row below states its transports.
 
 **One binary per cloud.** `jaiscloud-gcp` is fully self-contained — no `--cloud` flag, no shared runtime with `jaiscloud-aws`. See the [main README](README.md) for the project-wide picture (AWS is the reference implementation; this document covers the GCP binary specifically).
 
@@ -44,6 +44,15 @@
 
 **Not implemented (out of scope):** Artifact Registry, Cloud Endpoints, Deployment
 Manager, Firebase Auth (Identity Toolkit).
+
+**Tiers at a glance** (from the console's service catalog, `internal/gcp/ui/registrar.go`, and the rows above):
+
+| Tier | Services |
+|---|---|
+| Full data plane | Cloud Storage, Pub/Sub, Firestore, Datastore, Cloud KMS, Secret Manager, Cloud Scheduler, Cloud Tasks, Cloud Logging, Cloud Monitoring |
+| Control plane with partial behaviour | BigQuery (SQL subset), Workflows, Eventarc, IAM, Resource Manager, Service Usage, Cloud Billing (billing-info only), Dataproc Metastore, BigLake Iceberg REST Catalog |
+| Real runtime with the Docker/Kubernetes executor, mock otherwise | Cloud Functions, Cloud Run, Dataproc (Spark); Managed Kafka (real broker with `JAISCLOUD_KAFKA_BROKER_MODE`, metadata otherwise) |
+| Metadata-only | GKE, Compute Engine, Cloud DNS, Memorystore for Redis, Cloud SQL Admin |
 
 ### Fidelity matrix
 
@@ -645,21 +654,55 @@ jaiscloud-gcp snapshot list                     # list all named snapshots
 jaiscloud-gcp snapshot revert <name>            # revert to a named snapshot
 jaiscloud-gcp snapshot delete <name> --yes      # delete a named snapshot
 jaiscloud-gcp snapshot inspect <name>           # show snapshot metadata
+jaiscloud-gcp projects                          # list known projects (configured, registered, observed)
+jaiscloud-gcp agent-guide                       # integration brief for an LLM agent (--json, --emit DIR)
 ```
+
+`start --deterministic --time <RFC3339> --time-mode frozen|offset --seed <n>` starts with a fixed clock and a
+seeded random source, the same as on the AWS binary.
 
 ## Admin API
 
-Identical shared endpoints to the AWS binary (see the [main README](README.md#admin-api)) — `/_jaiscloud/health`, `/_jaiscloud/reset`, `/_jaiscloud/export`, `/_jaiscloud/import`, `/_jaiscloud/snapshot*`, `/_jaiscloud/clock`, `/metrics` — all served on the REST port (`8080` by default).
+The admin plane is served on the REST port (`8080` by default), even with `--transports=grpc`. The shared
+endpoints match the AWS binary (see the [main README](README.md#admin-api)): `/_jaiscloud/health`,
+`/_jaiscloud/doctor`, `/_jaiscloud/reset`, `/_jaiscloud/export`, `/_jaiscloud/import`, `/_jaiscloud/snapshot*`,
+`/_jaiscloud/clock`, `/_jaiscloud/park`, `/_jaiscloud/resume` and `/metrics`. GCP adds:
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/_jaiscloud/projects` | GET | Known projects (configured, registered and observed) |
+| `/_jaiscloud/throttle` | GET / POST | Read or set the throttle/fault injector (see [Configuration](#configuration)) |
+| `/_jaiscloud/scheduler-tick` | POST | Run due Cloud Scheduler jobs now, against the emulator clock |
+| `/_jaiscloud/tasks-tick` | POST | Dispatch due Cloud Tasks now |
+| `/_jaiscloud/monitoring-tick` | POST | Evaluate every enabled Cloud Monitoring alert policy now |
 
 ```bash
 curl -X POST http://localhost:8080/_jaiscloud/reset
+# Freeze time, then fire due Scheduler jobs without waiting
+curl -X POST http://localhost:8080/_jaiscloud/clock -d '{"mode":"fixed","time":"2030-01-01T09:00:00Z"}'
+curl -X POST http://localhost:8080/_jaiscloud/scheduler-tick
 ```
+
+## Plugins
+
+Plugins work on the GCP binary over REST and gRPC: audit or rewrite calls (`before` / `after`), replace an
+action or a whole service, add new actions, and add **whole new REST services** (for example an API that is not
+released yet) so client teams can build against it early. `sdk/examples/gcp-widgets` is a complete example of
+a new service and `sdk/examples/gcp-audit` of a REST + gRPC audit plugin.
+
+```bash
+(cd sdk && go run ./examples/gcp-widgets) &
+jaiscloud-gcp start --plugin http://127.0.0.1:9102
+```
+
+gRPC RPCs with no REST twin cannot be intercepted, and streaming RPCs are checked once, at stream open. The
+full guide and limits are in [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ---
 
 ## UI Console
 
-The GCP binary ships a **Material Design** console that mirrors the Google Cloud Console — Google Blue (`#1a73e8`), Roboto, and a dense layout — driving the same in-process providers as the wire API.
+The GCP binary ships a console built with **Material Design** and laid out like a cloud management console — Google Blue (`#1a73e8`), Roboto, and a dense layout — driving the same in-process providers as the wire API.
 
 ```bash
 go build -tags ui -o jaiscloud-gcp ./cmd/jaiscloud-gcp/   # or: make build-ui-gcp
@@ -667,7 +710,7 @@ go build -tags ui -o jaiscloud-gcp ./cmd/jaiscloud-gcp/   # or: make build-ui-gc
 ./jaiscloud-gcp start --ui --ui-open                      # also open a browser
 ```
 
-The console is a single React app embedded in the binary (no separate server or external service). Release artifacts are built with `-tags ui`, so the published binary/Docker image serve it as-is — the flags below are for a source build. When `meta.cloud` is `gcp` it renders the Material console (`ui/src/gcp/**`); the AWS/Azure binaries keep the Cloudscape console that matches the AWS Management Console. It is under active development alongside the wire services.
+The console is a single React app embedded in the binary (no separate server or external service). Release artifacts are built with `-tags ui`, so the published binary/Docker image serve it as-is — the flags below are for a source build. When `meta.cloud` is `gcp` it renders the Material console (`ui/src/gcp/**`); the AWS/Azure binaries keep the Cloudscape-based console. It is under active development alongside the wire services.
 
 **Current GCP surface:**
 

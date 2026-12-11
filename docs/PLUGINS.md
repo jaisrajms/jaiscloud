@@ -5,6 +5,7 @@ the emulator. A plugin can:
 
 - **audit or rewrite** calls (`before` / `after`),
 - **replace** one action or a whole service (`replace`), and
+- **add** actions an existing service does not have (both clouds), and whole new REST services (GCP), and
 - keep its own state in jaiscloud's stores, so `reset`, `export` / `import`, snapshots and the frozen
   clock (`POST /_jaiscloud/clock`) cover it with no plugin code.
 
@@ -21,6 +22,8 @@ With no plugin configured nothing changes: every plugin code path is dormant, an
 plugins behaves as it did before plugins existed.
 
 - [Quick start](#quick-start-out-of-process)
+- [Use cases](#use-cases)
+- [Fault injection recipe](#fault-injection-recipe)
 - [Choosing a layer](#choosing-a-layer)
 - [How it works](#how-it-works)
 - [Every caller goes through the plugin](#every-caller-goes-through-the-plugin)
@@ -77,6 +80,71 @@ Complete examples: [sdk/examples/audit](../sdk/examples/audit/main.go) (AWS) and
 
 Until an `sdk/v0.x.y` tag is published, `go get` cannot resolve the module. Use a checkout instead:
 `go mod edit -replace github.com/jaisrajms/jaiscloud/sdk=/path/to/jaiscloud/sdk`.
+
+---
+
+## Use cases
+
+| Goal | How | Example |
+|---|---|---|
+| Override an API | `replace` one action or `*`, or patch params with `before` / the answer with `after` | `sdk/examples/audit` rewrites `SendMessage` |
+| Try an API before the emulator has it | `replace` on `*` answers an action the built-in does not have (AWS and GCP); a declared service adds a new REST API (GCP only) | `AcmeAuditCount` in `sdk/examples/audit`; `sdk/examples/gcp-widgets` |
+| Test retries and error handling | `before` returns an error for chosen calls | [Fault injection recipe](#fault-injection-recipe) |
+| Audit traffic | `before` / `after` record calls in the plugin store | `sdk/examples/audit`, `sdk/examples/gcp-audit` |
+
+On the GCP binary the built-in throttle injector (`JAISCLOUD_GCP_THROTTLE`, `POST /_jaiscloud/throttle`, see
+[README-GCP.md](../README-GCP.md#configuration)) covers retryable `429` / `503` without a plugin. The AWS
+binary has no built-in injector, so a plugin is the way to inject faults there.
+
+---
+
+## Fault injection recipe
+
+A `before` hook that returns `Result{Err: ...}` stops the call before the built-in runs, and the client gets
+that error encoded in the cloud's own wire format. Counting calls makes the failure deterministic:
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"sync/atomic"
+
+	"github.com/jaisrajms/jaiscloud/sdk"
+)
+
+func main() {
+	m := sdk.NewMux("acme-faults", "0.1.0")
+	var n atomic.Int64
+	m.Before("aws", "sqs", "SendMessage", func(ctx context.Context, c *sdk.Call) (sdk.Result, error) {
+		if n.Add(1)%3 == 0 { // every third call fails
+			return sdk.Result{Err: &sdk.Error{Code: "ThrottlingException", Message: "injected by acme-faults", Status: 400}}, nil
+		}
+		return sdk.Result{}, nil // the rest reach the built-in
+	})
+	log.Fatal(sdk.ListenAndServe(":9100", m))
+}
+```
+
+```bash
+go run . &
+jaiscloud-aws start --plugin http://127.0.0.1:9100
+```
+
+Variations:
+
+- **Scope** — name one action, or use `"*"` to cover a whole service. Register more `Before` calls for more
+  services; the same plugin can list `"gcp"` routes too.
+- **Error shape** — pick a `Code` and `Status` from the service's own error documentation, the ones your
+  client is meant to retry on.
+- **Latency** — sleeping in the hook delays the call; an out-of-process plugin must answer within
+  `--plugin-timeout` (default `10s`).
+- **State across restarts** — keep the counter in `c.Store` instead of memory if it must survive
+  `export` / `import` or a restart.
+
+The counter above lives in the plugin process, so `reset` does not clear it; restart the plugin or keep the
+count in `c.Store` (which `reset` does clear) when a test needs a fresh sequence.
 
 ---
 
@@ -465,7 +533,7 @@ repository of their own, with no jaiscloud checkout:
 
    ```text
    $ jaiscloud-aws-plugins version
-   in-process plugins: supported, built with go1.26.11 linux/amd64, cgo=true, tags=ui, trimpath=true,
+   in-process plugins: supported, built with go1.27.5 linux/amd64, cgo=true, tags=ui, trimpath=true,
    sdk=v0.1.0 (require github.com/jaisrajms/jaiscloud/sdk v0.1.0)
    ```
 
@@ -481,7 +549,7 @@ repository of their own, with no jaiscloud checkout:
    exactly the release the emulator was built with:
 
    ```bash
-   GOTOOLCHAIN=go1.26.11 CGO_ENABLED=1 go build -buildmode=plugin -trimpath -o acme-redact.so .
+   GOTOOLCHAIN=go1.27.5 CGO_ENABLED=1 go build -buildmode=plugin -trimpath -o acme-redact.so .
    ```
 
 4. Start the emulator with it:
@@ -612,7 +680,7 @@ The plugin is **a module of its own** that requires the SDK:
 ```text
 module example.com/acme-redact
 
-go 1.26.8
+go 1.27.5
 
 require github.com/jaisrajms/jaiscloud/sdk v0.1.0
 ```
