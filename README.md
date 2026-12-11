@@ -36,7 +36,8 @@ Every feature below is in the free, Apache-2.0 build of each binary. There is no
 | Plugins | Override, rewrite or audit any action; add new actions to an existing service | Same, over REST and gRPC; add whole new REST services | [docs/PLUGINS.md](docs/PLUGINS.md) |
 | Real containers | Lambda, EMR and EMR on EKS Spark (Docker or Kubernetes executor) | Cloud Functions, Cloud Run, Dataproc Spark (Docker or Kubernetes executor) | `internal/executor`, `JAISCLOUD_EXECUTOR_MODE` |
 | Multi-tenant state | Per-account and per-region isolation | Per-project isolation | [Multi-Account Support](#multi-account-support) |
-| Embedded console | Cloudscape console (`--ui`) | Material Design console (`--ui`) | `ui/` |
+| Built-in web console | Browse and manage 28 AWS services, switch accounts, CloudWatch views (`--ui`) | Pages for Storage, Pub/Sub, Firestore, BigQuery, IAM, KMS, Secret Manager and more (`--ui`) | `ui/`, embedded in release binaries and images |
+| Console admin page | Clock control, reset, export / import and named snapshots from the browser | Same | `ui/src/admin/AdminPanel.tsx` |
 | Prometheus metrics | `--metrics` | `--metrics` | `/metrics` |
 | Kubernetes deployment | Yes | Yes | `deploy/`, [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md#setup-3--jaiscloud-on-kubernetes) |
 
@@ -113,6 +114,13 @@ JAISCLOUD_EXECUTOR_MODE=docker jaiscloud-aws start
 
 Freeze or shift the emulator clock, then trigger time-based work synchronously instead of waiting for it.
 See [Time control and deterministic tests](#time-control-and-deterministic-tests).
+
+### Built-in Web Console
+
+Each binary embeds a browser console, so you can see and change emulated resources without a CLI or a
+separate tool: `jaiscloud-aws start --ui` (or `jaiscloud-gcp start --ui`) and open `http://localhost:4567/ui/`.
+Its admin page sets the clock, resets state, exports and imports it, and manages named snapshots. Release
+binaries and Docker images include it. See [UI Console](#ui-console).
 
 ### Plugins and Fault Injection
 
@@ -718,7 +726,7 @@ All endpoints are available at the emulator's base URL (default `http://localhos
 
 ## UI Console
 
-The JaisCloud UI Console is a browser-based interface that mirrors the management console of the cloud it serves — without the bill. It ships inside each binary: no separate server, no external service, no subscription.
+The JaisCloud UI Console is a browser-based interface laid out like the management console of the cloud it serves, for the emulated resources. It ships inside each binary: no separate server, no external service, no subscription.
 
 ```bash
 jaiscloud-aws start --ui               # console on http://localhost:4567/ui/
@@ -728,11 +736,11 @@ jaiscloud-aws start --ui --ui-open     # also open a browser
 Release artifacts are built with the UI embedded (`-tags ui`), so the published binary and Docker image serve it as-is.
 
 - **Resource browser** — list, inspect, create, update, and delete emulated resources (queues, tables, buckets, Lambda functions, secrets, parameters, and more) across all accounts and regions from a single view
-- **Multi-account switcher** — toggle between emulated AWS accounts and see per-account ARN scopes, exactly as you would in the AWS Console
+- **Multi-account switcher** — toggle between emulated AWS accounts and see per-account ARN scopes
 - **State management** — trigger reset, export, import, and named snapshot operations from the UI instead of the CLI; share snapshots directly from the browser
 - **CloudWatch dashboard** — visualise metric data, alarm states, and log groups without configuring a separate Prometheus or Grafana instance
 
-> The AWS binary renders a **Cloudscape** console that matches the AWS Management Console. The GCP binary renders its own **Material Design** console — see the [GCP guide](README-GCP.md#ui-console).
+> The AWS binary renders a console built with **Cloudscape**, AWS's open-source design system. The GCP binary renders its own **Material Design** console — see the [GCP guide](README-GCP.md#ui-console).
 
 ---
 

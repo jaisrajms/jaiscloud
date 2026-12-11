@@ -702,7 +702,7 @@ full guide and limits are in [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## UI Console
 
-The GCP binary ships a **Material Design** console that mirrors the Google Cloud Console — Google Blue (`#1a73e8`), Roboto, and a dense layout — driving the same in-process providers as the wire API.
+The GCP binary ships a console built with **Material Design** and laid out like a cloud management console — Google Blue (`#1a73e8`), Roboto, and a dense layout — driving the same in-process providers as the wire API.
 
 ```bash
 go build -tags ui -o jaiscloud-gcp ./cmd/jaiscloud-gcp/   # or: make build-ui-gcp
@@ -710,7 +710,7 @@ go build -tags ui -o jaiscloud-gcp ./cmd/jaiscloud-gcp/   # or: make build-ui-gc
 ./jaiscloud-gcp start --ui --ui-open                      # also open a browser
 ```
 
-The console is a single React app embedded in the binary (no separate server or external service). Release artifacts are built with `-tags ui`, so the published binary/Docker image serve it as-is — the flags below are for a source build. When `meta.cloud` is `gcp` it renders the Material console (`ui/src/gcp/**`); the AWS/Azure binaries keep the Cloudscape console that matches the AWS Management Console. It is under active development alongside the wire services.
+The console is a single React app embedded in the binary (no separate server or external service). Release artifacts are built with `-tags ui`, so the published binary/Docker image serve it as-is — the flags below are for a source build. When `meta.cloud` is `gcp` it renders the Material console (`ui/src/gcp/**`); the AWS/Azure binaries keep the Cloudscape-based console. It is under active development alongside the wire services.
 
 **Current GCP surface:**
 
