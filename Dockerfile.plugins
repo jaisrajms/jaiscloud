@@ -31,7 +31,7 @@ COPY ui/ ./
 RUN mkdir -p /src/internal/ui && pnpm run build
 
 # ─── Stage 2: build ──────────────────────────────────────────────────────────
-FROM golang:1.26-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 
 ARG CLOUD=aws
 ARG VERSION=dev

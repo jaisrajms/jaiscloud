@@ -11,6 +11,7 @@ import { GcpPageHeader } from '../common/GcpPageHeader'
 import { GcpRowDetail } from '../common/GcpRowDetail'
 import { GcpToolbar } from '../common/GcpToolbar'
 import { filterRows } from '../common/pagination'
+import { formatDate } from '../../lib/date'
 
 /** KMS key rings in one location, with create. */
 export function KeyRingsPage() {
@@ -57,7 +58,7 @@ export function KeyRingsPage() {
       header: 'Created',
       sortable: true,
       sortValue: (keyRing) => keyRing.createTime ?? null,
-      render: (keyRing) => keyRing.createTime || '—',
+      render: (keyRing) => formatDate(keyRing.createTime),
     },
   ]
 

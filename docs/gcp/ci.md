@@ -82,7 +82,7 @@ yourself with both ports:
 
 ```yaml
 it:
-  image: golang:1.26
+  image: golang:1.27
   services:
     - name: jaisraj/jaiscloud-gcp:latest
       alias: gcp

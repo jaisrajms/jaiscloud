@@ -41,6 +41,7 @@ import {
   type SecretVersion,
 } from '../../api/gcp/secretmanager'
 import { useAccount } from '../../context/AccountContext'
+import { formatDate } from '../../lib/date'
 import { IamPolicyPanel } from '../common/IamPolicyPanel'
 import { AddVersionDialog } from './AddVersionDialog'
 import { EditSecretDialog } from './EditSecretDialog'
@@ -204,7 +205,7 @@ export function SecretDetailPage() {
               </Typography>
             )}
             <Typography variant="body2" color="text.secondary">
-              Created: {detail.data.createTime || '—'}
+              Created: {formatDate(detail.data.createTime)}
             </Typography>
           </Stack>
         </Box>
@@ -264,7 +265,7 @@ export function SecretDetailPage() {
                       color={version.state === 'ENABLED' ? 'success' : 'default'}
                     />
                   </TableCell>
-                  <TableCell>{version.createTime || '—'}</TableCell>
+                  <TableCell>{formatDate(version.createTime)}</TableCell>
                   <TableCell align="right">
                     {version.state === 'ENABLED' && (
                       <Button size="small" onClick={() => reveal.mutate(version)}>

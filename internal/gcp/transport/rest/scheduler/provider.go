@@ -78,6 +78,16 @@ func (p *Provider) CreateJob(ctx context.Context, nr *model.NormalizedRequest) (
 	if err != nil {
 		return nil, err
 	}
+	// The REST API carries the job's id in the required jobId query parameter
+	// (the proto relies on Job.name instead, which is why the gRPC transport
+	// sets it from the message). Ignoring jobId would create the job under a
+	// generated id, so a caller that then reads the id it asked for gets 404.
+	if id := strParam(nr, "jobId"); id != "" {
+		if job.Name != "" && job.Name != id {
+			return nil, model.NewProviderError("InvalidArgument", "jobId must match the job name", 400)
+		}
+		job.Name = id
+	}
 	created, err := p.core.CreateJob(ctx, strParam(nr, "project"), strParam(nr, "location"), job)
 	if err != nil {
 		return nil, err

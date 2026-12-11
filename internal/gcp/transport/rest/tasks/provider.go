@@ -89,6 +89,16 @@ func (p *Provider) CreateQueue(ctx context.Context, nr *model.NormalizedRequest)
 	if err != nil {
 		return nil, err
 	}
+	// The REST API carries the queue's id in the required queueId query
+	// parameter (the proto relies on Queue.name instead, which is why the gRPC
+	// transport sets it from the message). Dropping it made a caller that
+	// supplied only queueId fail with "queue name is required".
+	if id := strParam(nr, "queueId"); id != "" {
+		if q.Name != "" && q.Name != id {
+			return nil, model.NewProviderError("InvalidArgument", "queueId must match the queue name", 400)
+		}
+		q.Name = id
+	}
 	created, err := p.core.CreateQueue(ctx, p.project(nr), strParam(nr, "location"), q)
 	if err != nil {
 		return nil, err

@@ -118,3 +118,7 @@ tools/compat/
 jaiscloud-aws-plugins
 jaiscloud-gcp-plugins
 *.so
+
+# Playwright console smoke output
+ui/test-results/
+ui/playwright-report/

@@ -268,3 +268,43 @@ func TestProviderEncodeError(t *testing.T) {
 		t.Fatalf("Encode returned empty")
 	}
 }
+
+// TestCreateJobHonorsJobIDQueryParam pins the REST create contract: jobs.create
+// carries the job's id in the required jobId query parameter, which the proto
+// spells as Job.name instead. Ignoring it created the job under a generated id,
+// so a caller that then read the id it asked for got a 404.
+func TestCreateJobHonorsJobIDQueryParam(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newProvider(t)
+
+	body := jobBody()
+	delete(body, "name")
+	created, err := p.CreateJob(ctx, req(map[string]any{
+		"project": "p", "location": "l", "jobId": "j1", "body": body,
+	}))
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	if name, _ := created.Data["name"].(string); name != "projects/p/locations/l/jobs/j1" {
+		t.Fatalf("created name = %q, want the jobId the caller sent", name)
+	}
+	if _, err := p.GetJob(ctx, req(map[string]any{"project": "p", "location": "l", "job": "j1"})); err != nil {
+		t.Fatalf("GetJob(jobId): %v", err)
+	}
+}
+
+// A body that names the job must agree with jobId, as the API rejects a
+// mismatch rather than silently choosing one.
+func TestCreateJobRejectsMismatchedJobID(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newProvider(t)
+
+	body := jobBody() // names .../jobs/j1
+	body["name"] = "projects/p/locations/l/jobs/other"
+	_, err := p.CreateJob(ctx, req(map[string]any{
+		"project": "p", "location": "l", "jobId": "j1", "body": body,
+	}))
+	if err == nil {
+		t.Fatalf("CreateJob with mismatched jobId: expected InvalidArgument")
+	}
+}

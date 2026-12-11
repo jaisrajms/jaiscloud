@@ -12,6 +12,7 @@ import { GcpPageHeader } from '../common/GcpPageHeader'
 import { GcpRowDetail } from '../common/GcpRowDetail'
 import { GcpToolbar } from '../common/GcpToolbar'
 import { filterRows } from '../common/pagination'
+import { formatDate } from '../../lib/date'
 
 function labelSummary(labels?: Record<string, string>): string {
   if (!labels) return '—'
@@ -78,7 +79,7 @@ export function SecretsPage() {
       header: 'Created',
       sortable: true,
       sortValue: (secret) => secret.createTime ?? null,
-      render: (secret) => secret.createTime || '—',
+      render: (secret) => formatDate(secret.createTime),
     },
     {
       key: 'actions',

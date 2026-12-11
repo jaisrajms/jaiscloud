@@ -69,7 +69,7 @@ docker run -p 4566:4566 jaisraj/jaiscloud-aws:latest
 curl http://localhost:4566/_jaiscloud/health   # {"status":"ok"}
 ```
 
-### Building from source (requires Go 1.26+)
+### Building from source (requires Go 1.27+)
 
 ```bash
 go build -o jaiscloud-aws ./cmd/jaiscloud-aws/
@@ -299,11 +299,11 @@ You need different tools depending on which mode you are using. Install only wha
 
 ### Required only if building from source
 
-**Go 1.26+** — only needed if you are building from source. The pre-built binary and Docker image require no Go. Check your version:
+**Go 1.27+** — only needed if you are building from source. The pre-built binary and Docker image require no Go. Check your version:
 
 ```bash
 go version
-# Expected: go version go1.26.x ...
+# Expected: go version go1.27.x ...
 ```
 
 If Go is not installed or out of date: https://go.dev/dl/

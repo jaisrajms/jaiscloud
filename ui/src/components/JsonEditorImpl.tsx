@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import ace from 'ace-builds'
+import { ace } from '../lib/ace'
 import 'ace-builds/src-noconflict/mode-json'
 import 'ace-builds/src-noconflict/theme-dawn'
 import 'ace-builds/src-noconflict/theme-tomorrow_night'

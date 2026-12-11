@@ -36,6 +36,7 @@ import {
   type CryptoKeyVersion,
 } from '../../api/gcp/kms'
 import { useAccount } from '../../context/AccountContext'
+import { formatDate } from '../../lib/date'
 import { IamPolicyPanel } from '../common/IamPolicyPanel'
 import { EditCryptoKeyDialog } from './EditCryptoKeyDialog'
 import { GcpPageTitle } from '../common/PageTitle'
@@ -197,7 +198,7 @@ export function CryptoKeyDetailPage() {
               </Typography>
             )}
             <Typography variant="body2" color="text.secondary">
-              Created: {detail.data.createTime || '—'}
+              Created: {formatDate(detail.data.createTime)}
             </Typography>
           </Stack>
         </Box>
@@ -246,7 +247,7 @@ export function CryptoKeyDetailPage() {
                   <TableCell>
                     <Chip size="small" label={version.state || '—'} color={versionColor(version.state)} />
                   </TableCell>
-                  <TableCell>{version.createTime || '—'}</TableCell>
+                  <TableCell>{formatDate(version.createTime)}</TableCell>
                   <TableCell align="right">
                     {mutable && (
                       <Button size="small" onClick={() => toggle.mutate(version)}>
