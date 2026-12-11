@@ -3,23 +3,23 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>JaisCloud — Free AWS Emulator | LocalStack Alternative</title>
-  <meta name="description" content="JaisCloud is a free, open-source AWS emulator. Single Go binary, zero runtime dependencies. Test S3, SQS, DynamoDB, Lambda, and 20+ AWS services locally. The best LocalStack alternative — Postgres persistence, real Spark/EMR, and Kubernetes support, all free.">
-  <meta name="keywords" content="aws emulator, localstack alternative, aws mock, local aws testing, dynamodb local, s3 emulator, sqs emulator, lambda local, cloud emulator, aws testing tool, go aws emulator, kubernetes aws emulator, free localstack alternative">
+  <title>JaisCloud — Free AWS and GCP Emulators for Local Development and CI</title>
+  <meta name="description" content="JaisCloud is a free, open-source emulator for AWS and Google Cloud. One Go binary per cloud, real wire protocols, persistence, snapshots, time control, plugins and fault injection — all in the Apache-2.0 build.">
+  <meta name="keywords" content="aws emulator, gcp emulator, google cloud emulator, localstack alternative, aws mock, local aws testing, local gcp testing, pubsub emulator, firestore emulator, gcs emulator, dynamodb local, s3 emulator, sqs emulator, lambda local, cloud emulator, fault injection, go cloud emulator, kubernetes cloud emulator">
   <meta name="author" content="Raj Jaiswal">
   <meta name="robots" content="index, follow">
 
   <!-- Open Graph -->
   <meta property="og:type" content="website">
-  <meta property="og:title" content="JaisCloud — Free AWS Emulator | LocalStack Alternative">
-  <meta property="og:description" content="Test AWS apps locally. Single Go binary, zero dependencies. Free alternative to LocalStack with Postgres persistence, real Spark/EMR execution, and Kubernetes-native support.">
+  <meta property="og:title" content="JaisCloud — Free AWS and GCP Emulators">
+  <meta property="og:description" content="Test AWS and Google Cloud apps locally or in CI. One Go binary per cloud, real wire protocols, Postgres persistence, snapshots, time control, plugins and real Spark execution.">
   <meta property="og:url" content="https://jaiscloud.com">
   <meta property="og:image" content="https://jaiscloud.com/images/jaiscloud-hero.png">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="JaisCloud — Free AWS Emulator">
-  <meta name="twitter:description" content="Single Go binary AWS emulator. No Python, no Docker required. Free LocalStack alternative with Postgres, snapshots, and real Spark/EMR.">
+  <meta name="twitter:title" content="JaisCloud — Free AWS and GCP Emulators">
+  <meta name="twitter:description" content="One Go binary per cloud for AWS and Google Cloud. No Python runtime, no Docker needed to run it. Persistence, snapshots, time control and plugins included.">
   <meta name="twitter:image" content="https://jaiscloud.com/images/jaiscloud-hero.png">
 
   <!-- Canonical -->
@@ -35,7 +35,7 @@
         "name": "JaisCloud",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS, Windows",
-        "description": "Free, open-source AWS emulator. Single Go binary with zero runtime dependencies. Test S3, SQS, DynamoDB, Lambda, and 20+ AWS services locally without touching real AWS infrastructure.",
+        "description": "Free, open-source emulators for AWS and Google Cloud. One Go binary per cloud with zero runtime dependencies. Test S3, SQS, DynamoDB, Lambda, Cloud Storage, Pub/Sub, Firestore and more locally without touching real cloud infrastructure.",
         "url": "https://jaiscloud.com",
         "downloadUrl": "https://github.com/jaisrajms/jaiscloud/releases",
         "softwareVersion": "latest",
@@ -53,7 +53,7 @@
           "name": "Raj Jaiswal",
           "url": "https://www.linkedin.com/in/jaisraj/"
         },
-        "keywords": "aws emulator, localstack alternative, aws mock, dynamodb local, s3 emulator, sqs emulator, lambda local, cloud emulator"
+        "keywords": "aws emulator, gcp emulator, localstack alternative, aws mock, dynamodb local, s3 emulator, sqs emulator, pubsub emulator, firestore emulator, cloud emulator"
       },
       {
         "@type": "FAQPage",
@@ -63,7 +63,7 @@
             "name": "What is JaisCloud?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "JaisCloud is a free, open-source AWS emulator written in Go. It lets developers test cloud applications locally without touching real AWS infrastructure. It ships as a single static binary with zero runtime dependencies — no Python, no Docker daemon required."
+              "text": "JaisCloud is a free, open-source set of cloud emulators written in Go: jaiscloud-aws for AWS and jaiscloud-gcp for Google Cloud. Each is a single static binary with zero runtime dependencies, so developers can test cloud applications locally or in CI without touching real cloud infrastructure."
             }
           },
           {
@@ -71,7 +71,7 @@
             "name": "Is JaisCloud a free LocalStack alternative?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes. JaisCloud is a free LocalStack alternative. Features that LocalStack restricts to its paid Pro tier — Postgres persistence, named snapshots, Prometheus metrics, multi-account isolation — ship free in every JaisCloud build under Apache 2.0."
+              "text": "Yes. JaisCloud is a free, Apache-2.0 alternative to LocalStack. Postgres persistence, named snapshots, Prometheus metrics and multi-account isolation ship in every JaisCloud build, with no paid tier or license key."
             }
           },
           {
@@ -79,7 +79,15 @@
             "name": "Which AWS services does JaisCloud emulate?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "JaisCloud supports S3, SQS, DynamoDB, SNS, Lambda, KMS, Secrets Manager, SSM Parameter Store, IAM, STS, EventBridge, CloudFormation, CloudWatch, Glue Data Catalog, EMR, EMR on EKS, API Gateway, Step Functions, Kinesis, EC2, Route53, RDS, ElastiCache, ECS, EKS, ECR, and more."
+              "text": "18 AWS services have full business logic: S3, SQS, DynamoDB (with Streams), SNS, EventBridge, IAM and STS, Lambda, Glue Data Catalog, Kinesis, EMR, EMR on EKS, KMS, Secrets Manager, SSM Parameter Store, API Gateway, CloudFormation, CloudWatch with Logs, and Step Functions. 16 more, including EC2, Route 53, RDS, ECS, EKS and ECR, are metadata-only, and SES and Cognito are limited."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Which Google Cloud services does JaisCloud emulate?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "28 GCP services over REST and gRPC, including Cloud Storage, Pub/Sub, Firestore, Datastore, Cloud KMS, Secret Manager, Cloud Scheduler, Cloud Tasks, Cloud Logging, Cloud Monitoring, BigQuery (SQL subset), Cloud Functions, Cloud Run and Dataproc. GKE, Compute Engine, Cloud DNS, Memorystore and Cloud SQL are metadata-only."
             }
           },
           {
@@ -185,8 +193,8 @@
 <!-- Hero -->
 <section class="hero">
   <div class="hero-badge">Free &amp; Open Source · Apache 2.0</div>
-  <h1>The <em>AWS Emulator</em> that<br>actually runs locally</h1>
-  <p>Single Go binary. Zero runtime dependencies. Test S3, SQS, DynamoDB, Lambda, and 20+ AWS services on your laptop, in CI, or on Kubernetes — without touching real AWS.</p>
+  <h1>Local <em>AWS</em> and <em>Google Cloud</em><br>emulators in one binary each</h1>
+  <p>Real wire protocols for 36 AWS services and 28 Google Cloud services. Persistence, snapshots, time control, plugins and fault injection — on your laptop, in CI, or on Kubernetes, without touching a real cloud account.</p>
   <div class="hero-actions">
     <a href="#quickstart" class="btn-primary">Get Started Free</a>
     <a href="https://github.com/jaisrajms/jaiscloud" class="btn-secondary">View on GitHub</a>
@@ -195,70 +203,87 @@
 
 <!-- Install bar -->
 <div class="install-bar">
-  <code>brew tap jaisrajms/homebrew-tap &amp;&amp; brew install --cask jaiscloud-aws &amp;&amp; jaiscloud-aws start</code>
+  <code>brew tap jaisrajms/homebrew-tap &amp;&amp; brew install --cask jaiscloud-aws jaiscloud-gcp</code>
 </div>
 
 <!-- Features -->
 <section class="section" id="features">
   <div class="section-label">Why JaisCloud</div>
   <h2>Everything you need. Nothing you don't.</h2>
-  <p class="lead">JaisCloud is a free AWS emulator built for developer velocity. One binary. No subscriptions. No dependencies. Real wire protocols so your existing SDK code works unmodified.</p>
+  <p class="lead">One self-contained binary per cloud. Every feature below is in the free, Apache-2.0 build — no paid tier and no license key. Real wire protocols, so official SDKs connect through their normal endpoint settings.</p>
 
   <div class="features-grid">
     <div class="feature-card">
       <div class="feature-icon">⚡</div>
       <h3>Single Static Binary</h3>
-      <p>Download one file and start emulating AWS. No Python runtime, no Docker daemon, no pip install. Works on macOS, Linux, and Windows out of the box.</p>
+      <p>Download one file per cloud and start it. No Python runtime and no Docker daemon needed to run the emulator. Builds for macOS, Linux and Windows.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">🔌</div>
-      <h3>Exact AWS Wire Protocols</h3>
-      <p>Implements the real AWS wire protocols — Query/XML, JSON/Target, REST/XML, REST/JSON — so any AWS SDK points at JaisCloud with zero code changes.</p>
+      <h3>Real Wire Protocols</h3>
+      <p>AWS Query/XML, JSON/Target, REST/XML and REST/JSON; Google Cloud REST/JSON and native gRPC. Point an SDK at the local endpoint instead of the cloud.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">💾</div>
-      <h3>Postgres Persistence (Free)</h3>
-      <p>Durable state in PostgreSQL at no cost. LocalStack charges for this in Pro. Pass <code>--dsn</code> and every resource survives restarts, deployments, and CI re-runs.</p>
+      <h3>Persistence</h3>
+      <p>State is saved to <code>state.json</code> every 30 seconds by default. Pass <code>--dsn</code> for PostgreSQL, or <code>--ephemeral</code> for a clean slate on every start.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">📦</div>
       <h3>State Snapshots</h3>
-      <p>Export full emulator state to a single tarball, import it on any machine in milliseconds. Share a production-like baseline across your team with one file.</p>
+      <p>Export full emulator state to one tarball and import it elsewhere, or take named snapshots and revert between test suites. Works on both clouds.</p>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">⏱️</div>
+      <h3>Time Control</h3>
+      <p>Freeze or shift the emulator clock with <code>/_jaiscloud/clock</code>, then run TTL expiry, schedules, alarms, Cloud Scheduler or Cloud Tasks on demand instead of waiting.</p>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">🧩</div>
+      <h3>Plugins</h3>
+      <p>Override or audit any action, or add actions the emulator does not have yet so client teams can build against an API early. On GCP a plugin can add a whole REST service.</p>
+    </div>
+    <div class="feature-card">
+      <div class="feature-icon">💥</div>
+      <h3>Fault Injection</h3>
+      <p>GCP has a built-in injector that returns retryable <code>429</code> / <code>503</code> errors over REST and gRPC. On AWS, a plugin hook fails chosen calls. Test retries and backoff locally.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">🔥</div>
-      <h3>Real Spark &amp; EMR Execution</h3>
-      <p>Submit an EMR job and JaisCloud actually runs it — on Kubernetes or Docker. Catch serialization bugs and memory pressure locally before they hit CI.</p>
+      <h3>Real Spark and Containers</h3>
+      <p>With the Docker or Kubernetes executor, EMR and Dataproc run real Spark jobs, and Lambda, Cloud Functions and Cloud Run run real containers.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">☸️</div>
       <h3>Kubernetes-Native</h3>
-      <p>Lambda functions run as real K8s pods. EMR jobs submit as <code>batch/v1 Jobs</code>. JaisCloud is built for teams that deploy on Kubernetes, not just laptops.</p>
+      <p>Deploy both emulators into a cluster with the manifests in <code>deploy/</code>. In <code>k8s</code> executor mode, functions run as pods and Spark jobs as <code>batch/v1</code> Jobs.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">👥</div>
-      <h3>Multi-Account Isolation</h3>
-      <p>Full per-account resource isolation. Test cross-account IAM policies, STS AssumeRole, and ARN scoping locally — free, no Pro tier required.</p>
+      <h3>Isolated Tenants</h3>
+      <p>AWS state is isolated per account and region, with cross-account ARNs and STS AssumeRole; GCP state is isolated per project.</p>
     </div>
     <div class="feature-card">
       <div class="feature-icon">📊</div>
-      <h3>Prometheus Metrics</h3>
-      <p>Expose emulator metrics at <code>/metrics</code> with <code>--metrics</code>. Drop into any Grafana dashboard or CI alerting pipeline. Zero config, zero cost.</p>
+      <h3>Metrics and Console</h3>
+      <p>Expose emulator metrics at <code>/metrics</code> with <code>--metrics</code>, and browse resources in the embedded console with <code>--ui</code>.</p>
     </div>
   </div>
 </section>
 
 <!-- Services -->
 <section class="section" id="services">
-  <div class="section-label">AWS Services</div>
-  <h2>20+ AWS services, fully emulated</h2>
-  <p class="lead">Full wire protocol implementations with real business logic, tested against the AWS SDK integration suite.</p>
+  <div class="section-label">Services</div>
+  <h2>36 AWS services and 28 Google Cloud services</h2>
+  <p class="lead">Each service is labelled by how deeply it is emulated. Metadata-only services store and return resources but run nothing. Per-operation detail is in the <a href="https://github.com/jaisrajms/jaiscloud/blob/main/DEVELOPER_GUIDE.md#service-implementation-matrix">AWS service matrix</a> and the <a href="https://github.com/jaisrajms/jaiscloud/blob/main/docs/fidelity/fidelity-matrix.md">GCP fidelity matrix</a>.</p>
+
+  <h3 style="font-size:1.1rem; margin-bottom:1rem;">AWS (<code>jaiscloud-aws</code>)</h3>
 
   <h3 style="font-size:0.85rem; font-weight:700; color:#166534; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Full Implementations</h3>
   <div class="services-grid" style="margin-bottom:2rem;">
     <span class="service-tag full">Amazon S3</span>
     <span class="service-tag full">Amazon SQS</span>
-    <span class="service-tag full">Amazon DynamoDB</span>
+    <span class="service-tag full">Amazon DynamoDB + Streams</span>
     <span class="service-tag full">Amazon SNS</span>
     <span class="service-tag full">Amazon EventBridge</span>
     <span class="service-tag full">AWS Lambda</span>
@@ -266,7 +291,7 @@
     <span class="service-tag full">AWS KMS</span>
     <span class="service-tag full">AWS Secrets Manager</span>
     <span class="service-tag full">AWS SSM Parameter Store</span>
-    <span class="service-tag full">AWS API Gateway</span>
+    <span class="service-tag full">Amazon API Gateway (REST)</span>
     <span class="service-tag full">AWS CloudFormation</span>
     <span class="service-tag full">Amazon CloudWatch + Logs</span>
     <span class="service-tag full">AWS Glue Data Catalog</span>
@@ -276,20 +301,75 @@
     <span class="service-tag full">AWS Step Functions</span>
   </div>
 
-  <h3 style="font-size:0.85rem; font-weight:700; color:#374151; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Metadata &amp; CRUD</h3>
-  <div class="services-grid">
+  <h3 style="font-size:0.85rem; font-weight:700; color:#374151; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Metadata-only</h3>
+  <div class="services-grid" style="margin-bottom:2rem;">
     <span class="service-tag">Amazon EC2</span>
     <span class="service-tag">Amazon Route 53</span>
     <span class="service-tag">Amazon RDS</span>
     <span class="service-tag">Amazon ElastiCache</span>
     <span class="service-tag">Amazon ECS</span>
     <span class="service-tag">Amazon EKS</span>
-    <span class="service-tag">Amazon ELBv2</span>
+    <span class="service-tag">Elastic Load Balancing v2</span>
     <span class="service-tag">Amazon ECR</span>
+    <span class="service-tag">AWS Certificate Manager</span>
+    <span class="service-tag">Amazon Data Firehose</span>
+    <span class="service-tag">AWS Config</span>
+    <span class="service-tag">AWS Resource Groups</span>
+    <span class="service-tag">Resource Groups Tagging API</span>
+    <span class="service-tag">Amazon CloudFront</span>
     <span class="service-tag">Amazon Redshift</span>
     <span class="service-tag">Amazon Athena</span>
-    <span class="service-tag">AWS Config</span>
-    <span class="service-tag">Kinesis Firehose</span>
+  </div>
+
+<h3 style="font-size:0.85rem; font-weight:700; color:#374151; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Limited</h3>
+  <div class="services-grid" style="margin-bottom:2rem;">
+    <span class="service-tag">Amazon SES</span>
+    <span class="service-tag">Amazon Cognito</span>
+  </div>
+
+  <h3 style="font-size:1.1rem; margin:1rem 0;">Google Cloud (<code>jaiscloud-gcp</code>, REST and gRPC)</h3>
+<h3 style="font-size:0.85rem; font-weight:700; color:#166534; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Full data plane</h3>
+  <div class="services-grid" style="margin-bottom:2rem;">
+    <span class="service-tag full">Cloud Storage</span>
+    <span class="service-tag full">Pub/Sub</span>
+    <span class="service-tag full">Firestore</span>
+    <span class="service-tag full">Datastore</span>
+    <span class="service-tag full">Cloud KMS</span>
+    <span class="service-tag full">Secret Manager</span>
+    <span class="service-tag full">Cloud Scheduler</span>
+    <span class="service-tag full">Cloud Tasks</span>
+    <span class="service-tag full">Cloud Logging</span>
+    <span class="service-tag full">Cloud Monitoring</span>
+  </div>
+
+<h3 style="font-size:0.85rem; font-weight:700; color:#374151; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Control plane with partial behaviour</h3>
+  <div class="services-grid" style="margin-bottom:2rem;">
+    <span class="service-tag">BigQuery (SQL subset)</span>
+    <span class="service-tag">Workflows</span>
+    <span class="service-tag">Eventarc</span>
+    <span class="service-tag">IAM</span>
+    <span class="service-tag">Resource Manager</span>
+    <span class="service-tag">Service Usage</span>
+    <span class="service-tag">Cloud Billing (billing info)</span>
+    <span class="service-tag">Dataproc Metastore</span>
+    <span class="service-tag">BigLake Iceberg REST Catalog</span>
+  </div>
+
+<h3 style="font-size:0.85rem; font-weight:700; color:#374151; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Real runtime with Docker/Kubernetes executor, mock otherwise</h3>
+  <div class="services-grid" style="margin-bottom:2rem;">
+    <span class="service-tag">Cloud Functions</span>
+    <span class="service-tag">Cloud Run</span>
+    <span class="service-tag">Dataproc (Spark)</span>
+    <span class="service-tag">Managed Kafka</span>
+  </div>
+
+<h3 style="font-size:0.85rem; font-weight:700; color:#374151; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.75rem;">Metadata-only</h3>
+  <div class="services-grid">
+    <span class="service-tag">GKE</span>
+    <span class="service-tag">Compute Engine</span>
+    <span class="service-tag">Cloud DNS</span>
+    <span class="service-tag">Memorystore for Redis</span>
+    <span class="service-tag">Cloud SQL Admin</span>
   </div>
 </section>
 
@@ -297,8 +377,8 @@
 <section class="section" id="quickstart" style="background: #fafafa; max-width:100%; padding-left:2rem; padding-right:2rem;">
   <div style="max-width:1100px; margin:0 auto;">
     <div class="section-label">Quick Start</div>
-    <h2>Up and running in 60 seconds</h2>
-    <p class="lead">Install, start, and point your AWS SDK at JaisCloud. No configuration files, no credentials setup beyond a dummy key.</p>
+    <h2>Up and running in a few commands</h2>
+    <p class="lead">Install, start, and point your SDK at JaisCloud. No configuration files and no real credentials.</p>
 
     <div class="quickstart">
       <pre><span class="comment"># Install on macOS</span>
@@ -323,6 +403,31 @@
 <span class="cmd">aws sqs create-queue</span> --queue-name my-queue
 <span class="cmd">aws dynamodb list-tables</span>
 <span class="cmd">aws lambda invoke</span> --function-name my-fn output.json</pre>
+    </div>
+
+    <h3 style="margin-top:2.5rem; margin-bottom:1rem; font-size:1.1rem;">Google Cloud</h3>
+    <div class="quickstart">
+      <pre><span class="comment"># Install on macOS, or pull the image</span>
+<span class="cmd">brew install</span> --cask jaiscloud-gcp
+<span class="cmd">docker run</span> -p 8080:8080 -p 8081:8081 jaisraj/jaiscloud-gcp:latest start
+
+<span class="comment"># Start the GCP emulator: REST on :8080, gRPC on :8081</span>
+<span class="cmd">jaiscloud-gcp start</span>
+
+<span class="comment"># Point the official Google clients at it</span>
+<span class="cmd">export</span> STORAGE_EMULATOR_HOST=http://localhost:8080
+<span class="cmd">export</span> FIRESTORE_EMULATOR_HOST=localhost:8081
+<span class="cmd">export</span> PUBSUB_EMULATOR_HOST=localhost:8081</pre>
+    </div>
+
+    <h3 style="margin-top:2.5rem; margin-bottom:1rem; font-size:1.1rem;">Time control and fault injection</h3>
+    <div class="quickstart">
+      <pre><span class="comment"># Freeze the clock, then run due Cloud Scheduler jobs now</span>
+<span class="cmd">curl</span> -X POST localhost:8080/_jaiscloud/clock -d <span class="str">'{"mode":"fixed","time":"2030-01-01T09:00:00Z"}'</span>
+<span class="cmd">curl</span> -X POST localhost:8080/_jaiscloud/scheduler-tick
+
+<span class="comment"># Fail the first 3 Pub/Sub calls with a retryable 429 (GCP)</span>
+<span class="cmd">curl</span> -X POST localhost:8080/_jaiscloud/throttle -d <span class="str">'{"mode":"fault","services":["pubsub"],"failFirst":3}'</span></pre>
     </div>
 
     <h3 style="margin-top:2.5rem; margin-bottom:1rem; font-size:1.1rem;">GitHub Actions (CI/CD)</h3>
@@ -359,31 +464,39 @@ jobs:
   <div class="faq-list">
     <div class="faq-item">
       <h3>Is JaisCloud really free? What's the catch?</h3>
-      <p>No catch. JaisCloud is Apache 2.0 open source. Every feature — Postgres persistence, snapshots, multi-account isolation, Prometheus metrics, Spark/EMR — ships in the free binary. There is no Pro tier, no license key, and no usage limit.</p>
+      <p>JaisCloud is Apache 2.0 open source. Every feature — persistence, snapshots, time control, plugins, fault injection, multi-account isolation, metrics, real Spark — ships in the free binaries. There is no paid tier, no license key and no usage limit. It is an emulator, so behaviour can differ from the real cloud; each guide lists the known limits.</p>
     </div>
     <div class="faq-item">
-      <h3>How does JaisCloud compare to LocalStack?</h3>
-      <p>JaisCloud is a free LocalStack alternative built in Go. It ships as a single static binary (no Python, no Docker daemon), implements the actual AWS wire protocols, and includes features LocalStack gates behind its paid Pro tier for free. The key differentiator is real Spark/EMR execution — LocalStack simulates compute, JaisCloud actually runs the job.</p>
+      <h3>How is JaisCloud different from other AWS emulators?</h3>
+      <p>JaisCloud is a free, Apache-2.0 emulator built in Go. It ships as a single static binary (no Python runtime, no Docker daemon needed to run the emulator), implements the AWS wire protocols, and every feature is in the free build. In Docker or Kubernetes executor mode it runs real Spark jobs for EMR and EMR on EKS. Other emulators' features and pricing change over time, so check their current documentation before comparing.</p>
     </div>
     <div class="faq-item">
-      <h3>Can I use my existing AWS SDK code without changes?</h3>
-      <p>Yes. JaisCloud implements the exact AWS wire protocols, so any AWS SDK — Go, Python (boto3), Java, Node.js, .NET, Rust — works unmodified. Set <code>AWS_ENDPOINT_URL=http://localhost:4566</code> and your code routes to JaisCloud automatically.</p>
+      <h3>Can I use my existing SDK code?</h3>
+      <p>Usually yes, with only endpoint configuration. JaisCloud implements the AWS wire protocols, so AWS SDKs that honour <code>AWS_ENDPOINT_URL</code> route to it. For Google Cloud, use the clients' emulator-host variables or an endpoint override. Coverage differs per service; see the service tiers above.</p>
     </div>
     <div class="faq-item">
       <h3>Does it work in GitHub Actions and Docker?</h3>
-      <p>Yes. Pull <code>jaisraj/jaiscloud-aws:latest</code> as a service container in GitHub Actions or add it to your <code>docker-compose.yml</code>. The health endpoint <code>/_jaiscloud/health</code> lets you wait for readiness before running tests.</p>
+      <p>Yes. Use <code>jaisraj/jaiscloud-aws</code> or <code>jaisraj/jaiscloud-gcp</code> as a service container in GitHub Actions or in your <code>docker-compose.yml</code>. Wait on <code>/_jaiscloud/health</code> before running tests.</p>
     </div>
     <div class="faq-item">
       <h3>How do I persist state between test runs?</h3>
-      <p>By default JaisCloud saves state to <code>~/.jaiscloud/state.json</code> every 5 minutes and reloads it on startup. For durable persistence, pass <code>--dsn "postgres://..."</code>. For CI where you want a clean slate, use <code>--ephemeral</code> or call <code>POST /_jaiscloud/reset</code> between test suites.</p>
+      <p>By default JaisCloud saves state to <code>~/.jaiscloud/jaiscloud-aws/state.json</code> (or <code>jaiscloud-gcp</code>) every 30 seconds and reloads it on startup. For PostgreSQL, pass <code>--dsn "postgres://..."</code>. For a clean slate in CI, use <code>--ephemeral</code> or call <code>POST /_jaiscloud/reset</code> between test suites.</p>
+    </div>
+    <div class="faq-item">
+      <h3>Can I test an API the emulator does not support yet?</h3>
+      <p>Yes, with a plugin. A plugin can answer actions the built-in service does not have, on both clouds, and on Google Cloud it can add a whole REST service. See the <a href="https://github.com/jaisrajms/jaiscloud/blob/main/docs/PLUGINS.md">plugin guide</a>.</p>
+    </div>
+    <div class="faq-item">
+      <h3>How do I test retries and error handling?</h3>
+      <p>On Google Cloud, arm the built-in injector with <code>JAISCLOUD_GCP_THROTTLE</code> or <code>POST /_jaiscloud/throttle</code>. On AWS, write a small plugin whose <code>before</code> hook returns an error for chosen calls; the plugin guide has a recipe. Both are testing aids, not a model of real cloud quotas.</p>
     </div>
   </div>
 </section>
 
 <!-- CTA -->
 <section class="cta-strip">
-  <h2>Start emulating AWS locally today</h2>
-  <p>Free. Open source. One binary. No subscription, no setup scripts, no Docker daemon.</p>
+  <h2>Start emulating AWS and Google Cloud locally</h2>
+  <p>Free. Open source. One binary per cloud. No subscription and no license key.</p>
   <a href="https://github.com/jaisrajms/jaiscloud" class="btn-white">View on GitHub →</a>
 </section>
 
@@ -396,7 +509,8 @@ jobs:
     <a href="https://github.com/jaisrajms/jaiscloud/issues">Issues</a> ·
     <a href="https://github.com/jaisrajms/jaiscloud/blob/main/LICENSE">Apache 2.0</a>
   </p>
-  <p>JaisCloud — Free AWS Emulator. LocalStack alternative. Built with Go.</p>
+  <p style="margin-bottom:0.5rem;">JaisCloud — free AWS and Google Cloud emulators. Built with Go.</p>
+  <p style="font-size:0.75rem; max-width:760px; margin:0 auto;">Amazon Web Services, AWS and related marks are trademarks of Amazon.com, Inc. or its affiliates. Google Cloud and related marks are trademarks of Google LLC. Other names belong to their respective owners and are used only to identify the APIs JaisCloud emulates. JaisCloud is an independent project, not affiliated with or endorsed by Amazon, Google or any other cloud provider or emulator project.</p>
 </footer>
 
 </body>
