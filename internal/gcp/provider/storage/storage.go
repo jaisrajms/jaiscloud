@@ -3471,7 +3471,10 @@ func checkReadPreconditions(m gcs.ObjectMeta, pre *gcs.Precondition) (*model.Pro
 // write goes first so a failure never loses the source's bytes. Destination
 // preconditions (ifGenerationMatch/...) are enforced atomically by the write;
 // source preconditions (ifSourceGenerationMatch/...) are validated against the
-// source metadata before the copy.
+// source metadata before the copy and re-checked atomically by the delete. The
+// delete must never carry the destination preconditions: they describe the
+// destination object, and testing them against the source would 412 the common
+// create-only move (ifGenerationMatch=0) after its destination was written.
 func (p *Provider) ObjectsMove(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	srcBucket, _ := nr.Params["sourceBucket"].(string)
 	srcObject, _ := nr.Params["sourceObject"].(string)
@@ -3531,7 +3534,7 @@ func (p *Provider) ObjectsMove(ctx context.Context, nr *model.NormalizedRequest)
 	if err != nil {
 		return nil, err
 	}
-	if err := p.DeleteObjectData(ctx, srcBucket, srcObject, "", objectPrecondition(nr)); err != nil {
+	if err := p.DeleteObjectData(ctx, srcBucket, srcObject, "", sourcePrecondition(nr)); err != nil {
 		return nil, err
 	}
 	return provider.OK(toMap(final)), nil
