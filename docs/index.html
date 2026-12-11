@@ -194,7 +194,7 @@
 <section class="hero">
   <div class="hero-badge">Free &amp; Open Source · Apache 2.0</div>
   <h1>Local <em>AWS</em> and <em>Google Cloud</em><br>emulators in one binary each</h1>
-  <p>Real wire protocols for 36 AWS services and 28 Google Cloud services. Persistence, snapshots, time control, plugins and fault injection — on your laptop, in CI, or on Kubernetes, without touching a real cloud account.</p>
+  <p>Real wire protocols for 36 AWS services and 28 Google Cloud services. Persistence, snapshots, time control, plugins, fault injection and a built-in web console — on your laptop, in CI, or on Kubernetes, without touching a real cloud account.</p>
   <div class="hero-actions">
     <a href="#quickstart" class="btn-primary">Get Started Free</a>
     <a href="https://github.com/jaisrajms/jaiscloud" class="btn-secondary">View on GitHub</a>
@@ -234,6 +234,11 @@
       <p>Export full emulator state to one tarball and import it elsewhere, or take named snapshots and revert between test suites. Works on both clouds.</p>
     </div>
     <div class="feature-card">
+      <div class="feature-icon">🖥️</div>
+      <h3>Built-in Web Console</h3>
+      <p>Start with <code>--ui</code> and open <code>localhost:4567/ui/</code> to browse and manage emulated resources — 28 AWS services and the main Google Cloud ones. The admin page sets the clock, resets, exports, imports and snapshots state. Included in release binaries and images.</p>
+    </div>
+    <div class="feature-card">
       <div class="feature-icon">⏱️</div>
       <h3>Time Control</h3>
       <p>Freeze or shift the emulator clock with <code>/_jaiscloud/clock</code>, then run TTL expiry, schedules, alarms, Cloud Scheduler or Cloud Tasks on demand instead of waiting.</p>
@@ -265,8 +270,8 @@
     </div>
     <div class="feature-card">
       <div class="feature-icon">📊</div>
-      <h3>Metrics and Console</h3>
-      <p>Expose emulator metrics at <code>/metrics</code> with <code>--metrics</code>, and browse resources in the embedded console with <code>--ui</code>.</p>
+      <h3>Prometheus Metrics</h3>
+      <p>Expose emulator metrics at <code>/metrics</code> with <code>--metrics</code> and scrape them from your own monitoring stack.</p>
     </div>
   </div>
 </section>
@@ -388,8 +393,8 @@
 <span class="comment"># Or pull the Docker image</span>
 <span class="cmd">docker run</span> -p 4566:4566 jaisraj/jaiscloud-aws:latest
 
-<span class="comment"># Start the AWS emulator</span>
-<span class="cmd">jaiscloud-aws start</span>
+<span class="comment"># Start the AWS emulator (add --ui for the web console on :4567/ui/)</span>
+<span class="cmd">jaiscloud-aws start</span> --ui
 <span class="comment"># Listening on http://localhost:4566</span>
 
 <span class="comment"># Point any AWS SDK at JaisCloud — set once, all calls route automatically</span>
@@ -464,7 +469,7 @@ jobs:
   <div class="faq-list">
     <div class="faq-item">
       <h3>Is JaisCloud really free? What's the catch?</h3>
-      <p>JaisCloud is Apache 2.0 open source. Every feature — persistence, snapshots, time control, plugins, fault injection, multi-account isolation, metrics, real Spark — ships in the free binaries. There is no paid tier, no license key and no usage limit. It is an emulator, so behaviour can differ from the real cloud; each guide lists the known limits.</p>
+      <p>JaisCloud is Apache 2.0 open source. Every feature — persistence, snapshots, time control, the web console, plugins, fault injection, multi-account isolation, metrics, real Spark — ships in the free binaries. There is no paid tier, no license key and no usage limit. It is an emulator, so behaviour can differ from the real cloud; each guide lists the known limits.</p>
     </div>
     <div class="faq-item">
       <h3>How is JaisCloud different from other AWS emulators?</h3>
