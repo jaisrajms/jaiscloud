@@ -459,3 +459,148 @@ func TestObjectsGet_GenerationMatchHeader(t *testing.T) {
 		assertPrecondition412(t, err)
 	}
 }
+
+// insertObjectData inserts an object with explicit bytes into an existing bucket.
+func insertObjectData(t *testing.T, p *Provider, bucket, object, data string) {
+	t.Helper()
+	nr := bucketParamsWithObj(bucket, object)
+	nr.Params[wire.MediaKey] = []byte(data)
+	nr.Params[wire.ContentTypeKey] = "text/plain"
+	if _, err := p.ObjectsInsert(context.Background(), nr); err != nil {
+		t.Fatalf("insert %s/%s: %v", bucket, object, err)
+	}
+}
+
+// moveObject runs objects.move in one bucket, adding the supplied query params.
+func moveObject(t *testing.T, p *Provider, src, dst string, params map[string]string) (*model.ProviderResponse, error) {
+	t.Helper()
+	nr := bucketParams()
+	nr.Params["sourceBucket"] = "bkt"
+	nr.Params["sourceObject"] = src
+	nr.Params["destinationBucket"] = "bkt"
+	nr.Params["destinationObject"] = dst
+	for k, v := range params {
+		nr.Params[k] = v
+	}
+	return p.ObjectsMove(context.Background(), nr)
+}
+
+// TestObjectsMove_IfGenerationMatchZero_CreateOnlyDestination is the regression
+// this fix closes: ifGenerationMatch=0 constrains the DESTINATION (per the
+// Discovery document), so a create-only move must succeed when the destination
+// does not exist. Before the fix the trailing source delete was handed
+// objectPrecondition(nr), re-testing the destination's "generation 0" against
+// the live source and failing 412 after the destination had been written —
+// leaving both objects behind and making the move impossible to retry.
+func TestObjectsMove_IfGenerationMatchZero_CreateOnlyDestination(t *testing.T) {
+	ctx := context.Background()
+	p := newTestProvider()
+	createBucket(t, p, "bkt")
+	insertObjectData(t, p, "bkt", "src.txt", "SRC")
+
+	resp, err := moveObject(t, p, "src.txt", "dst.txt", map[string]string{"ifGenerationMatch": "0"})
+	if err != nil {
+		t.Fatalf("create-only move (destination absent): %v", err)
+	}
+	if resp.Data["name"] != "dst.txt" {
+		t.Errorf("moved name = %v, want dst.txt", resp.Data["name"])
+	}
+
+	if _, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "src.txt")); err == nil {
+		t.Fatal("expected the source to be gone after a successful move")
+	} else if getErrStatus(err) != 404 {
+		t.Fatalf("source after move = %v, want 404", err)
+	}
+	media, err := p.ObjectsGetMedia(ctx, bucketParamsWithObj("bkt", "dst.txt"))
+	if err != nil {
+		t.Fatalf("get moved object: %v", err)
+	}
+	if got := string(streamBytes(t, media)); got != "SRC" {
+		t.Fatalf("moved bytes = %q, want SRC", got)
+	}
+
+	// The precondition still guards the destination: a second create-only move
+	// now sees a live destination and is rejected before any write.
+	insertObjectData(t, p, "bkt", "src2.txt", "SRC2")
+	if _, err := moveObject(t, p, "src2.txt", "dst.txt", map[string]string{"ifGenerationMatch": "0"}); err == nil {
+		t.Fatal("expected create-only move onto an existing destination to fail, got nil")
+	} else {
+		assertPrecondition412(t, err)
+	}
+	if _, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "src2.txt")); err != nil {
+		t.Fatalf("source removed by a rejected move: %v", err)
+	}
+}
+
+// TestObjectsMove_DestinationGenerationMatch verifies ifGenerationMatch is
+// tested against the destination object, not the source: matching the
+// destination's live generation lets the move complete even though the source
+// has a different generation. Under the old delete-precondition bug the
+// destination was overwritten and the source delete then failed 412.
+func TestObjectsMove_DestinationGenerationMatch(t *testing.T) {
+	ctx := context.Background()
+	p := newTestProvider()
+	createBucket(t, p, "bkt")
+	insertObjectData(t, p, "bkt", "src.txt", "SRC")
+	insertObjectData(t, p, "bkt", "dst.txt", "OLD")
+
+	dstResp, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "dst.txt"))
+	if err != nil {
+		t.Fatalf("get destination: %v", err)
+	}
+	dstGen, _ := dstResp.Data["generation"].(string)
+	if dstGen == "" {
+		t.Fatal("expected a destination generation")
+	}
+
+	if _, err := moveObject(t, p, "src.txt", "dst.txt", map[string]string{"ifGenerationMatch": dstGen}); err != nil {
+		t.Fatalf("move with the destination's live generation: %v", err)
+	}
+	media, err := p.ObjectsGetMedia(ctx, bucketParamsWithObj("bkt", "dst.txt"))
+	if err != nil {
+		t.Fatalf("get moved object: %v", err)
+	}
+	if got := string(streamBytes(t, media)); got != "SRC" {
+		t.Fatalf("destination bytes = %q, want SRC", got)
+	}
+	if _, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "src.txt")); err == nil {
+		t.Fatal("expected the source to be gone after a successful move")
+	}
+}
+
+// TestObjectsMove_SourcePrecondition verifies the ifSource* family still guards
+// the source: a stale generation is rejected before the destination is written,
+// and the matching generation moves the object.
+func TestObjectsMove_SourcePrecondition(t *testing.T) {
+	ctx := context.Background()
+	p := newTestProvider()
+	createBucket(t, p, "bkt")
+	insertObjectData(t, p, "bkt", "src.txt", "SRC")
+	srcResp, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "src.txt"))
+	if err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	srcGen, _ := srcResp.Data["generation"].(string)
+	if srcGen == "" {
+		t.Fatal("expected a source generation")
+	}
+
+	if _, err := moveObject(t, p, "src.txt", "dst.txt", map[string]string{"ifSourceGenerationMatch": "999999"}); err == nil {
+		t.Fatal("expected a stale ifSourceGenerationMatch move to fail, got nil")
+	} else {
+		assertPrecondition412(t, err)
+	}
+	if _, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "dst.txt")); err == nil {
+		t.Fatal("destination must not exist after a rejected source precondition")
+	}
+	if _, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "src.txt")); err != nil {
+		t.Fatalf("source must survive a rejected move: %v", err)
+	}
+
+	if _, err := moveObject(t, p, "src.txt", "dst.txt", map[string]string{"ifSourceGenerationMatch": srcGen}); err != nil {
+		t.Fatalf("move with the matching ifSourceGenerationMatch: %v", err)
+	}
+	if _, err := p.ObjectsGet(ctx, bucketParamsWithObj("bkt", "src.txt")); err == nil {
+		t.Fatal("expected the source to be gone after a successful move")
+	}
+}
