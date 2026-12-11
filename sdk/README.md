@@ -1,11 +1,17 @@
 # jaiscloud plugin SDK
 
-Extend a running `jaiscloud-aws` without forking it: audit or rewrite calls, replace
-one action or a whole service, or add actions the emulator does not have. Your state is
+Extend a running `jaiscloud-aws` or `jaiscloud-gcp` without forking it: audit or rewrite calls,
+replace one action or a whole service, add actions the emulator does not have (both clouds), or add a
+whole new REST service (GCP), for example to try an API before the emulator supports it. Your state is
 stored by jaiscloud itself, so `reset`, `export`/`import`, snapshots and the frozen clock
 (`POST /_jaiscloud/clock`) cover it automatically.
 
-## Write a plugin (five minutes, plain Go)
+Examples: [audit](examples/audit/main.go) (AWS, adds an action), [gcp-audit](examples/gcp-audit/main.go)
+(GCP REST + gRPC), [gcp-widgets](examples/gcp-widgets/main.go) (a new GCP service) and
+[inprocess](examples/inprocess) (an in-process plugin for both clouds). A fault-injection recipe is in
+[docs/PLUGINS.md](../docs/PLUGINS.md#fault-injection-recipe).
+
+## Write a plugin (plain Go)
 
 ```
 mkdir acme-audit && cd acme-audit

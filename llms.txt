@@ -2,6 +2,14 @@
 
 > Multi-cloud local emulator for AWS and GCP with real wire protocols (REST and gRPC). This file points agents and automation at the canonical documentation.
 
+## What it offers
+
+- One self-contained binary per cloud: `jaiscloud-aws` (port 4566) and `jaiscloud-gcp` (REST 8080, gRPC 8081).
+- Persistence (memory + `state.json` every 30s, PostgreSQL via `--dsn`, or `--ephemeral`), export/import and named snapshots on both.
+- Clock control (`/_jaiscloud/clock`: fixed, offset, real) and synchronous tick endpoints for time-based work.
+- Plugins that override, audit or add APIs ([docs/PLUGINS.md](docs/PLUGINS.md)); a built-in throttle/fault injector on GCP.
+- Service lists and tiers: [README.md](README.md#supported-aws-services) (AWS), [README-GCP.md](README-GCP.md#supported-gcp-services) (GCP).
+
 ## Integrating JaisCloud into a Kubernetes cluster
 
 - [Agent runbook](docs/gcp/integration/AGENTS.md): task-oriented sequence for new installs, the optional Istio front door, pre-split upgrades and custom images, with hard rules and failure handling.
@@ -17,7 +25,9 @@
 
 ## Human documentation
 
-- [README-GCP.md](README-GCP.md): the emulator guide and SDK endpoints.
+- [README.md](README.md): the AWS emulator guide, admin API, time control and fault injection.
+- [README-GCP.md](README-GCP.md): the GCP emulator guide and SDK endpoints.
+- [docs/PLUGINS.md](docs/PLUGINS.md): plugins, including the fault-injection recipe.
 - [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md): setup paths, including Kubernetes Setup 3.
 - [docs/gcp/README.md](docs/gcp/README.md): the GCP documentation index.
 - [deploy/k8s/istio/README.md](deploy/k8s/istio/README.md): the optional front door in detail.

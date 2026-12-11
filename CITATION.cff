@@ -1,14 +1,15 @@
 cff-version: 1.2.0
 message: "If you use JaisCloud in your research or tooling, please cite it as below."
 type: software
-title: "JaisCloud — Free AWS Emulator"
+title: "JaisCloud — Free AWS and GCP Emulators"
 abstract: >
-  JaisCloud is a free, open-source AWS emulator written in Go. It implements
-  the exact AWS wire protocols (Query/XML, JSON/Target, REST/XML, REST/JSON)
-  so any AWS SDK points at a local instance without code changes. Key features
-  include a single static binary with zero runtime dependencies, PostgreSQL
-  persistence, state snapshots, real Spark/EMR execution via Kubernetes or
-  Docker, multi-account isolation, and Prometheus metrics — all free under
+  JaisCloud is a free, open-source set of cloud emulators written in Go, one
+  self-contained binary per cloud. jaiscloud-aws implements the AWS wire
+  protocols (Query/XML, JSON/Target, REST/XML, REST/JSON); jaiscloud-gcp
+  implements GCP's REST/JSON and native gRPC APIs. Both offer PostgreSQL
+  persistence, export/import and named snapshots, a controllable clock,
+  plugins that override or add APIs, real container execution for functions
+  and Spark through Docker or Kubernetes, and Prometheus metrics, all under
   Apache 2.0.
 authors:
   - family-names: Jaiswal
@@ -20,6 +21,7 @@ url: "https://jaiscloud.com"
 license: Apache-2.0
 keywords:
   - aws emulator
+  - gcp emulator
   - localstack alternative
   - aws mock
   - cloud emulator

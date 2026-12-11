@@ -9,15 +9,38 @@
 
 **JaisCloud — free, open-source cloud emulators for developers and CI. One self-contained binary per cloud. Runs anywhere: laptop, CI, or Kubernetes.**
 
-JaisCloud emulates real cloud APIs so you can test cloud applications locally without touching real cloud infrastructure. It implements the exact wire protocols — no SDK shims, no proxy rewrites — so your existing code works against JaisCloud unmodified. AWS is the reference implementation, a drop-in LocalStack alternative with zero runtime dependencies; GCP ships from `v0.1.1` (REST and gRPC, official Google clients); Azure is in the pipeline.
+JaisCloud emulates real cloud APIs so you can test cloud applications locally without touching real cloud infrastructure. It implements the exact wire protocols — no SDK shims, no proxy rewrites — so your existing code works against JaisCloud unmodified. AWS is the reference implementation, an open-source LocalStack alternative with zero runtime dependencies; GCP ships from `v0.1.1` (REST and gRPC, official Google clients); Azure is in the pipeline.
 
 **One binary per cloud.** Each binary is fully self-contained. There is no `--cloud` flag. This page covers the AWS binary — the GCP binary has its own guide, [README-GCP.md](README-GCP.md).
 
 | Cloud | Binary | Status |
 |---|---|---|
-| AWS | `jaiscloud-aws` | Full implementation |
+| AWS | `jaiscloud-aws` | Released — 18 full, 16 metadata-only and 2 limited services (see [Supported AWS Services](#supported-aws-services)) |
 | Azure | `jaiscloud-azure` | In pipeline |
-| GCP | `jaiscloud-gcp` | Released from `v0.1.1` — see the [GCP guide](README-GCP.md) |
+| GCP | `jaiscloud-gcp` | Released from `v0.1.1` — 28 services over REST and gRPC, see the [GCP guide](README-GCP.md#supported-gcp-services) |
+
+---
+
+## Why JaisCloud
+
+Every feature below is in the free, Apache-2.0 build of each binary. There is no paid tier, license key or usage limit.
+
+| Feature | AWS (`jaiscloud-aws`) | GCP (`jaiscloud-gcp`) | Where it lives |
+|---|---|---|---|
+| Real wire protocols, unmodified official SDKs | Query/XML, JSON/Target, REST/XML, REST/JSON | REST/JSON and native gRPC | `internal/aws/adapter`, `internal/gcp/adapter`, `internal/gcp/transport` |
+| Persistence | Memory + `state.json` every 30s, PostgreSQL (`--dsn`), or `--ephemeral` | Same | `internal/config/config.go`, `internal/persistence` |
+| Export / import and named snapshots | Yes | Yes | `export`, `import`, `snapshot` commands; `/_jaiscloud/export`, `/_jaiscloud/snapshot*` |
+| Time control | `/_jaiscloud/clock` (fixed, offset, real); `--deterministic` start | Same | `internal/clock`, `internal/admin` |
+| Run time-based work on demand | DynamoDB TTL sweep, EventBridge schedules, CloudWatch alarm evaluation, Firehose flush | Cloud Scheduler, Cloud Tasks, Cloud Monitoring alert policies | [Time control](#time-control-and-deterministic-tests) |
+| Fault injection | Through a plugin `before` hook (no built-in injector) | Built-in throttle/fault injector (`JAISCLOUD_GCP_THROTTLE`, `/_jaiscloud/throttle`) plus plugins | [Fault injection](#fault-injection) |
+| Plugins | Override, rewrite or audit any action; add new actions to an existing service | Same, over REST and gRPC; add whole new REST services | [docs/PLUGINS.md](docs/PLUGINS.md) |
+| Real containers | Lambda, EMR and EMR on EKS Spark (Docker or Kubernetes executor) | Cloud Functions, Cloud Run, Dataproc Spark (Docker or Kubernetes executor) | `internal/executor`, `JAISCLOUD_EXECUTOR_MODE` |
+| Multi-tenant state | Per-account and per-region isolation | Per-project isolation | [Multi-Account Support](#multi-account-support) |
+| Embedded console | Cloudscape console (`--ui`) | Material Design console (`--ui`) | `ui/` |
+| Prometheus metrics | `--metrics` | `--metrics` | `/metrics` |
+| Kubernetes deployment | Yes | Yes | `deploy/`, [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md#setup-3--jaiscloud-on-kubernetes) |
+
+Limits are documented, not hidden: metadata-only services store and return resources but run nothing, and each cloud's guide lists its known deviations ([AWS service tiers](DEVELOPER_GUIDE.md#implementation-tiers), [GCP known limitations](README-GCP.md#known-limitations)).
 
 ---
 
@@ -25,7 +48,7 @@ JaisCloud emulates real cloud APIs so you can test cloud applications locally wi
 
 ### Portable State Snapshots
 
-JaisCloud can export its complete state to a single gzip tarball and restore it on any other instance — a colleague's laptop, a CI runner, a staging environment — in milliseconds. Every account, every region, every resource type in one file.
+JaisCloud can export its complete state to a single gzip tarball and restore it on any other instance — a colleague's laptop, a CI runner, a staging environment. Every account, every region, every resource type in one file.
 
 **For development teams:**
 - Capture a production-like baseline once and share the tarball across the team — no per-developer setup scripts
@@ -33,7 +56,7 @@ JaisCloud can export its complete state to a single gzip tarball and restore it 
 - Seed fresh environments from a known-good snapshot instead of running fixture scripts from scratch
 
 **For CI/CD pipelines:**
-- Import a pre-seeded snapshot at pipeline start instead of rebuilding state on every run — test setup that used to take minutes drops to under a second
+- Import a pre-seeded snapshot at pipeline start instead of rebuilding state on every run
 - Use named snapshots to revert to a clean baseline between test suites without restarting the emulator
 - Snapshot files travel with your repo or as CI artifacts — no shared state server required
 
@@ -56,7 +79,7 @@ The snapshot format is an open versioned JSON envelope inside a standard gzip ta
 
 ### Real Spark / EMR Execution
 
-Most cloud emulators simulate compute: they accept the API call and immediately return "job completed." JaisCloud actually runs the Spark job.
+In Docker or Kubernetes executor mode, JaisCloud runs the Spark job for real instead of returning an instant "job completed" (the default mock executor completes steps instantly).
 
 In Kubernetes or Docker executor mode, submitting an EMR job causes JaisCloud to:
 
@@ -86,9 +109,15 @@ JAISCLOUD_EXECUTOR_MODE=docker jaiscloud-aws start
 
 ---
 
-### Everything Free — No Subscription Required
+### Time Control and Deterministic Tests
 
-JaisCloud has no tiers, no license keys, and no usage limits. Every feature is Apache-2.0 open-source.
+Freeze or shift the emulator clock, then trigger time-based work synchronously instead of waiting for it.
+See [Time control and deterministic tests](#time-control-and-deterministic-tests).
+
+### Plugins and Fault Injection
+
+Change how a running emulator answers calls, add actions it does not have yet, or make chosen calls fail
+on purpose to test retries. See [Plugins](#plugins) and [Fault injection](#fault-injection).
 
 ---
 
@@ -125,11 +154,13 @@ These services implement real business logic and pass the AWS SDK integration te
 
 These services implement the full wire protocol and resource CRUD but have no execution engine.
 
-EC2 · Route 53 · RDS · ElastiCache · ECS · EKS · ELBv2 · ECR · ACM · Kinesis Firehose · AWS Config · Resource Groups · Redshift · Athena
+EC2 · Route 53 · RDS · ElastiCache · ECS · EKS · ELBv2 · ECR · ACM · Kinesis Firehose · AWS Config · Resource Groups · Resource Groups Tagging API · CloudFront · Redshift · Athena
 
-### Stub
+ECR has one exception: with `--dsn` and `JAISCLOUD_EXECUTOR_MODE=k8s` it starts a real `registry:2` in the cluster and proxies image push and pull to it (`internal/aws/provider/ecr/registry_proxy.go`); otherwise it is metadata-only.
 
-SES · Cognito (User Pools + Identity Pools)
+### Limited
+
+SES · Cognito (User Pools + Identity Pools) — a subset of operations
 
 For per-operation coverage details see the [Developer Guide](DEVELOPER_GUIDE.md).
 
@@ -464,13 +495,17 @@ The most common flags — all have an equivalent `JAISCLOUD_*` env var. The name
 | `--dsn` | `JAISCLOUD_DSN` | — | PostgreSQL DSN; when set all state is stored in PostgreSQL |
 | `--ephemeral` | `JAISCLOUD_EPHEMERAL` | `false` | Disable all persistence — state is lost on exit (CI / unit tests) |
 | `--data-dir` | `JAISCLOUD_DATA_DIR` | `~/.jaiscloud/jaiscloud-aws` | Directory for state.json saves and named snapshots |
-| `--region` | `JAISCLOUD_REGION` | `us-east-1` | AWS region reported in responses |
-| `--account-id` | `JAISCLOUD_ACCOUNT_ID` | `000000000000` | Default AWS account ID in ARNs |
+| — | `JAISCLOUD_REGION` | `us-east-1` | AWS region reported in responses (env var only) |
+| — | `JAISCLOUD_ACCOUNT_ID` | `000000000000` | Default AWS account ID in ARNs (env var only) |
 | `--log-level` | `JAISCLOUD_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `--metrics` | `JAISCLOUD_METRICS` | `false` | Expose Prometheus metrics at `/metrics` |
 | `--executor-mode` | `JAISCLOUD_EXECUTOR_MODE` | — | `mock` / `docker` / `k8s` for Lambda and EMR |
+| `--fresh-start` | `JAISCLOUD_FRESH_START` | `false` | Skip loading `state.json` on startup |
+| `--deterministic` | `JAISCLOUD_DETERMINISTIC` | `false` | Seeded random source and a fixed starting time (with `--seed`, `--time`, `--time-mode frozen\|offset`) |
+| `--plugin` | `JAISCLOUD_PLUGINS` | — | Load a plugin (repeatable); see [docs/PLUGINS.md](docs/PLUGINS.md#configuration) |
+| `--ui` | — | `false` | Serve the console on `--ui-port` (default `4567`) |
 
-**Default (no flags)** — state lives in memory and is saved periodically to `state.json` in `--data-dir`. Survives restarts. No external dependencies.
+**Default (no flags)** — state lives in memory and is saved to `state.json` in `--data-dir` every 30 seconds (`JAISCLOUD_SNAPSHOT_INTERVAL`). Survives restarts. No external dependencies.
 
 **`--dsn`** — all state is stored in PostgreSQL. Required for multi-instance or production deployments. `--data-dir` is still used for named snapshots.
 
@@ -496,7 +531,7 @@ For the full configuration reference including Kubernetes, Spark, and platform o
 
 ## CLI Reference
 
-The same verbs exist on `jaiscloud-gcp`, with GCP-specific flags (`--grpc-port`, `--transports`, `--hms-port`, `--gcp-metadata`); see [README-GCP.md](README-GCP.md#cli-reference).
+The same verbs exist on `jaiscloud-gcp`, with GCP-specific flags (`--grpc-port`, `--transports`, `--hms-port`, `--gcp-metadata`) and a `projects` command; see [README-GCP.md](README-GCP.md#cli-reference).
 
 ```bash
 jaiscloud-aws start                             # start the emulator
@@ -504,7 +539,6 @@ jaiscloud-aws version                           # print version, commit, build d
 jaiscloud-aws env                               # print effective config as env vars
 jaiscloud-aws doctor                            # verify the emulator is reachable
 jaiscloud-aws reset                             # wipe all state
-jaiscloud-aws services                          # list service implementation levels
 jaiscloud-aws export -o snapshot.tar.gz        # save full state to a snapshot tarball
 jaiscloud-aws import -i snapshot.tar.gz        # restore state from a snapshot tarball
 jaiscloud-aws snapshot create --name <name>    # create a named on-disk snapshot
@@ -512,6 +546,7 @@ jaiscloud-aws snapshot list                    # list all named snapshots
 jaiscloud-aws snapshot revert <name>           # revert to a named snapshot
 jaiscloud-aws snapshot delete <name> --yes     # delete a named snapshot
 jaiscloud-aws snapshot inspect <name>          # show snapshot metadata
+jaiscloud-aws agent-guide                       # integration brief for an LLM agent (--json, --emit DIR)
 ```
 
 ---
@@ -547,8 +582,10 @@ plugin configured nothing changes.
 
 **Limitations.**
 
-- Plugins are loaded at startup only (no hot reload). New services and new path routes are not available
-  yet; the SDK is experimental.
+- Plugins are loaded at startup only (no hot reload). The SDK is experimental (ABI 1).
+- A plugin can add **new actions** to an existing service on both clouds (a `replace` route on `*`). Adding a
+  **whole new service** with its own paths works on GCP over REST only; the AWS binary refuses a plugin that
+  declares a service.
 - An out-of-process plugin sees everything as JSON, so it can observe but not replace a binary stream (for
   example a wire S3 `GetObject` body), and requests and responses over 32 MiB are refused. An in-process
   plugin has neither limit.
@@ -564,6 +601,83 @@ plugin configured nothing changes.
 - GCP console: with a plugin in the path the console shows the REST rendering of a resource.
 
 Full guide, diagrams and the complete limitation list: [docs/PLUGINS.md](docs/PLUGINS.md).
+
+**What teams use plugins for**
+
+- **Override an API** — answer one action (or a whole service) with your own logic, or patch requests and
+  responses in flight.
+- **Try an API before the emulator has it** — add an action (both clouds) or a REST service (GCP) so a client
+  team can build against it early. `sdk/examples/audit` adds an `AcmeAuditCount` action to SQS;
+  `sdk/examples/gcp-widgets` adds a `widgets` service to the GCP binary.
+- **Inject faults** — a `before` hook can refuse chosen calls with an error, which is how you test retries on
+  AWS. See [Fault injection](#fault-injection).
+
+---
+
+## Time control and deterministic tests
+
+Business timestamps (creation times, expiry, schedules) come from the emulator clock, which a test can set
+over HTTP. Both binaries serve the same endpoint (`internal/admin`, `internal/clock`):
+
+```bash
+# Freeze time
+curl -X POST localhost:4566/_jaiscloud/clock -d '{"mode":"fixed","time":"2030-01-01T00:00:00Z"}'
+# Run from a chosen start time, advancing in real time
+curl -X POST localhost:4566/_jaiscloud/clock -d '{"mode":"offset","time":"2030-01-01T00:00:00Z"}'
+# Back to the wall clock
+curl -X POST localhost:4566/_jaiscloud/clock -d '{"mode":"real"}'
+curl localhost:4566/_jaiscloud/clock          # {"mode":"...","time":"..."}
+```
+
+To start that way, use `start --deterministic --time 2030-01-01T00:00:00Z --time-mode frozen --seed 42`
+(`--seed` also seeds the emulator's random source).
+
+Background engines run on real timers, so moving the clock does not wake them. These endpoints run one
+pass synchronously against the current emulator time:
+
+| Endpoint | Binary | What it runs |
+|---|---|---|
+| `POST /_jaiscloud/ttl-sweep` | AWS | DynamoDB TTL expiry |
+| `POST /_jaiscloud/eb-tick` | AWS | EventBridge scheduled rules |
+| `POST /_jaiscloud/cw-evaluate` | AWS | CloudWatch alarm evaluation |
+| `POST /_jaiscloud/firehose/flush` | AWS | Firehose buffer flush |
+| `POST /_jaiscloud/scheduler-tick` | GCP | Cloud Scheduler due jobs |
+| `POST /_jaiscloud/tasks-tick` | GCP | Cloud Tasks due tasks |
+| `POST /_jaiscloud/monitoring-tick` | GCP | Cloud Monitoring alert policies |
+
+A plugin that replaces a service receives a `tick:<service>` event from these endpoints, so it can run the
+same background work.
+
+---
+
+## Fault injection
+
+Use these to check that your code retries, backs off and stays idempotent. They are testing aids, not a
+model of real cloud quotas.
+
+**GCP — built-in throttle.** Set `JAISCLOUD_GCP_THROTTLE=rate|fault|both`, or arm it at runtime with
+`POST /_jaiscloud/throttle` (read it back with `GET`). Matching REST and gRPC requests are refused before
+dispatch with `429 RESOURCE_EXHAUSTED` (or `503 UNAVAILABLE`), a `Retry-After` header and a
+`google.rpc.RetryInfo` detail. Modes: a per-project token bucket, or counters that fail the first N, every
+Mth, or K consecutive matching requests. Code: `internal/gcp/throttle`. Settings:
+[README-GCP.md](README-GCP.md#configuration).
+
+**AWS — through a plugin.** The AWS binary has no built-in injector (`/_jaiscloud/throttle` answers `501`).
+A plugin `before` hook can return an error for chosen calls instead:
+
+```go
+m := sdk.NewMux("acme-faults", "0.1.0")
+var n atomic.Int64
+m.Before("aws", "sqs", "SendMessage", func(ctx context.Context, c *sdk.Call) (sdk.Result, error) {
+    if n.Add(1)%3 == 0 { // every third call fails
+        return sdk.Result{Err: &sdk.Error{Code: "ThrottlingException", Message: "injected by acme-faults", Status: 400}}, nil
+    }
+    return sdk.Result{}, nil // the rest reach the built-in
+})
+```
+
+The same pattern works on GCP for errors the throttle does not cover. More in
+[docs/PLUGINS.md](docs/PLUGINS.md#fault-injection-recipe).
 
 ---
 
@@ -587,6 +701,17 @@ All endpoints are available at the emulator's base URL (default `http://localhos
 | `/_jaiscloud/snapshot/{name}` | DELETE | Delete a named snapshot (`?yes=true` required) |
 | `/_jaiscloud/clock` | GET | Return current clock state `{"mode","time"}` |
 | `/_jaiscloud/clock` | POST | Set clock: `{"mode":"fixed","time":"..."}` / `{"mode":"offset","time":"..."}` / `{"mode":"real"}` |
+| `/_jaiscloud/ttl-sweep` | POST | Run one DynamoDB TTL sweep now (AWS) |
+| `/_jaiscloud/eb-tick` | POST | Evaluate EventBridge scheduled rules now (AWS) |
+| `/_jaiscloud/cw-evaluate` | POST | Evaluate CloudWatch alarms now (AWS) |
+| `/_jaiscloud/firehose/flush` | POST | Flush Firehose buffers now (AWS) |
+| `/_jaiscloud/scheduler-tick` | POST | Run due Cloud Scheduler jobs now (GCP) |
+| `/_jaiscloud/tasks-tick` | POST | Dispatch due Cloud Tasks now (GCP) |
+| `/_jaiscloud/monitoring-tick` | POST | Evaluate Cloud Monitoring alert policies now (GCP) |
+| `/_jaiscloud/throttle` | GET / POST | Read or set the fault injector (GCP; `501` on AWS) |
+| `/_jaiscloud/park` | POST | Quiesce background engines before a planned scale-down; data is kept |
+| `/_jaiscloud/resume` | POST | Recreate engine compute after `park` |
+| `/_jaiscloud/projects` | GET | Known GCP projects (GCP; `501` on AWS) |
 | `/metrics` | GET | Prometheus metrics (requires `--metrics`) |
 
 ---
@@ -669,3 +794,11 @@ See [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) for build setup, test matrix, and a
 ## License
 
 Apache 2.0 — see [LICENSE](LICENSE).
+
+## Trademarks
+
+Amazon Web Services, AWS and related marks are trademarks of Amazon.com, Inc. or its affiliates. Google
+Cloud and related marks are trademarks of Google LLC. Other names are the property of their respective
+owners and are used only to identify the APIs JaisCloud emulates. JaisCloud is an independent project and is
+not affiliated with, sponsored by or endorsed by Amazon, Google or any other cloud provider or emulator
+project.
