@@ -537,8 +537,20 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 				return "DeleteBucketPolicy"
 			case query.Has("website"):
 				return "DeleteBucketWebsite"
+			case query.Has("logging"):
+				return "DeleteBucketLogging"
 			case query.Has("replication"):
 				return "DeleteBucketReplication"
+			case query.Has("publicAccessBlock"):
+				return "DeletePublicAccessBlock"
+			case query.Has("analytics"):
+				return "DeleteBucketAnalyticsConfiguration"
+			case query.Has("inventory"):
+				return "DeleteBucketInventoryConfiguration"
+			case query.Has("metrics"):
+				return "DeleteBucketMetricsConfiguration"
+			case query.Has("intelligent-tiering"):
+				return "DeleteBucketIntelligentTieringConfiguration"
 			default:
 				return "DeleteBucket"
 			}
@@ -570,6 +582,20 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 				return "PutBucketLogging"
 			case query.Has("replication"):
 				return "PutBucketReplication"
+			case query.Has("accelerate"):
+				return "PutBucketAccelerateConfiguration"
+			case query.Has("requestPayment"):
+				return "PutBucketRequestPayment"
+			case query.Has("publicAccessBlock"):
+				return "PutPublicAccessBlock"
+			case query.Has("analytics"):
+				return "PutBucketAnalyticsConfiguration"
+			case query.Has("inventory"):
+				return "PutBucketInventoryConfiguration"
+			case query.Has("metrics"):
+				return "PutBucketMetricsConfiguration"
+			case query.Has("intelligent-tiering"):
+				return "PutBucketIntelligentTieringConfiguration"
 			default:
 				return "CreateBucket"
 			}
@@ -609,6 +635,22 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 				return "GetBucketLogging"
 			case query.Has("replication"):
 				return "GetBucketReplication"
+			case query.Has("accelerate"):
+				return "GetBucketAccelerateConfiguration"
+			case query.Has("requestPayment"):
+				return "GetBucketRequestPayment"
+			case query.Has("publicAccessBlock"):
+				return "GetPublicAccessBlock"
+			case query.Has("policyStatus"):
+				return "GetBucketPolicyStatus"
+			case query.Has("analytics"):
+				return "GetBucketAnalyticsConfiguration"
+			case query.Has("inventory"):
+				return "GetBucketInventoryConfiguration"
+			case query.Has("metrics"):
+				return "GetBucketMetricsConfiguration"
+			case query.Has("intelligent-tiering"):
+				return "GetBucketIntelligentTieringConfiguration"
 			default:
 				return "ListObjectsV1"
 			}
@@ -636,6 +678,8 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 			return "GetObjectLegalHold"
 		case query.Has("attributes"):
 			return "GetObjectAttributes"
+		case query.Has("torrent"):
+			return "GetObjectTorrent"
 		default:
 			return "GetObject"
 		}
@@ -677,6 +721,8 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 			return "CompleteMultipartUpload"
 		case query.Has("select") && query.Get("select-type") == "2":
 			return "SelectObjectContent"
+		case query.Has("restore"):
+			return "RestoreObject"
 		}
 	}
 	return "GetObject"

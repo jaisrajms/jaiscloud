@@ -137,7 +137,8 @@ func TestSetQueueAttributes(t *testing.T) {
 	}
 
 	resp, _ := routes["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
-		"QueueUrl": testQueueURL,
+		"QueueUrl":       testQueueURL,
+		"AttributeNames": []string{"All"},
 	}))
 	attrs := resp.Data["Attributes"].(map[string]string)
 	if attrs["VisibilityTimeout"] != "60" {
@@ -421,7 +422,8 @@ func TestDLQ_RedriveAfterMaxReceiveCount(t *testing.T) {
 	// Message should now be in DLQ
 	_ = rs
 	resp, _ := routes["Queue.GetQueueAttributes"](ctx, nr(map[string]any{
-		"QueueUrl": dlqURL,
+		"QueueUrl":       dlqURL,
+		"AttributeNames": []string{"All"},
 	}))
 	attrs := resp.Data["Attributes"].(map[string]string)
 	_ = attrs // DLQ message count validated via receive in integration tests
@@ -461,7 +463,8 @@ func TestGetQueueAttributes_AlternateURL(t *testing.T) {
 	createQueue(t, p, testQueueName)
 
 	resp, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
-		"QueueUrl": "https://sqs.us-east-1.amazonaws.com/000000000000/" + testQueueName,
+		"QueueUrl":       "https://sqs.us-east-1.amazonaws.com/000000000000/" + testQueueName,
+		"AttributeNames": []string{"All"},
 	}))
 	if err != nil {
 		t.Fatalf("GetQueueAttributes with alternate URL: %v", err)
@@ -505,7 +508,8 @@ func TestGetQueueAttributes_AWSDefaults(t *testing.T) {
 	createQueue(t, p, testQueueName)
 
 	resp, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
-		"QueueUrl": testQueueURL,
+		"QueueUrl":       testQueueURL,
+		"AttributeNames": []string{"All"},
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -571,7 +575,8 @@ func TestCreateQueue_PolicyReadBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
-		"QueueUrl": testQueueURL,
+		"QueueUrl":       testQueueURL,
+		"AttributeNames": []string{"All"},
 	}))
 	if err != nil {
 		t.Fatal(err)

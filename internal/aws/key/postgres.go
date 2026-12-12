@@ -324,6 +324,7 @@ func keyDataMap(e KeyEntry) map[string]any {
 		"key_usage":              e.KeyUsage,
 		"key_spec":               e.KeySpec,
 		"origin":                 e.Origin,
+		"key_manager":            keyManagerOf(e),
 		"tags":                   e.Tags,
 		"pending_deletion":       e.PendingDeletion,
 		"deletion_date":          e.DeletionDate,
@@ -352,6 +353,7 @@ func scanKey(row scannable) (KeyEntry, error) {
 		KeyUsage             string            `json:"key_usage"`
 		KeySpec              string            `json:"key_spec"`
 		Origin               string            `json:"origin"`
+		KeyManager           string            `json:"key_manager"`
 		Tags                 map[string]string `json:"tags"`
 		PendingDeletion      bool              `json:"pending_deletion"`
 		DeletionDate         time.Time         `json:"deletion_date"`
@@ -369,6 +371,7 @@ func scanKey(row scannable) (KeyEntry, error) {
 	e.KeyUsage = meta.KeyUsage
 	e.KeySpec = meta.KeySpec
 	e.Origin = meta.Origin
+	e.KeyManager = meta.KeyManager
 	e.Tags = meta.Tags
 	e.PendingDeletion = meta.PendingDeletion
 	e.DeletionDate = meta.DeletionDate
@@ -422,7 +425,10 @@ type pgKMSGrantRow struct {
 
 func (s *PostgresKeyStore) IsEmpty(ctx context.Context) (bool, error) {
 	var count int
-	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM jc_kms_keys`).Scan(&count); err != nil {
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM jc_kms_keys
+		WHERE COALESCE(key_data->>'key_manager', 'CUSTOMER') <> 'AWS'
+	`).Scan(&count); err != nil {
 		return false, err
 	}
 	return count == 0, nil

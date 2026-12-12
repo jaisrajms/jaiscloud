@@ -183,6 +183,18 @@ func (s *MemoryResourceStore) Purge(ctx context.Context, account, region, resour
 	return nil
 }
 
+func (s *MemoryResourceStore) DeleteByTypePrefix(_ context.Context, prefix string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.entries {
+		parts := strings.SplitN(k, ":", 4)
+		if len(parts) >= 4 && strings.HasPrefix(parts[2], prefix) {
+			delete(s.entries, k)
+		}
+	}
+	return nil
+}
+
 func (s *MemoryResourceStore) Reset(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

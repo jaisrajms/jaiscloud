@@ -10,6 +10,7 @@ import (
 	"jaiscloud/internal/aws/adapter/services"
 	keyprovider "jaiscloud/internal/aws/key"
 	paramprovider "jaiscloud/internal/aws/parameter"
+	accountprovider "jaiscloud/internal/aws/provider/account"
 	apigwprovider "jaiscloud/internal/aws/provider/apigw"
 	cacheprovider "jaiscloud/internal/aws/provider/cache"
 	"jaiscloud/internal/aws/provider/catalog"
@@ -47,6 +48,7 @@ import (
 	"jaiscloud/internal/docker"
 	"jaiscloud/internal/logstream"
 	"jaiscloud/internal/workers"
+	"net/url"
 
 	// Phase 15 providers
 	acmprovider "jaiscloud/internal/aws/provider/acm"
@@ -204,7 +206,8 @@ func startCmd() *cobra.Command {
 				prevCleanup()
 			}
 
-			adminHandler := buildAdminHandler(s, app.StreamStore, app.KeyStore, app.SecretStore, app.ParamStore, app.LambdaResetter, app.ESMProvider, app.EventsProvider, app.QueueP, app.LogsP, app.CWP, app.ComputeP)
+			adminHandler := buildAdminHandler(s, app.StreamStore, app.KeyStore, app.SecretStore, app.ParamStore, app.LambdaResetter, app.ESMProvider, app.EventsProvider, app.QueueP, app.LogsP, app.CWP, app.ComputeP, app.KeyP, app.IAMP)
+			registerServiceResetters(adminHandler, app, s)
 			adminHandler.RegisterSnapshotter("cw_logs", app.LogsP)
 			adminHandler.SetLambdaCodeFetcher(app.LambdaCode)
 			adminHandler.SetCWAlarmEvaluator(app.CWP.Evaluator())
@@ -851,6 +854,9 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		keyStore = keyprovider.NewMemoryKeyStore()
 	}
 	keyProv := keyprovider.New(keyStore, nil, dek)
+	if err := keyProv.SeedDefaults(ctx, cfg.AccountID, cfg.Region); err != nil {
+		slog.Warn("kms: seed AWS-managed defaults failed", "err", err)
+	}
 	// Secrets and SSM encrypt through the registry (Key.Encrypt/Decrypt/GenerateDataKey),
 	// so a KMS plugin protects what they store.
 	kmsEncryptor := seamSet.KMS()
@@ -906,6 +912,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	sqsSeam, lambdaSeam, snsSeam, ebSeam := seamSet.SQS(), seamSet.Lambda(), seamSet.SNS(), seamSet.EventBridge()
 	logsSeam, s3Seam := seamSet.Logs(), seamSet.S3()
 	iamP := iamprovider.New(s.resources)
+	accountP := accountprovider.New()
 	stsP := stsprovider.NewWithOIDC(s.stsSession, cfg.OIDCIssuers)
 	kinesisP := buildKinesisProvider(ctx, cfg, s)
 	notifP := notification.New(s.resources, s.messages, bus)
@@ -974,6 +981,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(esmProvider).
 		Register(queueP).
 		Register(iamP).
+		Register(accountP).
 		Register(stsP).
 		Register(kinesisP).
 		Register(ecrP).
@@ -1184,6 +1192,7 @@ func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 	iamCodec := &services.IAMCodec{}
 	return awsadapter.NewAdapter(map[string]adapter.Codec{
 		"kms":             &services.KMSCodec{},
+		"account":         &services.AccountCodec{},
 		"secretsmanager":  &services.SecretsManagerCodec{},
 		"ssm":             &services.SSMCodec{},
 		"sqs":             &services.SQSCodec{},
@@ -1222,6 +1231,177 @@ func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 		"cognito-idp":          &services.GenericJSONTargetCodec{Service: "cognito-idp", TargetPrefix: "AWSCognitoIdentityProviderService."},
 		"cognito-identity":     &services.GenericJSONTargetCodec{Service: "cognito-identity", TargetPrefix: "AWSCognitoIdentityService."},
 		"firehose":             &services.GenericJSONTargetCodec{Service: "firehose", TargetPrefix: "Firehose_20150804."},
+	})
+}
+
+// registerServiceResetters wires POST /_jaiscloud/reset?service=<name>.
+// A service reset wipes the control-plane rows owned by that service and the
+// data-plane store that backs it, without touching other services.
+func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
+	purge := func(ctx context.Context, prefixes ...string) error {
+		for _, prefix := range prefixes {
+			if err := s.resources.DeleteByTypePrefix(ctx, prefix); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	purgeBlobNamespace := func(ctx context.Context, namespace string) {
+		keys, err := s.blobs.List(ctx, namespace, "")
+		if err != nil {
+			return
+		}
+		for _, key := range keys {
+			_ = s.blobs.Delete(ctx, namespace, key)
+		}
+	}
+
+	h.RegisterServiceResetter("account", func(context.Context) error { return nil })
+	h.RegisterServiceResetter("ec2", func(ctx context.Context) error {
+		if err := purge(ctx, "ec2_"); err != nil {
+			return err
+		}
+		app.ComputeP.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("sqs", func(ctx context.Context) error {
+		if err := purge(ctx, "sqs_"); err != nil {
+			return err
+		}
+		s.messages.Reset(ctx)
+		app.QueueP.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("sns", func(ctx context.Context) error { return purge(ctx, "sns_") })
+	h.RegisterServiceResetter("iam", func(ctx context.Context) error {
+		if err := purge(ctx, "iam_"); err != nil {
+			return err
+		}
+		app.IAMP.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("sts", func(ctx context.Context) error { s.stsSession.Reset(ctx); return nil })
+	h.RegisterServiceResetter("kms", func(ctx context.Context) error {
+		app.KeyStore.Reset(ctx)
+		app.KeyP.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("secretsmanager", func(ctx context.Context) error { s.secrets.Reset(ctx); return nil })
+	h.RegisterServiceResetter("ssm", func(ctx context.Context) error { s.parameters.Reset(ctx); return nil })
+	h.RegisterServiceResetter("dynamodb", func(ctx context.Context) error {
+		if err := purge(ctx, "dynamodb_"); err != nil {
+			return err
+		}
+		s.dynamo.Reset(ctx)
+		app.StreamStore.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("s3", func(ctx context.Context) error {
+		buckets, _ := s.s3Meta.ListBuckets(ctx, "")
+		for _, meta := range buckets {
+			name, _ := meta["Name"].(string)
+			if name == "" {
+				continue
+			}
+			purgeBlobNamespace(ctx, name)
+			purgeBlobNamespace(ctx, name+"/__parts__")
+		}
+		if err := purge(ctx, "s3_"); err != nil {
+			return err
+		}
+		s.s3Meta.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("lambda", func(ctx context.Context) error {
+		if err := purge(ctx, "lambda_"); err != nil {
+			return err
+		}
+		purgeBlobNamespace(ctx, "lambda-code")
+		app.LambdaResetter.Reset(ctx)
+		if app.ESMProvider != nil {
+			app.ESMProvider.Reset(ctx)
+		}
+		return nil
+	})
+	h.RegisterServiceResetter("cloudwatch", func(ctx context.Context) error {
+		app.CWP.Reset(ctx)
+		return purge(ctx, "cloudwatch_")
+	})
+	h.RegisterServiceResetter("logs", func(ctx context.Context) error { app.LogsP.Reset(ctx); return nil })
+	h.RegisterServiceResetter("events", func(ctx context.Context) error {
+		if err := purge(ctx, "eb_"); err != nil {
+			return err
+		}
+		app.EventsProvider.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("cloudformation", func(ctx context.Context) error {
+		if err := purge(ctx, "cfn_"); err != nil {
+			return err
+		}
+		app.StackP.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("kinesis", func(ctx context.Context) error {
+		if err := purge(ctx, "kinesis_"); err != nil {
+			return err
+		}
+		app.KinesisP.Reset(ctx)
+		s.kinesis.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("stepfunctions", func(ctx context.Context) error {
+		if err := purge(ctx, "sfn_"); err != nil {
+			return err
+		}
+		app.SfnP.Reset(ctx)
+		s.sfn.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("ecr", func(ctx context.Context) error {
+		if err := purge(ctx, "ecr_"); err != nil {
+			return err
+		}
+		s.ecr.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("glue", func(ctx context.Context) error { return purge(ctx, "glue_") })
+	h.RegisterServiceResetter("rds", func(ctx context.Context) error { return purge(ctx, "rds_") })
+	h.RegisterServiceResetter("route53", func(ctx context.Context) error { return purge(ctx, "route53_") })
+	h.RegisterServiceResetter("elasticache", func(ctx context.Context) error { return purge(ctx, "elasticache_") })
+	h.RegisterServiceResetter("elbv2", func(ctx context.Context) error { return purge(ctx, "elbv2_") })
+	h.RegisterServiceResetter("eks", func(ctx context.Context) error { return purge(ctx, "eks_") })
+	h.RegisterServiceResetter("emr", func(ctx context.Context) error {
+		if err := purge(ctx, "emr_"); err != nil {
+			return err
+		}
+		app.EMRP.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("emr-containers", func(ctx context.Context) error {
+		if err := purge(ctx, "emrc_"); err != nil {
+			return err
+		}
+		app.EMRCP.Reset(ctx)
+		return nil
+	})
+	h.RegisterServiceResetter("apigateway", func(ctx context.Context) error { return purge(ctx, "apigw_") })
+	h.RegisterServiceResetter("acm", func(ctx context.Context) error { return purge(ctx, "acm_") })
+	h.RegisterServiceResetter("cloudfront", func(ctx context.Context) error { return purge(ctx, "cloudfront_") })
+	h.RegisterServiceResetter("athena", func(ctx context.Context) error { return purge(ctx, "athena_") })
+	h.RegisterServiceResetter("redshift", func(ctx context.Context) error { return purge(ctx, "redshift_") })
+	h.RegisterServiceResetter("config", func(ctx context.Context) error { return purge(ctx, "config_") })
+	h.RegisterServiceResetter("cognito-idp", func(ctx context.Context) error { return purge(ctx, "cognito_") })
+	h.RegisterServiceResetter("cognito-identity", func(ctx context.Context) error { return purge(ctx, "cognito_") })
+	h.RegisterServiceResetter("resource-groups", func(ctx context.Context) error { return purge(ctx, "resourcegroup") })
+	h.RegisterServiceResetter("tagging", func(ctx context.Context) error { return purge(ctx, "tagging_") })
+	h.RegisterServiceResetter("firehose", func(ctx context.Context) error { return purge(ctx, "firehose_") })
+	h.RegisterServiceResetter("ses", func(ctx context.Context) error {
+		if err := purge(ctx, "ses_"); err != nil {
+			return err
+		}
+		app.SESP.Reset(ctx)
+		return nil
 	})
 }
 
@@ -1416,19 +1596,51 @@ func doctorCmd() *cobra.Command {
 func resetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reset",
-		Short: "Wipe all emulator state",
+		Short: "Wipe all emulator state, one service, or one account/region scope",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, _ := cmd.Flags().GetString("host")
-			resp, err := http.Post(host+"/_jaiscloud/reset", "application/json", nil)
+			service, _ := cmd.Flags().GetString("service")
+			services, _ := cmd.Flags().GetString("services")
+			account, _ := cmd.Flags().GetString("account")
+			region, _ := cmd.Flags().GetString("region")
+
+			u, err := url.Parse(host + "/_jaiscloud/reset")
+			if err != nil {
+				return fmt.Errorf("reset: %w", err)
+			}
+			q := u.Query()
+			if service != "" {
+				q.Set("service", service)
+			}
+			if services != "" {
+				q.Set("services", services)
+			}
+			if account != "" {
+				q.Set("account", account)
+			}
+			if region != "" {
+				q.Set("region", region)
+			}
+			u.RawQuery = q.Encode()
+
+			resp, err := http.Post(u.String(), "application/json", nil)
 			if err != nil {
 				return fmt.Errorf("reset: %w", err)
 			}
 			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode >= 300 {
+				return fmt.Errorf("reset failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+			}
 			fmt.Println("State reset.")
 			return nil
 		},
 	}
 	cmd.Flags().String("host", "http://localhost:4566", "Emulator host URL")
+	cmd.Flags().String("service", "", "Reset one service (e.g. sqs)")
+	cmd.Flags().String("services", "", "Reset a comma-separated list of services")
+	cmd.Flags().String("account", "", "Limit reset to one account")
+	cmd.Flags().String("region", "", "Limit reset to one region (requires --account)")
 	return cmd
 }
 

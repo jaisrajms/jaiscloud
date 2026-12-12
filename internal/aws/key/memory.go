@@ -215,7 +215,12 @@ func (s *MemoryKeyStore) Reset(ctx context.Context) {
 func (s *MemoryKeyStore) IsEmpty(_ context.Context) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.keys) == 0, nil
+	for _, e := range s.keys {
+		if keyManagerOf(e) != keyManagerAWS {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (s *MemoryKeyStore) Snapshot(_ context.Context, w io.Writer) error {

@@ -343,6 +343,23 @@ func (p *QueueProvider) GetQueueAttributes(ctx context.Context, nr *model.Normal
 	vis, notVis, delayed, _ := p.messages.GetApproximateCounts(ctx, entry.Account, entry.Region, queueURL, now)
 
 	attrs := buildAttributes(state, vis, notVis, delayed)
+	requested := attributeNamesParam(nr.Params["AttributeNames"])
+	if len(requested) == 0 {
+		// AWS: "if you don't specify values for this parameter, the request
+		// returns empty results."
+		attrs = map[string]string{}
+	} else if !containsName(requested, "All") {
+		filtered := make(map[string]string, len(requested))
+		for _, name := range requested {
+			if !validQueueAttributeNames[name] {
+				return nil, model.NewProviderError("InvalidAttributeName", "Unknown Attribute "+name+".", 400)
+			}
+			if v, ok := attrs[name]; ok {
+				filtered[name] = v
+			}
+		}
+		attrs = filtered
+	}
 	return provider.OK(map[string]any{"Attributes": attrs}), nil
 }
 
@@ -1204,6 +1221,46 @@ func toInt(v any) int {
 		return i
 	}
 	return 0
+}
+
+var validQueueAttributeNames = map[string]bool{
+	"All": true, "Policy": true, "VisibilityTimeout": true, "MaximumMessageSize": true,
+	"MessageRetentionPeriod": true, "ApproximateNumberOfMessages": true,
+	"ApproximateNumberOfMessagesNotVisible": true, "CreatedTimestamp": true,
+	"LastModifiedTimestamp": true, "QueueArn": true,
+	"ApproximateNumberOfMessagesDelayed": true, "DelaySeconds": true,
+	"ReceiveMessageWaitTimeSeconds": true, "RedrivePolicy": true, "FifoQueue": true,
+	"ContentBasedDeduplication": true, "KmsMasterKeyId": true,
+	"KmsDataKeyReusePeriodSeconds": true, "DeduplicationScope": true,
+	"FifoThroughputLimit": true, "RedriveAllowPolicy": true, "SqsManagedSseEnabled": true,
+}
+
+func attributeNamesParam(v any) []string {
+	switch names := v.(type) {
+	case []string:
+		return names
+	case []any:
+		out := make([]string, 0, len(names))
+		for _, n := range names {
+			out = append(out, fmt.Sprint(n))
+		}
+		return out
+	case string:
+		if names == "" {
+			return nil
+		}
+		return []string{names}
+	}
+	return nil
+}
+
+func containsName(names []string, want string) bool {
+	for _, n := range names {
+		if n == want {
+			return true
+		}
+	}
+	return false
 }
 
 func buildAttributes(state map[string]any, visible, notVisible, delayed int) map[string]string {

@@ -547,6 +547,8 @@ jaiscloud-aws version                           # print version, commit, build d
 jaiscloud-aws env                               # print effective config as env vars
 jaiscloud-aws doctor                            # verify the emulator is reachable
 jaiscloud-aws reset                             # wipe all state
+jaiscloud-aws reset --service sqs               # wipe one service's state
+jaiscloud-aws reset --services sqs,sns           # wipe several services
 jaiscloud-aws export -o snapshot.tar.gz        # save full state to a snapshot tarball
 jaiscloud-aws import -i snapshot.tar.gz        # restore state from a snapshot tarball
 jaiscloud-aws snapshot create --name <name>    # create a named on-disk snapshot
@@ -700,6 +702,8 @@ All endpoints are available at the emulator's base URL (default `http://localhos
 | `/_jaiscloud/reset` | POST | Wipe all state |
 | `/_jaiscloud/reset?account=X` | POST | Wipe all regions for account X |
 | `/_jaiscloud/reset?account=X&region=Y` | POST | Wipe one (account, region) scope |
+| `/_jaiscloud/reset?service=sqs` | POST | Wipe one service's state (control plane and data plane) |
+| `/_jaiscloud/reset?services=sqs,sns` | POST | Wipe several services' state |
 | `/_jaiscloud/export` | GET | Export full state as a gzip tarball (`Content-Type: application/gzip`) |
 | `/_jaiscloud/import` | POST | Restore from a gzip tarball (`Content-Type: application/gzip`); `?dry_run=true` validates only |
 | `/_jaiscloud/snapshot` | POST | Create a named snapshot (`{"name":"<n>","description":"<d>"}`) |

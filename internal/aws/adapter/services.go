@@ -70,6 +70,10 @@ var awsServices = []ServiceDescriptor{
 		},
 	},
 	{
+		SigV4Name:      "account",
+		ProviderPrefix: "Account",
+	},
+	{
 		SigV4Name:      "sts",
 		ProviderPrefix: "STS",
 		QueryActions: []string{

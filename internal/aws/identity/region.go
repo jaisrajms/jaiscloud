@@ -3,6 +3,7 @@ package identity
 import (
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -27,6 +28,40 @@ var awsRegions = map[string]struct{}{
 	"af-south-1":    {},
 	"il-central-1":  {},
 	"us-gov-east-1": {}, "us-gov-west-1": {},
+}
+
+// RegionNames returns the recognised commercial regions in lexical order.
+func RegionNames() []string {
+	out := make([]string, 0, len(awsRegions))
+	for name := range awsRegions {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// availabilityZoneCounts is the modelled AZ count for regions where AWS
+// publishes more or fewer than the default three. Keep this small and
+// evidence-backed rather than inventing zones.
+var availabilityZoneCounts = map[string]int{
+	"us-east-1":      6,
+	"us-west-1":      2,
+	"us-west-2":      4,
+	"ap-northeast-2": 4,
+}
+
+// AvailabilityZones returns the modelled zone names for region, e.g.
+// us-west-2a..us-west-2d. Unknown regions use three zones.
+func AvailabilityZones(region string) []string {
+	count := availabilityZoneCounts[region]
+	if count == 0 {
+		count = 3
+	}
+	zones := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		zones = append(zones, region+string(rune('a'+i)))
+	}
+	return zones
 }
 
 // NormaliseRegion returns the canonical region to use for a request.

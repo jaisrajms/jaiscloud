@@ -43,6 +43,9 @@ type ResourceStore interface {
 	Delete(ctx context.Context, account, region, resourceType, id string) error
 	List(ctx context.Context, account, region, resourceType, prefix string) ([]ResourceEntry, error)
 	Purge(ctx context.Context, account, region, resourceType string) error
+	// DeleteByTypePrefix removes every entry whose resource type starts with
+	// prefix across all accounts and regions. Used by admin service resets.
+	DeleteByTypePrefix(ctx context.Context, prefix string) error
 
 	// UpsertAtomic performs a locked read-mutate-write cycle on a single entry:
 	// mutate receives the current entry (zero value, exists=false if absent)

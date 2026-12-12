@@ -26,6 +26,7 @@ type KeyEntry struct {
 	KeyUsage        string // "ENCRYPT_DECRYPT" | "SIGN_VERIFY" | "GENERATE_VERIFY_MAC"
 	KeySpec         string // "SYMMETRIC_DEFAULT" | "RSA_2048" | "ECC_NIST_P256" | "HMAC_256" | ...
 	Origin          string // "AWS_KMS" | "EXTERNAL"
+	KeyManager      string // "CUSTOMER" (default) | "AWS" (AWS-managed service key)
 	Tags            map[string]string
 	// KeyMaterial is the AES-GCM–encrypted symmetric key (32 bytes for SYMMETRIC_DEFAULT,
 	// variable for HMAC). Nil for asymmetric keys that use PrivateKey instead.
