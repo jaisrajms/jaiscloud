@@ -446,6 +446,136 @@ func matchInstance(inst ec2Instance, filters map[string][]string) bool {
 	return true
 }
 
+// validateFilterNames rejects filter names the resource does not support, as
+// AWS does, instead of silently ignoring them.
+func validateFilterNames(filters map[string][]string, supported ...string) error {
+	allowed := make(map[string]bool, len(supported))
+	for _, name := range supported {
+		allowed[name] = true
+	}
+	for name := range filters {
+		if strings.HasPrefix(name, "tag:") || allowed[name] {
+			continue
+		}
+		return model.NewProviderError("InvalidParameterValue",
+			fmt.Sprintf("The filter '%s' is invalid", name), http.StatusBadRequest)
+	}
+	return nil
+}
+
+func matchTagFilters(tags map[string]string, filters map[string][]string) bool {
+	for name, vals := range filters {
+		switch {
+		case strings.HasPrefix(name, "tag:"):
+			tagVal, ok := tags[name[4:]]
+			if !ok || !containsStr(vals, tagVal) {
+				return false
+			}
+		case name == "tag-key":
+			found := false
+			for k := range tags {
+				if containsStr(vals, k) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func matchVpc(vpc ec2Vpc, filters map[string][]string) bool {
+	if err := validateFilterNames(filters, "vpc-id", "cidr", "is-default", "state", "tag-key"); err != nil {
+		return false
+	}
+	for name, vals := range filters {
+		switch name {
+		case "vpc-id":
+			if !containsStr(vals, vpc.VpcId) {
+				return false
+			}
+		case "cidr":
+			if !containsStr(vals, vpc.CidrBlock) {
+				return false
+			}
+		case "is-default":
+			if !containsStr(vals, strconv.FormatBool(vpc.IsDefault)) {
+				return false
+			}
+		case "state":
+			if !containsStr(vals, vpc.State) {
+				return false
+			}
+		}
+	}
+	return matchTagFilters(vpc.Tags, filters)
+}
+
+func matchSubnet(subnet ec2Subnet, filters map[string][]string) bool {
+	if err := validateFilterNames(filters, "subnet-id", "vpc-id", "availability-zone", "cidr-block", "state", "default-for-az", "tag-key"); err != nil {
+		return false
+	}
+	for name, vals := range filters {
+		switch name {
+		case "subnet-id":
+			if !containsStr(vals, subnet.SubnetId) {
+				return false
+			}
+		case "vpc-id":
+			if !containsStr(vals, subnet.VpcId) {
+				return false
+			}
+		case "availability-zone":
+			if !containsStr(vals, subnet.AvailabilityZone) {
+				return false
+			}
+		case "cidr-block":
+			if !containsStr(vals, subnet.CidrBlock) {
+				return false
+			}
+		case "state":
+			if !containsStr(vals, subnet.State) {
+				return false
+			}
+		case "default-for-az":
+			if !containsStr(vals, strconv.FormatBool(subnet.IsDefault)) {
+				return false
+			}
+		}
+	}
+	return matchTagFilters(subnet.Tags, filters)
+}
+
+func matchSecurityGroup(group securityGroup, filters map[string][]string) bool {
+	if err := validateFilterNames(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
+		return false
+	}
+	for name, vals := range filters {
+		switch name {
+		case "group-id":
+			if !containsStr(vals, group.GroupId) {
+				return false
+			}
+		case "group-name":
+			if !containsStr(vals, group.GroupName) {
+				return false
+			}
+		case "vpc-id":
+			if !containsStr(vals, group.VpcId) {
+				return false
+			}
+		case "description":
+			if !containsStr(vals, group.Description) {
+				return false
+			}
+		}
+	}
+	return matchTagFilters(group.Tags, filters)
+}
+
 func (p *ComputeProvider) DescribeInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	filterIds := extractIndexedParam(nr.Params, "InstanceId")
 	filters := parseEC2Filters(nr.Params)
@@ -797,6 +927,10 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 
 func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	filterIds := extractIndexedParam(nr.Params, "GroupId")
+	filters := parseEC2Filters(nr.Params)
+	if err := validateFilterNames(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
+		return nil, err
+	}
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSecurityGroup, "")
 	if err != nil {
 		return nil, err
@@ -806,6 +940,9 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 		var sg securityGroup
 		json.Unmarshal(e.Data, &sg)
 		if len(filterIds) > 0 && !containsStr(filterIds, sg.GroupId) {
+			continue
+		}
+		if !matchSecurityGroup(sg, filters) {
 			continue
 		}
 		ingress := sg.IngressRules
@@ -1089,6 +1226,10 @@ func (p *ComputeProvider) CreateVpc(ctx context.Context, nr *model.NormalizedReq
 func (p *ComputeProvider) DescribeVpcs(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "VpcId")
+	filters := parseEC2Filters(nr.Params)
+	if err := validateFilterNames(filters, "vpc-id", "cidr", "is-default", "state", "tag-key"); err != nil {
+		return nil, err
+	}
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtVpc, "")
 	if err != nil {
 		return nil, err
@@ -1098,6 +1239,9 @@ func (p *ComputeProvider) DescribeVpcs(ctx context.Context, nr *model.Normalized
 		var vpc ec2Vpc
 		json.Unmarshal(e.Data, &vpc)
 		if len(filterIds) > 0 && !containsStr(filterIds, vpc.VpcId) {
+			continue
+		}
+		if !matchVpc(vpc, filters) {
 			continue
 		}
 		vpcs = append(vpcs, vpcToWire(vpc))
@@ -1211,6 +1355,10 @@ func (p *ComputeProvider) CreateSubnet(ctx context.Context, nr *model.Normalized
 
 func (p *ComputeProvider) DescribeSubnets(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	filterIds := extractIndexedParam(nr.Params, "SubnetId")
+	filters := parseEC2Filters(nr.Params)
+	if err := validateFilterNames(filters, "subnet-id", "vpc-id", "availability-zone", "cidr-block", "state", "default-for-az", "tag-key"); err != nil {
+		return nil, err
+	}
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSubnet, "")
 	if err != nil {
 		return nil, err
@@ -1220,6 +1368,9 @@ func (p *ComputeProvider) DescribeSubnets(ctx context.Context, nr *model.Normali
 		var sn ec2Subnet
 		json.Unmarshal(e.Data, &sn)
 		if len(filterIds) > 0 && !containsStr(filterIds, sn.SubnetId) {
+			continue
+		}
+		if !matchSubnet(sn, filters) {
 			continue
 		}
 		subnets = append(subnets, subnetToWire(sn))
