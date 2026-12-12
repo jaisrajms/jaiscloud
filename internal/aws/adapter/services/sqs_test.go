@@ -49,6 +49,21 @@ func TestDecode_JSON_CreateQueue(t *testing.T) {
 	}
 }
 
+func TestDecode_JSON_CreateQueue_LowercaseTags(t *testing.T) {
+	r := jsonRequest(t, "CreateQueue", map[string]any{"QueueName": "test-q", "tags": map[string]string{"a": "b"}})
+	nr, err := codec.Decode(r, []byte(`{"QueueName":"test-q","tags":{"a":"b"}}`))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	tags, ok := nr.Params["Tags"].(map[string]any)
+	if !ok || tags["a"] != "b" {
+		t.Fatalf("expected Tags from lowercase tags, got %T %v", nr.Params["Tags"], nr.Params["Tags"])
+	}
+	if _, exists := nr.Params["tags"]; exists {
+		t.Fatal("lowercase tags should be normalised away")
+	}
+}
+
 func TestDecode_Query_CreateQueue(t *testing.T) {
 	r := queryRequest(t, "Action=CreateQueue&QueueName=test-q&Version=2012-11-05")
 	nr, err := codec.Decode(r, []byte("Action=CreateQueue&QueueName=test-q&Version=2012-11-05"))

@@ -49,6 +49,15 @@ func (c *SQSCodec) decodeJSON(r *http.Request, body []byte, target string) (*mod
 		params = map[string]any{}
 	}
 
+	// The SQS JSON protocol spells CreateQueue's tag map "tags"; the provider
+	// reads "Tags". Accept both spellings.
+	if v, ok := params["tags"]; ok {
+		if _, exists := params["Tags"]; !exists {
+			params["Tags"] = v
+		}
+		delete(params, "tags")
+	}
+
 	// Normalise MessageAttributes from JSON SDK format
 	if ma, ok := params["MessageAttributes"]; ok {
 		params["MessageAttributes"] = normaliseMessageAttributesJSON(ma)

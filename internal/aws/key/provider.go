@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	awsarn "jaiscloud/internal/aws/arn"
+	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/resourcemgr"
@@ -104,6 +104,7 @@ func (p *KeyProvider) CreateKey(ctx context.Context, nr *model.NormalizedRequest
 		keySpec = "SYMMETRIC_DEFAULT"
 	}
 	desc, _ := nr.Params["Description"].(string)
+	policy, _ := nr.Params["Policy"].(string)
 	tags := extractTags(nr.Params)
 
 	origin, _ := nr.Params["Origin"].(string)
@@ -121,6 +122,7 @@ func (p *KeyProvider) CreateKey(ctx context.Context, nr *model.NormalizedRequest
 		KeySpec:     keySpec,
 		Origin:      origin,
 		Tags:        tags,
+		Policy:      policy,
 		CreatedAt:   clock.Now(),
 	}
 

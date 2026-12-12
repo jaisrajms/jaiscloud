@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	"jaiscloud/internal/aws/provider/events/pattern"
 	sqsstore "jaiscloud/internal/aws/store/sqs"
+	"jaiscloud/internal/clock"
 	"jaiscloud/internal/events"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -127,6 +127,46 @@ func strParam(params map[string]any, key string) string {
 	return ""
 }
 
+// stringMapParam accepts the two map shapes the codec/provider boundary uses
+// for SNS attribute maps: map[string]string (Query codec) and map[string]any
+// (internal callers). Values are rendered with fmt.Sprint.
+func stringMapParam(v any) map[string]string {
+	switch m := v.(type) {
+	case map[string]string:
+		return m
+	case map[string]any:
+		out := make(map[string]string, len(m))
+		for k, val := range m {
+			out[k] = fmt.Sprint(val)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// applyTagParam merges a []any of {Key,Value} tag objects into dst.
+func applyTagParam(dst map[string]string, raw any) {
+	if dst == nil {
+		return
+	}
+	tags, ok := raw.([]any)
+	if !ok {
+		return
+	}
+	for _, t := range tags {
+		tm, ok := t.(map[string]any)
+		if !ok {
+			continue
+		}
+		k, _ := tm["Key"].(string)
+		v, _ := tm["Value"].(string)
+		if k != "" {
+			dst[k] = v
+		}
+	}
+}
+
 func topicArn(nr *model.NormalizedRequest, name string) string {
 	return nr.ResourceID("sns-topic", name)
 }
@@ -198,9 +238,9 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 		// Allow caller to override ContentBasedDeduplication via Attributes
 	}
 	// Apply caller-provided attributes (e.g., ContentBasedDeduplication)
-	if attrsMap, ok := nr.Params["Attributes"].(map[string]any); ok {
+	if attrsMap := stringMapParam(nr.Params["Attributes"]); attrsMap != nil {
 		for k, v := range attrsMap {
-			attrs[k] = fmt.Sprint(v)
+			attrs[k] = v
 		}
 	}
 
@@ -210,6 +250,7 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 		Tags:       map[string]string{},
 		CreatedAt:  clock.Now(),
 	}
+	applyTagParam(td.Tags, nr.Params["Tags"])
 	if err := saveEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, td); err != nil {
 		return nil, err
 	}
@@ -736,15 +777,10 @@ func (p *SNSProvider) TagResource(ctx context.Context, nr *model.NormalizedReque
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Resource not found")
 	}
-	if tags, ok := nr.Params["Tags"].([]any); ok {
-		for _, t := range tags {
-			if tm, ok := t.(map[string]any); ok {
-				k, _ := tm["Key"].(string)
-				v, _ := tm["Value"].(string)
-				td.Tags[k] = v
-			}
-		}
+	if td.Tags == nil {
+		td.Tags = map[string]string{}
 	}
+	applyTagParam(td.Tags, nr.Params["Tags"])
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, td)
 }
 
