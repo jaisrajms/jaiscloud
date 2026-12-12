@@ -355,7 +355,10 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 		}
 		return nil, err
 	}
-	return provider.OK(map[string]any{"Policy": policyMap(pol)}), nil
+	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"Policy": policyMap(pol, "v1")}), nil
 }
 
 func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -364,7 +367,10 @@ func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
 	}
-	return provider.OK(map[string]any{"Policy": policyMap(pol)}), nil
+	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"Policy": policyMap(pol, p.defaultPolicyVersionID(ctx, arn))}), nil
 }
 
 func (p *IAMProvider) DeletePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -379,6 +385,12 @@ func (p *IAMProvider) DeletePolicy(ctx context.Context, nr *model.NormalizedRequ
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", arn); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
 	}
+	versions, _ := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+	for _, e := range versions {
+		if strings.HasPrefix(e.ID, arn+"|") {
+			_ = p.resources.Delete(ctx, e.Account, e.Region, rtPolicyVersion, e.ID)
+		}
+	}
 	return provider.OK(nil), nil
 }
 
@@ -391,7 +403,10 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 	for _, e := range entries {
 		var pol policyData
 		if err := json.Unmarshal(e.Data, &pol); err == nil {
-			policies = append(policies, policyMap(pol))
+			if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
+				return nil, err
+			}
+			policies = append(policies, policyMap(pol, p.defaultPolicyVersionID(ctx, pol.Arn)))
 		}
 	}
 	if policies == nil {
@@ -422,16 +437,17 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 	return provider.OK(resp), nil
 }
 
-func policyMap(pol policyData) map[string]any {
+func policyMap(pol policyData, defaultVersionID string) map[string]any {
 	return map[string]any{
-		"PolicyName":      pol.PolicyName,
-		"PolicyId":        pol.PolicyID,
-		"Arn":             pol.Arn,
-		"Path":            pol.Path,
-		"Description":     pol.Description,
-		"AttachmentCount": pol.AttachmentCount,
-		"CreateDate":      pol.CreateDate.UTC().Format(time.RFC3339),
-		"UpdateDate":      pol.UpdateDate.UTC().Format(time.RFC3339),
+		"PolicyName":       pol.PolicyName,
+		"PolicyId":         pol.PolicyID,
+		"Arn":              pol.Arn,
+		"Path":             pol.Path,
+		"Description":      pol.Description,
+		"AttachmentCount":  pol.AttachmentCount,
+		"DefaultVersionId": defaultVersionID,
+		"CreateDate":       pol.CreateDate.UTC().Format(time.RFC3339),
+		"UpdateDate":       pol.UpdateDate.UTC().Format(time.RFC3339),
 	}
 }
 

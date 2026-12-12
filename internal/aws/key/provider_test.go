@@ -515,3 +515,26 @@ func TestKeyProvider_Encrypt_Symmetric_PlaintextTooLong(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "InvalidPlaintextException")
 }
+
+func TestKeyProvider_CreateKeyStoresPolicy(t *testing.T) {
+	p, _ := newKeyProvider(t)
+	routes := p.Routes()
+	policy := `{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"kms:*","Resource":"*"}]}`
+
+	data := callKey(t, routes, "CreateKey", map[string]any{"Policy": policy})
+	keyID := data["KeyMetadata"].(map[string]any)["KeyId"].(string)
+
+	got := callKey(t, routes, "GetKeyPolicy", map[string]any{
+		"KeyId":      keyID,
+		"PolicyName": "default",
+	})
+	assert.Equal(t, policy, got["Policy"])
+
+	// A policy supplied at create is enforced exactly like one set by PutKeyPolicy.
+	_, err := routes["Key.Encrypt"](context.Background(), nr(map[string]any{
+		"KeyId":     keyID,
+		"Plaintext": base64.StdEncoding.EncodeToString([]byte("hello")),
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "AccessDeniedException")
+}

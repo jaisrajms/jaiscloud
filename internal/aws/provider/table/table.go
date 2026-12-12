@@ -238,6 +238,7 @@ func (p *TableProvider) CreateTable(ctx context.Context, nr *model.NormalizedReq
 		CreationDateTime:       clock.Now(),
 		Tags:                   map[string]string{},
 	}
+	applyTableTags(ts.Tags, nr.Params["Tags"])
 
 	// Handle StreamSpecification at table creation time.
 	if ss, ok := nr.Params["StreamSpecification"].(map[string]any); ok {
@@ -1074,16 +1075,32 @@ func (p *TableProvider) TagResource(ctx context.Context, nr *model.NormalizedReq
 	if err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Table not found")
 	}
-	if tags, ok := nr.Params["Tags"].([]any); ok {
-		for _, t := range tags {
-			if tm, ok := t.(map[string]any); ok {
-				k, _ := tm["Key"].(string)
-				v, _ := tm["Value"].(string)
-				ts.Tags[k] = v
-			}
+	if ts.Tags == nil {
+		ts.Tags = map[string]string{}
+	}
+	applyTableTags(ts.Tags, nr.Params["Tags"])
+	return provider.OK(nil), p.saveTable(ctx, nr.AccountID, nr.Region, ts)
+}
+
+func applyTableTags(dst map[string]string, raw any) {
+	if dst == nil {
+		return
+	}
+	tags, ok := raw.([]any)
+	if !ok {
+		return
+	}
+	for _, t := range tags {
+		tm, ok := t.(map[string]any)
+		if !ok {
+			continue
+		}
+		k, _ := tm["Key"].(string)
+		v, _ := tm["Value"].(string)
+		if k != "" {
+			dst[k] = v
 		}
 	}
-	return provider.OK(nil), p.saveTable(ctx, nr.AccountID, nr.Region, ts)
 }
 
 func (p *TableProvider) UntagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

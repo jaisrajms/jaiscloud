@@ -12,13 +12,17 @@ import (
 
 func (p *QueueProvider) AddPermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
-	state, err := p.getQueueByURL(ctx, queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
 		return nil, &model.ProviderError{Code: "NonExistentQueue", Message: "Queue does not exist", HTTPStatus: http.StatusBadRequest}
 	}
+	var state map[string]any
+	if err := json.Unmarshal(entry.Data, &state); err != nil {
+		return nil, err
+	}
 	label, _ := stringParam(nr.Params, "Label")
 
-	attrs, _ := state["Attributes"].(map[string]string)
+	attrs := attrsFromState(state)
 	if attrs == nil {
 		attrs = map[string]string{}
 	}
@@ -48,19 +52,23 @@ func (p *QueueProvider) AddPermission(ctx context.Context, nr *model.NormalizedR
 	attrs["Policy"] = string(raw)
 	state["Attributes"] = attrs
 
-	saveErr := p.saveQueueState(ctx, nr.AccountID, nr.Region, queueURL, state)
+	saveErr := p.saveQueueState(ctx, entry.Account, entry.Region, entry.ID, state)
 	return provider.OK(map[string]any{}), saveErr
 }
 
 func (p *QueueProvider) RemovePermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
-	state, err := p.getQueueByURL(ctx, queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
 		return nil, &model.ProviderError{Code: "NonExistentQueue", Message: "Queue does not exist", HTTPStatus: http.StatusBadRequest}
 	}
+	var state map[string]any
+	if err := json.Unmarshal(entry.Data, &state); err != nil {
+		return nil, err
+	}
 	label, _ := stringParam(nr.Params, "Label")
 
-	attrs, _ := state["Attributes"].(map[string]string)
+	attrs := attrsFromState(state)
 	if attrs != nil {
 		var doc map[string]any
 		if pol := attrs["Policy"]; pol != "" {
@@ -81,20 +89,7 @@ func (p *QueueProvider) RemovePermission(ctx context.Context, nr *model.Normaliz
 			state["Attributes"] = attrs
 		}
 	}
-	return provider.OK(map[string]any{}), p.saveQueueState(ctx, nr.AccountID, nr.Region, queueURL, state)
-}
-
-// getQueueByURL loads queue state by URL.
-func (p *QueueProvider) getQueueByURL(ctx context.Context, queueURL string) (map[string]any, error) {
-	e, err := p.resources.Get(ctx, "", "", "sqs_queues", queueURL)
-	if err != nil {
-		return nil, err
-	}
-	var state map[string]any
-	if err := json.Unmarshal(e.Data, &state); err != nil {
-		return nil, err
-	}
-	return state, nil
+	return provider.OK(map[string]any{}), p.saveQueueState(ctx, entry.Account, entry.Region, entry.ID, state)
 }
 
 // saveQueueState persists queue state back to the store.

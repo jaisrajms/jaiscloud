@@ -1652,6 +1652,22 @@ Real AWS virtual-hosted URLs match `*.s3.<region>.amazonaws.com`. JaisCloud chec
 
 ---
 
+## SQS Queue URL Compatibility
+
+SQS identifies a queue by its URL. JaisCloud matches queue URLs by the last two path segments (`/{account}/{queue-name}`), so the scheme, host and port are ignored. A queue created through one hostname is addressable through another, and AWS-shaped URLs such as `https://sqs.us-east-1.amazonaws.com/000000000000/my-queue` work against the local emulator.
+
+Real AWS requires a queue URL; a bare queue name is rejected with `InvalidAddress`. For local tooling that passes a bare name, opt in:
+
+```bash
+./jaiscloud-aws start --sqs-allow-bare-queue-name
+# or
+JAISCLOUD_SQS_ALLOW_BARE_QUEUE_NAME=true ./jaiscloud-aws start
+```
+
+The default is off so wire behaviour matches AWS.
+
+---
+
 ## Multi-Account Support
 
 JaisCloud emulates real AWS multi-account behaviour. Every resource — queues, tables, buckets, keys, secrets, Lambda functions — is scoped to an `(account, region)` pair. Two clients with different access keys see completely isolated state, even if they hit the same port.

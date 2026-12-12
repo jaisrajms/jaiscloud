@@ -51,6 +51,13 @@ func (p *IAMProvider) CreatePolicyVersion(ctx context.Context, nr *model.Normali
 	if arn == "" || doc == "" {
 		return nil, model.NewProviderError("ValidationError", "PolicyArn and PolicyDocument are required", http.StatusBadRequest)
 	}
+	var pol policyData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+	}
+	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
+		return nil, err
+	}
 	setDefault := strParam(nr.Params, "SetAsDefault") == "true"
 
 	// Enforce max 5 versions
@@ -100,6 +107,12 @@ func (p *IAMProvider) CreatePolicyVersion(ctx context.Context, nr *model.Normali
 func (p *IAMProvider) GetPolicyVersion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
 	versionId := strParam(nr.Params, "VersionId")
+	var pol policyData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err == nil {
+		if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
+			return nil, err
+		}
+	}
 	var v policyVersionData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, rtPolicyVersion, policyVersionKey(arn, versionId), &v); err != nil {
 		return nil, model.NewProviderError("NoSuchEntity", "Policy version not found", http.StatusNotFound)
@@ -124,6 +137,12 @@ func (p *IAMProvider) DeletePolicyVersion(ctx context.Context, nr *model.Normali
 
 func (p *IAMProvider) ListPolicyVersions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
+	var pol policyData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err == nil {
+		if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
+			return nil, err
+		}
+	}
 	entries, _ := p.resources.List(ctx, "", "", rtPolicyVersion, "")
 	var versions []map[string]any
 	for _, e := range entries {
@@ -145,6 +164,12 @@ func (p *IAMProvider) SetDefaultPolicyVersion(ctx context.Context, nr *model.Nor
 	arn := strParam(nr.Params, "PolicyArn")
 	versionId := strParam(nr.Params, "VersionId")
 
+	var pol policyData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err == nil {
+		if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
+			return nil, err
+		}
+	}
 	entries, _ := p.resources.List(ctx, "", "", rtPolicyVersion, "")
 	found := false
 	for _, e := range entries {
@@ -178,4 +203,47 @@ func policyVersionMap(v policyVersionData) map[string]any {
 		"IsDefaultVersion": v.IsDefaultVersion,
 		"CreateDate":       v.CreateDate.UTC().Format(time.RFC3339),
 	}
+}
+
+// ensurePolicyVersionV1 creates the initial v1 version for a policy that has a
+// document but no version records. This backfills legacy policies and makes the
+// document reachable through GetPolicyVersion, exactly as AWS does.
+func (p *IAMProvider) ensurePolicyVersionV1(ctx context.Context, account string, pol policyData) error {
+	entries, err := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.ID, pol.Arn+"|") {
+			return nil
+		}
+	}
+	v := policyVersionData{
+		PolicyArn:        pol.Arn,
+		VersionId:        "v1",
+		Document:         pol.Document,
+		IsDefaultVersion: true,
+		CreateDate:       pol.CreateDate,
+	}
+	data, _ := json.Marshal(v)
+	return p.resources.Upsert(ctx, account, store.GlobalRegion, store.ResourceEntry{
+		Type: rtPolicyVersion,
+		ID:   policyVersionKey(pol.Arn, "v1"),
+		Data: data,
+	})
+}
+
+// defaultPolicyVersionID returns the version currently marked as default.
+func (p *IAMProvider) defaultPolicyVersionID(ctx context.Context, arn string) string {
+	entries, _ := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, arn+"|") {
+			continue
+		}
+		var v policyVersionData
+		if json.Unmarshal(e.Data, &v) == nil && v.IsDefaultVersion {
+			return v.VersionId
+		}
+	}
+	return ""
 }
