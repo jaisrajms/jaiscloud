@@ -498,6 +498,8 @@ func startCmd() *cobra.Command {
 	Env var: JAISCLOUD_SPARK_EMREKS_IMAGE`)
 	cmd.Flags().String("s3-virtual-host-bases", "", `Comma-separated host suffixes treated as S3 virtual-hosted bases.
 	Env var: JAISCLOUD_S3_VIRTUAL_HOST_BASES`)
+	cmd.Flags().Bool("sqs-allow-bare-queue-name", false, `Accept a bare queue name where AWS requires a queue URL.
+	Env var: JAISCLOUD_SQS_ALLOW_BARE_QUEUE_NAME`)
 	cmd.Flags().Bool("ui", false, "Enable the UI Portal listener on --ui-port (default 4567)")
 	cmd.Flags().Int("ui-port", 4567, "Port for the UI Portal HTTP listener")
 	cmd.Flags().Bool("ui-open", false, "Auto-open browser when UI starts (no-op when not a TTY)")
@@ -540,6 +542,7 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("spark_emr_image", cmd.Flags().Lookup("spark-emr-image"))
 	viper.BindPFlag("spark_emreks_image", cmd.Flags().Lookup("spark-emreks-image"))
 	viper.BindPFlag("s3_virtual_host_bases", cmd.Flags().Lookup("s3-virtual-host-bases"))
+	viper.BindPFlag("sqs_allow_bare_queue_name", cmd.Flags().Lookup("sqs-allow-bare-queue-name"))
 	viper.BindPFlag("ui", cmd.Flags().Lookup("ui"))
 	viper.BindPFlag("ui_port", cmd.Flags().Lookup("ui-port"))
 	viper.BindPFlag("ui_open", cmd.Flags().Lookup("ui-open"))
@@ -899,6 +902,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 
 	funcP := functionprovider.NewWithLimits(s.resources, lambdaExec, lambdaCfg)
 	queueP := queue.New(s.resources, s.messages, bus)
+	queueP.SetAllowBareQueueName(cfg.SQSAllowBareQueueName)
 	sqsSeam, lambdaSeam, snsSeam, ebSeam := seamSet.SQS(), seamSet.Lambda(), seamSet.SNS(), seamSet.EventBridge()
 	logsSeam, s3Seam := seamSet.Logs(), seamSet.S3()
 	iamP := iamprovider.New(s.resources)

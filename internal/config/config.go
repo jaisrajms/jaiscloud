@@ -63,6 +63,10 @@ type Config struct {
 	// bases (in addition to amazonaws.com). Comma-separated env var.
 	S3VirtualHostBases []string
 
+	// SQSAllowBareQueueName accepts a bare queue name where AWS requires a
+	// queue URL. Off by default for wire parity.
+	SQSAllowBareQueueName bool
+
 	// IMDSEnabled turns on the AWS instance-metadata emulator endpoints at the
 	// gateway. Requires Cloud == "aws". Independent of executor mode so the
 	// same flag works for bare-metal SDK consumers pointing their metadata
@@ -263,6 +267,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		cfg.SparkEMREKSImage = viper.GetString("spark_emreks_image")
 		cfg.AWSEmulatorEndpoint = viper.GetString("aws_emulator_endpoint")
 		cfg.S3VirtualHostBases = splitCSV(viper.GetString("s3_virtual_host_bases"))
+		cfg.SQSAllowBareQueueName = viper.GetBool("sqs_allow_bare_queue_name")
 		cfg.IMDSEnabled = viper.GetBool("imds_enabled")
 		cfg.LambdaImage = viper.GetString("lambda_image")
 		cfg.LambdaNetwork = viper.GetString("lambda_network")

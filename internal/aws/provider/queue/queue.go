@@ -34,6 +34,10 @@ type QueueProvider struct {
 	waiters       *Waiters
 	recentDeletes map[string]time.Time // queueName → deletion time
 	rdMu          sync.Mutex
+
+	// allowBareQueueName accepts a bare queue name in QueueUrl parameters.
+	// AWS requires a queue URL; this is an opt-in emulator convenience.
+	allowBareQueueName bool
 }
 
 func New(resources store.ResourceStore, messages sqsstore.SQSMessageStore, bus *events.EventBus) *QueueProvider {
@@ -45,6 +49,10 @@ func New(resources store.ResourceStore, messages sqsstore.SQSMessageStore, bus *
 		recentDeletes: make(map[string]time.Time),
 	}
 }
+
+// SetAllowBareQueueName enables accepting a bare queue name in QueueUrl
+// parameters. AWS requires a queue URL, so this is opt-in.
+func (p *QueueProvider) SetAllowBareQueueName(v bool) { p.allowBareQueueName = v }
 
 // Reset clears in-memory waiter state; satisfies admin.Resetter.
 func (p *QueueProvider) Reset(ctx context.Context) {
@@ -108,7 +116,7 @@ func validateQueueAttrs(attrs map[string]string) error {
 		{"VisibilityTimeout", 0, 43200},
 		{"DelaySeconds", 0, 900},
 		{"MessageRetentionPeriod", 60, 1209600},
-		{"MaximumMessageSize", 1024, 262144},
+		{"MaximumMessageSize", 1024, 1048576},
 		{"ReceiveMessageWaitTimeSeconds", 0, 20},
 	}
 	for _, c := range checks {
@@ -169,7 +177,7 @@ func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedReq
 	queueURL := QueueURL(nr.Port, nr.AccountID, name)
 
 	// Idempotency: if queue exists, check for attribute mismatch (Task 1.10).
-	if existing, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL); err == nil {
+	if existing, err := p.findQueueByName(ctx, nr.AccountID, nr.Region, nr.Port, name); err == nil {
 		if len(attrs) > 0 {
 			var existingState map[string]any
 			json.Unmarshal(existing.Data, &existingState)
@@ -183,7 +191,7 @@ func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedReq
 				}
 			}
 		}
-		return provider.OK(map[string]any{"QueueUrl": queueURL}), nil
+		return provider.OK(map[string]any{"QueueUrl": publicQueueURL(nr, nr.AccountID, name)}), nil
 	}
 
 	now := clock.Now()
@@ -199,7 +207,7 @@ func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedReq
 		"LastModifiedTimestamp":         strconv.FormatInt(now.Unix(), 10),
 		"VisibilityTimeout":             attrOrDefault(attrs, "VisibilityTimeout", "30"),
 		"DelaySeconds":                  attrOrDefault(attrs, "DelaySeconds", "0"),
-		"MaximumMessageSize":            attrOrDefault(attrs, "MaximumMessageSize", "262144"),
+		"MaximumMessageSize":            attrOrDefault(attrs, "MaximumMessageSize", "1048576"),
 		"MessageRetentionPeriod":        attrOrDefault(attrs, "MessageRetentionPeriod", "345600"),
 		"ReceiveMessageWaitTimeSeconds": attrOrDefault(attrs, "ReceiveMessageWaitTimeSeconds", "0"),
 	}
@@ -227,7 +235,7 @@ func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedReq
 		p.messages.SetQueueRetention(ctx, nr.AccountID, nr.Region, queueURL, retSecs)
 	}
 
-	return provider.OK(map[string]any{"QueueUrl": queueURL}), nil
+	return provider.OK(map[string]any{"QueueUrl": publicQueueURL(nr, nr.AccountID, name)}), nil
 }
 
 func (p *QueueProvider) DeleteQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -235,15 +243,20 @@ func (p *QueueProvider) DeleteQueue(ctx context.Context, nr *model.NormalizedReq
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
 	}
-	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL); err != nil {
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
+	if err != nil {
+		return nil, err
+	}
+	queueURL = entry.ID
+	if err := p.resources.Delete(ctx, entry.Account, entry.Region, "sqs_queues", queueURL); err != nil {
 		if err == store.ErrNotFound {
 			return nil, model.NewProviderError("NotFound", "queue does not exist", 400)
 		}
 		return nil, err
 	}
-	p.messages.Purge(ctx, nr.AccountID, nr.Region, queueURL)
+	p.messages.Purge(ctx, entry.Account, entry.Region, queueURL)
 	// Record deletion for QueueDeletedRecently gate.
-	queueName := queueURL[strings.LastIndex(queueURL, "/")+1:]
+	queueName := queueNameFromID(queueURL)
 	p.rdMu.Lock()
 	p.recentDeletes[queueName] = clock.Now()
 	p.rdMu.Unlock()
@@ -263,12 +276,13 @@ func (p *QueueProvider) ListQueues(ctx context.Context, nr *model.NormalizedRequ
 		allURLs = append(allURLs, e.ID)
 	}
 
-	// Apply NextToken cursor (Task 1.13).
+	// Apply NextToken cursor (Task 1.13). Accept either the stored canonical
+	// URL or the public URL we returned to the caller.
 	nextToken, _ := stringParam(nr.Params, "NextToken")
 	start := 0
 	if nextToken != "" {
 		for i, u := range allURLs {
-			if u == nextToken {
+			if u == nextToken || publicQueueURLFromStored(nr, u) == nextToken {
 				start = i + 1
 				break
 			}
@@ -286,8 +300,11 @@ func (p *QueueProvider) ListQueues(ctx context.Context, nr *model.NormalizedRequ
 
 	var outNextToken string
 	if len(allURLs) > maxResults {
-		outNextToken = allURLs[maxResults-1]
+		outNextToken = publicQueueURLFromStored(nr, allURLs[maxResults-1])
 		allURLs = allURLs[:maxResults]
+	}
+	for i, u := range allURLs {
+		allURLs[i] = publicQueueURLFromStored(nr, u)
 	}
 
 	resp := map[string]any{"QueueUrls": allURLs}
@@ -302,11 +319,10 @@ func (p *QueueProvider) GetQueueUrl(ctx context.Context, nr *model.NormalizedReq
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueName is required", 400)
 	}
-	queueURL := QueueURL(nr.Port, nr.AccountID, name)
-	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL); err != nil {
+	if _, err := p.findQueueByName(ctx, nr.AccountID, nr.Region, nr.Port, name); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
 	}
-	return provider.OK(map[string]any{"QueueUrl": queueURL}), nil
+	return provider.OK(map[string]any{"QueueUrl": publicQueueURL(nr, nr.AccountID, name)}), nil
 }
 
 func (p *QueueProvider) GetQueueAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -314,16 +330,17 @@ func (p *QueueProvider) GetQueueAttributes(ctx context.Context, nr *model.Normal
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
 	}
-	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
+	queueURL = entry.ID
 
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
 
 	now := clock.Now()
-	vis, notVis, delayed, _ := p.messages.GetApproximateCounts(ctx, nr.AccountID, nr.Region, queueURL, now)
+	vis, notVis, delayed, _ := p.messages.GetApproximateCounts(ctx, entry.Account, entry.Region, queueURL, now)
 
 	attrs := buildAttributes(state, vis, notVis, delayed)
 	return provider.OK(map[string]any{"Attributes": attrs}), nil
@@ -334,10 +351,11 @@ func (p *QueueProvider) SetQueueAttributes(ctx context.Context, nr *model.Normal
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
 	}
-	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
+	queueURL = entry.ID
 
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
@@ -354,13 +372,13 @@ func (p *QueueProvider) SetQueueAttributes(ctx context.Context, nr *model.Normal
 
 	data, _ := json.Marshal(state)
 	entry.Data = data
-	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, entry); err != nil {
+	if err := p.resources.Update(ctx, entry.Account, entry.Region, entry); err != nil {
 		return nil, err
 	}
 
 	if rp, ok := newAttrs["MessageRetentionPeriod"]; ok {
 		if retSecs, err := strconv.Atoi(rp); err == nil {
-			p.messages.SetQueueRetention(ctx, nr.AccountID, nr.Region, queueURL, retSecs)
+			p.messages.SetQueueRetention(ctx, entry.Account, entry.Region, queueURL, retSecs)
 		}
 	}
 
@@ -384,15 +402,16 @@ func (p *QueueProvider) SendMessage(ctx context.Context, nr *model.NormalizedReq
 	}
 	body, _ := stringParam(nr.Params, "MessageBody")
 
-	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
+	queueURL = entry.ID
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
 
 	// Per-message size validation (Task 1.9).
-	maxMsgSize := intFromState(state, "MaximumMessageSize", 262144)
+	maxMsgSize := intFromState(state, "MaximumMessageSize", 1048576)
 	msgAttrs := parseMessageAttributes(nr.Params["MessageAttributes"])
 	if len(body)+messageAttributesWireSize(msgAttrs) > maxMsgSize {
 		return nil, model.NewProviderError("InvalidParameterValue",
@@ -464,7 +483,7 @@ func (p *QueueProvider) SendMessage(ctx context.Context, nr *model.NormalizedReq
 		msg.MessageAttributes = parseMessageAttributes(ma)
 	}
 
-	origID, seqNum, err := p.messages.Send(ctx, nr.AccountID, nr.Region, msg)
+	origID, seqNum, err := p.messages.Send(ctx, entry.Account, entry.Region, msg)
 	if err != nil {
 		return nil, err
 	}
@@ -493,10 +512,11 @@ func (p *QueueProvider) ReceiveMessage(ctx context.Context, nr *model.Normalized
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
 	}
 
-	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
+	queueURL = entry.ID
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
 
@@ -538,9 +558,9 @@ func (p *QueueProvider) ReceiveMessage(ctx context.Context, nr *model.Normalized
 	now := clock.Now()
 	var msgs []sqsstore.SQSMessage
 	if waitSec > 0 {
-		msgs, err = WaitForMessages(ctx, p.messages, p.waiters, nr.AccountID, nr.Region, queueURL, maxMessages, time.Duration(waitSec)*time.Second)
+		msgs, err = WaitForMessages(ctx, p.messages, p.waiters, entry.Account, entry.Region, queueURL, maxMessages, time.Duration(waitSec)*time.Second)
 	} else {
-		msgs, err = p.messages.Receive(ctx, nr.AccountID, nr.Region, queueURL, maxMessages, now)
+		msgs, err = p.messages.Receive(ctx, entry.Account, entry.Region, queueURL, maxMessages, now)
 	}
 	if err != nil {
 		return nil, err
@@ -550,10 +570,10 @@ func (p *QueueProvider) ReceiveMessage(ctx context.Context, nr *model.Normalized
 	// maxReceiveCount must not be delivered to the caller.
 	var deliverable []sqsstore.SQSMessage
 	for i := range msgs {
-		if p.checkDLQ(ctx, state, nr.AccountID, nr.Region, queueURL, &msgs[i]) {
+		if p.checkDLQ(ctx, state, entry.Account, entry.Region, queueURL, &msgs[i]) {
 			continue // moved to DLQ; exclude from this response
 		}
-		p.messages.ChangeVisibility(ctx, nr.AccountID, nr.Region, queueURL, msgs[i].ReceiptHandle, visTimeout, now)
+		p.messages.ChangeVisibility(ctx, entry.Account, entry.Region, queueURL, msgs[i].ReceiptHandle, visTimeout, now)
 		msgs[i].VisibleAt = now.Add(time.Duration(visTimeout) * time.Second)
 		deliverable = append(deliverable, msgs[i])
 	}
@@ -614,7 +634,11 @@ func (p *QueueProvider) ReceiveMessage(ctx context.Context, nr *model.Normalized
 func (p *QueueProvider) DeleteMessage(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
 	receiptHandle, _ := stringParam(nr.Params, "ReceiptHandle")
-	if err := p.messages.Delete(ctx, nr.AccountID, nr.Region, queueURL, receiptHandle); err != nil {
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.messages.Delete(ctx, entry.Account, entry.Region, entry.ID, receiptHandle); err != nil {
 		// SQS returns success even for invalid handles (fire-and-forget)
 		return provider.OK(map[string]any{}), nil
 	}
@@ -628,9 +652,13 @@ func (p *QueueProvider) ChangeMessageVisibility(ctx context.Context, nr *model.N
 	if v, ok := nr.Params["VisibilityTimeout"]; ok {
 		timeout = toInt(v)
 	}
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
+	if err != nil {
+		return nil, err
+	}
 	now := clock.Now()
 	// AWS silently succeeds for invalid/expired receipt handles — do not return error.
-	p.messages.ChangeVisibility(ctx, nr.AccountID, nr.Region, queueURL, receiptHandle, timeout, now)
+	p.messages.ChangeVisibility(ctx, entry.Account, entry.Region, entry.ID, receiptHandle, timeout, now)
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -639,10 +667,11 @@ func (p *QueueProvider) PurgeQueue(ctx context.Context, nr *model.NormalizedRequ
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
 	}
-	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
+	if err != nil {
+		return nil, err
 	}
-	p.messages.Purge(ctx, nr.AccountID, nr.Region, queueURL)
+	p.messages.Purge(ctx, entry.Account, entry.Region, entry.ID)
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -675,18 +704,19 @@ func (p *QueueProvider) SendMessageBatch(ctx context.Context, nr *model.Normaliz
 		seenIDs[id] = true
 	}
 
-	storeEntry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	storeEntry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
+	queueURL = storeEntry.ID
 	var state map[string]any
 	json.Unmarshal(storeEntry.Data, &state)
 	isFIFO, _ := state["IsFifo"].(bool)
 	queueAttrs := attrsFromState(state)
 	contentBasedDedup := queueAttrs["ContentBasedDeduplication"] == "true"
 
-	// Check total batch size against queue's MaximumMessageSize (default 256 KB).
-	maxMsgSize := intFromState(state, "MaximumMessageSize", 262144)
+	// Check total batch size against queue's MaximumMessageSize (default 1 MiB).
+	maxMsgSize := intFromState(state, "MaximumMessageSize", 1048576)
 	totalSize := 0
 	for _, e := range entries {
 		if body, ok := e["MessageBody"].(string); ok {
@@ -767,7 +797,7 @@ func (p *QueueProvider) SendMessageBatch(ctx context.Context, nr *model.Normaliz
 			msg.MessageAttributes = parseMessageAttributes(ma)
 		}
 
-		origID, seqNum, sendErr := p.messages.Send(ctx, nr.AccountID, nr.Region, msg)
+		origID, seqNum, sendErr := p.messages.Send(ctx, storeEntry.Account, storeEntry.Region, msg)
 		if sendErr != nil {
 			failed = append(failed, map[string]any{"Id": id, "Code": "InternalError", "Message": sendErr.Error(), "SenderFault": false})
 			continue
@@ -808,6 +838,10 @@ func validBatchEntryID(id string) bool {
 
 func (p *QueueProvider) DeleteMessageBatch(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
+	queue, err := p.resolveQueue(ctx, nr, queueURL)
+	if err != nil {
+		return nil, err
+	}
 	entries := batchEntries(nr.Params, "Entries")
 	if len(entries) == 0 {
 		return nil, model.NewProviderError("AWS.SimpleQueueService.EmptyBatchRequest", "There is nothing to delete.", 400)
@@ -840,7 +874,7 @@ func (p *QueueProvider) DeleteMessageBatch(ctx context.Context, nr *model.Normal
 			continue
 		}
 		rh, _ := e["ReceiptHandle"].(string)
-		if err := p.messages.Delete(ctx, nr.AccountID, nr.Region, queueURL, rh); err != nil {
+		if err := p.messages.Delete(ctx, queue.Account, queue.Region, queue.ID, rh); err != nil {
 			failed = append(failed, map[string]any{
 				"Id": id, "Code": "ReceiptHandleIsInvalid",
 				"Message": "The input receipt handle is invalid.", "SenderFault": true,
@@ -855,6 +889,10 @@ func (p *QueueProvider) DeleteMessageBatch(ctx context.Context, nr *model.Normal
 
 func (p *QueueProvider) ChangeMessageVisibilityBatch(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
+	queue, err := p.resolveQueue(ctx, nr, queueURL)
+	if err != nil {
+		return nil, err
+	}
 	entries := batchEntries(nr.Params, "Entries")
 
 	if len(entries) > 10 {
@@ -887,7 +925,7 @@ func (p *QueueProvider) ChangeMessageVisibilityBatch(ctx context.Context, nr *mo
 		}
 		rh, _ := e["ReceiptHandle"].(string)
 		timeout := toInt(e["VisibilityTimeout"])
-		if err := p.messages.ChangeVisibility(ctx, nr.AccountID, nr.Region, queueURL, rh, timeout, now); err != nil {
+		if err := p.messages.ChangeVisibility(ctx, queue.Account, queue.Region, queue.ID, rh, timeout, now); err != nil {
 			failed = append(failed, map[string]any{"Id": id, "Code": "InvalidParameterValue", "Message": err.Error(), "SenderFault": true})
 		} else {
 			successful = append(successful, map[string]any{"Id": id})
@@ -901,9 +939,9 @@ func (p *QueueProvider) ChangeMessageVisibilityBatch(ctx context.Context, nr *mo
 
 func (p *QueueProvider) TagQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
-	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
@@ -915,14 +953,14 @@ func (p *QueueProvider) TagQueue(ctx context.Context, nr *model.NormalizedReques
 	state["Tags"] = tags
 	data, _ := json.Marshal(state)
 	entry.Data = data
-	return provider.OK(map[string]any{}), p.resources.Update(ctx, nr.AccountID, nr.Region, entry)
+	return provider.OK(map[string]any{}), p.resources.Update(ctx, entry.Account, entry.Region, entry)
 }
 
 func (p *QueueProvider) UntagQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
-	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
@@ -935,14 +973,14 @@ func (p *QueueProvider) UntagQueue(ctx context.Context, nr *model.NormalizedRequ
 	state["Tags"] = tags
 	data, _ := json.Marshal(state)
 	entry.Data = data
-	return provider.OK(map[string]any{}), p.resources.Update(ctx, nr.AccountID, nr.Region, entry)
+	return provider.OK(map[string]any{}), p.resources.Update(ctx, entry.Account, entry.Region, entry)
 }
 
 func (p *QueueProvider) ListQueueTags(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
-	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
@@ -956,6 +994,10 @@ func (p *QueueProvider) PeekMessages(ctx context.Context, nr *model.NormalizedRe
 	if queueURL == "" {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
 	}
+	entry, err := p.resolveQueue(ctx, nr, queueURL)
+	if err != nil {
+		return nil, err
+	}
 	limit := 50
 	if l, ok := nr.Params["Limit"].(int); ok && l > 0 {
 		limit = l
@@ -964,7 +1006,7 @@ func (p *QueueProvider) PeekMessages(ctx context.Context, nr *model.NormalizedRe
 	if o, ok := nr.Params["Offset"].(int); ok && o > 0 {
 		offset = o
 	}
-	msgs, total, err := p.messages.Peek(ctx, nr.AccountID, nr.Region, queueURL, offset, limit)
+	msgs, total, err := p.messages.Peek(ctx, entry.Account, entry.Region, entry.ID, offset, limit)
 	if err != nil {
 		return nil, model.NewProviderError("InternalError", err.Error(), 500)
 	}
@@ -1194,6 +1236,23 @@ func buildAttributes(state map[string]any, visible, notVisible, delayed int) map
 			a[k] = str(v)
 		}
 	}
+	// Merge any other stored attributes (for example Policy set at create time).
+	for k, v := range attrsFromState(state) {
+		if _, exists := a[k]; !exists && v != "" {
+			a[k] = v
+		}
+	}
+	// AWS defaults for newly created queues.
+	if _, ok := a["SqsManagedSseEnabled"]; !ok {
+		if _, hasKMSKey := a["KmsMasterKeyId"]; hasKMSKey && a["KmsMasterKeyId"] != "" {
+			a["SqsManagedSseEnabled"] = "false"
+		} else {
+			a["SqsManagedSseEnabled"] = "true"
+		}
+	}
+	if _, ok := a["KmsDataKeyReusePeriodSeconds"]; !ok {
+		a["KmsDataKeyReusePeriodSeconds"] = "300"
+	}
 	// FIFO-only attrs from Attributes sub-map
 	if isFIFO, _ := state["IsFifo"].(bool); isFIFO {
 		queueAttrs := attrsFromState(state)
@@ -1357,15 +1416,15 @@ func (p *QueueProvider) ListDeadLetterSourceQueues(ctx context.Context, nr *mode
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
 	}
-	dlqEntry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+	dlqEntry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "NotFound", "queue does not exist")
+		return nil, err
 	}
 	var dlqState map[string]any
 	json.Unmarshal(dlqEntry.Data, &dlqState)
 	dlqARN := str(dlqState["QueueArn"])
 
-	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, "sqs_queues", "")
+	entries, err := p.resources.List(ctx, dlqEntry.Account, dlqEntry.Region, "sqs_queues", "")
 	if err != nil {
 		return nil, err
 	}
@@ -1380,7 +1439,7 @@ func (p *QueueProvider) ListDeadLetterSourceQueues(ctx context.Context, nr *mode
 		var policy map[string]any
 		if json.Unmarshal([]byte(rp), &policy) == nil {
 			if str(policy["deadLetterTargetArn"]) == dlqARN {
-				urls = append(urls, e.ID)
+				urls = append(urls, publicQueueURLFromStored(nr, e.ID))
 			}
 		}
 	}

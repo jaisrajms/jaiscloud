@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -450,5 +451,133 @@ func TestInternalSendMessageAnswersLikeTheWire(t *testing.T) {
 	}
 	if msgs, _ := recv.Data["Messages"].([]map[string]any); len(msgs) != 1 || msgs[0]["MessageId"] != id {
 		t.Fatalf("the message that was received is not the one the sender was told about: %v", recv.Data["Messages"])
+	}
+}
+
+// A queue URL is identified by its last two path segments; the scheme and host
+// are not part of the queue identity.
+func TestGetQueueAttributes_AlternateURL(t *testing.T) {
+	p, _, _ := setup(t)
+	createQueue(t, p, testQueueName)
+
+	resp, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
+		"QueueUrl": "https://sqs.us-east-1.amazonaws.com/000000000000/" + testQueueName,
+	}))
+	if err != nil {
+		t.Fatalf("GetQueueAttributes with alternate URL: %v", err)
+	}
+	attrs := resp.Data["Attributes"].(map[string]string)
+	if attrs["QueueArn"] == "" {
+		t.Fatalf("expected QueueArn, got %v", attrs)
+	}
+}
+
+func TestGetQueueAttributes_BareNameRejectedByDefault(t *testing.T) {
+	p, _, _ := setup(t)
+	createQueue(t, p, testQueueName)
+
+	_, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
+		"QueueUrl": testQueueName,
+	}))
+	if err == nil {
+		t.Fatal("expected InvalidAddress for a bare queue name")
+	}
+	pe, ok := err.(*model.ProviderError)
+	if !ok || pe.Code != "InvalidAddress" {
+		t.Fatalf("expected InvalidAddress, got %T %v", err, err)
+	}
+}
+
+func TestGetQueueAttributes_BareNameAllowedWhenConfigured(t *testing.T) {
+	p, _, _ := setup(t)
+	p.SetAllowBareQueueName(true)
+	createQueue(t, p, testQueueName)
+
+	if _, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
+		"QueueUrl": testQueueName,
+	})); err != nil {
+		t.Fatalf("GetQueueAttributes with bare name: %v", err)
+	}
+}
+
+func TestGetQueueAttributes_AWSDefaults(t *testing.T) {
+	p, _, _ := setup(t)
+	createQueue(t, p, testQueueName)
+
+	resp, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
+		"QueueUrl": testQueueURL,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs := resp.Data["Attributes"].(map[string]string)
+	if attrs["MaximumMessageSize"] != "1048576" {
+		t.Fatalf("MaximumMessageSize = %q, want 1048576", attrs["MaximumMessageSize"])
+	}
+	if attrs["SqsManagedSseEnabled"] != "true" {
+		t.Fatalf("SqsManagedSseEnabled = %q, want true", attrs["SqsManagedSseEnabled"])
+	}
+	if attrs["KmsDataKeyReusePeriodSeconds"] != "300" {
+		t.Fatalf("KmsDataKeyReusePeriodSeconds = %q, want 300", attrs["KmsDataKeyReusePeriodSeconds"])
+	}
+}
+
+func TestCreateQueue_MaximumMessageSizeOneMiB(t *testing.T) {
+	p, _, _ := setup(t)
+	routes := p.Routes()
+
+	resp, err := routes["Queue.CreateQueue"](context.Background(), nr(map[string]any{
+		"QueueName":  "large",
+		"Attributes": map[string]string{"MaximumMessageSize": "1048576"},
+	}))
+	if err != nil {
+		t.Fatalf("CreateQueue with 1 MiB maximum: %v", err)
+	}
+	if resp.Data["QueueUrl"] == "" {
+		t.Fatal("missing QueueUrl")
+	}
+
+	_, err = routes["Queue.CreateQueue"](context.Background(), nr(map[string]any{
+		"QueueName":  "too-large",
+		"Attributes": map[string]string{"MaximumMessageSize": "1048577"},
+	}))
+	if err == nil {
+		t.Fatal("expected InvalidAttributeValue for 1048577")
+	}
+}
+
+func TestCreateQueue_ReturnsRequestHost(t *testing.T) {
+	p, _, _ := setup(t)
+	req := nr(map[string]any{"QueueName": testQueueName})
+	req.Raw = httptest.NewRequest("GET", "/", nil)
+	req.Raw.Host = "emulator.internal:4566"
+
+	resp, err := p.Routes()["Queue.CreateQueue"](context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Data["QueueUrl"]; got != "http://emulator.internal:4566/000000000000/test-queue" {
+		t.Fatalf("QueueUrl = %v, want request host", got)
+	}
+}
+
+func TestCreateQueue_PolicyReadBack(t *testing.T) {
+	p, _, _ := setup(t)
+	policy := `{"Version":"2012-10-17","Statement":[]}`
+	if _, err := p.Routes()["Queue.CreateQueue"](context.Background(), nr(map[string]any{
+		"QueueName":  testQueueName,
+		"Attributes": map[string]string{"Policy": policy},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := p.Routes()["Queue.GetQueueAttributes"](context.Background(), nr(map[string]any{
+		"QueueUrl": testQueueURL,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs := resp.Data["Attributes"].(map[string]string)
+	if attrs["Policy"] != policy {
+		t.Fatalf("Policy = %q, want %q", attrs["Policy"], policy)
 	}
 }
