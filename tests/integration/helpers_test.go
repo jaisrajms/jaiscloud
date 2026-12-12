@@ -311,6 +311,20 @@ func newEMRContainersClient(t *testing.T) *awsemrc.Client {
 	})
 }
 
+func newKMSClientInRegion(t *testing.T, region string) *awskms.Client {
+	t.Helper()
+	cfg, err := config.LoadDefaultConfig(context.Background(),
+		config.WithRegion(region),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("test", "test", "")),
+	)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	return awskms.NewFromConfig(cfg, func(o *awskms.Options) {
+		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
+	})
+}
+
 func newKMSClient(t *testing.T) *awskms.Client {
 	t.Helper()
 	cfg, err := config.LoadDefaultConfig(context.Background(),

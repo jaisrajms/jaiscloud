@@ -125,36 +125,68 @@ func (p *ComputeProvider) seedDefaultVPC(ctx context.Context, accountID, region 
 	if _, err := p.resources.Get(ctx, accountID, region, rtSecurityGroup, sgID); err != nil {
 		// Reuse a "default" group that already exists under another id.
 		groups, _ := p.resources.List(ctx, accountID, region, rtSecurityGroup, "")
+		exists := false
 		for _, e := range groups {
 			var existing securityGroup
 			if json.Unmarshal(e.Data, &existing) == nil && existing.GroupName == "default" && existing.VpcId == vpcID {
-				return
+				exists = true
+				break
 			}
 		}
-		sg := securityGroup{
-			GroupId:     sgID,
-			GroupName:   "default",
-			Description: "default VPC security group",
-			VpcId:       vpcID,
-			OwnerId:     accountID,
-			IngressRules: []map[string]any{{
-				"IpProtocol": "-1",
-				"FromPort":   "",
-				"ToPort":     "",
-				"UserIdGroupPairs": []map[string]any{{
-					"GroupId": sgID,
-					"UserId":  accountID,
+		if !exists {
+			sg := securityGroup{
+				GroupId:     sgID,
+				GroupName:   "default",
+				Description: "default VPC security group",
+				VpcId:       vpcID,
+				OwnerId:     accountID,
+				IngressRules: []map[string]any{{
+					"IpProtocol": "-1",
+					"FromPort":   "",
+					"ToPort":     "",
+					"UserIdGroupPairs": []map[string]any{{
+						"GroupId": sgID,
+						"UserId":  accountID,
+					}},
 				}},
-			}},
-			EgressRules: []map[string]any{{
-				"IpProtocol": "-1",
-				"FromPort":   "",
-				"ToPort":     "",
-				"IpRanges":   []map[string]any{{"CidrIp": "0.0.0.0/0"}},
-			}},
+				EgressRules: []map[string]any{{
+					"IpProtocol": "-1",
+					"FromPort":   "",
+					"ToPort":     "",
+					"IpRanges":   []map[string]any{{"CidrIp": "0.0.0.0/0"}},
+				}},
+			}
+			sgData, _ := json.Marshal(sg)
+			_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtSecurityGroup, ID: sgID, Data: sgData, Seeded: true})
 		}
-		sgData, _ := json.Marshal(sg)
-		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtSecurityGroup, ID: sgID, Data: sgData, Seeded: true})
+	}
+
+	// Default internet gateway and main route table. These make the default VPC
+	// usable by clients that resolve the default network before creating
+	// anything of their own.
+	igwID := "igw-dflt" + acctSuffix
+	if _, err := p.resources.Get(ctx, accountID, region, rtIGW, igwID); err != nil {
+		igw := ec2IGW{
+			InternetGatewayId: igwID,
+			OwnerId:           accountID,
+			Attachments:       []map[string]string{{"VpcId": vpcID, "State": "available"}},
+		}
+		igwData, _ := json.Marshal(igw)
+		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtIGW, ID: igwID, Data: igwData, Seeded: true})
+	}
+	rtbID := "rtb-dflt" + acctSuffix
+	if _, err := p.resources.Get(ctx, accountID, region, rtRouteTable, rtbID); err != nil {
+		rt := ec2RouteTable{
+			RouteTableId: rtbID,
+			VpcId:        vpcID,
+			OwnerId:      accountID,
+			Routes: []map[string]any{
+				{"DestinationCidrBlock": "local", "GatewayId": "local", "State": "active"},
+				{"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": igwID, "State": "active"},
+			},
+		}
+		rtData, _ := json.Marshal(rt)
+		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtRouteTable, ID: rtbID, Data: rtData, Seeded: true})
 	}
 }
 
@@ -200,6 +232,8 @@ func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
 		"Compute.DescribeKeyPairs": p.DescribeKeyPairs,
 		"Compute.DeleteKeyPair":    p.DeleteKeyPair,
 		"Compute.ImportKeyPair":    p.ImportKeyPair,
+		// Availability Zones
+		"Compute.DescribeAvailabilityZones": p.DescribeAvailabilityZones,
 		// VPC
 		"Compute.CreateVpc":          p.CreateVpc,
 		"Compute.DescribeVpcs":       p.DescribeVpcs,
@@ -1277,6 +1311,32 @@ func (p *ComputeProvider) ImportKeyPair(ctx context.Context, nr *model.Normalize
 	}), nil
 }
 
+// ─── Availability Zones ───────────────────────────────────────────────────────
+
+func (p *ComputeProvider) DescribeAvailabilityZones(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
+	requested := map[string]bool{}
+	for i := 1; ; i++ {
+		name, _ := nr.Params[fmt.Sprintf("ZoneName.%d", i)].(string)
+		if name == "" {
+			break
+		}
+		requested[name] = true
+	}
+	zones := []map[string]any{}
+	for _, name := range identity.AvailabilityZones(nr.Region) {
+		if len(requested) > 0 && !requested[name] {
+			continue
+		}
+		zones = append(zones, map[string]any{
+			"ZoneName":   name,
+			"ZoneState":  "available",
+			"RegionName": nr.Region,
+		})
+	}
+	return provider.OK(map[string]any{"AvailabilityZones": zones}), nil
+}
+
 // ─── VPC operations ───────────────────────────────────────────────────────────
 
 type ec2Vpc struct {
@@ -1600,6 +1660,7 @@ func (p *ComputeProvider) CreateInternetGateway(ctx context.Context, nr *model.N
 }
 
 func (p *ComputeProvider) DescribeInternetGateways(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "InternetGatewayId")
 	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtIGW, "")
 	igws := []map[string]any{}
@@ -1690,6 +1751,7 @@ func (p *ComputeProvider) CreateRouteTable(ctx context.Context, nr *model.Normal
 }
 
 func (p *ComputeProvider) DescribeRouteTables(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "RouteTableId")
 	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtRouteTable, "")
 	rts := []map[string]any{}

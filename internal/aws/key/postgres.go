@@ -97,8 +97,12 @@ func (s *PostgresKeyStore) DeleteKey(ctx context.Context, keyID string) error {
 	return nil
 }
 
-func (s *PostgresKeyStore) ListKeys(ctx context.Context, accountID string) ([]KeyEntry, error) {
-	rows, err := s.pool.Query(ctx, `SELECT account_id, region, key_id, key_data, key_material, enabled FROM jc_kms_keys WHERE ($1='' OR account_id=$1)`, accountID)
+func (s *PostgresKeyStore) ListKeys(ctx context.Context, accountID, region string) ([]KeyEntry, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT account_id, region, key_id, key_data, key_material, enabled
+		FROM jc_kms_keys
+		WHERE ($1='' OR account_id=$1) AND ($2='' OR region=$2)`,
+		accountID, region)
 	if err != nil {
 		return nil, fmt.Errorf("kms postgres: list keys: %w", err)
 	}
@@ -130,10 +134,13 @@ func (s *PostgresKeyStore) CreateAlias(ctx context.Context, e AliasEntry) error 
 	return nil
 }
 
-func (s *PostgresKeyStore) GetAlias(ctx context.Context, name string) (AliasEntry, error) {
+func (s *PostgresKeyStore) GetAlias(ctx context.Context, accountID, region, name string) (AliasEntry, error) {
 	var e AliasEntry
 	err := s.pool.QueryRow(ctx, `
-		SELECT account_id, region, alias_name, target_key_id FROM jc_kms_aliases WHERE alias_name=$1`, name,
+		SELECT account_id, region, alias_name, target_key_id
+		FROM jc_kms_aliases
+		WHERE account_id=$1 AND region=$2 AND alias_name=$3`,
+		accountID, region, name,
 	).Scan(&e.AccountID, &e.Region, &e.AliasName, &e.TargetKeyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AliasEntry{}, ErrAliasNotFound
@@ -144,8 +151,12 @@ func (s *PostgresKeyStore) GetAlias(ctx context.Context, name string) (AliasEntr
 	return e, nil
 }
 
-func (s *PostgresKeyStore) DeleteAlias(ctx context.Context, name string) error {
-	ct, err := s.pool.Exec(ctx, `DELETE FROM jc_kms_aliases WHERE alias_name=$1`, name)
+func (s *PostgresKeyStore) DeleteAlias(ctx context.Context, accountID, region, name string) error {
+	ct, err := s.pool.Exec(ctx, `
+		DELETE FROM jc_kms_aliases
+		WHERE account_id=$1 AND region=$2 AND alias_name=$3`,
+		accountID, region, name,
+	)
 	if err != nil {
 		return fmt.Errorf("kms postgres: delete alias: %w", err)
 	}
@@ -155,14 +166,20 @@ func (s *PostgresKeyStore) DeleteAlias(ctx context.Context, name string) error {
 	return nil
 }
 
-func (s *PostgresKeyStore) ListAliases(ctx context.Context, keyID string) ([]AliasEntry, error) {
+func (s *PostgresKeyStore) ListAliases(ctx context.Context, accountID, region, keyID string) ([]AliasEntry, error) {
 	var rows pgx.Rows
 	var err error
 	if keyID == "" {
-		rows, err = s.pool.Query(ctx, `SELECT account_id, region, alias_name, target_key_id FROM jc_kms_aliases`)
+		rows, err = s.pool.Query(ctx, `
+			SELECT account_id, region, alias_name, target_key_id
+			FROM jc_kms_aliases
+			WHERE account_id=$1 AND region=$2`, accountID, region)
 	} else {
 		rows, err = s.pool.Query(ctx, `
-			SELECT account_id, region, alias_name, target_key_id FROM jc_kms_aliases WHERE target_key_id=$1`, keyID)
+			SELECT account_id, region, alias_name, target_key_id
+			FROM jc_kms_aliases
+			WHERE account_id=$1 AND region=$2 AND target_key_id=$3`,
+			accountID, region, keyID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("kms postgres: list aliases: %w", err)

@@ -45,7 +45,7 @@ func TestMemoryKeyStore_ListKeys(t *testing.T) {
 	for _, id := range []string{"k1", "k2", "k3"} {
 		s.CreateKey(ctx, key.KeyEntry{KeyID: id, Enabled: true})
 	}
-	keys, err := s.ListKeys(ctx, "")
+	keys, err := s.ListKeys(ctx, "", "")
 	require.NoError(t, err)
 	assert.Len(t, keys, 3)
 }
@@ -57,17 +57,17 @@ func TestMemoryKeyStore_AliasCRUD(t *testing.T) {
 
 	require.NoError(t, s.CreateAlias(ctx, key.AliasEntry{AliasName: "alias/mykey", TargetKeyID: "k1"}))
 
-	a, err := s.GetAlias(ctx, "alias/mykey")
+	a, err := s.GetAlias(ctx, "", "", "alias/mykey")
 	require.NoError(t, err)
 	assert.Equal(t, "k1", a.TargetKeyID)
 
-	aliases, err := s.ListAliases(ctx, "k1")
+	aliases, err := s.ListAliases(ctx, "", "", "k1")
 	require.NoError(t, err)
 	assert.Len(t, aliases, 1)
 
 	assert.ErrorIs(t, s.CreateAlias(ctx, key.AliasEntry{AliasName: "alias/mykey", TargetKeyID: "k1"}), key.ErrAlreadyExists)
-	require.NoError(t, s.DeleteAlias(ctx, "alias/mykey"))
-	assert.ErrorIs(t, s.DeleteAlias(ctx, "alias/mykey"), key.ErrAliasNotFound)
+	require.NoError(t, s.DeleteAlias(ctx, "", "", "alias/mykey"))
+	assert.ErrorIs(t, s.DeleteAlias(ctx, "", "", "alias/mykey"), key.ErrAliasNotFound)
 }
 
 func TestMemoryKeyStore_GrantCRUD(t *testing.T) {
@@ -113,7 +113,7 @@ func TestMemoryKeyStore_Reset(t *testing.T) {
 
 	s.Reset(context.Background())
 
-	keys, _ := s.ListKeys(ctx, "")
+	keys, _ := s.ListKeys(ctx, "", "")
 	assert.Empty(t, keys)
 	// DEK is wiped on Reset.
 	_, err := s.LoadDEK(ctx)
@@ -195,7 +195,7 @@ func TestMemoryKeyStore_DeleteKey_CascadesAliasesGrants(t *testing.T) {
 
 	require.NoError(t, s.DeleteKey(ctx, "k1"))
 
-	_, err := s.GetAlias(ctx, "alias/a1")
+	_, err := s.GetAlias(ctx, "", "", "alias/a1")
 	assert.ErrorIs(t, err, key.ErrAliasNotFound)
 	_, err = s.GetGrant(ctx, "g1")
 	assert.ErrorIs(t, err, key.ErrGrantNotFound)

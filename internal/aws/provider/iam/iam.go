@@ -500,6 +500,7 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 	var policies []map[string]any
 	includeLocal := scope == "all" || scope == "local"
 	includeAWS := scope == "all" || scope == "aws"
+	counts := p.attachmentCounts(ctx, nr.AccountID)
 
 	if includeLocal {
 		entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", "")
@@ -519,7 +520,7 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 			if !strings.HasPrefix(pol.Path, pathPrefix) {
 				continue
 			}
-			count := p.attachmentCount(ctx, nr.AccountID, pol.Arn)
+			count := counts[pol.Arn]
 			if onlyAttached && count == 0 {
 				continue
 			}
@@ -531,10 +532,10 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 	}
 	if includeAWS {
 		for _, def := range awsManagedPolicyCatalog {
-			if !strings.HasPrefix(managedPolicyPath(def.ARN), pathPrefix) {
+			if !strings.HasPrefix(def.Path, pathPrefix) {
 				continue
 			}
-			count := p.attachmentCount(ctx, nr.AccountID, def.ARN)
+			count := counts[def.ARN]
 			if onlyAttached && count == 0 {
 				continue
 			}
@@ -564,18 +565,22 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 }
 
 func (p *IAMProvider) attachmentCount(ctx context.Context, account, policyArn string) int {
+	return p.attachmentCounts(ctx, account)[policyArn]
+}
+
+func (p *IAMProvider) attachmentCounts(ctx context.Context, account string) map[string]int {
+	counts := map[string]int{}
 	entries, err := p.resources.List(ctx, account, store.GlobalRegion, "iam_attachments", "")
 	if err != nil {
-		return 0
+		return counts
 	}
-	count := 0
 	for _, e := range entries {
 		var d attachmentData
-		if json.Unmarshal(e.Data, &d) == nil && d.PolicyArn == policyArn {
-			count++
+		if json.Unmarshal(e.Data, &d) == nil && d.PolicyArn != "" {
+			counts[d.PolicyArn]++
 		}
 	}
-	return count
+	return counts
 }
 
 func policyMap(pol policyData, defaultVersionID string, attachmentCount int) map[string]any {

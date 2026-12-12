@@ -82,13 +82,13 @@ type KeyStore interface {
 	GetKey(ctx context.Context, keyID string) (KeyEntry, error)
 	UpdateKey(ctx context.Context, e KeyEntry) error
 	DeleteKey(ctx context.Context, keyID string) error
-	ListKeys(ctx context.Context, accountID string) ([]KeyEntry, error)
+	ListKeys(ctx context.Context, accountID, region string) ([]KeyEntry, error)
 
 	// Alias operations
 	CreateAlias(ctx context.Context, e AliasEntry) error
-	GetAlias(ctx context.Context, aliasName string) (AliasEntry, error)
-	DeleteAlias(ctx context.Context, aliasName string) error
-	ListAliases(ctx context.Context, keyID string) ([]AliasEntry, error)
+	GetAlias(ctx context.Context, accountID, region, aliasName string) (AliasEntry, error)
+	DeleteAlias(ctx context.Context, accountID, region, aliasName string) error
+	ListAliases(ctx context.Context, accountID, region, keyID string) ([]AliasEntry, error)
 
 	// Grant operations
 	CreateGrant(ctx context.Context, e GrantEntry) error

@@ -6,9 +6,13 @@ package iam
 
 import (
 	"crypto/md5"
+	"embed"
 	"encoding/hex"
+	"encoding/json"
+	"log/slog"
 	"strings"
-	"time"
+
+	"sigs.k8s.io/yaml"
 )
 
 // awsManagedPolicy is one entry in the AWS-managed policy catalog. The catalog
@@ -17,54 +21,127 @@ import (
 type awsManagedPolicy struct {
 	ARN              string
 	PolicyName       string
+	Path             string
 	Description      string
 	Document         string
 	DefaultVersionID string
+	CreateDate       string
+	UpdateDate       string
 	Attachable       bool
 }
 
 const managedPolicyDocument = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}`
 
-var awsManagedPolicyCatalog = []awsManagedPolicy{
-	{ARN: "arn:aws:iam::aws:policy/AdministratorAccess", PolicyName: "AdministratorAccess", Description: "Provides full access to AWS services and resources."},
-	{ARN: "arn:aws:iam::aws:policy/ReadOnlyAccess", PolicyName: "ReadOnlyAccess", Description: "Provides read-only access to AWS services and resources."},
-	{ARN: "arn:aws:iam::aws:policy/PowerUserAccess", PolicyName: "PowerUserAccess", Description: "Provides full access to AWS services and resources, but does not allow management of users and groups."},
-	{ARN: "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole", PolicyName: "AWSLambdaBasicExecutionRole", Description: "Provides write permissions to CloudWatch Logs."},
-	{ARN: "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole", PolicyName: "AWSLambdaVPCAccessExecutionRole", Description: "Provides minimum permissions for a Lambda function to execute while accessing a resource within a VPC."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonS3FullAccess", PolicyName: "AmazonS3FullAccess", Description: "Provides full access to all buckets via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess", PolicyName: "AmazonS3ReadOnlyAccess", Description: "Provides read-only access to all buckets via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess", PolicyName: "AmazonDynamoDBFullAccess", Description: "Provides full access to Amazon DynamoDB."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonSQSFullAccess", PolicyName: "AmazonSQSFullAccess", Description: "Provides full access to Amazon SQS via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonSNSFullAccess", PolicyName: "AmazonSNSFullAccess", Description: "Provides full access to Amazon SNS via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/CloudWatchLogsFullAccess", PolicyName: "CloudWatchLogsFullAccess", Description: "Provides full access to CloudWatch Logs."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonEC2FullAccess", PolicyName: "AmazonEC2FullAccess", Description: "Provides full access to Amazon EC2 via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy", PolicyName: "AmazonECSTaskExecutionRolePolicy", Description: "Provides access to AWS services required by Amazon ECS task execution."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonRDSFullAccess", PolicyName: "AmazonRDSFullAccess", Description: "Provides full access to Amazon RDS via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/IAMFullAccess", PolicyName: "IAMFullAccess", Description: "Provides full access to IAM via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/IAMReadOnlyAccess", PolicyName: "IAMReadOnlyAccess", Description: "Provides read-only access to IAM via the AWS Management Console."},
-	{ARN: "arn:aws:iam::aws:policy/AmazonAthenaFullAccess", PolicyName: "AmazonAthenaFullAccess", Description: "Provides full access to Amazon Athena."},
-	{ARN: "arn:aws:iam::aws:policy/service-role/AmazonElasticMapReduceforEC2Role", PolicyName: "AmazonElasticMapReduceforEC2Role", Description: "Provides access to Amazon EMR for EC2 role."},
-	{ARN: "arn:aws:iam::aws:policy/service-role/AmazonElasticMapReduceRole", PolicyName: "AmazonElasticMapReduceRole", Description: "Provides access to Amazon EMR."},
-	{ARN: "arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole", PolicyName: "AWSGlueServiceRole", Description: "Provides access to AWS Glue."},
+const awsManagedPolicyPrefix = "arn:aws:iam::aws:policy" //nolint:hardcoded-arn
+
+//go:embed data/managed-policies.yaml data/managed-policy-versions.json data/managed-policy-documents.json
+var managedPolicyData embed.FS
+
+var (
+	awsManagedPolicyCatalog []awsManagedPolicy
+	awsManagedPolicyByARN   = map[string]awsManagedPolicy{}
+)
+
+func init() {
+	loadManagedPolicyCatalog()
 }
 
-var awsManagedPolicyByARN = func() map[string]awsManagedPolicy {
-	m := make(map[string]awsManagedPolicy, len(awsManagedPolicyCatalog))
-	for _, p := range awsManagedPolicyCatalog {
-		if p.Document == "" {
-			p.Document = managedPolicyDocument
-		}
-		if p.DefaultVersionID == "" {
-			p.DefaultVersionID = "v1"
-		}
-		if p.ARN != "" {
-			p.Attachable = true
-		}
-		m[p.ARN] = p
-		m[strings.ToLower(p.ARN)] = p
+func loadManagedPolicyCatalog() {
+	var definition struct {
+		Policies []struct {
+			Name        string `json:"name"`
+			Path        string `json:"path"`
+			Description string `json:"description"`
+			Attachable  *bool  `json:"attachable"`
+		} `json:"policies"`
 	}
-	return m
-}()
+	rawYAML, err := managedPolicyData.ReadFile("data/managed-policies.yaml")
+	if err != nil {
+		slog.Error("iam: read managed policy catalog", "err", err)
+		return
+	}
+	rawJSON, err := yaml.YAMLToJSON(rawYAML)
+	if err != nil {
+		slog.Error("iam: parse managed policy catalog", "err", err)
+		return
+	}
+	if err := json.Unmarshal(rawJSON, &definition); err != nil {
+		slog.Error("iam: decode managed policy catalog", "err", err)
+		return
+	}
+
+	type versionInfo struct {
+		DefaultVersionID string `json:"defaultVersionId"`
+		CreateDate       string `json:"createDate"`
+		UpdateDate       string `json:"updateDate"`
+	}
+	versions := map[string]versionInfo{}
+	if raw, err := managedPolicyData.ReadFile("data/managed-policy-versions.json"); err == nil {
+		if err := json.Unmarshal(raw, &versions); err != nil {
+			slog.Warn("iam: decode managed policy versions", "err", err)
+		}
+	}
+	documents := map[string]json.RawMessage{}
+	if raw, err := managedPolicyData.ReadFile("data/managed-policy-documents.json"); err == nil {
+		if err := json.Unmarshal(raw, &documents); err != nil {
+			slog.Warn("iam: decode managed policy documents", "err", err)
+		}
+	}
+
+	catalog := make([]awsManagedPolicy, 0, len(definition.Policies))
+	for _, entry := range definition.Policies {
+		if entry.Name == "" {
+			continue
+		}
+		path := entry.Path
+		if path == "" {
+			path = "/"
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		if !strings.HasSuffix(path, "/") {
+			path += "/"
+		}
+		arn := awsManagedPolicyPrefix + path + entry.Name
+		version := versions[entry.Name]
+		if version.DefaultVersionID == "" {
+			version.DefaultVersionID = "v1"
+		}
+		document := managedPolicyDocument
+		if raw, ok := documents[entry.Name]; ok && len(raw) > 0 {
+			document = string(raw)
+		}
+		attachable := true
+		if entry.Attachable != nil {
+			attachable = *entry.Attachable
+		}
+		def := awsManagedPolicy{
+			ARN:              arn,
+			PolicyName:       entry.Name,
+			Path:             path,
+			Description:      entry.Description,
+			Document:         document,
+			DefaultVersionID: version.DefaultVersionID,
+			CreateDate:       version.CreateDate,
+			UpdateDate:       version.UpdateDate,
+			Attachable:       attachable,
+		}
+		if def.CreateDate == "" {
+			def.CreateDate = "2015-02-06T00:00:00Z"
+		}
+		if def.UpdateDate == "" {
+			def.UpdateDate = def.CreateDate
+		}
+		catalog = append(catalog, def)
+	}
+	awsManagedPolicyCatalog = catalog
+	for _, def := range catalog {
+		awsManagedPolicyByARN[def.ARN] = def
+		awsManagedPolicyByARN[strings.ToLower(def.ARN)] = def
+	}
+	slog.Debug("iam: loaded AWS managed policy catalog", "policies", len(catalog))
+}
 
 func lookupManagedPolicy(arn string) (awsManagedPolicy, bool) {
 	p, ok := awsManagedPolicyByARN[arn]
@@ -86,32 +163,17 @@ func managedPolicyID(arn string) string {
 	return "ANPA" + strings.ToUpper(hex.EncodeToString(sum[:8]))
 }
 
-func managedPolicyPath(arn string) string {
-	const marker = ":policy/"
-	i := strings.Index(arn, marker)
-	if i < 0 {
-		return "/"
-	}
-	rest := arn[i+len(marker):]
-	if j := strings.LastIndexByte(rest, '/'); j >= 0 {
-		return "/" + rest[:j+1]
-	}
-	return "/"
-}
-
-var awsManagedPolicyCreateDate = time.Date(2015, time.February, 6, 0, 0, 0, 0, time.UTC)
-
 func managedPolicyWire(def awsManagedPolicy, attachmentCount int) map[string]any {
 	return map[string]any{
 		"PolicyName":       def.PolicyName,
 		"PolicyId":         managedPolicyID(def.ARN),
 		"Arn":              def.ARN,
-		"Path":             managedPolicyPath(def.ARN),
+		"Path":             def.Path,
 		"Description":      def.Description,
 		"AttachmentCount":  attachmentCount,
 		"DefaultVersionId": def.DefaultVersionID,
-		"CreateDate":       awsManagedPolicyCreateDate.Format(time.RFC3339),
-		"UpdateDate":       awsManagedPolicyCreateDate.Format(time.RFC3339),
+		"CreateDate":       def.CreateDate,
+		"UpdateDate":       def.UpdateDate,
 	}
 }
 
@@ -120,6 +182,6 @@ func managedPolicyVersionWire(def awsManagedPolicy) map[string]any {
 		"Document":         def.Document,
 		"VersionId":        def.DefaultVersionID,
 		"IsDefaultVersion": true,
-		"CreateDate":       awsManagedPolicyCreateDate.Format(time.RFC3339),
+		"CreateDate":       def.CreateDate,
 	}
 }

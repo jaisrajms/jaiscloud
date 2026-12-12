@@ -644,13 +644,25 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 			case query.Has("policyStatus"):
 				return "GetBucketPolicyStatus"
 			case query.Has("analytics"):
-				return "GetBucketAnalyticsConfiguration"
+				if query.Get("id") != "" {
+					return "GetBucketAnalyticsConfiguration"
+				}
+				return "ListBucketAnalyticsConfigurations"
 			case query.Has("inventory"):
-				return "GetBucketInventoryConfiguration"
+				if query.Get("id") != "" {
+					return "GetBucketInventoryConfiguration"
+				}
+				return "ListBucketInventoryConfigurations"
 			case query.Has("metrics"):
-				return "GetBucketMetricsConfiguration"
+				if query.Get("id") != "" {
+					return "GetBucketMetricsConfiguration"
+				}
+				return "ListBucketMetricsConfigurations"
 			case query.Has("intelligent-tiering"):
-				return "GetBucketIntelligentTieringConfiguration"
+				if query.Get("id") != "" {
+					return "GetBucketIntelligentTieringConfiguration"
+				}
+				return "ListBucketIntelligentTieringConfigurations"
 			default:
 				return "ListObjectsV1"
 			}
@@ -796,6 +808,11 @@ func (c *S3Codec) Encode(nr *model.NormalizedRequest, resp *model.ProviderRespon
 			h.Set("x-amz-checksum-crc32", s3ChecksumCRC32(body))
 		}
 		return status, h, body
+	}
+
+	// RestoreObject returns 202 or 200 with an empty body.
+	if nr.Action == "RestoreObject" {
+		return resp.HTTPStatus, http.Header{}, nil
 	}
 
 	// SelectObjectContent — AWS event-stream binary encoding.
@@ -946,6 +963,9 @@ func s3EmitVersionSSEHeaders(h http.Header, data map[string]any) {
 	}
 	if exp, ok := data["_expiration"].(string); ok && exp != "" {
 		h.Set("x-amz-expiration", exp)
+	}
+	if restore, ok := data["_restore"].(string); ok && restore != "" {
+		h.Set("x-amz-restore", restore)
 	}
 }
 

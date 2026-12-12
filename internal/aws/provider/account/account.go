@@ -30,7 +30,10 @@ func (p *Provider) ListRegions(_ context.Context, nr *model.NormalizedRequest) (
 			fmt.Sprintf("AccountId must be a 12-digit account ID, got %q", id), 400)
 	}
 
-	wanted := regionStatusFilter(nr.Params["RegionOptStatusContains"])
+	wanted, err := regionStatusFilter(nr.Params["RegionOptStatusContains"])
+	if err != nil {
+		return nil, err
+	}
 	regions := make([]map[string]any, 0, len(identity.RegionNames()))
 	for _, name := range identity.RegionNames() {
 		status := "ENABLED"
@@ -51,17 +54,16 @@ func (p *Provider) ListRegions(_ context.Context, nr *model.NormalizedRequest) (
 	max := 50
 	switch v := nr.Params["MaxResults"].(type) {
 	case float64:
-		if v > 0 {
-			max = int(v)
+		if v < 1 || v > 50 {
+			return nil, model.NewProviderError("ValidationException", "MaxResults must be between 1 and 50", 400)
 		}
+		max = int(v)
 	case string:
 		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
-			max = n
+		if _, err := fmt.Sscanf(v, "%d", &n); err != nil || n < 1 || n > 50 {
+			return nil, model.NewProviderError("ValidationException", "MaxResults must be between 1 and 50", 400)
 		}
-	}
-	if max > 50 {
-		max = 50
+		max = n
 	}
 	marker, _ := nr.Params["NextToken"].(string)
 	page, next, err := pagination.Paginate(regions, max, marker, "Account.ListRegions")
@@ -75,25 +77,40 @@ func (p *Provider) ListRegions(_ context.Context, nr *model.NormalizedRequest) (
 	return provider.OK(data), nil
 }
 
-func regionStatusFilter(raw any) map[string]bool {
+func regionStatusFilter(raw any) (map[string]bool, error) {
+	valid := map[string]bool{
+		"ENABLED": true, "ENABLING": true, "DISABLING": true,
+		"DISABLED": true, "ENABLED_BY_DEFAULT": true,
+	}
 	out := map[string]bool{}
-	add := func(v string) {
+	add := func(v string) error {
 		v = strings.ToUpper(strings.TrimSpace(v))
-		if v != "" {
-			out[v] = true
+		if v == "" {
+			return nil
 		}
+		if !valid[v] {
+			return model.NewProviderError("ValidationException", "Invalid RegionOptStatusContains value: "+v, 400)
+		}
+		out[v] = true
+		return nil
 	}
 	switch vals := raw.(type) {
 	case []any:
 		for _, v := range vals {
-			add(fmt.Sprint(v))
+			if err := add(fmt.Sprint(v)); err != nil {
+				return nil, err
+			}
 		}
 	case []string:
 		for _, v := range vals {
-			add(v)
+			if err := add(v); err != nil {
+				return nil, err
+			}
 		}
 	case string:
-		add(vals)
+		if err := add(vals); err != nil {
+			return nil, err
+		}
 	}
-	return out
+	return out, nil
 }

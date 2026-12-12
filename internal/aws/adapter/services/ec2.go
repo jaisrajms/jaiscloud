@@ -202,6 +202,19 @@ func encodeEC2Result(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</imagesSet>")
+	// ── Availability Zones ────────────────────────────────────────────────────
+	case "DescribeAvailabilityZones":
+		sb.WriteString("<availabilityZoneInfo>")
+		if zones, ok := data["AvailabilityZones"].([]map[string]any); ok {
+			for _, zone := range zones {
+				sb.WriteString("<item>")
+				sb.WriteString(xmlTag("zoneName", str(zone["ZoneName"])))
+				sb.WriteString(xmlTag("zoneState", str(zone["ZoneState"])))
+				sb.WriteString(xmlTag("regionName", str(zone["RegionName"])))
+				sb.WriteString("</item>")
+			}
+		}
+		sb.WriteString("</availabilityZoneInfo>")
 	// ── VPC ───────────────────────────────────────────────────────────────────
 	case "CreateVpc":
 		if vpc, ok := data["Vpc"].(map[string]any); ok {

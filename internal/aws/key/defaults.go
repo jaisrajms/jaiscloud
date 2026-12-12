@@ -41,7 +41,18 @@ var awsManagedKeys = []awsManagedKeyDef{
 func (p *KeyProvider) SeedDefaults(ctx context.Context, accountID, region string) error {
 	p.seedAccountID = accountID
 	p.seedRegion = region
-	return p.ensureAWSManagedKeys(ctx)
+	return p.ensureAWSManagedKeys(ctx, accountID, region)
+}
+
+// ensureManagedKeysForRequest materializes the AWS-managed keys for the scope
+// that is about to be read. It is the lazy per-region entry point floci uses.
+func (p *KeyProvider) ensureManagedKeysForRequest(ctx context.Context, accountID, region string) {
+	if accountID == "" || region == "" {
+		return
+	}
+	if err := p.ensureAWSManagedKeys(ctx, accountID, region); err != nil {
+		slog.Warn("kms: materialize AWS-managed keys failed", "account", accountID, "region", region, "err", err)
+	}
 }
 
 // Name implements admin.PostRestoreHook.
@@ -49,23 +60,24 @@ func (p *KeyProvider) Name() string { return "kms-defaults" }
 
 // OnRestore re-materializes the AWS-managed keys after a state import.
 func (p *KeyProvider) OnRestore(ctx context.Context) error {
-	return p.ensureAWSManagedKeys(ctx)
+	return p.ensureAWSManagedKeys(ctx, p.seedAccountID, p.seedRegion)
 }
 
 // Reset implements admin.Resetter. It re-materializes the AWS-managed keys
 // after the key store has been wiped.
 func (p *KeyProvider) Reset(ctx context.Context) {
-	if err := p.ensureAWSManagedKeys(ctx); err != nil {
+	if err := p.ensureAWSManagedKeys(ctx, p.seedAccountID, p.seedRegion); err != nil {
 		slog.Warn("kms: reseed AWS-managed keys failed", "err", err)
 	}
 }
 
-func (p *KeyProvider) ensureAWSManagedKeys(ctx context.Context) error {
-	if p.seedAccountID == "" || p.seedRegion == "" {
+func (p *KeyProvider) ensureAWSManagedKeys(ctx context.Context, accountID, region string) error {
+	if accountID == "" || region == "" {
 		return nil
 	}
+	orphans := p.unaliasedManagedKeysByDescription(ctx, accountID, region)
 	for _, def := range awsManagedKeys {
-		existing, err := p.store.GetAlias(ctx, def.Alias)
+		existing, err := p.store.GetAlias(ctx, accountID, region, def.Alias)
 		switch {
 		case err == nil:
 			target, keyErr := p.store.GetKey(ctx, existing.TargetKeyID)
@@ -74,7 +86,7 @@ func (p *KeyProvider) ensureAWSManagedKeys(ctx context.Context) error {
 			}
 			// The alias points at a customer key from before the namespace was
 			// reserved, or at a key that was lost. Re-point it at a managed key.
-			if delErr := p.store.DeleteAlias(ctx, def.Alias); delErr != nil && !errors.Is(delErr, ErrAliasNotFound) {
+			if delErr := p.store.DeleteAlias(ctx, accountID, region, def.Alias); delErr != nil && !errors.Is(delErr, ErrAliasNotFound) {
 				return fmt.Errorf("kms: reset managed alias %s: %w", def.Alias, delErr)
 			}
 		case errors.Is(err, ErrAliasNotFound):
@@ -83,13 +95,19 @@ func (p *KeyProvider) ensureAWSManagedKeys(ctx context.Context) error {
 			return fmt.Errorf("kms: get managed alias %s: %w", def.Alias, err)
 		}
 
-		key, err := p.createAWSManagedKey(ctx, def)
-		if err != nil {
-			return err
+		key, found := orphans[def.Description]
+		if found {
+			delete(orphans, def.Description)
+		} else {
+			var err error
+			key, err = p.createAWSManagedKey(ctx, accountID, region, def)
+			if err != nil {
+				return err
+			}
 		}
 		if err := p.store.CreateAlias(ctx, AliasEntry{
-			AccountID:   p.seedAccountID,
-			Region:      p.seedRegion,
+			AccountID:   accountID,
+			Region:      region,
 			AliasName:   def.Alias,
 			TargetKeyID: key.KeyID,
 		}); err != nil && !errors.Is(err, ErrAlreadyExists) {
@@ -99,7 +117,32 @@ func (p *KeyProvider) ensureAWSManagedKeys(ctx context.Context) error {
 	return nil
 }
 
-func (p *KeyProvider) createAWSManagedKey(ctx context.Context, def awsManagedKeyDef) (KeyEntry, error) {
+// unaliasedManagedKeysByDescription maps description -> key for AWS-managed
+// keys that no alias targets. A lost alias store therefore re-aliases the
+// surviving key instead of minting a duplicate that old ciphertext cannot use.
+func (p *KeyProvider) unaliasedManagedKeysByDescription(ctx context.Context, accountID, region string) map[string]KeyEntry {
+	aliased := map[string]bool{}
+	if aliases, err := p.store.ListAliases(ctx, accountID, region, ""); err == nil {
+		for _, a := range aliases {
+			aliased[a.TargetKeyID] = true
+		}
+	}
+	out := map[string]KeyEntry{}
+	keys, err := p.store.ListKeys(ctx, accountID, region)
+	if err != nil {
+		return out
+	}
+	for _, key := range keys {
+		if keyManagerOf(key) == keyManagerAWS && !aliased[key.KeyID] {
+			if _, exists := out[key.Description]; !exists {
+				out[key.Description] = key
+			}
+		}
+	}
+	return out
+}
+
+func (p *KeyProvider) createAWSManagedKey(ctx context.Context, accountID, region string, def awsManagedKeyDef) (KeyEntry, error) {
 	keyID := newID()
 	keyMaterial, err := generateHMACMaterial("SYMMETRIC_DEFAULT")
 	if err != nil {
@@ -110,8 +153,8 @@ func (p *KeyProvider) createAWSManagedKey(ctx context.Context, def awsManagedKey
 		return KeyEntry{}, fmt.Errorf("kms: encrypt AWS managed key material: %w", err)
 	}
 	e := KeyEntry{
-		AccountID:            p.seedAccountID,
-		Region:               p.seedRegion,
+		AccountID:            accountID,
+		Region:               region,
 		KeyID:                keyID,
 		Enabled:              true,
 		Description:          def.Description,
