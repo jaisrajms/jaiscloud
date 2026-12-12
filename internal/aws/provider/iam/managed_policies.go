@@ -58,5 +58,6 @@ func (p *IAMProvider) seedManagedPolicies(ctx context.Context) {
 			UpdateDate:  now,
 		}
 		_ = saveEntry(ctx, p.resources, "", "iam_policies", mp.ARN, pd)
+		_ = p.ensurePolicyVersionV1(ctx, "", pd)
 	}
 }

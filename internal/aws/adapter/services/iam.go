@@ -246,6 +246,23 @@ func buildIAMResult(action string, data map[string]any) string {
 		}
 		sb.WriteString("</Policies>")
 		sb.WriteString(xmlPaginationFields(data))
+	case "CreatePolicyVersion", "GetPolicyVersion":
+		if v, ok := data["PolicyVersion"].(map[string]any); ok {
+			sb.WriteString("<PolicyVersion>")
+			sb.WriteString(policyVersionInline(v))
+			sb.WriteString("</PolicyVersion>")
+		}
+	case "ListPolicyVersions":
+		sb.WriteString("<Versions>")
+		if versions, ok := data["Versions"].([]map[string]any); ok {
+			for _, v := range versions {
+				sb.WriteString("<member>")
+				sb.WriteString(policyVersionInline(v))
+				sb.WriteString("</member>")
+			}
+		}
+		sb.WriteString("</Versions>")
+		sb.WriteString(xmlPaginationFields(data))
 	case "ListAttachedRolePolicies":
 		sb.WriteString("<AttachedPolicies>")
 		if attached, ok := data["AttachedPolicies"].([]map[string]any); ok {
@@ -535,8 +552,18 @@ func policyInline(p map[string]any) string {
 	sb.WriteString(xmlTag("Arn", str(p["Arn"])))
 	sb.WriteString(xmlTag("Path", str(p["Path"])))
 	sb.WriteString(xmlTag("AttachmentCount", str(p["AttachmentCount"])))
+	sb.WriteString(xmlTag("DefaultVersionId", str(p["DefaultVersionId"])))
 	sb.WriteString(xmlTag("CreateDate", str(p["CreateDate"])))
 	sb.WriteString(xmlTag("UpdateDate", str(p["UpdateDate"])))
+	return sb.String()
+}
+
+func policyVersionInline(v map[string]any) string {
+	var sb strings.Builder
+	sb.WriteString(xmlTag("Document", str(v["Document"])))
+	sb.WriteString(xmlTag("VersionId", str(v["VersionId"])))
+	sb.WriteString(xmlTag("IsDefaultVersion", str(v["IsDefaultVersion"])))
+	sb.WriteString(xmlTag("CreateDate", str(v["CreateDate"])))
 	return sb.String()
 }
 
