@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"jaiscloud/internal/clock"
-		"jaiscloud/internal/model"
+	"jaiscloud/internal/model"
 )
 
 // ─── extractVirtualHostedBucket ──────────────────────────────────────────────
@@ -178,6 +178,55 @@ func TestS3Decode_PathStyle_NoBasesConfigured(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "bucket", nr.Params["_bucket"])
 	assert.Equal(t, "key", nr.Params["_key"])
+}
+
+func TestS3Decode_EmptyBucket_ListBuckets(t *testing.T) {
+	c := &S3Codec{}
+	req := newS3Req(http.MethodGet, "http://localhost:4566/", "localhost:4566")
+
+	nr, err := c.Decode(req, []byte{})
+	require.NoError(t, err)
+	assert.Equal(t, "ListBuckets", nr.Action)
+}
+
+func TestS3Decode_EmptyBucket_ListBucketsWithXID(t *testing.T) {
+	c := &S3Codec{}
+	req := newS3Req(http.MethodGet, "http://localhost:4566/?x-id=ListBuckets", "localhost:4566")
+
+	nr, err := c.Decode(req, []byte{})
+	require.NoError(t, err)
+	assert.Equal(t, "ListBuckets", nr.Action)
+}
+
+func TestS3Decode_EmptyBucket_PolicySubresourceRejected(t *testing.T) {
+	c := &S3Codec{}
+	req := newS3Req(http.MethodGet, "http://probe.localhost:4566/?policy", "probe.localhost:4566")
+
+	_, err := c.Decode(req, []byte{})
+	require.Error(t, err)
+	pe, ok := err.(*model.ProviderError)
+	require.True(t, ok, "expected ProviderError, got %T", err)
+	assert.Equal(t, "InvalidRequest", pe.Code)
+	assert.Contains(t, pe.Message, "probe.localhost")
+}
+
+func TestS3Decode_EmptyBucket_PutRejected(t *testing.T) {
+	c := &S3Codec{}
+	req := newS3Req(http.MethodPut, "http://localhost:4566/", "localhost:4566")
+
+	_, err := c.Decode(req, []byte{})
+	require.Error(t, err)
+}
+
+func TestS3Decode_S3ControlUnknownPathRejected(t *testing.T) {
+	c := &S3Codec{}
+	req := newS3Req(http.MethodGet, "http://localhost:4566/v20180820/unknown", "localhost:4566")
+
+	_, err := c.Decode(req, []byte{})
+	require.Error(t, err)
+	pe, ok := err.(*model.ProviderError)
+	require.True(t, ok, "expected ProviderError, got %T", err)
+	assert.Equal(t, "InvalidRequest", pe.Code)
 }
 
 // ─── decodeAWSChunked ─────────────────────────────────────────────────────────

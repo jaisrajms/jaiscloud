@@ -147,6 +147,19 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 
 	action := s3DetectAction(r.Method, bucket, key, query, r.Header)
 
+	// A bucket-level sub-resource (for example "?policy") needs a bucket. When
+	// the host is not a configured virtual-host base the path-style branch
+	// leaves the bucket empty; returning ListBuckets in that case produces a
+	// body the caller cannot parse as the requested resource.
+	if bucket == "" && !s3IsListBucketsRequest(r.Method, key, query) {
+		return nil, model.NewProviderError("InvalidRequest",
+			fmt.Sprintf("The request host %q does not identify a bucket", r.Host), http.StatusBadRequest)
+	}
+	if action == "InvalidRequest" {
+		return nil, model.NewProviderError("InvalidRequest",
+			fmt.Sprintf("Unsupported S3 Control request path %q", r.URL.Path), http.StatusBadRequest)
+	}
+
 	// The gateway skips io.ReadAll for streaming uploads (PutObject/UploadPart) so
 	// that large bodies can be streamed directly to the blob store. However, some
 	// operations (e.g. PutObjectLegalHold, PutObjectRetention) also trigger the
@@ -449,6 +462,21 @@ func s3ActionIsStreaming(action string) bool {
 	return action == "PutObject" || action == "UploadPart"
 }
 
+func s3IsListBucketsRequest(method, key string, query url.Values) bool {
+	if method != http.MethodGet || key != "" {
+		return false
+	}
+	for name := range query {
+		switch name {
+		case "prefix", "max-buckets", "continuation-token", "bucket-region", "x-id":
+			// ListBuckets parameters.
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func s3DetectAction(method, bucket, key string, query url.Values, headers http.Header) string {
 	hasCopySource := headers.Get("X-Amz-Copy-Source") != ""
 
@@ -485,7 +513,7 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 				return "GetAccessPointPolicyStatus"
 			}
 		}
-		return "ListBuckets"
+		return "InvalidRequest"
 	}
 
 	if key == "" {
