@@ -51,6 +51,9 @@ func (p *IAMProvider) CreatePolicyVersion(ctx context.Context, nr *model.Normali
 	if arn == "" || doc == "" {
 		return nil, model.NewProviderError("ValidationError", "PolicyArn and PolicyDocument are required", http.StatusBadRequest)
 	}
+	if _, ok := lookupManagedPolicy(arn); ok {
+		return nil, model.NewProviderError("AccessDenied", "Cannot create a version of an AWS managed policy: "+arn, http.StatusBadRequest)
+	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
@@ -107,6 +110,12 @@ func (p *IAMProvider) CreatePolicyVersion(ctx context.Context, nr *model.Normali
 func (p *IAMProvider) GetPolicyVersion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
 	versionId := strParam(nr.Params, "VersionId")
+	if def, ok := lookupManagedPolicy(arn); ok {
+		if versionId != "" && versionId != def.DefaultVersionID {
+			return nil, model.NewProviderError("NoSuchEntity", "Policy version not found", http.StatusNotFound)
+		}
+		return provider.OK(map[string]any{"PolicyVersion": managedPolicyVersionWire(def)}), nil
+	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err == nil {
 		if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
@@ -123,6 +132,9 @@ func (p *IAMProvider) GetPolicyVersion(ctx context.Context, nr *model.Normalized
 func (p *IAMProvider) DeletePolicyVersion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
 	versionId := strParam(nr.Params, "VersionId")
+	if _, ok := lookupManagedPolicy(arn); ok {
+		return nil, model.NewProviderError("AccessDenied", "Cannot delete a version of an AWS managed policy: "+arn, http.StatusBadRequest)
+	}
 	key := policyVersionKey(arn, versionId)
 	var v policyVersionData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, rtPolicyVersion, key, &v); err != nil {
@@ -137,6 +149,12 @@ func (p *IAMProvider) DeletePolicyVersion(ctx context.Context, nr *model.Normali
 
 func (p *IAMProvider) ListPolicyVersions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
+	if def, ok := lookupManagedPolicy(arn); ok {
+		return provider.OK(map[string]any{
+			"Versions":    []map[string]any{managedPolicyVersionWire(def)},
+			"IsTruncated": false,
+		}), nil
+	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err == nil {
 		if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
@@ -163,6 +181,9 @@ func (p *IAMProvider) ListPolicyVersions(ctx context.Context, nr *model.Normaliz
 func (p *IAMProvider) SetDefaultPolicyVersion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
 	versionId := strParam(nr.Params, "VersionId")
+	if _, ok := lookupManagedPolicy(arn); ok {
+		return nil, model.NewProviderError("AccessDenied", "Cannot change the default version of an AWS managed policy: "+arn, http.StatusBadRequest)
+	}
 
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err == nil {
@@ -209,6 +230,9 @@ func policyVersionMap(v policyVersionData) map[string]any {
 // document but no version records. This backfills legacy policies and makes the
 // document reachable through GetPolicyVersion, exactly as AWS does.
 func (p *IAMProvider) ensurePolicyVersionV1(ctx context.Context, account string, pol policyData) error {
+	if isAWSManagedPolicyARN(pol.Arn) {
+		return nil
+	}
 	entries, err := p.resources.List(ctx, "", "", rtPolicyVersion, "")
 	if err != nil {
 		return err

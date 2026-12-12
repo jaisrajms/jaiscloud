@@ -202,7 +202,9 @@ func TestKeyProvider_ListKeys(t *testing.T) {
 	}
 	list := callKey(t, routes, "ListKeys", map[string]any{})
 	keys := list["Keys"].([]map[string]any)
-	assert.Len(t, keys, 3)
+	// The request account/region now materializes the 10 AWS-managed keys on
+	// first read, in addition to the 3 customer keys created here.
+	assert.Len(t, keys, 13)
 }
 
 // ─── ScheduleKeyDeletion ──────────────────────────────────────────────────────

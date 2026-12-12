@@ -68,6 +68,12 @@ func DetectService(r *http.Request, body []byte) (service string, source Detecti
 		return "s3", SourceSigV2
 	}
 
+	// Priority 6: Account service REST paths (POST /listRegions) when the
+	// request is unsigned or the SigV4 service was not recognised.
+	if strings.Trim(r.URL.Path, "/") == "listRegions" && knownServices["account"] {
+		return "account", SourceAction
+	}
+
 	return "", SourceUnknown
 }
 

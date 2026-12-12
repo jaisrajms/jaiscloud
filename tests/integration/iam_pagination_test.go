@@ -7,6 +7,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsiam "github.com/aws/aws-sdk-go-v2/service/iam"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -122,6 +123,7 @@ func TestIAMPaged_ListPoliciesTwoPages(t *testing.T) {
 	// Page 1: MaxItems=2 → 2 policies + truncated
 	out1, err := client.ListPolicies(ctx, &awsiam.ListPoliciesInput{
 		MaxItems: aws.Int32(2),
+		Scope:    iamtypes.PolicyScopeTypeLocal,
 	})
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(out1.Policies), 2)
@@ -132,6 +134,7 @@ func TestIAMPaged_ListPoliciesTwoPages(t *testing.T) {
 	out2, err := client.ListPolicies(ctx, &awsiam.ListPoliciesInput{
 		MaxItems: aws.Int32(2),
 		Marker:   out1.Marker,
+		Scope:    iamtypes.PolicyScopeTypeLocal,
 	})
 	require.NoError(t, err)
 	require.False(t, out2.IsTruncated)

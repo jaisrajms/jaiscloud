@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	awsaccount "github.com/aws/aws-sdk-go-v2/service/account"
 	awsacm "github.com/aws/aws-sdk-go-v2/service/acm"
 	awsapigw "github.com/aws/aws-sdk-go-v2/service/apigateway"
 	awsathena "github.com/aws/aws-sdk-go-v2/service/athena"
@@ -138,6 +139,34 @@ func newSTSClient(t *testing.T) *awssts.Client {
 		t.Fatalf("load config: %v", err)
 	}
 	return awssts.NewFromConfig(cfg, func(o *awssts.Options) {
+		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
+	})
+}
+
+func newAccountClient(t *testing.T) *awsaccount.Client {
+	t.Helper()
+	cfg, err := config.LoadDefaultConfig(context.Background(),
+		config.WithRegion("us-east-1"),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("test", "test", "")),
+	)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	return awsaccount.NewFromConfig(cfg, func(o *awsaccount.Options) {
+		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
+	})
+}
+
+func newEC2ClientInRegion(t *testing.T, region string) *awsec2.Client {
+	t.Helper()
+	cfg, err := config.LoadDefaultConfig(context.Background(),
+		config.WithRegion(region),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("test", "test", "")),
+	)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	return awsec2.NewFromConfig(cfg, func(o *awsec2.Options) {
 		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
 	})
 }
@@ -278,6 +307,20 @@ func newEMRContainersClient(t *testing.T) *awsemrc.Client {
 		t.Fatalf("load config: %v", err)
 	}
 	return awsemrc.NewFromConfig(cfg, func(o *awsemrc.Options) {
+		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
+	})
+}
+
+func newKMSClientInRegion(t *testing.T, region string) *awskms.Client {
+	t.Helper()
+	cfg, err := config.LoadDefaultConfig(context.Background(),
+		config.WithRegion(region),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("test", "test", "")),
+	)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	return awskms.NewFromConfig(cfg, func(o *awskms.Options) {
 		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
 	})
 }

@@ -45,7 +45,18 @@ func TestKMS_ListKeys(t *testing.T) {
 
 	out, err := c.ListKeys(ctx, &awskms.ListKeysInput{})
 	require.NoError(t, err)
-	assert.Len(t, out.Keys, 3)
+	// Real AWS ListKeys includes the account's AWS-managed keys. The emulator
+	// seeds 10 of them alongside the 3 customer keys created here.
+	assert.Len(t, out.Keys, 13)
+	managed := 0
+	for _, k := range out.Keys {
+		desc, err := c.DescribeKey(ctx, &awskms.DescribeKeyInput{KeyId: k.KeyId})
+		require.NoError(t, err)
+		if desc.KeyMetadata.KeyManager == types.KeyManagerTypeAws {
+			managed++
+		}
+	}
+	assert.Equal(t, 10, managed)
 }
 
 func TestKMS_EnableDisableKey(t *testing.T) {

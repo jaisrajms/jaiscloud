@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 )
 
@@ -76,7 +77,7 @@ func (s *MemoryKeyStore) DeleteKey(_ context.Context, keyID string) error {
 	return nil
 }
 
-func (s *MemoryKeyStore) ListKeys(_ context.Context, accountID string) ([]KeyEntry, error) {
+func (s *MemoryKeyStore) ListKeys(_ context.Context, accountID, region string) ([]KeyEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]KeyEntry, 0, len(s.keys))
@@ -84,46 +85,58 @@ func (s *MemoryKeyStore) ListKeys(_ context.Context, accountID string) ([]KeyEnt
 		if accountID != "" && e.AccountID != accountID {
 			continue
 		}
+		if region != "" && e.Region != region {
+			continue
+		}
 		out = append(out, e)
 	}
 	return out, nil
 }
 
+func aliasStoreKey(accountID, region, aliasName string) string {
+	return accountID + "::" + region + "::" + aliasName
+}
+
 func (s *MemoryKeyStore) CreateAlias(_ context.Context, e AliasEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.aliases[e.AliasName]; ok {
+	key := aliasStoreKey(e.AccountID, e.Region, e.AliasName)
+	if _, ok := s.aliases[key]; ok {
 		return ErrAlreadyExists
 	}
-	s.aliases[e.AliasName] = e
+	s.aliases[key] = e
 	return nil
 }
 
-func (s *MemoryKeyStore) GetAlias(_ context.Context, name string) (AliasEntry, error) {
+func (s *MemoryKeyStore) GetAlias(_ context.Context, accountID, region, name string) (AliasEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	e, ok := s.aliases[name]
+	e, ok := s.aliases[aliasStoreKey(accountID, region, name)]
 	if !ok {
 		return AliasEntry{}, ErrAliasNotFound
 	}
 	return e, nil
 }
 
-func (s *MemoryKeyStore) DeleteAlias(_ context.Context, name string) error {
+func (s *MemoryKeyStore) DeleteAlias(_ context.Context, accountID, region, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.aliases[name]; !ok {
+	key := aliasStoreKey(accountID, region, name)
+	if _, ok := s.aliases[key]; !ok {
 		return ErrAliasNotFound
 	}
-	delete(s.aliases, name)
+	delete(s.aliases, key)
 	return nil
 }
 
-func (s *MemoryKeyStore) ListAliases(_ context.Context, keyID string) ([]AliasEntry, error) {
+func (s *MemoryKeyStore) ListAliases(_ context.Context, accountID, region, keyID string) ([]AliasEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []AliasEntry
 	for _, a := range s.aliases {
+		if a.AccountID != accountID || a.Region != region {
+			continue
+		}
 		if keyID == "" || a.TargetKeyID == keyID {
 			out = append(out, a)
 		}
@@ -215,7 +228,12 @@ func (s *MemoryKeyStore) Reset(ctx context.Context) {
 func (s *MemoryKeyStore) IsEmpty(_ context.Context) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.keys) == 0, nil
+	for _, e := range s.keys {
+		if keyManagerOf(e) != keyManagerAWS {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (s *MemoryKeyStore) Snapshot(_ context.Context, w io.Writer) error {
@@ -246,7 +264,17 @@ func (s *MemoryKeyStore) Restore(_ context.Context, r io.Reader) error {
 		s.keys = snap.Keys
 	}
 	if snap.Aliases != nil {
-		s.aliases = snap.Aliases
+		// Accept snapshots written before aliases were scoped by account and
+		// region: those were keyed by alias name alone.
+		migrated := make(map[string]AliasEntry, len(snap.Aliases))
+		for k, a := range snap.Aliases {
+			if strings.Contains(k, "::") {
+				migrated[k] = a
+				continue
+			}
+			migrated[aliasStoreKey(a.AccountID, a.Region, a.AliasName)] = a
+		}
+		s.aliases = migrated
 	}
 	if snap.Grants != nil {
 		s.grants = snap.Grants

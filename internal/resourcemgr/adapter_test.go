@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"jaiscloud/internal/resourcemgr"
@@ -77,6 +78,15 @@ func (m *memStore) List(_ context.Context, _, _, t, _ string) ([]store.ResourceE
 func (m *memStore) Purge(_ context.Context, _, _, t string) error {
 	for k, e := range m.entries {
 		if e.Type == t {
+			delete(m.entries, k)
+		}
+	}
+	return nil
+}
+
+func (m *memStore) DeleteByTypePrefix(_ context.Context, prefix string) error {
+	for k, e := range m.entries {
+		if strings.HasPrefix(e.Type, prefix) {
 			delete(m.entries, k)
 		}
 	}
@@ -238,4 +248,7 @@ func (s *errStore) List(_ context.Context, _, _, _, _ string) ([]store.ResourceE
 	return nil, s.err
 }
 func (s *errStore) Purge(_ context.Context, _, _, _ string) error { return s.err }
-func (s *errStore) Reset(ctx context.Context)                     {}
+func (s *errStore) DeleteByTypePrefix(_ context.Context, _ string) error {
+	return s.err
+}
+func (s *errStore) Reset(ctx context.Context) {}

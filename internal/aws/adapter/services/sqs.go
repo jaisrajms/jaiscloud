@@ -329,7 +329,12 @@ func extractNumberedList(values url.Values, prefix string) []string {
 func extractNumberedMap(values url.Values, prefix string) map[string]string {
 	result := map[string]string{}
 	for i := 1; ; i++ {
+		// Attribute maps use .Name (Attribute.N.Name); SQS tag maps use .Key
+		// (Tag.N.Key). Accept both so the two shapes cannot drift.
 		name := values.Get(fmt.Sprintf("%s.%d.Name", prefix, i))
+		if name == "" {
+			name = values.Get(fmt.Sprintf("%s.%d.Key", prefix, i))
+		}
 		val := values.Get(fmt.Sprintf("%s.%d.Value", prefix, i))
 		if name == "" {
 			break

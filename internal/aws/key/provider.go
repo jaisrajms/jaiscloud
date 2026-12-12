@@ -23,6 +23,9 @@ import (
 
 const (
 	ciphertextKeyIDLen = 36 // UUID length
+
+	keyManagerCustomer = "CUSTOMER"
+	keyManagerAWS      = "AWS"
 )
 
 // KeyProvider handles KMS API operations.
@@ -31,6 +34,10 @@ type KeyProvider struct {
 	rm    *resourcemgr.Manager
 	// serverDEK is the server data-encryption key used to protect per-KMS-key material.
 	serverDEK []byte
+	// seedAccountID/seedRegion scope the AWS-managed keys and aliases the
+	// provider materializes at startup and after a reset.
+	seedAccountID string
+	seedRegion    string
 }
 
 // New constructs a KeyProvider.
@@ -202,6 +209,13 @@ func (p *KeyProvider) setEnabled(ctx context.Context, nr *model.NormalizedReques
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
+	if keyManagerOf(e) == keyManagerAWS {
+		operation := "kms:EnableKey"
+		if !enabled {
+			operation = "kms:DisableKey"
+		}
+		return nil, managedKeyDenied(e, operation)
+	}
 	e.Enabled = enabled
 	if err := p.store.UpdateKey(ctx, e); err != nil {
 		return nil, fmt.Errorf("kms: update key: %w", err)
@@ -234,6 +248,9 @@ func (p *KeyProvider) ScheduleKeyDeletion(ctx context.Context, nr *model.Normali
 	}
 	if e.PendingDeletion {
 		return nil, model.NewProviderError("KMSInvalidStateException", "key is already pending deletion: "+keyID, 400)
+	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:ScheduleKeyDeletion")
 	}
 
 	deletionDate := nr.Clock.Now().Add(time.Duration(pendingDays) * 24 * time.Hour)
@@ -275,7 +292,8 @@ func (p *KeyProvider) CancelKeyDeletion(ctx context.Context, nr *model.Normalize
 }
 
 func (p *KeyProvider) ListKeys(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	keys, err := p.store.ListKeys(ctx, nr.AccountID)
+	p.ensureManagedKeysForRequest(ctx, nr.AccountID, nr.Region)
+	keys, err := p.store.ListKeys(ctx, nr.AccountID, nr.Region)
 	if err != nil {
 		return nil, fmt.Errorf("kms: list keys: %w", err)
 	}
@@ -313,6 +331,9 @@ func (p *KeyProvider) TagResource(ctx context.Context, nr *model.NormalizedReque
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:TagResource")
+	}
 	newTags := extractTags(nr.Params)
 	if e.Tags == nil {
 		e.Tags = make(map[string]string)
@@ -334,6 +355,9 @@ func (p *KeyProvider) UntagResource(ctx context.Context, nr *model.NormalizedReq
 	e, err := p.store.GetKey(ctx, keyID)
 	if err != nil {
 		return nil, p.keyErr(err)
+	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:UntagResource")
 	}
 	if tagKeys, ok := nr.Params["TagKeys"].([]any); ok {
 		for _, k := range tagKeys {
@@ -391,8 +415,14 @@ func (p *KeyProvider) CreateAlias(ctx context.Context, nr *model.NormalizedReque
 	if !strings.HasPrefix(aliasName, "alias/") {
 		return nil, model.NewProviderError("ValidationException", "AliasName must begin with 'alias/'", 400)
 	}
-	resolvedID, err := p.resolveKeyIDStr(ctx, targetKeyID)
+	if err := requireUnreservedAlias(aliasName, "kms:CreateAlias"); err != nil {
+		return nil, err
+	}
+	resolvedID, err := p.resolveKeyIDStr(ctx, nr.AccountID, nr.Region, targetKeyID)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.requireCustomerManagedKey(ctx, resolvedID, "kms:CreateAlias"); err != nil {
 		return nil, err
 	}
 	if err := p.store.CreateAlias(ctx, AliasEntry{AccountID: nr.AccountID, Region: nr.Region, AliasName: aliasName, TargetKeyID: resolvedID}); err != nil {
@@ -406,7 +436,10 @@ func (p *KeyProvider) CreateAlias(ctx context.Context, nr *model.NormalizedReque
 
 func (p *KeyProvider) DeleteAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	aliasName, _ := nr.Params["AliasName"].(string)
-	if err := p.store.DeleteAlias(ctx, aliasName); err != nil {
+	if err := requireUnreservedAlias(aliasName, "kms:DeleteAlias"); err != nil {
+		return nil, err
+	}
+	if err := p.store.DeleteAlias(ctx, nr.AccountID, nr.Region, aliasName); err != nil {
 		if errors.Is(err, ErrAliasNotFound) {
 			return nil, model.NewProviderError("NotFoundException", "alias not found: "+aliasName, 400)
 		}
@@ -418,11 +451,17 @@ func (p *KeyProvider) DeleteAlias(ctx context.Context, nr *model.NormalizedReque
 func (p *KeyProvider) UpdateAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	aliasName, _ := nr.Params["AliasName"].(string)
 	newTarget, _ := nr.Params["TargetKeyId"].(string)
-	resolvedID, err := p.resolveKeyIDStr(ctx, newTarget)
+	if err := requireUnreservedAlias(aliasName, "kms:UpdateAlias"); err != nil {
+		return nil, err
+	}
+	resolvedID, err := p.resolveKeyIDStr(ctx, nr.AccountID, nr.Region, newTarget)
 	if err != nil {
 		return nil, err
 	}
-	if err := p.store.DeleteAlias(ctx, aliasName); err != nil && !errors.Is(err, ErrAliasNotFound) {
+	if err := p.requireCustomerManagedKey(ctx, resolvedID, "kms:UpdateAlias"); err != nil {
+		return nil, err
+	}
+	if err := p.store.DeleteAlias(ctx, nr.AccountID, nr.Region, aliasName); err != nil && !errors.Is(err, ErrAliasNotFound) {
 		return nil, fmt.Errorf("kms: update alias delete: %w", err)
 	}
 	if err := p.store.CreateAlias(ctx, AliasEntry{AccountID: nr.AccountID, Region: nr.Region, AliasName: aliasName, TargetKeyID: resolvedID}); err != nil {
@@ -432,15 +471,16 @@ func (p *KeyProvider) UpdateAlias(ctx context.Context, nr *model.NormalizedReque
 }
 
 func (p *KeyProvider) ListAliases(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.ensureManagedKeysForRequest(ctx, nr.AccountID, nr.Region)
 	keyID, _ := nr.Params["KeyId"].(string)
 	if keyID != "" {
 		var err error
-		keyID, err = p.resolveKeyIDStr(ctx, keyID)
+		keyID, err = p.resolveKeyIDStr(ctx, nr.AccountID, nr.Region, keyID)
 		if err != nil {
 			return nil, err
 		}
 	}
-	aliases, err := p.store.ListAliases(ctx, keyID)
+	aliases, err := p.store.ListAliases(ctx, nr.AccountID, nr.Region, keyID)
 	if err != nil {
 		return nil, fmt.Errorf("kms: list aliases: %w", err)
 	}
@@ -524,6 +564,13 @@ func (p *KeyProvider) CreateGrant(ctx context.Context, nr *model.NormalizedReque
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
+	}
+	keyEntry, err := p.store.GetKey(ctx, keyID)
+	if err != nil {
+		return nil, p.keyErr(err)
+	}
+	if keyManagerOf(keyEntry) == keyManagerAWS {
+		return nil, managedKeyDenied(keyEntry, "kms:CreateGrant")
 	}
 	granteeARN, _ := nr.Params["GranteePrincipal"].(string)
 	retiringPrincipal, _ := nr.Params["RetiringPrincipal"].(string)
@@ -785,7 +832,7 @@ func (p *KeyProvider) Decrypt(ctx context.Context, nr *model.NormalizedRequest) 
 	}
 	// If the caller supplied a KeyId, verify it matches the key embedded in the blob.
 	if callerKeyID, _ := nr.Params["KeyId"].(string); callerKeyID != "" {
-		resolvedCallerKeyID, resolveErr := p.resolveKeyIDStr(ctx, callerKeyID)
+		resolvedCallerKeyID, resolveErr := p.resolveKeyIDStr(ctx, nr.AccountID, nr.Region, callerKeyID)
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
@@ -948,7 +995,7 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 	}
 
 	dstKeyIDParam, _ := nr.Params["DestinationKeyId"].(string)
-	dstKeyID, err := p.resolveKeyIDStr(ctx, dstKeyIDParam)
+	dstKeyID, err := p.resolveKeyIDStr(ctx, nr.AccountID, nr.Region, dstKeyIDParam)
 	if err != nil {
 		return nil, err
 	}
@@ -1030,6 +1077,9 @@ func (p *KeyProvider) PutKeyPolicy(ctx context.Context, nr *model.NormalizedRequ
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:PutKeyPolicy")
+	}
 	policy, _ := nr.Params["Policy"].(string)
 	e.Policy = policy
 	if err := p.store.UpdateKey(ctx, e); err != nil {
@@ -1064,6 +1114,9 @@ func (p *KeyProvider) EnableKeyRotation(ctx context.Context, nr *model.Normalize
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:EnableKeyRotation")
+	}
 	e.RotationEnabled = true
 	if days, ok := nr.Params["RotationPeriodInDays"]; ok {
 		if d, ok := days.(float64); ok && d > 0 {
@@ -1085,6 +1138,9 @@ func (p *KeyProvider) DisableKeyRotation(ctx context.Context, nr *model.Normaliz
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:DisableKeyRotation")
+	}
 	e.RotationEnabled = false
 	return provider.OK(map[string]any{}), p.store.UpdateKey(ctx, e)
 }
@@ -1102,6 +1158,9 @@ func (p *KeyProvider) RotateKeyOnDemand(ctx context.Context, nr *model.Normalize
 	}
 	if e.PendingDeletion {
 		return nil, model.NewProviderError("KMSInvalidStateException", "key is pending deletion", 400)
+	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:RotateKeyOnDemand")
 	}
 	if isAsymmetricSpec(e.KeySpec) {
 		return nil, model.NewProviderError("UnsupportedOperationException", "on-demand rotation is only supported for SYMMETRIC_DEFAULT keys", 400)
@@ -1551,10 +1610,10 @@ func (a *keyEncryptorAdapter) GenerateDataKey(ctx context.Context, keyID string,
 
 func (p *KeyProvider) resolveKeyID(ctx context.Context, nr *model.NormalizedRequest) (string, error) {
 	raw, _ := nr.Params["KeyId"].(string)
-	return p.resolveKeyIDStr(ctx, raw)
+	return p.resolveKeyIDStr(ctx, nr.AccountID, nr.Region, raw)
 }
 
-func (p *KeyProvider) resolveKeyIDStr(ctx context.Context, raw string) (string, error) {
+func (p *KeyProvider) resolveKeyIDStr(ctx context.Context, accountID, region, raw string) (string, error) {
 	if raw == "" {
 		return "", model.NewProviderError("ValidationException", "KeyId is required", 400)
 	}
@@ -1574,7 +1633,8 @@ func (p *KeyProvider) resolveKeyIDStr(ctx context.Context, raw string) (string, 
 	}
 	// alias/name
 	if strings.HasPrefix(raw, "alias/") {
-		a, err := p.store.GetAlias(ctx, raw)
+		p.ensureManagedKeysForRequest(ctx, accountID, region)
+		a, err := p.store.GetAlias(ctx, accountID, region, raw)
 		if err != nil {
 			if errors.Is(err, ErrAliasNotFound) {
 				return "", model.NewProviderError("NotFoundException", "alias not found: "+raw, 400)
@@ -1779,7 +1839,7 @@ func keyMetadata(e KeyEntry, arn, region, accountID string) map[string]any {
 		"AWSAccountId": accountID,
 		"CreationDate": createdAt.Unix(),
 		"MultiRegion":  e.MultiRegion,
-		"KeyManager":   "CUSTOMER",
+		"KeyManager":   keyManagerOf(e),
 	}
 	if algos := encryptionAlgorithmsForSpec(e.KeySpec); len(algos) > 0 {
 		m["EncryptionAlgorithms"] = algos
@@ -1922,6 +1982,9 @@ func (p *KeyProvider) UpdateKeyDescription(ctx context.Context, nr *model.Normal
 	e, err := p.store.GetKey(ctx, keyID)
 	if err != nil {
 		return nil, p.keyErr(err)
+	}
+	if keyManagerOf(e) == keyManagerAWS {
+		return nil, managedKeyDenied(e, "kms:UpdateKeyDescription")
 	}
 	desc, _ := nr.Params["Description"].(string)
 	e.Description = desc

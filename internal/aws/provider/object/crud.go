@@ -366,6 +366,9 @@ func (p *ObjectProvider) GetObject(ctx context.Context, nr *model.NormalizedRequ
 		if exp := computeLifecycleExpiration(bucketMeta, key, m.LastModified); exp != "" {
 			data["_expiration"] = exp
 		}
+		if rh := restoreHeader(bucketMeta, key); rh != "" {
+			data["_restore"] = rh
+		}
 	}
 	overrides := map[string]string{}
 	for _, pair := range [][2]string{
@@ -498,6 +501,9 @@ func (p *ObjectProvider) HeadObject(ctx context.Context, nr *model.NormalizedReq
 	if bucketMeta, err := p.meta.GetBucket(ctx, bucket); err == nil {
 		if exp := computeLifecycleExpiration(bucketMeta, key, m.LastModified); exp != "" {
 			data["_expiration"] = exp
+		}
+		if rh := restoreHeader(bucketMeta, key); rh != "" {
+			data["_restore"] = rh
 		}
 	}
 	return &model.ProviderResponse{HTTPStatus: 200, Data: data}, nil

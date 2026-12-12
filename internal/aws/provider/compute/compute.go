@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"jaiscloud/internal/aws/identity"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -31,62 +33,175 @@ func New(resources store.ResourceStore, accountID, region string) *ComputeProvid
 	return p
 }
 
-// seedDefaultVPC creates a default VPC + subnets for the given account/region if none exist yet.
-// It is called both at startup (for the configured default account) and lazily for any
-// other account that first issues a DescribeVpcs or similar request.
+// seedDefaultVPC creates or repairs the default VPC, one subnet per modelled
+// availability zone, and the default security group. Each part is idempotent so
+// a persistent store from an older version is repaired rather than duplicated.
 func (p *ComputeProvider) seedDefaultVPC(ctx context.Context, accountID, region string) {
-	// Return if a default VPC already exists (e.g. restarted with persistent mode).
-	entries, _ := p.resources.List(ctx, accountID, region, rtVpc, "")
-	for _, e := range entries {
-		var vpc ec2Vpc
-		json.Unmarshal(e.Data, &vpc)
-		if vpc.IsDefault {
-			return
-		}
-	}
-	// Use a suffix derived from the account so IDs are unique across accounts.
 	acctSuffix := accountID
 	if len(acctSuffix) > 8 {
 		acctSuffix = acctSuffix[len(acctSuffix)-8:]
 	}
-	vpcId := "vpc-dflt" + acctSuffix
-	vpc := ec2Vpc{
-		VpcId:              vpcId,
-		State:              "available",
-		CidrBlock:          "172.31.0.0/16",
-		IsDefault:          true,
-		EnableDnsSupport:   true,
-		EnableDnsHostnames: true,
-	}
-	data, _ := json.Marshal(vpc)
-	_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtVpc, ID: vpcId, Data: data, Seeded: true})
+	vpcID := "vpc-dflt" + acctSuffix
 
-	// Seed three default subnets in different AZs.
-	azCidrs := [][2]string{
-		{"us-east-1a", "172.31.0.0/20"},
-		{"us-east-1b", "172.31.16.0/20"},
-		{"us-east-1c", "172.31.32.0/20"},
+	var vpc ec2Vpc
+	entry, err := p.resources.Get(ctx, accountID, region, rtVpc, vpcID)
+	if err == nil {
+		_ = json.Unmarshal(entry.Data, &vpc)
+	} else {
+		// Older seed versions used the same deterministic id; if a default VPC
+		// exists under another id, use it instead of creating a duplicate.
+		entries, _ := p.resources.List(ctx, accountID, region, rtVpc, "")
+		for _, e := range entries {
+			var candidate ec2Vpc
+			if json.Unmarshal(e.Data, &candidate) == nil && candidate.IsDefault {
+				vpc = candidate
+				vpcID = candidate.VpcId
+				entry = e
+				break
+			}
+		}
 	}
-	for i, azCidr := range azCidrs {
-		subnetId := fmt.Sprintf("subnet-dflt%s%04d", acctSuffix, i+1)
+	if vpc.VpcId == "" {
+		vpc = ec2Vpc{
+			VpcId:              vpcID,
+			State:              "available",
+			CidrBlock:          "172.31.0.0/16",
+			IsDefault:          true,
+			EnableDnsSupport:   true,
+			EnableDnsHostnames: true,
+		}
+	}
+	// Repair fields older seeds left empty.
+	vpc.OwnerId = accountID
+	vpc.State = "available"
+	vpc.CidrBlock = "172.31.0.0/16"
+	vpc.IsDefault = true
+	vpc.EnableDnsSupport = true
+	vpc.EnableDnsHostnames = true
+	data, _ := json.Marshal(vpc)
+	if entry.ID == "" {
+		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtVpc, ID: vpcID, Data: data, Seeded: true})
+	} else {
+		entry.Data = data
+		entry.Seeded = true
+		_ = p.resources.Upsert(ctx, accountID, region, entry)
+	}
+
+	zones := identity.AvailabilityZones(region)
+	if len(zones) == 0 {
+		zones = []string{region + "a"}
+	}
+	for i, az := range zones {
+		subnetID := fmt.Sprintf("subnet-dflt%s%04d", acctSuffix, i+1)
+		cidr := fmt.Sprintf("172.31.%d.0/20", i*16)
 		subnet := ec2Subnet{
-			SubnetId:                subnetId,
-			VpcId:                   vpcId,
-			CidrBlock:               azCidr[1],
-			AvailabilityZone:        azCidr[0],
+			SubnetId:                subnetID,
+			VpcId:                   vpcID,
+			OwnerId:                 accountID,
+			CidrBlock:               cidr,
+			AvailabilityZone:        az,
 			AvailableIpAddressCount: 4091,
 			State:                   "available",
 			IsDefault:               true,
 			MapPublicIpOnLaunch:     true,
 		}
 		sdata, _ := json.Marshal(subnet)
-		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtSubnet, ID: subnetId, Data: sdata, Seeded: true})
+		existing, getErr := p.resources.Get(ctx, accountID, region, rtSubnet, subnetID)
+		if getErr == nil {
+			var old ec2Subnet
+			_ = json.Unmarshal(existing.Data, &old)
+			if existing.Seeded && (old.AvailabilityZone != az || old.CidrBlock != cidr || old.OwnerId == "") {
+				existing.Data = sdata
+				existing.Seeded = true
+				_ = p.resources.Upsert(ctx, accountID, region, existing)
+			}
+			continue
+		}
+		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtSubnet, ID: subnetID, Data: sdata, Seeded: true})
+	}
+
+	// The default security group is the one named "default" in the default VPC.
+	sgID := "sg-dflt" + acctSuffix
+	if _, err := p.resources.Get(ctx, accountID, region, rtSecurityGroup, sgID); err != nil {
+		// Reuse a "default" group that already exists under another id.
+		groups, _ := p.resources.List(ctx, accountID, region, rtSecurityGroup, "")
+		exists := false
+		for _, e := range groups {
+			var existing securityGroup
+			if json.Unmarshal(e.Data, &existing) == nil && existing.GroupName == "default" && existing.VpcId == vpcID {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			sg := securityGroup{
+				GroupId:     sgID,
+				GroupName:   "default",
+				Description: "default VPC security group",
+				VpcId:       vpcID,
+				OwnerId:     accountID,
+				IngressRules: []map[string]any{{
+					"IpProtocol": "-1",
+					"FromPort":   "",
+					"ToPort":     "",
+					"UserIdGroupPairs": []map[string]any{{
+						"GroupId": sgID,
+						"UserId":  accountID,
+					}},
+				}},
+				EgressRules: []map[string]any{{
+					"IpProtocol": "-1",
+					"FromPort":   "",
+					"ToPort":     "",
+					"IpRanges":   []map[string]any{{"CidrIp": "0.0.0.0/0"}},
+				}},
+			}
+			sgData, _ := json.Marshal(sg)
+			_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtSecurityGroup, ID: sgID, Data: sgData, Seeded: true})
+		}
+	}
+
+	// Default internet gateway and main route table. These make the default VPC
+	// usable by clients that resolve the default network before creating
+	// anything of their own.
+	igwID := "igw-dflt" + acctSuffix
+	if _, err := p.resources.Get(ctx, accountID, region, rtIGW, igwID); err != nil {
+		igw := ec2IGW{
+			InternetGatewayId: igwID,
+			OwnerId:           accountID,
+			Attachments:       []map[string]string{{"VpcId": vpcID, "State": "available"}},
+		}
+		igwData, _ := json.Marshal(igw)
+		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtIGW, ID: igwID, Data: igwData, Seeded: true})
+	}
+	rtbID := "rtb-dflt" + acctSuffix
+	if _, err := p.resources.Get(ctx, accountID, region, rtRouteTable, rtbID); err != nil {
+		rt := ec2RouteTable{
+			RouteTableId: rtbID,
+			VpcId:        vpcID,
+			OwnerId:      accountID,
+			Routes: []map[string]any{
+				{"DestinationCidrBlock": "local", "GatewayId": "local", "State": "active"},
+				{"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": igwID, "State": "active"},
+			},
+		}
+		rtData, _ := json.Marshal(rt)
+		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtRouteTable, ID: rtbID, Data: rtData, Seeded: true})
 	}
 }
 
 // Reset implements admin.Resetter — reseeds the default VPC after a store wipe.
 func (p *ComputeProvider) Reset(ctx context.Context) {
-	p.seedDefaultVPC(context.Background(), p.accountID, p.region)
+	p.seedDefaultVPC(ctx, p.accountID, p.region)
+}
+
+// Name implements admin.PostRestoreHook.
+func (p *ComputeProvider) Name() string { return "ec2-defaults" }
+
+// OnRestore re-creates the default network after a state import.
+func (p *ComputeProvider) OnRestore(ctx context.Context) error {
+	p.seedDefaultVPC(ctx, p.accountID, p.region)
+	return nil
 }
 
 func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
@@ -117,6 +232,8 @@ func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
 		"Compute.DescribeKeyPairs": p.DescribeKeyPairs,
 		"Compute.DeleteKeyPair":    p.DeleteKeyPair,
 		"Compute.ImportKeyPair":    p.ImportKeyPair,
+		// Availability Zones
+		"Compute.DescribeAvailabilityZones": p.DescribeAvailabilityZones,
 		// VPC
 		"Compute.CreateVpc":          p.CreateVpc,
 		"Compute.DescribeVpcs":       p.DescribeVpcs,
@@ -269,6 +386,7 @@ func stateCode(state string) string {
 // ─── Instance operations ──────────────────────────────────────────────────────
 
 func (p *ComputeProvider) RunInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	imageId := strParam(nr.Params, "ImageId")
 	instanceType := strParam(nr.Params, "InstanceType")
 	if instanceType == "" {
@@ -926,6 +1044,7 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 }
 
 func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "GroupId")
 	filters := parseEC2Filters(nr.Params)
 	if err := validateFilterNames(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
@@ -1054,6 +1173,18 @@ func parseSGRules(params map[string]any) []map[string]any {
 		if len(ipRanges) > 0 {
 			rule["IpRanges"] = ipRanges
 		}
+		var groupPairs []map[string]any
+		for j := 1; ; j++ {
+			groupID := strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.GroupId", i, j))
+			userID := strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.UserId", i, j))
+			if groupID == "" && userID == "" {
+				break
+			}
+			groupPairs = append(groupPairs, map[string]any{"GroupId": groupID, "UserId": userID})
+		}
+		if len(groupPairs) > 0 {
+			rule["UserIdGroupPairs"] = groupPairs
+		}
 		rules = append(rules, rule)
 	}
 	// Fallback: legacy single-rule without index (IpPermissions.1.*).
@@ -1178,6 +1309,32 @@ func (p *ComputeProvider) ImportKeyPair(ctx context.Context, nr *model.Normalize
 		"KeyName":        kp.KeyName,
 		"KeyFingerprint": kp.KeyFingerprint,
 	}), nil
+}
+
+// ─── Availability Zones ───────────────────────────────────────────────────────
+
+func (p *ComputeProvider) DescribeAvailabilityZones(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
+	requested := map[string]bool{}
+	for i := 1; ; i++ {
+		name, _ := nr.Params[fmt.Sprintf("ZoneName.%d", i)].(string)
+		if name == "" {
+			break
+		}
+		requested[name] = true
+	}
+	zones := []map[string]any{}
+	for _, name := range identity.AvailabilityZones(nr.Region) {
+		if len(requested) > 0 && !requested[name] {
+			continue
+		}
+		zones = append(zones, map[string]any{
+			"ZoneName":   name,
+			"ZoneState":  "available",
+			"RegionName": nr.Region,
+		})
+	}
+	return provider.OK(map[string]any{"AvailabilityZones": zones}), nil
 }
 
 // ─── VPC operations ───────────────────────────────────────────────────────────
@@ -1309,6 +1466,7 @@ type ec2Subnet struct {
 	SubnetId                string            `json:"SubnetId"`
 	State                   string            `json:"State"`
 	VpcId                   string            `json:"VpcId"`
+	OwnerId                 string            `json:"OwnerId"`
 	CidrBlock               string            `json:"CidrBlock"`
 	AvailabilityZone        string            `json:"AvailabilityZone"`
 	AvailableIpAddressCount int               `json:"AvailableIpAddressCount"`
@@ -1321,8 +1479,58 @@ func (p *ComputeProvider) CreateSubnet(ctx context.Context, nr *model.Normalized
 	vpcId := strParam(nr.Params, "VpcId")
 	cidr := strParam(nr.Params, "CidrBlock")
 	az := strParam(nr.Params, "AvailabilityZone")
+	if vpcId == "" {
+		return nil, &model.ProviderError{Code: "MissingParameter", Message: "VpcId is required", HTTPStatus: http.StatusBadRequest}
+	}
+	vpcEntry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtVpc, vpcId)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "InvalidVpcID.NotFound", Message: fmt.Sprintf("The vpc ID '%s' does not exist", vpcId), HTTPStatus: http.StatusBadRequest}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var vpc ec2Vpc
+	_ = json.Unmarshal(vpcEntry.Data, &vpc)
+
+	zones := identity.AvailabilityZones(nr.Region)
 	if az == "" {
-		az = nr.Region + "a"
+		if len(zones) > 0 {
+			az = zones[0]
+		} else {
+			az = nr.Region + "a"
+		}
+	} else if len(zones) > 0 && !containsStr(zones, az) {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue",
+			Message:    fmt.Sprintf("Value (%s) for parameter availabilityZone is invalid. Subnets can currently only be created in the following availability zones: %s.", az, strings.Join(zones, ", ")),
+			HTTPStatus: http.StatusBadRequest}
+	}
+
+	_, subnetNet, parseErr := net.ParseCIDR(cidr)
+	if parseErr != nil || subnetNet.IP.To4() == nil {
+		return nil, &model.ProviderError{Code: "InvalidSubnet.Range", Message: fmt.Sprintf("The CIDR '%s' is invalid.", cidr), HTTPStatus: http.StatusBadRequest}
+	}
+	ones, _ := subnetNet.Mask.Size()
+	if ones < 16 || ones > 28 {
+		return nil, &model.ProviderError{Code: "InvalidSubnet.Range", Message: fmt.Sprintf("The CIDR '%s' is invalid.", cidr), HTTPStatus: http.StatusBadRequest}
+	}
+	_, vpcNet, vpcParseErr := net.ParseCIDR(vpc.CidrBlock)
+	if vpcParseErr == nil {
+		if !vpcNet.Contains(subnetNet.IP) || !vpcNet.Contains(lastIP(subnetNet)) {
+			return nil, &model.ProviderError{Code: "InvalidSubnet.Range", Message: fmt.Sprintf("The CIDR '%s' is invalid.", cidr), HTTPStatus: http.StatusBadRequest}
+		}
+	}
+	existingSubnets, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtSubnet, "")
+	for _, e := range existingSubnets {
+		var existing ec2Subnet
+		if json.Unmarshal(e.Data, &existing) != nil || existing.VpcId != vpcId {
+			continue
+		}
+		_, other, otherErr := net.ParseCIDR(existing.CidrBlock)
+		if otherErr == nil && cidrsOverlap(subnetNet, other) {
+			return nil, &model.ProviderError{Code: "InvalidSubnet.Conflict",
+				Message:    fmt.Sprintf("The CIDR '%s' conflicts with another subnet", subnetNet.String()),
+				HTTPStatus: http.StatusBadRequest}
+		}
 	}
 
 	subnetId := newID("subnet")
@@ -1334,9 +1542,10 @@ func (p *ComputeProvider) CreateSubnet(ctx context.Context, nr *model.Normalized
 		SubnetId:                subnetId,
 		State:                   "available",
 		VpcId:                   vpcId,
-		CidrBlock:               cidr,
+		OwnerId:                 nr.AccountID,
+		CidrBlock:               subnetNet.String(),
 		AvailabilityZone:        az,
-		AvailableIpAddressCount: 251,
+		AvailableIpAddressCount: (1 << (32 - ones)) - 5,
 	}
 	data, _ := json.Marshal(sn)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtSubnet, ID: sn.SubnetId, Data: data}); err != nil {
@@ -1353,7 +1562,25 @@ func (p *ComputeProvider) CreateSubnet(ctx context.Context, nr *model.Normalized
 	return provider.OK(map[string]any{"Subnet": subnetToWire(sn)}), nil
 }
 
+func lastIP(n *net.IPNet) net.IP {
+	ip := n.IP.To4()
+	if ip == nil {
+		return n.IP
+	}
+	out := make(net.IP, len(ip))
+	copy(out, ip)
+	for i := range out {
+		out[i] |= ^n.Mask[i]
+	}
+	return out
+}
+
+func cidrsOverlap(a, b *net.IPNet) bool {
+	return a.Contains(b.IP) || b.Contains(a.IP)
+}
+
 func (p *ComputeProvider) DescribeSubnets(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "SubnetId")
 	filters := parseEC2Filters(nr.Params)
 	if err := validateFilterNames(filters, "subnet-id", "vpc-id", "availability-zone", "cidr-block", "state", "default-for-az", "tag-key"); err != nil {
@@ -1402,6 +1629,7 @@ func subnetToWire(sn ec2Subnet) map[string]any {
 		"SubnetId":                sn.SubnetId,
 		"State":                   sn.State,
 		"VpcId":                   sn.VpcId,
+		"OwnerId":                 sn.OwnerId,
 		"CidrBlock":               sn.CidrBlock,
 		"AvailabilityZone":        sn.AvailabilityZone,
 		"AvailableIpAddressCount": strconv.Itoa(sn.AvailableIpAddressCount),
@@ -1432,6 +1660,7 @@ func (p *ComputeProvider) CreateInternetGateway(ctx context.Context, nr *model.N
 }
 
 func (p *ComputeProvider) DescribeInternetGateways(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "InternetGatewayId")
 	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtIGW, "")
 	igws := []map[string]any{}
@@ -1522,6 +1751,7 @@ func (p *ComputeProvider) CreateRouteTable(ctx context.Context, nr *model.Normal
 }
 
 func (p *ComputeProvider) DescribeRouteTables(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "RouteTableId")
 	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtRouteTable, "")
 	rts := []map[string]any{}

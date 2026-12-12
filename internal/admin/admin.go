@@ -36,6 +36,11 @@ type ScopedResetter interface {
 	ResetAccount(account string)
 }
 
+// ServiceResetFunc wipes the control-plane and data-plane state owned by one
+// service. It is registered by the cloud binary, which knows how a service's
+// state is partitioned across stores.
+type ServiceResetFunc func(ctx context.Context) error
+
 // CloudMismatchError is returned when the snapshot cloud does not match the running binary cloud.
 // Field is named Code (not Error) to avoid shadowing the error interface method.
 type CloudMismatchError struct {
@@ -117,6 +122,7 @@ type Handler struct {
 	lifecycleMu      sync.Mutex // one park/resume at a time
 	meta             HandlerMeta
 	resetters        []Resetter
+	serviceResetters map[string]ServiceResetFunc
 	parkers          []Parker
 	resumers         []Resumer
 	snapshotters     map[string]Snapshotter
@@ -225,6 +231,20 @@ func (h *Handler) RegisterResetter(r Resetter) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.resetters = append(h.resetters, r)
+}
+
+// RegisterServiceResetter adds a per-service reset. The name is the AWS wire
+// service name (e.g. "sqs"); it is what POST /_jaiscloud/reset?service= uses.
+func (h *Handler) RegisterServiceResetter(name string, fn ServiceResetFunc) {
+	if name == "" || fn == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.serviceResetters == nil {
+		h.serviceResetters = make(map[string]ServiceResetFunc)
+	}
+	h.serviceResetters[name] = fn
 }
 
 // RegisterParker adds an engine hook that quiesces its compute on
@@ -375,15 +395,25 @@ func (h *Handler) Doctor(w http.ResponseWriter, r *http.Request) {
 //
 //	?account=111111111111              — wipes one account across all regions
 //	?account=111111111111&region=us-east-1 — wipes one (account, region)
+//	?service=sqs                       — wipes one service's state
+//	?services=sqs,sns                  — wipes several services' state
 //
-// Without params, all state is wiped (original behaviour).
+// Without params, all state is wiped (original behaviour). A service reset
+// takes precedence over account/region narrowing; it is the cloud binary's
+// service-specific reset and may include data-plane stores.
 func (h *Handler) Reset(w http.ResponseWriter, r *http.Request) {
 	account := r.URL.Query().Get("account")
 	region := r.URL.Query().Get("region")
+	serviceParam := r.URL.Query().Get("service")
+	servicesParam := r.URL.Query().Get("services")
 
 	h.mu.Lock()
 	resetters := make([]Resetter, len(h.resetters))
 	copy(resetters, h.resetters)
+	serviceResetters := make(map[string]ServiceResetFunc, len(h.serviceResetters))
+	for name, fn := range h.serviceResetters {
+		serviceResetters[name] = fn
+	}
 	barrier := h.barrier
 	h.mu.Unlock()
 
@@ -398,6 +428,46 @@ func (h *Handler) Reset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if serviceParam != "" || servicesParam != "" {
+		names := splitServices(serviceParam, servicesParam)
+		if len(names) == 0 {
+			http.Error(w, "reset: no service named", http.StatusBadRequest)
+			return
+		}
+		var unknown []string
+		for _, name := range names {
+			if _, ok := serviceResetters[name]; !ok {
+				unknown = append(unknown, name)
+			}
+		}
+		if len(unknown) > 0 {
+			sort.Strings(unknown)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":              "unknown_service",
+				"message":            "unknown service(s): " + strings.Join(unknown, ", "),
+				"supported_services": sortedServiceNames(serviceResetters),
+			})
+			return
+		}
+		for _, name := range names {
+			if err := serviceResetters[name](ctx); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error":   "reset_failed",
+					"service": name,
+					"message": err.Error(),
+				})
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "reset", "services": names})
+		return
+	}
+
 	for _, rs := range resetters {
 		if account == "" {
 			rs.Reset(ctx)
@@ -422,6 +492,33 @@ func (h *Handler) Reset(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(map[string]string{"status": "reset"}); err != nil {
 		slog.Warn("admin: reset encode failed", "err", err)
 	}
+}
+
+func splitServices(single, many string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	add(single)
+	add(many)
+	return out
+}
+
+func sortedServiceNames(m map[string]ServiceResetFunc) []string {
+	out := make([]string, 0, len(m))
+	for name := range m {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Park handles POST /_jaiscloud/park — runs every registered engine hook so a

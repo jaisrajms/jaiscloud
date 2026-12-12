@@ -26,6 +26,7 @@ type KeyEntry struct {
 	KeyUsage        string // "ENCRYPT_DECRYPT" | "SIGN_VERIFY" | "GENERATE_VERIFY_MAC"
 	KeySpec         string // "SYMMETRIC_DEFAULT" | "RSA_2048" | "ECC_NIST_P256" | "HMAC_256" | ...
 	Origin          string // "AWS_KMS" | "EXTERNAL"
+	KeyManager      string // "CUSTOMER" (default) | "AWS" (AWS-managed service key)
 	Tags            map[string]string
 	// KeyMaterial is the AES-GCM–encrypted symmetric key (32 bytes for SYMMETRIC_DEFAULT,
 	// variable for HMAC). Nil for asymmetric keys that use PrivateKey instead.
@@ -81,13 +82,13 @@ type KeyStore interface {
 	GetKey(ctx context.Context, keyID string) (KeyEntry, error)
 	UpdateKey(ctx context.Context, e KeyEntry) error
 	DeleteKey(ctx context.Context, keyID string) error
-	ListKeys(ctx context.Context, accountID string) ([]KeyEntry, error)
+	ListKeys(ctx context.Context, accountID, region string) ([]KeyEntry, error)
 
 	// Alias operations
 	CreateAlias(ctx context.Context, e AliasEntry) error
-	GetAlias(ctx context.Context, aliasName string) (AliasEntry, error)
-	DeleteAlias(ctx context.Context, aliasName string) error
-	ListAliases(ctx context.Context, keyID string) ([]AliasEntry, error)
+	GetAlias(ctx context.Context, accountID, region, aliasName string) (AliasEntry, error)
+	DeleteAlias(ctx context.Context, accountID, region, aliasName string) error
+	ListAliases(ctx context.Context, accountID, region, keyID string) ([]AliasEntry, error)
 
 	// Grant operations
 	CreateGrant(ctx context.Context, e GrantEntry) error

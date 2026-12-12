@@ -15,6 +15,7 @@ import (
 	"hash"
 	"hash/crc32"
 	"io"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
@@ -144,9 +145,39 @@ func (p *ObjectProvider) Routes() map[string]provider.HandlerFunc {
 		"Object.DeleteBucketWebsite":     p.DeleteBucketWebsite,
 		"Object.PutBucketLogging":        p.PutBucketLogging,
 		"Object.GetBucketLogging":        p.GetBucketLogging,
+		"Object.DeleteBucketLogging":     p.notImplemented("DeleteBucketLogging"),
 		"Object.PutBucketReplication":    p.PutBucketReplication,
 		"Object.GetBucketReplication":    p.GetBucketReplication,
 		"Object.DeleteBucketReplication": p.DeleteBucketReplication,
+		// Bucket configuration surfaces
+		"Object.GetBucketAccelerateConfiguration": p.GetBucketAccelerateConfiguration,
+		"Object.PutBucketAccelerateConfiguration": p.PutBucketAccelerateConfiguration,
+		"Object.GetBucketRequestPayment":          p.GetBucketRequestPayment,
+		"Object.PutBucketRequestPayment":          p.PutBucketRequestPayment,
+		"Object.GetPublicAccessBlock":             p.GetPublicAccessBlock,
+		"Object.PutPublicAccessBlock":             p.PutPublicAccessBlock,
+		"Object.DeletePublicAccessBlock":          p.DeletePublicAccessBlock,
+		// Known gaps: fail loudly instead of falling through to a bucket list
+		// or a bucket delete.
+		"Object.GetBucketPolicyStatus":                       p.notImplemented("GetBucketPolicyStatus"),
+		"Object.GetBucketAnalyticsConfiguration":             p.GetBucketAnalyticsConfiguration,
+		"Object.ListBucketAnalyticsConfigurations":           p.ListBucketAnalyticsConfigurations,
+		"Object.PutBucketAnalyticsConfiguration":             p.PutBucketAnalyticsConfiguration,
+		"Object.DeleteBucketAnalyticsConfiguration":          p.DeleteBucketAnalyticsConfiguration,
+		"Object.GetBucketInventoryConfiguration":             p.GetBucketInventoryConfiguration,
+		"Object.ListBucketInventoryConfigurations":           p.ListBucketInventoryConfigurations,
+		"Object.PutBucketInventoryConfiguration":             p.PutBucketInventoryConfiguration,
+		"Object.DeleteBucketInventoryConfiguration":          p.DeleteBucketInventoryConfiguration,
+		"Object.GetBucketMetricsConfiguration":               p.GetBucketMetricsConfiguration,
+		"Object.ListBucketMetricsConfigurations":             p.ListBucketMetricsConfigurations,
+		"Object.PutBucketMetricsConfiguration":               p.PutBucketMetricsConfiguration,
+		"Object.DeleteBucketMetricsConfiguration":            p.DeleteBucketMetricsConfiguration,
+		"Object.GetBucketIntelligentTieringConfiguration":    p.GetBucketIntelligentTieringConfiguration,
+		"Object.ListBucketIntelligentTieringConfigurations":  p.ListBucketIntelligentTieringConfigurations,
+		"Object.PutBucketIntelligentTieringConfiguration":    p.PutBucketIntelligentTieringConfiguration,
+		"Object.DeleteBucketIntelligentTieringConfiguration": p.DeleteBucketIntelligentTieringConfiguration,
+		"Object.GetObjectTorrent":                            p.notImplemented("GetObjectTorrent"),
+		"Object.RestoreObject":                               p.RestoreObject,
 		// S3 Batch Operations — not yet implemented
 		"Object.CreateJob":         p.notImplemented("CreateJob (S3 Batch Operations)"),
 		"Object.ListJobs":          p.notImplemented("ListJobs (S3 Batch Operations)"),
@@ -160,14 +191,16 @@ func (p *ObjectProvider) stub(_ context.Context, _ *model.NormalizedRequest) (*m
 	return provider.OK(map[string]any{}), nil
 }
 
-// notImplemented returns a HandlerFunc that always responds with HTTP 501 and a
-// clear "planned for future release" message.
+// notImplemented returns a HandlerFunc that always responds with HTTP 501 and
+// an S3-shaped NotImplemented error. The warn log names the operation so a
+// silent fall-through cannot hide a gap.
 func (p *ObjectProvider) notImplemented(op string) provider.HandlerFunc {
 	return func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		slog.Warn("aws: operation not implemented", "service", "s3", "operation", op)
 		return nil, model.NewProviderError(
-			"UnsupportedOperation",
-			op+" is not yet implemented in JaisCloud. This feature is planned for a future release. "+
-				"Please open an issue at https://github.com/jaisrajms/jaiscloud/issues to track progress or request prioritization.",
+			"NotImplemented",
+			op+" is not implemented by JaisCloud. "+
+				"Please open an issue at https://github.com/jaisrajms/jaiscloud/issues to request it.",
 			501,
 		)
 	}

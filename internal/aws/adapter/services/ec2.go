@@ -202,6 +202,19 @@ func encodeEC2Result(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</imagesSet>")
+	// ── Availability Zones ────────────────────────────────────────────────────
+	case "DescribeAvailabilityZones":
+		sb.WriteString("<availabilityZoneInfo>")
+		if zones, ok := data["AvailabilityZones"].([]map[string]any); ok {
+			for _, zone := range zones {
+				sb.WriteString("<item>")
+				sb.WriteString(xmlTag("zoneName", str(zone["ZoneName"])))
+				sb.WriteString(xmlTag("zoneState", str(zone["ZoneState"])))
+				sb.WriteString(xmlTag("regionName", str(zone["RegionName"])))
+				sb.WriteString("</item>")
+			}
+		}
+		sb.WriteString("</availabilityZoneInfo>")
 	// ── VPC ───────────────────────────────────────────────────────────────────
 	case "CreateVpc":
 		if vpc, ok := data["Vpc"].(map[string]any); ok {
@@ -451,6 +464,9 @@ func encodeSubnet(sn map[string]any) string {
 	sb.WriteString(xmlTag("subnetId", str(sn["SubnetId"])))
 	sb.WriteString(xmlTag("state", str(sn["State"])))
 	sb.WriteString(xmlTag("vpcId", str(sn["VpcId"])))
+	if owner := str(sn["OwnerId"]); owner != "" {
+		sb.WriteString(xmlTag("ownerId", owner))
+	}
 	sb.WriteString(xmlTag("cidrBlock", str(sn["CidrBlock"])))
 	sb.WriteString(xmlTag("availableIpAddressCount", str(sn["AvailableIpAddressCount"])))
 	sb.WriteString(xmlTag("availabilityZone", str(sn["AvailabilityZone"])))
@@ -491,9 +507,27 @@ func encodeNatGateway(ngw map[string]any) string {
 
 // encodeSGIPPermissions serialises a slice of SG rules as <ipPermissions> or
 // <ipPermissionsEgress> XML items.
+// mapSlice normalises the []map[string]any / []any shapes a value takes after
+// a JSON store round-trip.
+func mapSlice(v any) []map[string]any {
+	switch items := v.(type) {
+	case []map[string]any:
+		return items
+	case []any:
+		out := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func encodeSGIPPermissions(label string, v any) string {
-	rules, ok := v.([]map[string]any)
-	if !ok || len(rules) == 0 {
+	rules := mapSlice(v)
+	if len(rules) == 0 {
 		return "<" + label + "/>"
 	}
 	var sb strings.Builder
@@ -501,9 +535,13 @@ func encodeSGIPPermissions(label string, v any) string {
 	for _, r := range rules {
 		sb.WriteString("<item>")
 		sb.WriteString(xmlTag("ipProtocol", str(r["IpProtocol"])))
-		sb.WriteString(xmlTag("fromPort", str(r["FromPort"])))
-		sb.WriteString(xmlTag("toPort", str(r["ToPort"])))
-		if ranges, ok := r["IpRanges"].([]map[string]any); ok && len(ranges) > 0 {
+		if from := str(r["FromPort"]); from != "" {
+			sb.WriteString(xmlTag("fromPort", from))
+		}
+		if to := str(r["ToPort"]); to != "" {
+			sb.WriteString(xmlTag("toPort", to))
+		}
+		if ranges := mapSlice(r["IpRanges"]); len(ranges) > 0 {
 			sb.WriteString("<ipRanges>")
 			for _, rng := range ranges {
 				sb.WriteString("<item>")
@@ -516,6 +554,18 @@ func encodeSGIPPermissions(label string, v any) string {
 			sb.WriteString("</ipRanges>")
 		} else {
 			sb.WriteString("<ipRanges/>")
+		}
+		if pairs := mapSlice(r["UserIdGroupPairs"]); len(pairs) > 0 {
+			sb.WriteString("<groups>")
+			for _, pair := range pairs {
+				sb.WriteString("<item>")
+				sb.WriteString(xmlTag("userId", str(pair["UserId"])))
+				sb.WriteString(xmlTag("groupId", str(pair["GroupId"])))
+				sb.WriteString("</item>")
+			}
+			sb.WriteString("</groups>")
+		} else {
+			sb.WriteString("<groups/>")
 		}
 		sb.WriteString("</item>")
 	}

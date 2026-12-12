@@ -215,7 +215,7 @@ func buildIAMResult(action string, data map[string]any) string {
 	case "CreateRole", "GetRole":
 		if r, ok := data["Role"].(map[string]any); ok {
 			sb.WriteString("<Role>")
-			sb.WriteString(roleInline(r))
+			sb.WriteString(roleInline(r, true))
 			sb.WriteString("</Role>")
 		}
 	case "ListRoles":
@@ -223,7 +223,7 @@ func buildIAMResult(action string, data map[string]any) string {
 		if roles, ok := data["Roles"].([]map[string]any); ok {
 			for _, r := range roles {
 				sb.WriteString("<member>")
-				sb.WriteString(roleInline(r))
+				sb.WriteString(roleInline(r, false))
 				sb.WriteString("</member>")
 			}
 		}
@@ -291,7 +291,7 @@ func buildIAMResult(action string, data map[string]any) string {
 	case "CreateUser", "GetUser":
 		if u, ok := data["User"].(map[string]any); ok {
 			sb.WriteString("<User>")
-			sb.WriteString(userInline(u))
+			sb.WriteString(userInline(u, true))
 			sb.WriteString("</User>")
 		}
 	case "ListUsers":
@@ -299,7 +299,7 @@ func buildIAMResult(action string, data map[string]any) string {
 		if users, ok := data["Users"].([]map[string]any); ok {
 			for _, u := range users {
 				sb.WriteString("<member>")
-				sb.WriteString(userInline(u))
+				sb.WriteString(userInline(u, false))
 				sb.WriteString("</member>")
 			}
 		}
@@ -422,7 +422,7 @@ func buildIAMResult(action string, data map[string]any) string {
 		if users, ok := data["Users"].([]map[string]any); ok {
 			for _, u := range users {
 				sb.WriteString("<member>")
-				sb.WriteString(userInline(u))
+				sb.WriteString(userInline(u, false))
 				sb.WriteString("</member>")
 			}
 		}
@@ -533,7 +533,7 @@ func xmlPaginationFields(data map[string]any) string {
 }
 
 // roleInline outputs Role fields without a wrapper element (for use inside <member> or <Role>).
-func roleInline(r map[string]any) string {
+func roleInline(r map[string]any, detailed bool) string {
 	var sb strings.Builder
 	sb.WriteString(xmlTag("RoleName", str(r["RoleName"])))
 	sb.WriteString(xmlTag("RoleId", str(r["RoleId"])))
@@ -541,7 +541,13 @@ func roleInline(r map[string]any) string {
 	sb.WriteString(xmlTag("Path", str(r["Path"])))
 	sb.WriteString(xmlTag("AssumeRolePolicyDocument", str(r["AssumeRolePolicyDocument"])))
 	sb.WriteString(xmlTag("Description", str(r["Description"])))
+	if v := r["MaxSessionDuration"]; v != nil {
+		sb.WriteString(xmlTag("MaxSessionDuration", str(v)))
+	}
 	sb.WriteString(xmlTag("CreateDate", str(r["CreateDate"])))
+	if detailed {
+		sb.WriteString(tagsInline(r["Tags"]))
+	}
 	return sb.String()
 }
 
@@ -567,13 +573,33 @@ func policyVersionInline(v map[string]any) string {
 	return sb.String()
 }
 
-func userInline(u map[string]any) string {
+func userInline(u map[string]any, detailed bool) string {
 	var sb strings.Builder
 	sb.WriteString(xmlTag("UserName", str(u["UserName"])))
 	sb.WriteString(xmlTag("UserId", str(u["UserId"])))
 	sb.WriteString(xmlTag("Arn", str(u["Arn"])))
 	sb.WriteString(xmlTag("Path", str(u["Path"])))
 	sb.WriteString(xmlTag("CreateDate", str(u["CreateDate"])))
+	if detailed {
+		sb.WriteString(tagsInline(u["Tags"]))
+	}
+	return sb.String()
+}
+
+func tagsInline(v any) string {
+	var sb strings.Builder
+	tags, _ := v.([]map[string]any)
+	if len(tags) == 0 {
+		return ""
+	}
+	sb.WriteString("<Tags>")
+	for _, t := range tags {
+		sb.WriteString("<member>")
+		sb.WriteString(xmlTag("Key", str(t["Key"])))
+		sb.WriteString(xmlTag("Value", str(t["Value"])))
+		sb.WriteString("</member>")
+	}
+	sb.WriteString("</Tags>")
 	return sb.String()
 }
 
@@ -598,7 +624,7 @@ func instanceProfileInline(ip map[string]any) string {
 	if roles, ok := ip["Roles"].([]map[string]any); ok {
 		for _, r := range roles {
 			sb.WriteString("<member>")
-			sb.WriteString(roleInline(r))
+			sb.WriteString(roleInline(r, false))
 			sb.WriteString("</member>")
 		}
 	}
@@ -607,11 +633,11 @@ func instanceProfileInline(ip map[string]any) string {
 }
 
 func encodeRole(r map[string]any) string {
-	return "<Role>" + roleInline(r) + "</Role>"
+	return "<Role>" + roleInline(r, true) + "</Role>"
 }
 
 func encodePolicy(p map[string]any) string { return "<Policy>" + policyInline(p) + "</Policy>" }
-func encodeUser(u map[string]any) string   { return "<User>" + userInline(u) + "</User>" }
+func encodeUser(u map[string]any) string   { return "<User>" + userInline(u, true) + "</User>" }
 
 func encodeSTS(creds map[string]any) string {
 	var sb strings.Builder

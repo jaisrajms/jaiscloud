@@ -26,10 +26,19 @@ type IAMProvider struct {
 }
 
 func New(resources store.ResourceStore) *IAMProvider {
-	p := &IAMProvider{resources: resources}
-	p.seedManagedPolicies(context.Background())
-	return p
+	return &IAMProvider{resources: resources}
 }
+
+// Reset implements admin.Resetter. AWS-managed policies are a built-in
+// catalog, so there is no seeded state to recreate.
+func (p *IAMProvider) Reset(context.Context) {}
+
+// Name implements admin.PostRestoreHook.
+func (p *IAMProvider) Name() string { return "iam-managed-policies" }
+
+// OnRestore implements admin.PostRestoreHook. The managed policy catalog is
+// process-wide reference data and needs no restore step.
+func (p *IAMProvider) OnRestore(context.Context) error { return nil }
 
 // Routes returns handler registrations for both IAM and STS prefixes.
 func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
@@ -151,6 +160,66 @@ func strParam(params map[string]any, key string) string {
 	return ""
 }
 
+func intParam(params map[string]any, key string) (int, bool) {
+	v, ok := params[key]
+	if !ok {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case string:
+		var out int
+		if _, err := fmt.Sscanf(n, "%d", &out); err == nil {
+			return out, true
+		}
+	}
+	return 0, false
+}
+
+// tagsFromParam accepts the two tag shapes the codecs produce: a []any of
+// {Key,Value} objects (Query protocol) and a map (internal callers/tests).
+func tagsFromParam(v any) map[string]string {
+	out := map[string]string{}
+	switch tags := v.(type) {
+	case []any:
+		for _, item := range tags {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			k, _ := m["Key"].(string)
+			if k == "" {
+				continue
+			}
+			val, _ := m["Value"].(string)
+			out[k] = val
+		}
+	case []map[string]any:
+		for _, m := range tags {
+			k, _ := m["Key"].(string)
+			if k == "" {
+				continue
+			}
+			val, _ := m["Value"].(string)
+			out[k] = val
+		}
+	case map[string]string:
+		for k, val := range tags {
+			out[k] = val
+		}
+	case map[string]any:
+		for k, val := range tags {
+			out[k] = fmt.Sprint(val)
+		}
+	}
+	return out
+}
+
 func saveEntry(ctx context.Context, rs store.ResourceStore, account, resType, id string, data any) error {
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -197,6 +266,9 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 		path = "/"
 	}
 	maxDur := 3600
+	if v, ok := intParam(nr.Params, "MaxSessionDuration"); ok && v > 0 {
+		maxDur = v
+	}
 	r := roleData{
 		RoleName:                 name,
 		RoleID:                   "AROA" + randID(16),
@@ -205,7 +277,7 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 		AssumeRolePolicyDocument: assumeDoc,
 		Description:              strParam(nr.Params, "Description"),
 		MaxSessionDuration:       maxDur,
-		Tags:                     map[string]string{},
+		Tags:                     tagsFromParam(nr.Params["Tags"]),
 		CreateDate:               clock.Now(),
 	}
 	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
@@ -214,7 +286,7 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 		}
 		return nil, err
 	}
-	return provider.OK(map[string]any{"Role": roleMap(r)}), nil
+	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil
 }
 
 func (p *IAMProvider) GetRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -227,16 +299,19 @@ func (p *IAMProvider) GetRole(ctx context.Context, nr *model.NormalizedRequest) 
 		}
 		return nil, err
 	}
-	return provider.OK(map[string]any{"Role": roleMap(r)}), nil
+	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil
 }
 
 func (p *IAMProvider) DeleteRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "RoleName")
 	arn := nr.ResourceID("iam-role", name)
-	// Check for attached managed policies
+	// Check for attached managed policies.
 	attachments, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", arn)
-	if len(attachments) > 0 {
-		return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must detach all policies first", 409)
+	for _, e := range attachments {
+		var d attachmentData
+		if json.Unmarshal(e.Data, &d) == nil && d.RoleArn == arn {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must detach all policies first", 409)
+		}
 	}
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", arn); err != nil {
 		if err == store.ErrNotFound {
@@ -256,7 +331,7 @@ func (p *IAMProvider) ListRoles(ctx context.Context, nr *model.NormalizedRequest
 	for _, e := range entries {
 		var r roleData
 		if err := json.Unmarshal(e.Data, &r); err == nil {
-			roles = append(roles, roleMap(r))
+			roles = append(roles, roleMap(r, false))
 		}
 	}
 	if roles == nil {
@@ -301,8 +376,8 @@ func (p *IAMProvider) UpdateAssumeRolePolicy(ctx context.Context, nr *model.Norm
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
 }
 
-func roleMap(r roleData) map[string]any {
-	return map[string]any{
+func roleMap(r roleData, withTags bool) map[string]any {
+	m := map[string]any{
 		"RoleName":                 r.RoleName,
 		"RoleId":                   r.RoleID,
 		"Arn":                      r.Arn,
@@ -312,6 +387,10 @@ func roleMap(r roleData) map[string]any {
 		"MaxSessionDuration":       r.MaxSessionDuration,
 		"CreateDate":               r.CreateDate.UTC().Format(time.RFC3339),
 	}
+	if withTags {
+		m["Tags"] = tagsWire(r.Tags)
+	}
+	return m
 }
 
 // ─── Policies ────────────────────────────────────────────────────────────────
@@ -358,11 +437,16 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"Policy": policyMap(pol, "v1")}), nil
+	return provider.OK(map[string]any{"Policy": policyMap(pol, "v1", 0)}), nil
 }
 
 func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
+	if def, ok := lookupManagedPolicy(arn); ok {
+		return provider.OK(map[string]any{
+			"Policy": managedPolicyWire(def, p.attachmentCount(ctx, nr.AccountID, def.ARN)),
+		}), nil
+	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
@@ -370,16 +454,21 @@ func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest
 	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"Policy": policyMap(pol, p.defaultPolicyVersionID(ctx, arn))}), nil
+	return provider.OK(map[string]any{
+		"Policy": policyMap(pol, p.defaultPolicyVersionID(ctx, arn), p.attachmentCount(ctx, nr.AccountID, arn)),
+	}), nil
 }
 
 func (p *IAMProvider) DeletePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
+	if _, ok := lookupManagedPolicy(arn); ok {
+		return nil, model.NewProviderError("AccessDenied", "Cannot delete an AWS managed policy: "+arn, 400)
+	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
 	}
-	if pol.AttachmentCount > 0 {
+	if p.attachmentCount(ctx, nr.AccountID, arn) > 0 {
 		return nil, model.NewProviderError("DeleteConflict", "Cannot delete a default version of a policy. To delete a policy, delete all versions of the policy and then delete the policy", 409)
 	}
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", arn); err != nil {
@@ -395,32 +484,70 @@ func (p *IAMProvider) DeletePolicy(ctx context.Context, nr *model.NormalizedRequ
 }
 
 func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", "")
-	if err != nil {
-		return nil, err
+	scope := strings.ToLower(strParam(nr.Params, "Scope"))
+	if scope == "" {
+		scope = "all"
 	}
+	if scope != "all" && scope != "aws" && scope != "local" {
+		return nil, model.NewProviderError("InvalidInput", "Invalid scope: "+scope, 400)
+	}
+	pathPrefix := strParam(nr.Params, "PathPrefix")
+	if pathPrefix == "" {
+		pathPrefix = "/"
+	}
+	onlyAttached := strParam(nr.Params, "OnlyAttached") == "true"
+
 	var policies []map[string]any
-	for _, e := range entries {
-		var pol policyData
-		if err := json.Unmarshal(e.Data, &pol); err == nil {
+	includeLocal := scope == "all" || scope == "local"
+	includeAWS := scope == "all" || scope == "aws"
+	counts := p.attachmentCounts(ctx, nr.AccountID)
+
+	if includeLocal {
+		entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", "")
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			var pol policyData
+			if err := json.Unmarshal(e.Data, &pol); err != nil {
+				continue
+			}
+			// Ignore pre-catalog rows that mirrored an AWS-managed policy into
+			// the account store.
+			if isAWSManagedPolicyARN(pol.Arn) {
+				continue
+			}
+			if !strings.HasPrefix(pol.Path, pathPrefix) {
+				continue
+			}
+			count := counts[pol.Arn]
+			if onlyAttached && count == 0 {
+				continue
+			}
 			if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 				return nil, err
 			}
-			policies = append(policies, policyMap(pol, p.defaultPolicyVersionID(ctx, pol.Arn)))
+			policies = append(policies, policyMap(pol, p.defaultPolicyVersionID(ctx, pol.Arn), count))
+		}
+	}
+	if includeAWS {
+		for _, def := range awsManagedPolicyCatalog {
+			if !strings.HasPrefix(def.Path, pathPrefix) {
+				continue
+			}
+			count := counts[def.ARN]
+			if onlyAttached && count == 0 {
+				continue
+			}
+			policies = append(policies, managedPolicyWire(def, count))
 		}
 	}
 	if policies == nil {
 		policies = []map[string]any{}
 	}
-	if pathPrefix, _ := nr.Params["PathPrefix"].(string); pathPrefix != "" {
-		filtered := policies[:0]
-		for _, pol := range policies {
-			if path, _ := pol["Path"].(string); strings.HasPrefix(path, pathPrefix) {
-				filtered = append(filtered, pol)
-			}
-		}
-		policies = filtered
-	}
+	sort.Slice(policies, func(i, j int) bool {
+		return fmt.Sprint(policies[i]["PolicyName"]) < fmt.Sprint(policies[j]["PolicyName"])
+	})
 	maxItems := 100
 	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
 		maxItems = int(v)
@@ -437,14 +564,33 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 	return provider.OK(resp), nil
 }
 
-func policyMap(pol policyData, defaultVersionID string) map[string]any {
+func (p *IAMProvider) attachmentCount(ctx context.Context, account, policyArn string) int {
+	return p.attachmentCounts(ctx, account)[policyArn]
+}
+
+func (p *IAMProvider) attachmentCounts(ctx context.Context, account string) map[string]int {
+	counts := map[string]int{}
+	entries, err := p.resources.List(ctx, account, store.GlobalRegion, "iam_attachments", "")
+	if err != nil {
+		return counts
+	}
+	for _, e := range entries {
+		var d attachmentData
+		if json.Unmarshal(e.Data, &d) == nil && d.PolicyArn != "" {
+			counts[d.PolicyArn]++
+		}
+	}
+	return counts
+}
+
+func policyMap(pol policyData, defaultVersionID string, attachmentCount int) map[string]any {
 	return map[string]any{
 		"PolicyName":       pol.PolicyName,
 		"PolicyId":         pol.PolicyID,
 		"Arn":              pol.Arn,
 		"Path":             pol.Path,
 		"Description":      pol.Description,
-		"AttachmentCount":  pol.AttachmentCount,
+		"AttachmentCount":  attachmentCount,
 		"DefaultVersionId": defaultVersionID,
 		"CreateDate":       pol.CreateDate.UTC().Format(time.RFC3339),
 		"UpdateDate":       pol.UpdateDate.UTC().Format(time.RFC3339),
@@ -460,10 +606,38 @@ type attachmentData struct {
 
 func attachKey(roleArn, policyArn string) string { return roleArn + "::" + policyArn }
 
+func (p *IAMProvider) roleExists(ctx context.Context, account, roleARN string) bool {
+	var r roleData
+	return loadEntry(ctx, p.resources, account, "iam_roles", roleARN, &r) == nil
+}
+
+func policyNameForARN(policyArn string) string {
+	if def, ok := lookupManagedPolicy(policyArn); ok {
+		return def.PolicyName
+	}
+	parts := strings.Split(policyArn, "/")
+	return parts[len(parts)-1]
+}
+
+// AttachRolePolicy validates both entities, is idempotent, and leaves the
+// attachment count derived from the attachment rows (not stored on the policy).
 func (p *IAMProvider) AttachRolePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
 	policyArn := strParam(nr.Params, "PolicyArn")
 	roleArn := nr.ResourceID("iam-role", roleName)
+	if !p.roleExists(ctx, nr.AccountID, roleArn) {
+		return nil, model.NewProviderError("NoSuchEntity", "Role not found: "+roleName, 400)
+	}
+	if def, ok := lookupManagedPolicy(policyArn); ok {
+		if !def.Attachable {
+			return nil, model.NewProviderError("PolicyNotAttachable", "Policy is not attachable: "+policyArn, 400)
+		}
+	} else {
+		var pol policyData
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", policyArn, &pol); err != nil {
+			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		}
+	}
 	d := attachmentData{RoleArn: roleArn, PolicyArn: policyArn}
 	_ = saveEntry(ctx, p.resources, nr.AccountID, "iam_attachments", attachKey(roleArn, policyArn), d)
 	return provider.OK(nil), nil
@@ -473,6 +647,15 @@ func (p *IAMProvider) DetachRolePolicy(ctx context.Context, nr *model.Normalized
 	roleName := strParam(nr.Params, "RoleName")
 	policyArn := strParam(nr.Params, "PolicyArn")
 	roleArn := nr.ResourceID("iam-role", roleName)
+	if !p.roleExists(ctx, nr.AccountID, roleArn) {
+		return nil, model.NewProviderError("NoSuchEntity", "Role not found: "+roleName, 400)
+	}
+	if _, ok := lookupManagedPolicy(policyArn); !ok {
+		var pol policyData
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", policyArn, &pol); err != nil {
+			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		}
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", attachKey(roleArn, policyArn))
 	return provider.OK(nil), nil
 }
@@ -480,14 +663,16 @@ func (p *IAMProvider) DetachRolePolicy(ctx context.Context, nr *model.Normalized
 func (p *IAMProvider) ListAttachedRolePolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
 	roleArn := nr.ResourceID("iam-role", roleName)
+	if !p.roleExists(ctx, nr.AccountID, roleArn) {
+		return nil, model.NewProviderError("NoSuchEntity", "Role not found: "+roleName, 400)
+	}
 	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", roleArn)
 	var attached []map[string]any
 	for _, e := range entries {
 		var d attachmentData
-		if err := json.Unmarshal(e.Data, &d); err == nil {
-			parts := strings.Split(d.PolicyArn, "/")
+		if err := json.Unmarshal(e.Data, &d); err == nil && d.RoleArn == roleArn {
 			attached = append(attached, map[string]any{
-				"PolicyName": parts[len(parts)-1],
+				"PolicyName": policyNameForARN(d.PolicyArn),
 				"PolicyArn":  d.PolicyArn,
 			})
 		}
@@ -597,12 +782,16 @@ func (p *IAMProvider) CreateUser(ctx context.Context, nr *model.NormalizedReques
 		return nil, model.NewProviderError("ValidationError", "UserName is required", 400)
 	}
 	arn := nr.ResourceID("iam-user", name)
+	path := strParam(nr.Params, "Path")
+	if path == "" {
+		path = "/"
+	}
 	u := userData{
 		UserName:   name,
 		UserID:     "AIDA" + randID(16),
 		Arn:        arn,
-		Path:       "/",
-		Tags:       map[string]string{},
+		Path:       path,
+		Tags:       tagsFromParam(nr.Params["Tags"]),
 		CreateDate: clock.Now(),
 	}
 	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u); err != nil {
@@ -611,7 +800,7 @@ func (p *IAMProvider) CreateUser(ctx context.Context, nr *model.NormalizedReques
 		}
 		return nil, err
 	}
-	return provider.OK(map[string]any{"User": userMap(u)}), nil
+	return provider.OK(map[string]any{"User": userMap(u, true)}), nil
 }
 
 func (p *IAMProvider) GetUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -630,7 +819,7 @@ func (p *IAMProvider) GetUser(ctx context.Context, nr *model.NormalizedRequest) 
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
 	}
-	return provider.OK(map[string]any{"User": userMap(u)}), nil
+	return provider.OK(map[string]any{"User": userMap(u, true)}), nil
 }
 
 func (p *IAMProvider) DeleteUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -659,7 +848,7 @@ func (p *IAMProvider) ListUsers(ctx context.Context, nr *model.NormalizedRequest
 	for _, e := range entries {
 		var u userData
 		if err := json.Unmarshal(e.Data, &u); err == nil {
-			users = append(users, userMap(u))
+			users = append(users, userMap(u, false))
 		}
 	}
 	if users == nil {
@@ -681,14 +870,31 @@ func (p *IAMProvider) ListUsers(ctx context.Context, nr *model.NormalizedRequest
 	return provider.OK(resp), nil
 }
 
-func userMap(u userData) map[string]any {
-	return map[string]any{
+func userMap(u userData, withTags bool) map[string]any {
+	m := map[string]any{
 		"UserName":   u.UserName,
 		"UserId":     u.UserID,
 		"Arn":        u.Arn,
 		"Path":       u.Path,
 		"CreateDate": u.CreateDate.UTC().Format(time.RFC3339),
 	}
+	if withTags {
+		m["Tags"] = tagsWire(u.Tags)
+	}
+	return m
+}
+
+func tagsWire(tags map[string]string) []map[string]any {
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, map[string]any{"Key": k, "Value": tags[k]})
+	}
+	return out
 }
 
 // ─── Access keys ─────────────────────────────────────────────────────────────
@@ -773,14 +979,11 @@ func (p *IAMProvider) TagRole(ctx context.Context, nr *model.NormalizedRequest) 
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
 	}
-	if tags, ok := nr.Params["Tags"].([]any); ok {
-		for _, t := range tags {
-			if tm, ok := t.(map[string]any); ok {
-				k, _ := tm["Key"].(string)
-				v, _ := tm["Value"].(string)
-				r.Tags[k] = v
-			}
-		}
+	if r.Tags == nil {
+		r.Tags = map[string]string{}
+	}
+	for k, v := range tagsFromParam(nr.Params["Tags"]) {
+		r.Tags[k] = v
 	}
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
 }
@@ -974,14 +1177,11 @@ func (p *IAMProvider) TagUser(ctx context.Context, nr *model.NormalizedRequest) 
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
 	}
-	if tags, ok := nr.Params["Tags"].([]any); ok {
-		for _, t := range tags {
-			if tm, ok := t.(map[string]any); ok {
-				k, _ := tm["Key"].(string)
-				v, _ := tm["Value"].(string)
-				u.Tags[k] = v
-			}
-		}
+	if u.Tags == nil {
+		u.Tags = map[string]string{}
+	}
+	for k, v := range tagsFromParam(nr.Params["Tags"]) {
+		u.Tags[k] = v
 	}
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u)
 }
@@ -1100,7 +1300,7 @@ func (p *IAMProvider) GetGroup(ctx context.Context, nr *model.NormalizedRequest)
 			userArn := nr.ResourceID("iam-user", m.UserName)
 			var u userData
 			if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", userArn, &u); err == nil {
-				users = append(users, userMap(u))
+				users = append(users, userMap(u, false))
 			}
 		}
 	}
@@ -1332,7 +1532,7 @@ func (p *IAMProvider) loadProfileRoles(ctx context.Context, account string, ip i
 		roleArn := resourceIDFn("iam-role", roleName)
 		var r roleData
 		if err := loadEntry(ctx, p.resources, account, "iam_roles", roleArn, &r); err == nil {
-			roles = append(roles, roleMap(r))
+			roles = append(roles, roleMap(r, false))
 		}
 	}
 	if roles == nil {
@@ -1513,7 +1713,7 @@ func (p *IAMProvider) CreateServiceLinkedRole(ctx context.Context, nr *model.Nor
 		return nil, err
 	}
 
-	return provider.OK(map[string]any{"Role": roleMap(r)}), nil
+	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil
 }
 
 func (p *IAMProvider) DeleteServiceLinkedRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

@@ -308,6 +308,11 @@ func (s *PostgresResourceStore) Purge(ctx context.Context, account, region, reso
 	return wrapPgError("Purge", err)
 }
 
+func (s *PostgresResourceStore) DeleteByTypePrefix(ctx context.Context, prefix string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM jc_resources WHERE left(resource_type, length($1)) = $1`, prefix)
+	return wrapPgError("DeleteByTypePrefix", err)
+}
+
 func (s *PostgresResourceStore) Reset(ctx context.Context) {
 	s.pool.Exec(ctx, `DELETE FROM jc_resources`)
 }
