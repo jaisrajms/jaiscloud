@@ -57,6 +57,7 @@ func TestDriverSparkConfs_RequiredKeysPresent(t *testing.T) {
 		"spark.hadoop.fs.gs.impl":                        "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFileSystem",
 		"spark.hadoop.fs.gs.project.id":                  "my-proj",
 		"spark.hadoop.fs.gs.auth.service.account.enable": "false",
+		"spark.hadoop.fs.gs.auth.type":                   "UNAUTHENTICATED",
 		"spark.hadoop.fs.AbstractFileSystem.gs.impl":     "com.google.cloud.hadoop.fs.gcs.GoogleHadoopFS",
 		"spark.executorEnv.GOOGLE_CLOUD_PROJECT":         "my-proj",
 		"spark.executorEnv.GOOGLE_CLOUD_PROJECT_ID":      "my-proj",

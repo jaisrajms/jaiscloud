@@ -141,8 +141,9 @@ func runSparkSQLOnHost(t *testing.T, host string, job SparkJob) {
 		"docker", "run", "--rm",
 		"--add-host=host.docker.internal:host-gateway",
 		// No GCP env vars are required: the harness uses anonymous auth
-		// (fs.gs.auth.null.enable=true + fs.gs.project.id) and the explicit
-		// fs.gs.storage.root.url — no Workload Identity, no
+		// (fs.gs.auth.null.enable=true for connector 2.x,
+		// fs.gs.auth.type=UNAUTHENTICATED for 3.x, plus fs.gs.project.id) and
+		// the explicit fs.gs.storage.root.url — no Workload Identity, no
 		// GOOGLE_APPLICATION_CREDENTIALS.
 		icebergImage(),
 		"/opt/spark/bin/spark-sql",
@@ -224,6 +225,7 @@ func icebergSparkConfForHost(host string) []string {
 		"spark.hadoop.fs.gs.project.id=" + gcsProjectID(),
 		"spark.hadoop.fs.gs.auth.service.account.enable=false",
 		"spark.hadoop.fs.gs.auth.null.enable=true",
+		"spark.hadoop.fs.gs.auth.type=UNAUTHENTICATED",
 		// The gcs-connector's gcsio layer does not honour STORAGE_EMULATOR_HOST;
 		// it needs the explicit JSON-API root URL.
 		"spark.hadoop.fs.gs.storage.root.url=" + dockerHost,

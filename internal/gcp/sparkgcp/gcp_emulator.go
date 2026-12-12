@@ -109,6 +109,9 @@ func DriverSparkConfsFromEnv(cfg *GCPEmulatorConfig, driverEnv []corev1.EnvVar) 
 		"--conf", "spark.hadoop.fs.gs.project.id=" + project,
 		"--conf", "spark.hadoop.fs.gs.auth.service.account.enable=false",
 		"--conf", "spark.hadoop.fs.gs.auth.null.enable=true",
+		// gcs-connector 3.x ignores the two 2.x properties above and falls back
+		// to the GCE metadata server; this is its unauthenticated mode.
+		"--conf", "spark.hadoop.fs.gs.auth.type=UNAUTHENTICATED",
 		"--conf", "spark.hadoop.fs.AbstractFileSystem.gs.impl=com.google.cloud.hadoop.fs.gcs.GoogleHadoopFS",
 	}
 	if cfg.GCSEndpoint != "" {
