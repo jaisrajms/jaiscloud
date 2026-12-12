@@ -221,25 +221,26 @@ func TestSendMessage_DelaySeconds_Above900_Error(t *testing.T) {
 }
 
 // TestSendMessage_OverMaxSize_Rejected verifies that a message body exceeding
-// the 256 KB maximum message size is rejected.
+// the queue's maximum message size is rejected.
 func TestSendMessage_OverMaxSize_Rejected(t *testing.T) {
 	resetState(t)
 	ctx := context.Background()
 	c := newSQSClient(t)
 
 	out, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
-		QueueName: aws.String("oversize-queue"),
+		QueueName:  aws.String("oversize-queue"),
+		Attributes: map[string]string{"MaximumMessageSize": "262144"},
 	})
 	require.NoError(t, err)
 
-	// 256 KB + 1 byte exceeds the default MaximumMessageSize of 262144 bytes.
+	// 256 KB + 1 byte exceeds this queue's MaximumMessageSize of 262144 bytes.
 	bigBody := strings.Repeat("x", 262145)
 
 	_, err = c.SendMessage(ctx, &sqs.SendMessageInput{
 		QueueUrl:    out.QueueUrl,
 		MessageBody: aws.String(bigBody),
 	})
-	require.Error(t, err, "message body over 256 KB must be rejected")
+	require.Error(t, err, "message body over the queue maximum must be rejected")
 	assertAWSError(t, err, "InvalidParameterValue")
 }
 
