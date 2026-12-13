@@ -126,6 +126,9 @@ func (p *Provider) liteRoutes() map[string]provider.HandlerFunc {
 		"Kinesis.ListStreamConsumers":      p.ListStreamConsumers,
 		"Kinesis.DescribeStreamConsumer":   p.DescribeStreamConsumer,
 		"Kinesis.SubscribeToShard":         p.SubscribeToShard,
+		// Server-side encryption
+		"Kinesis.StartStreamEncryption": p.StartStreamEncryption,
+		"Kinesis.StopStreamEncryption":  p.StopStreamEncryption,
 		// Retention
 		"Kinesis.IncreaseStreamRetentionPeriod": p.IncreaseStreamRetentionPeriod,
 		"Kinesis.DecreaseStreamRetentionPeriod": p.DecreaseStreamRetentionPeriod,
@@ -192,6 +195,13 @@ func (p *Provider) CreateStream(_ context.Context, nr *model.NormalizedRequest) 
 	}
 	if err := p.store.CreateStream(stream, shardCount); err != nil {
 		return nil, providerErr(err)
+	}
+	// CreateStream accepts tags inline; a client that supplies them there must
+	// see them on the first ListTagsForStream or Terraform plans a diff.
+	if tags := parseTagMap(nr.Params, "Tags"); len(tags) > 0 {
+		if err := p.store.AddTagsInScope(nr.AccountID, nr.Region, name, tags); err != nil {
+			return nil, providerErr(err)
+		}
 	}
 	return provider.OK(map[string]any{}), nil
 }
@@ -383,10 +393,14 @@ func (p *Provider) PutRecord(_ context.Context, nr *model.NormalizedRequest) (*m
 	if err != nil {
 		return nil, providerErr(err)
 	}
+	encryptionType := "NONE"
+	if st, err := p.store.GetStreamInScope(nr.AccountID, nr.Region, name); err == nil && st.EncryptionType != "" {
+		encryptionType = st.EncryptionType
+	}
 	return provider.OK(map[string]any{
 		"ShardId":        shardID,
 		"SequenceNumber": seq,
-		"EncryptionType": "NONE",
+		"EncryptionType": encryptionType,
 	}), nil
 }
 
@@ -621,6 +635,78 @@ func (p *Provider) SubscribeToShard(_ context.Context, _ *model.NormalizedReques
 	return provider.OK(map[string]any{}), nil
 }
 
+// ─── Server-side encryption ──────────────────────────────────────────────────
+
+// kinesisKeyIDRE accepts the four shapes the Kinesis API documents for KeyId:
+// an alias, a key ID (including multi-region keys), or either of their ARNs.
+var kinesisKeyIDRE = regexp.MustCompile(`^(?:` +
+	`alias/[a-zA-Z0-9/_-]+|` +
+	`arn:aws[a-zA-Z-]*:kms:[a-z0-9-]+:[0-9]{12}:(?:key/(?:mrk-[0-9a-fA-F]{32}|[0-9a-fA-F-]{36})|alias/[a-zA-Z0-9/_-]+)|` +
+	`mrk-[0-9a-fA-F]{32}|` +
+	`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}` +
+	`)$`)
+
+// streamNameFor resolves StreamName or StreamARN and verifies the stream exists.
+func (p *Provider) streamNameFor(nr *model.NormalizedRequest) (string, error) {
+	name, arn := streamIdentifiers(nr)
+	if name == "" && arn == "" {
+		return "", kErr("ValidationException", "StreamName or StreamARN required", 400)
+	}
+	if name == "" {
+		st, err := p.store.GetStreamByARN(arn)
+		if err != nil {
+			return "", providerErr(err)
+		}
+		return st.Name, nil
+	}
+	if _, err := p.store.GetStreamInScope(nr.AccountID, nr.Region, name); err != nil {
+		return "", providerErr(err)
+	}
+	return name, nil
+}
+
+func (p *Provider) StartStreamEncryption(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name, err := p.streamNameFor(nr)
+	if err != nil {
+		return nil, err
+	}
+	if encType := strParam(nr.Params, "EncryptionType"); encType != "KMS" {
+		return nil, kErr("InvalidArgumentException", "EncryptionType must be KMS", 400)
+	}
+	keyID := strParam(nr.Params, "KeyId")
+	if keyID == "" {
+		return nil, kErr("InvalidArgumentException", "KeyId is required", 400)
+	}
+	if !kinesisKeyIDRE.MatchString(keyID) {
+		return nil, kErr("InvalidArgumentException", "KeyId must be a KMS key ID, ARN, or alias", 400)
+	}
+	if err := p.store.SetEncryptionInScope(nr.AccountID, nr.Region, name, "KMS", keyID); err != nil {
+		return nil, providerErr(err)
+	}
+	return provider.OK(map[string]any{}), nil
+}
+
+func (p *Provider) StopStreamEncryption(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name, err := p.streamNameFor(nr)
+	if err != nil {
+		return nil, err
+	}
+	if encType := strParam(nr.Params, "EncryptionType"); encType != "" && encType != "KMS" {
+		return nil, kErr("InvalidArgumentException", "EncryptionType must be KMS", 400)
+	}
+	keyID := strParam(nr.Params, "KeyId")
+	if keyID == "" {
+		return nil, kErr("InvalidArgumentException", "KeyId is required", 400)
+	}
+	if !kinesisKeyIDRE.MatchString(keyID) {
+		return nil, kErr("InvalidArgumentException", "KeyId must be a KMS key ID, ARN, or alias", 400)
+	}
+	if err := p.store.SetEncryptionInScope(nr.AccountID, nr.Region, name, "NONE", ""); err != nil {
+		return nil, providerErr(err)
+	}
+	return provider.OK(map[string]any{}), nil
+}
+
 // ─── Retention ────────────────────────────────────────────────────────────────
 
 func (p *Provider) IncreaseStreamRetentionPeriod(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -805,6 +891,9 @@ func buildStreamDescription(stream *kinesisstore.Stream, shards []kinesisstore.S
 		"EncryptionType":          stream.EncryptionType,
 		"HasMoreShards":           false,
 		"OpenShardCount":          openCount,
+	}
+	if stream.EncryptionType == "KMS" && stream.KeyID != "" {
+		d["KeyId"] = stream.KeyID
 	}
 	if !summary {
 		d["Shards"] = buildShardList(shards)

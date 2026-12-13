@@ -10,12 +10,23 @@ import (
 	"jaiscloud/internal/provider"
 )
 
+// KMSKeyResolver resolves a KMS key ID, ARN, or alias to its key ARN. The KMS
+// provider implements it; tests can substitute a fake.
+type KMSKeyResolver interface {
+	ResolveKeyARN(ctx context.Context, accountID, region, keyID string) (string, error)
+}
+
 // Provider handles CloudWatch Logs API operations.
 type Provider struct {
 	store      *memStore
 	subInvoker LambdaRawInvoker
 	cwMetrics  MetricDataPutter
+	kms        KMSKeyResolver
 }
+
+// SetKMSResolver wires the KMS lookup used by CreateLogGroup and
+// AssociateKmsKey. Without it the handlers accept the key string as supplied.
+func (p *Provider) SetKMSResolver(r KMSKeyResolver) { p.kms = r }
 
 // New constructs a Provider with a fresh in-memory store.
 func New() *Provider {
@@ -39,6 +50,13 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 		"CloudWatchLogs.ListTagsLogGroup":      p.ListTagsLogGroup,
 		"CloudWatchLogs.PutRetentionPolicy":    p.PutRetentionPolicy,
 		"CloudWatchLogs.DeleteRetentionPolicy": p.DeleteRetentionPolicy,
+		// KMS association
+		"CloudWatchLogs.AssociateKmsKey":    p.AssociateKmsKey,
+		"CloudWatchLogs.DisassociateKmsKey": p.DisassociateKmsKey,
+		// Resource policies
+		"CloudWatchLogs.PutResourcePolicy":        p.PutResourcePolicy,
+		"CloudWatchLogs.DescribeResourcePolicies": p.DescribeResourcePolicies,
+		"CloudWatchLogs.DeleteResourcePolicy":     p.DeleteResourcePolicy,
 		// ARN-based tagging (4.11)
 		"CloudWatchLogs.TagResource":         p.TagResource,
 		"CloudWatchLogs.UntagResource":       p.UntagResource,
@@ -116,6 +134,7 @@ func logsErr(code, msg string, status int) error {
 const (
 	ResourceLogGroup  = "log-group"
 	ResourceLogStream = "log-stream"
+	ResourceKMSKey    = "kms-key"
 )
 
 // notFound is a ResourceNotFoundException that names the kind of thing missing.

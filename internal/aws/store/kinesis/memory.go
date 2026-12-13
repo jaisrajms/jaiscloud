@@ -501,6 +501,19 @@ func (s *MemoryKinesisStore) SetRetentionPeriodInScope(account, region, name str
 	return nil
 }
 
+// SetEncryptionInScope records the stream's server-side encryption settings.
+func (s *MemoryKinesisStore) SetEncryptionInScope(account, region, name, encryptionType, keyID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	arn, ok := s.nameScope[scopeKey(account, region, name)]
+	if !ok {
+		return &KinesisError{Code: "ResourceNotFoundException", Message: "Stream " + name + " not found", Status: 400}
+	}
+	s.streams[arn].Stream.EncryptionType = encryptionType
+	s.streams[arn].Stream.KeyID = keyID
+	return nil
+}
+
 // AddTagsInScope merges tags onto the stream, scoped by account+region+name.
 func (s *MemoryKinesisStore) AddTagsInScope(account, region, name string, tags map[string]string) error {
 	s.mu.Lock()

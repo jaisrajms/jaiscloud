@@ -26,6 +26,14 @@ func (p *Provider) CreateLogGroup(ctx context.Context, nr *model.NormalizedReque
 	if !logGroupNameRE.MatchString(name) {
 		return nil, logsErr("InvalidParameterException", "logGroupName contains invalid characters", 400)
 	}
+	kmsKeyID := paramStr(nr.Params, "kmsKeyId")
+	if kmsKeyID != "" {
+		resolved, err := p.resolveKMSKey(ctx, nr, kmsKeyID)
+		if err != nil {
+			return nil, err
+		}
+		kmsKeyID = resolved
+	}
 
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
@@ -39,6 +47,7 @@ func (p *Provider) CreateLogGroup(ctx context.Context, nr *model.NormalizedReque
 		LogGroupName: name,
 		CreationTime: clock.Now().UnixMilli(),
 		Arn:          arn,
+		KmsKeyID:     kmsKeyID,
 	}
 	p.store.groups[name] = g
 
@@ -145,6 +154,9 @@ func (p *Provider) DescribeLogGroups(_ context.Context, nr *model.NormalizedRequ
 		}
 		if g.RetentionInDays != nil {
 			item["retentionInDays"] = *g.RetentionInDays
+		}
+		if g.KmsKeyID != "" {
+			item["kmsKeyId"] = g.KmsKeyID
 		}
 		out = append(out, item)
 	}
