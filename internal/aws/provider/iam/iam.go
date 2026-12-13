@@ -113,6 +113,14 @@ func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
 		// Policy simulation
 		"IAM.SimulatePrincipalPolicy": p.SimulatePrincipalPolicy,
 		"IAM.SimulateCustomPolicy":    p.SimulateCustomPolicy,
+		// Policy tags
+		"IAM.TagPolicy":      p.TagPolicy,
+		"IAM.UntagPolicy":    p.UntagPolicy,
+		"IAM.ListPolicyTags": p.ListPolicyTags,
+		// Instance-profile tags
+		"IAM.TagInstanceProfile":      p.TagInstanceProfile,
+		"IAM.UntagInstanceProfile":    p.UntagInstanceProfile,
+		"IAM.ListInstanceProfileTags": p.ListInstanceProfileTags,
 		// Service-linked roles
 		"IAM.CreateServiceLinkedRole":            p.CreateServiceLinkedRole,
 		"IAM.DeleteServiceLinkedRole":            p.DeleteServiceLinkedRole,
@@ -301,14 +309,44 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil
 }
 
-func (p *IAMProvider) GetRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", name)
+// findRole resolves a role by bare RoleName or by ARN. IAM stores
+// service-linked roles under arn:...:role/aws-service-role/<service>/<name>,
+// so a bare-name lookup must fall back to scanning stored roles when the
+// direct ARN key (built from arn:...:role/<name>) misses.
+func (p *IAMProvider) findRole(ctx context.Context, nr *model.NormalizedRequest, nameOrArn string) (roleData, string, error) {
+	if nameOrArn == "" {
+		return roleData{}, "", model.NewProviderError("ValidationError", "RoleName is required", 400)
+	}
 	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		if err == store.ErrNotFound {
-			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	if strings.HasPrefix(nameOrArn, "arn:") {
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", nameOrArn, &r); err != nil {
+			return roleData{}, "", provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
 		}
+		return r, nameOrArn, nil
+	}
+	arn := nr.ResourceID("iam-role", nameOrArn)
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err == nil {
+		return r, arn, nil
+	}
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", "")
+	if err != nil {
+		return roleData{}, "", err
+	}
+	for _, e := range entries {
+		var candidate roleData
+		if json.Unmarshal(e.Data, &candidate) != nil {
+			continue
+		}
+		if candidate.RoleName == nameOrArn {
+			return candidate, e.ID, nil
+		}
+	}
+	return roleData{}, "", model.NewProviderError("NoSuchEntity", "Role not found: "+nameOrArn, 400)
+}
+
+func (p *IAMProvider) GetRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	r, _, err := p.findRole(ctx, nr, strParam(nr.Params, "RoleName"))
+	if err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil
@@ -444,15 +482,16 @@ func permissionsBoundaryMap(arn string) map[string]any {
 // ─── Policies ────────────────────────────────────────────────────────────────
 
 type policyData struct {
-	PolicyName      string    `json:"PolicyName"`
-	PolicyID        string    `json:"PolicyId"`
-	Arn             string    `json:"Arn"`
-	Path            string    `json:"Path"`
-	Description     string    `json:"Description"`
-	Document        string    `json:"Document"`
-	CreateDate      time.Time `json:"CreateDate"`
-	UpdateDate      time.Time `json:"UpdateDate"`
-	AttachmentCount int       `json:"AttachmentCount"`
+	PolicyName      string            `json:"PolicyName"`
+	PolicyID        string            `json:"PolicyId"`
+	Arn             string            `json:"Arn"`
+	Path            string            `json:"Path"`
+	Description     string            `json:"Description"`
+	Document        string            `json:"Document"`
+	Tags            map[string]string `json:"Tags,omitempty"`
+	CreateDate      time.Time         `json:"CreateDate"`
+	UpdateDate      time.Time         `json:"UpdateDate"`
+	AttachmentCount int               `json:"AttachmentCount"`
 }
 
 func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -473,6 +512,7 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 		Path:        "/",
 		Description: strParam(nr.Params, "Description"),
 		Document:    doc,
+		Tags:        tagsFromParam(nr.Params["Tags"]),
 		CreateDate:  now,
 		UpdateDate:  now,
 	}
@@ -485,7 +525,7 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"Policy": policyMap(pol, "v1", 0)}), nil
+	return provider.OK(map[string]any{"Policy": policyMap(pol, "v1", 0, true)}), nil
 }
 
 func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -503,7 +543,7 @@ func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest
 		return nil, err
 	}
 	return provider.OK(map[string]any{
-		"Policy": policyMap(pol, p.defaultPolicyVersionID(ctx, arn), p.attachmentCount(ctx, nr.AccountID, arn)),
+		"Policy": policyMap(pol, p.defaultPolicyVersionID(ctx, arn), p.attachmentCount(ctx, nr.AccountID, arn), true),
 	}), nil
 }
 
@@ -575,7 +615,7 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 			if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 				return nil, err
 			}
-			policies = append(policies, policyMap(pol, p.defaultPolicyVersionID(ctx, pol.Arn), count))
+			policies = append(policies, policyMap(pol, p.defaultPolicyVersionID(ctx, pol.Arn), count, false))
 		}
 	}
 	if includeAWS {
@@ -612,6 +652,87 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 	return provider.OK(resp), nil
 }
 
+// ─── Policy tags ─────────────────────────────────────────────────────────────
+
+func (p *IAMProvider) loadPolicyForTags(ctx context.Context, nr *model.NormalizedRequest) (policyData, string, error) {
+	arn := strParam(nr.Params, "PolicyArn")
+	if arn == "" {
+		return policyData{}, "", model.NewProviderError("ValidationError", "PolicyArn is required", 400)
+	}
+	if _, ok := lookupManagedPolicy(arn); ok {
+		return policyData{}, "", model.NewProviderError("AccessDenied", "Cannot tag an AWS managed policy: "+arn, http.StatusBadRequest)
+	}
+	var pol policyData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
+		return policyData{}, "", provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+	}
+	return pol, arn, nil
+}
+
+func (p *IAMProvider) TagPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	pol, arn, err := p.loadPolicyForTags(ctx, nr)
+	if err != nil {
+		return nil, err
+	}
+	if pol.Tags == nil {
+		pol.Tags = map[string]string{}
+	}
+	for k, v := range tagsFromParam(nr.Params["Tags"]) {
+		pol.Tags[k] = v
+	}
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, pol)
+}
+
+func (p *IAMProvider) UntagPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	pol, arn, err := p.loadPolicyForTags(ctx, nr)
+	if err != nil {
+		return nil, err
+	}
+	keys := extractIAMTagKeys(nr.Params)
+	if raw, ok := nr.Params["TagKeys"].([]any); ok {
+		for _, k := range raw {
+			if s, ok := k.(string); ok {
+				keys = append(keys, s)
+			}
+		}
+	}
+	for _, k := range keys {
+		delete(pol.Tags, k)
+	}
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, pol)
+}
+
+func (p *IAMProvider) ListPolicyTags(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	arn := strParam(nr.Params, "PolicyArn")
+	if arn == "" {
+		return nil, model.NewProviderError("ValidationError", "PolicyArn is required", 400)
+	}
+	// AWS managed policies cannot carry customer tags; listing them is still a
+	// valid, empty result (unlike tagging them).
+	if _, ok := lookupManagedPolicy(arn); ok {
+		return provider.OK(map[string]any{"Tags": []map[string]any{}, "IsTruncated": false}), nil
+	}
+	pol, _, err := p.loadPolicyForTags(ctx, nr)
+	if err != nil {
+		return nil, err
+	}
+	tags := tagsWire(pol.Tags)
+	maxItems := 100
+	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
+		maxItems = int(v)
+	}
+	marker, _ := nr.Params["Marker"].(string)
+	page, nextMarker, pgErr := pagination.Paginate(tags, maxItems, marker, "ListPolicyTags")
+	if pgErr != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: pgErr.Error(), HTTPStatus: 400}
+	}
+	resp := map[string]any{"Tags": page, "IsTruncated": nextMarker != ""}
+	if nextMarker != "" {
+		resp["Marker"] = nextMarker
+	}
+	return provider.OK(resp), nil
+}
+
 func (p *IAMProvider) attachmentCount(ctx context.Context, account, policyArn string) int {
 	return p.attachmentCounts(ctx, account)[policyArn]
 }
@@ -631,8 +752,8 @@ func (p *IAMProvider) attachmentCounts(ctx context.Context, account string) map[
 	return counts
 }
 
-func policyMap(pol policyData, defaultVersionID string, attachmentCount int) map[string]any {
-	return map[string]any{
+func policyMap(pol policyData, defaultVersionID string, attachmentCount int, withTags bool) map[string]any {
+	m := map[string]any{
 		"PolicyName":       pol.PolicyName,
 		"PolicyId":         pol.PolicyID,
 		"Arn":              pol.Arn,
@@ -643,6 +764,10 @@ func policyMap(pol policyData, defaultVersionID string, attachmentCount int) map
 		"CreateDate":       pol.CreateDate.UTC().Format(time.RFC3339),
 		"UpdateDate":       pol.UpdateDate.UTC().Format(time.RFC3339),
 	}
+	if withTags {
+		m["Tags"] = tagsWire(pol.Tags)
+	}
+	return m
 }
 
 // ─── Role-policy attachments ──────────────────────────────────────────────────
@@ -1506,12 +1631,13 @@ func groupMap(g groupData) map[string]any {
 // ─── Instance profiles ────────────────────────────────────────────────────────
 
 type instanceProfileData struct {
-	InstanceProfileName string    `json:"InstanceProfileName"`
-	InstanceProfileID   string    `json:"InstanceProfileId"`
-	Arn                 string    `json:"Arn"`
-	Path                string    `json:"Path"`
-	RoleNames           []string  `json:"RoleNames"`
-	CreateDate          time.Time `json:"CreateDate"`
+	InstanceProfileName string            `json:"InstanceProfileName"`
+	InstanceProfileID   string            `json:"InstanceProfileId"`
+	Arn                 string            `json:"Arn"`
+	Path                string            `json:"Path"`
+	RoleNames           []string          `json:"RoleNames"`
+	Tags                map[string]string `json:"Tags,omitempty"`
+	CreateDate          time.Time         `json:"CreateDate"`
 }
 
 func (p *IAMProvider) CreateInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -1526,6 +1652,7 @@ func (p *IAMProvider) CreateInstanceProfile(ctx context.Context, nr *model.Norma
 		Arn:                 arn,
 		Path:                "/",
 		RoleNames:           []string{},
+		Tags:                tagsFromParam(nr.Params["Tags"]),
 		CreateDate:          clock.Now(),
 	}
 	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, ip); err != nil {
@@ -1534,7 +1661,7 @@ func (p *IAMProvider) CreateInstanceProfile(ctx context.Context, nr *model.Norma
 		}
 		return nil, err
 	}
-	return provider.OK(map[string]any{"InstanceProfile": instanceProfileMap(ip, nil)}), nil
+	return provider.OK(map[string]any{"InstanceProfile": instanceProfileMap(ip, nil, true)}), nil
 }
 
 func (p *IAMProvider) GetInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -1545,7 +1672,7 @@ func (p *IAMProvider) GetInstanceProfile(ctx context.Context, nr *model.Normaliz
 		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "InstanceProfile not found")
 	}
 	roles := p.loadProfileRoles(ctx, nr.AccountID, ip, nr.ResourceID)
-	return provider.OK(map[string]any{"InstanceProfile": instanceProfileMap(ip, roles)}), nil
+	return provider.OK(map[string]any{"InstanceProfile": instanceProfileMap(ip, roles, true)}), nil
 }
 
 func (p *IAMProvider) DeleteInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -1599,7 +1726,7 @@ func (p *IAMProvider) ListInstanceProfiles(ctx context.Context, nr *model.Normal
 		var ip instanceProfileData
 		if err := json.Unmarshal(e.Data, &ip); err == nil {
 			roles := p.loadProfileRoles(ctx, nr.AccountID, ip, nr.ResourceID)
-			profiles = append(profiles, instanceProfileMap(ip, roles))
+			profiles = append(profiles, instanceProfileMap(ip, roles, false))
 		}
 	}
 	if profiles == nil {
@@ -1651,7 +1778,7 @@ func (p *IAMProvider) ListInstanceProfilesForRole(ctx context.Context, nr *model
 			continue
 		}
 		roles := p.loadProfileRoles(ctx, nr.AccountID, ip, nr.ResourceID)
-		profiles = append(profiles, instanceProfileMap(ip, roles))
+		profiles = append(profiles, instanceProfileMap(ip, roles, false))
 	}
 
 	maxItems := 100
@@ -1664,6 +1791,76 @@ func (p *IAMProvider) ListInstanceProfilesForRole(ctx context.Context, nr *model
 		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: 400}
 	}
 	resp := map[string]any{"InstanceProfiles": page, "IsTruncated": nextMarker != ""}
+	if nextMarker != "" {
+		resp["Marker"] = nextMarker
+	}
+	return provider.OK(resp), nil
+}
+
+// ─── Instance-profile tags ───────────────────────────────────────────────────
+
+func (p *IAMProvider) loadInstanceProfileForTags(ctx context.Context, nr *model.NormalizedRequest) (instanceProfileData, string, error) {
+	name := strParam(nr.Params, "InstanceProfileName")
+	if name == "" {
+		return instanceProfileData{}, "", model.NewProviderError("ValidationError", "InstanceProfileName is required", 400)
+	}
+	arn := nr.ResourceID("iam-instance-profile", name)
+	var ip instanceProfileData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, &ip); err != nil {
+		return instanceProfileData{}, "", provider.StoreNotFoundError(err, "NoSuchEntity", "InstanceProfile not found")
+	}
+	return ip, arn, nil
+}
+
+func (p *IAMProvider) TagInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	ip, arn, err := p.loadInstanceProfileForTags(ctx, nr)
+	if err != nil {
+		return nil, err
+	}
+	if ip.Tags == nil {
+		ip.Tags = map[string]string{}
+	}
+	for k, v := range tagsFromParam(nr.Params["Tags"]) {
+		ip.Tags[k] = v
+	}
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, ip)
+}
+
+func (p *IAMProvider) UntagInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	ip, arn, err := p.loadInstanceProfileForTags(ctx, nr)
+	if err != nil {
+		return nil, err
+	}
+	keys := extractIAMTagKeys(nr.Params)
+	if raw, ok := nr.Params["TagKeys"].([]any); ok {
+		for _, k := range raw {
+			if s, ok := k.(string); ok {
+				keys = append(keys, s)
+			}
+		}
+	}
+	for _, k := range keys {
+		delete(ip.Tags, k)
+	}
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, ip)
+}
+
+func (p *IAMProvider) ListInstanceProfileTags(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	ip, _, err := p.loadInstanceProfileForTags(ctx, nr)
+	if err != nil {
+		return nil, err
+	}
+	tags := tagsWire(ip.Tags)
+	maxItems := 100
+	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
+		maxItems = int(v)
+	}
+	marker, _ := nr.Params["Marker"].(string)
+	page, nextMarker, pgErr := pagination.Paginate(tags, maxItems, marker, "ListInstanceProfileTags")
+	if pgErr != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: pgErr.Error(), HTTPStatus: 400}
+	}
+	resp := map[string]any{"Tags": page, "IsTruncated": nextMarker != ""}
 	if nextMarker != "" {
 		resp["Marker"] = nextMarker
 	}
@@ -1685,11 +1882,11 @@ func (p *IAMProvider) loadProfileRoles(ctx context.Context, account string, ip i
 	return roles
 }
 
-func instanceProfileMap(ip instanceProfileData, roles []map[string]any) map[string]any {
+func instanceProfileMap(ip instanceProfileData, roles []map[string]any, withTags bool) map[string]any {
 	if roles == nil {
 		roles = []map[string]any{}
 	}
-	return map[string]any{
+	m := map[string]any{
 		"InstanceProfileName": ip.InstanceProfileName,
 		"InstanceProfileId":   ip.InstanceProfileID,
 		"Arn":                 ip.Arn,
@@ -1697,6 +1894,10 @@ func instanceProfileMap(ip instanceProfileData, roles []map[string]any) map[stri
 		"Roles":               roles,
 		"CreateDate":          ip.CreateDate.UTC().Format(time.RFC3339),
 	}
+	if withTags {
+		m["Tags"] = tagsWire(ip.Tags)
+	}
+	return m
 }
 
 // ─── Policy simulation ────────────────────────────────────────────────────────
@@ -1853,7 +2054,25 @@ func (p *IAMProvider) CreateServiceLinkedRole(ctx context.Context, nr *model.Nor
 		Tags:                     map[string]string{},
 		CreateDate:               clock.Now(),
 	}
-	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil && err != store.ErrAlreadyExists {
+
+	// Service-linked role names are unique per account regardless of the
+	// service path they live under. Check by display name before creating.
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		var existing roleData
+		if json.Unmarshal(e.Data, &existing) != nil {
+			continue
+		}
+		if existing.RoleName == displayRoleName {
+			return nil, model.NewProviderError("InvalidInput",
+				"Service role name "+displayRoleName+" has been taken in this account, please try a different suffix.", http.StatusBadRequest)
+		}
+	}
+
+	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
 		return nil, err
 	}
 
@@ -1865,10 +2084,16 @@ func (p *IAMProvider) DeleteServiceLinkedRole(ctx context.Context, nr *model.Nor
 	if roleName == "" {
 		return nil, model.NewProviderError("ValidationError", "RoleName is required", 400)
 	}
-	// The deletion task ID is the role name (simplified — no async tracking needed).
+	_, arn, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", arn); err != nil && err != store.ErrNotFound {
+		return nil, err
+	}
+	// The deletion task ID is derived from the role name (simplified — the
+	// emulator deletes synchronously and reports SUCCEEDED on status).
 	deletionTaskID := "task/" + roleName
-	// Attempt deletion — ignore not-found.
-	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", nr.ResourceID("iam-role", roleName))
 	return provider.OK(map[string]any{"DeletionTaskId": deletionTaskID}), nil
 }
 

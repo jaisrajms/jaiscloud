@@ -212,7 +212,7 @@ func buildIAMResult(action string, data map[string]any) string {
 	}
 	var sb strings.Builder
 	switch action {
-	case "CreateRole", "GetRole":
+	case "CreateRole", "GetRole", "CreateServiceLinkedRole":
 		if r, ok := data["Role"].(map[string]any); ok {
 			sb.WriteString("<Role>")
 			sb.WriteString(roleInline(r, true))
@@ -328,7 +328,7 @@ func buildIAMResult(action string, data map[string]any) string {
 		}
 		sb.WriteString("</AccessKeyMetadata>")
 		sb.WriteString(xmlPaginationFields(data))
-	case "ListRoleTags":
+	case "ListRoleTags", "ListPolicyTags", "ListInstanceProfileTags":
 		sb.WriteString("<Tags>")
 		if tags, ok := data["Tags"].([]map[string]any); ok {
 			for _, t := range tags {
@@ -404,6 +404,12 @@ func buildIAMResult(action string, data map[string]any) string {
 		sb.WriteString(xmlTag("DecodedMessage", str(data["DecodedMessage"])))
 	case "GetAccessKeyInfo":
 		sb.WriteString(xmlTag("Account", str(data["Account"])))
+
+	// Service-linked role deletion
+	case "DeleteServiceLinkedRole":
+		sb.WriteString(xmlTag("DeletionTaskId", str(data["DeletionTaskId"])))
+	case "GetServiceLinkedRoleDeletionStatus":
+		sb.WriteString(xmlTag("Status", str(data["Status"])))
 
 	// Groups
 	case "CreateGroup":
@@ -567,6 +573,7 @@ func policyInline(p map[string]any) string {
 	sb.WriteString(xmlTag("DefaultVersionId", str(p["DefaultVersionId"])))
 	sb.WriteString(xmlTag("CreateDate", str(p["CreateDate"])))
 	sb.WriteString(xmlTag("UpdateDate", str(p["UpdateDate"])))
+	sb.WriteString(tagsInline(p["Tags"]))
 	return sb.String()
 }
 
@@ -641,6 +648,7 @@ func instanceProfileInline(ip map[string]any) string {
 		}
 	}
 	sb.WriteString("</Roles>")
+	sb.WriteString(tagsInline(ip["Tags"]))
 	return sb.String()
 }
 
