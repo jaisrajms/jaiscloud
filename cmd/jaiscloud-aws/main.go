@@ -53,6 +53,7 @@ import (
 	// Phase 15 providers
 	acmprovider "jaiscloud/internal/aws/provider/acm"
 	athenaprovider "jaiscloud/internal/aws/provider/athena"
+	backupprovider "jaiscloud/internal/aws/provider/backup"
 	cloudfrontprovider "jaiscloud/internal/aws/provider/cloudfront"
 	cognitoprovider "jaiscloud/internal/aws/provider/cognito"
 	cognitoidentityprovider "jaiscloud/internal/aws/provider/cognitoidentity"
@@ -1124,6 +1125,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 	reg.Register(cloudfrontprovider.New(res))
 	reg.Register(athenaprovider.New(res))
 	reg.Register(redshiftprovider.New(res))
+	reg.Register(backupprovider.New(res))
 	reg.Register(elbv2P)
 	reg.Register(awsconfigprovider.New(res))
 	reg.Register(resourcegroupsprovider.New(res))
@@ -1224,6 +1226,7 @@ func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 		"ecr":             &services.ECRCodec{},
 		"states":          &services.StepFunctionsCodec{},
 		"kinesis":         &services.KinesisCodec{},
+		"backup":          &services.BackupCodec{},
 		// G-PENDING new codecs
 		"elasticloadbalancing": &services.ELBv2Codec{},
 		"config":               &services.GenericJSONTargetCodec{Service: "config", TargetPrefix: "StarlingDoveService."},
@@ -1393,6 +1396,7 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 	h.RegisterServiceResetter("cloudfront", func(ctx context.Context) error { return purge(ctx, "cloudfront_") })
 	h.RegisterServiceResetter("athena", func(ctx context.Context) error { return purge(ctx, "athena_") })
 	h.RegisterServiceResetter("redshift", func(ctx context.Context) error { return purge(ctx, "redshift_") })
+	h.RegisterServiceResetter("backup", func(ctx context.Context) error { return purge(ctx, "backup_") })
 	h.RegisterServiceResetter("config", func(ctx context.Context) error { return purge(ctx, "config_") })
 	h.RegisterServiceResetter("cognito-idp", func(ctx context.Context) error { return purge(ctx, "cognito_") })
 	h.RegisterServiceResetter("cognito-identity", func(ctx context.Context) error { return purge(ctx, "cognito_") })

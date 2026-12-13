@@ -245,6 +245,44 @@ resource "aws_rds_cluster" "compat" {
   }
 }
 
+# ── AWS Backup ───────────────────────────────────────────────────────────────
+# Metadata-only: vault, plan, selection and tags. No recovery points are taken.
+resource "aws_backup_vault" "compat" {
+  name        = "jaiscloud-tf-vault-${var.run_id}"
+  kms_key_arn = aws_kms_key.compat.arn
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_backup_plan" "compat" {
+  name = "jaiscloud-tf-plan-${var.run_id}"
+
+  rule {
+    rule_name         = "daily"
+    target_vault_name = aws_backup_vault.compat.name
+    schedule          = "cron(0 12 * * ? *)"
+
+    lifecycle {
+      delete_after = 30
+    }
+  }
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_backup_selection" "compat" {
+  name         = "jaiscloud-tf-selection-${var.run_id}"
+  plan_id      = aws_backup_plan.compat.id
+  iam_role_arn = aws_iam_role.compat.arn
+  resources    = [aws_s3_bucket.compat.arn]
+}
+
 # ── KMS ──────────────────────────────────────────────────────────────────────
 # Read after apply must return customer_master_key_spec alongside key_spec:
 # the attribute is ForceNew in the provider, so an absent alias planned a key

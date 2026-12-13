@@ -179,6 +179,19 @@ check_state "RDS cluster attributes round-trip" aws_rds_cluster.compat \
   'iam_database_authentication_enabled *= *true' \
   '"env" *= *"compat-test"' \
   '"rev" *= *"2"'
+check_state "Backup vault KMS key and tags round-trip" aws_backup_vault.compat \
+  'kms_key_arn *= *"arn:aws:kms:' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "Backup plan rule round-trips" aws_backup_plan.compat \
+  'rule_name *= *"daily"' \
+  'schedule *= *"cron\(0 12' \
+  'delete_after *= *30' \
+  '"env" *= *"compat-test"'
+check_state "Backup selection round-trips" aws_backup_selection.compat \
+  'plan_id *= *"' \
+  'resources' \
+  'arn:aws:s3:::'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'

@@ -285,6 +285,7 @@ They do **not** implement the data plane or execution engine:
 - RDS instances don't serve database connections
 - ECS tasks don't schedule containers
 - Route 53 does not resolve DNS queries
+- AWS Backup stores vault, plan and selection metadata only; it takes no recovery points and runs no backup jobs
 
 This is intentional: these services exist so that IaC tooling (CloudFormation, Terraform, CDK) can create and reference them without failing. Applications that only read resource metadata (e.g. discovering VPC IDs, listing subnets) work correctly. Applications that make data-plane calls to the resource itself will fail or need the real cloud.
 

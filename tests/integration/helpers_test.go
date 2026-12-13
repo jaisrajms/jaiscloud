@@ -17,6 +17,7 @@ import (
 	awsacm "github.com/aws/aws-sdk-go-v2/service/acm"
 	awsapigw "github.com/aws/aws-sdk-go-v2/service/apigateway"
 	awsathena "github.com/aws/aws-sdk-go-v2/service/athena"
+	awsbackup "github.com/aws/aws-sdk-go-v2/service/backup"
 	awscf "github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	awscloudfront "github.com/aws/aws-sdk-go-v2/service/cloudfront"
 	awscwl "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
@@ -539,6 +540,20 @@ func newAthenaClient(t *testing.T) *awsathena.Client {
 		t.Fatalf("load config: %v", err)
 	}
 	return awsathena.NewFromConfig(cfg, func(o *awsathena.Options) {
+		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
+	})
+}
+
+func newBackupClient(t *testing.T) *awsbackup.Client {
+	t.Helper()
+	cfg, err := config.LoadDefaultConfig(context.Background(),
+		config.WithRegion("us-east-1"),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("test", "test", "")),
+	)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	return awsbackup.NewFromConfig(cfg, func(o *awsbackup.Options) {
 		o.BaseEndpoint = aws.String(jaiscloudEndpoint)
 	})
 }
