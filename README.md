@@ -500,6 +500,7 @@ The most common flags — all have an equivalent `JAISCLOUD_*` env var. The name
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `--port` | `JAISCLOUD_PORT` | `4566` | Listen port |
+| `--https-port` | `JAISCLOUD_HTTPS_PORT` | `443` | TLS listener port; `0` disables the HTTPS listener (for example when a TLS-terminating sidecar owns `:443`) |
 | `--dsn` | `JAISCLOUD_DSN` | — | PostgreSQL DSN; when set all state is stored in PostgreSQL |
 | `--ephemeral` | `JAISCLOUD_EPHEMERAL` | `false` | Disable all persistence — state is lost on exit (CI / unit tests) |
 | `--data-dir` | `JAISCLOUD_DATA_DIR` | `~/.jaiscloud/jaiscloud-aws` | Directory for state.json saves and named snapshots |

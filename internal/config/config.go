@@ -16,6 +16,13 @@ import (
 
 type Config struct {
 	Port int
+	// HTTPSPort is the gateway's TLS listener port. 0 disables the listener.
+	// Set via --https-port / JAISCLOUD_HTTPS_PORT (default 443).
+	HTTPSPort int
+	// HTTPSPortConfigured is true when the operator supplied https_port
+	// explicitly. An explicit port makes HTTPS startup failures fatal; the
+	// implicit 443 default keeps the log-and-continue fallback.
+	HTTPSPortConfigured bool
 	// UI Portal
 	UIEnabled   bool   // --ui / JAISCLOUD_UI
 	UIPort      int    // --ui-port / JAISCLOUD_UI_PORT (default 4567)
@@ -227,36 +234,56 @@ func Load(cloud model.Cloud) (*Config, error) {
 		}
 	}
 
+	// HTTPS listener: default 443, explicit 0 disables it. Do not register a
+	// viper default for https_port: IsSet is how Load distinguishes the implicit
+	// 443 (bind failures fall back to HTTP-only) from an explicit value (bind
+	// failures fail startup). Viper ignores empty env values, so check the raw
+	// environment for an explicit empty JAISCLOUD_HTTPS_PORT=.
+	httpsPort := 443
+	httpsPortConfigured := false
+	if viper.IsSet("https_port") {
+		httpsPort = viper.GetInt("https_port")
+		httpsPortConfigured = true
+	} else if v, ok := os.LookupEnv("JAISCLOUD_HTTPS_PORT"); ok && strings.TrimSpace(v) == "" {
+		httpsPort = 0
+		httpsPortConfigured = true
+	}
+	if httpsPort < 0 {
+		return nil, fmt.Errorf("invalid https_port %d: must be 0 (disabled) or a positive port", httpsPort)
+	}
+
 	cfg := &Config{
-		Cloud:              cloud,
-		Port:               viper.GetInt("port"),
-		UIEnabled:          viper.GetBool("ui"),
-		UIPort:             viper.GetInt("ui_port"),
-		UIOpen:             viper.GetBool("ui_open"),
-		UIDevMode:          viper.GetBool("ui_dev"),
-		DevUIOrigin:        viper.GetString("dev_ui_origin"),
-		Ephemeral:          viper.GetBool("ephemeral"),
-		LogLevel:           viper.GetString("log_level"),
-		Region:             viper.GetString("region"),
-		AccountID:          viper.GetString("account_id"),
-		ExtraAccounts:      splitCSV(viper.GetString("extra_accounts")),
-		DSN:                viper.GetString("dsn"),
-		BlobDir:            viper.GetString("blob_dir"),
-		DataDir:            viper.GetString("data_dir"),
-		FreshStart:         viper.GetBool("fresh_start"),
-		SnapshotInterval:   snapshotInterval,
-		ExportSoftLimit:    viper.GetInt64("export_soft_limit"),
-		ExecutorMode:       viper.GetString("executor_mode"),
-		Metrics:            viper.GetBool("metrics"),
-		Tracing:            viper.GetBool("tracing"),
-		Deterministic:      viper.GetBool("deterministic"),
-		Seed:               viper.GetInt64("seed"),
-		TimeMode:           viper.GetString("time_mode"),
-		K8sNamespace:       viper.GetString("k8s_namespace"),
-		K8sSparkImage:      viper.GetString("k8s_spark_image"),
-		K8sSparkSA:         viper.GetString("k8s_spark_sa"),
-		K8sSparkSubmitPath: viper.GetString("k8s_spark_submit_path"),
-		K8sSparkSqlPath:    viper.GetString("k8s_spark_sql_path"),
+		Cloud:               cloud,
+		Port:                viper.GetInt("port"),
+		HTTPSPort:           httpsPort,
+		HTTPSPortConfigured: httpsPortConfigured,
+		UIEnabled:           viper.GetBool("ui"),
+		UIPort:              viper.GetInt("ui_port"),
+		UIOpen:              viper.GetBool("ui_open"),
+		UIDevMode:           viper.GetBool("ui_dev"),
+		DevUIOrigin:         viper.GetString("dev_ui_origin"),
+		Ephemeral:           viper.GetBool("ephemeral"),
+		LogLevel:            viper.GetString("log_level"),
+		Region:              viper.GetString("region"),
+		AccountID:           viper.GetString("account_id"),
+		ExtraAccounts:       splitCSV(viper.GetString("extra_accounts")),
+		DSN:                 viper.GetString("dsn"),
+		BlobDir:             viper.GetString("blob_dir"),
+		DataDir:             viper.GetString("data_dir"),
+		FreshStart:          viper.GetBool("fresh_start"),
+		SnapshotInterval:    snapshotInterval,
+		ExportSoftLimit:     viper.GetInt64("export_soft_limit"),
+		ExecutorMode:        viper.GetString("executor_mode"),
+		Metrics:             viper.GetBool("metrics"),
+		Tracing:             viper.GetBool("tracing"),
+		Deterministic:       viper.GetBool("deterministic"),
+		Seed:                viper.GetInt64("seed"),
+		TimeMode:            viper.GetString("time_mode"),
+		K8sNamespace:        viper.GetString("k8s_namespace"),
+		K8sSparkImage:       viper.GetString("k8s_spark_image"),
+		K8sSparkSA:          viper.GetString("k8s_spark_sa"),
+		K8sSparkSubmitPath:  viper.GetString("k8s_spark_submit_path"),
+		K8sSparkSqlPath:     viper.GetString("k8s_spark_sql_path"),
 	}
 
 	// Cloud-specific fields — only the active cloud's keys are read.

@@ -264,9 +264,12 @@ Three levels, cheapest first.
 
 ### D1. Native TLS on `:443` (no proxy)
 
-The GCP binary also serves **REST** over TLS on a fixed `:443` (gRPC stays
+The GCP binary also serves **REST** over TLS on `:443` by default (gRPC stays
 plaintext h2c on `:8081`). It uses `/etc/tls/tls.crt` + `tls.key` when mounted,
 otherwise a self-signed certificate generated and persisted in the state dir.
+Set `--https-port=<port>` to move the listener, or `--https-port=0` to disable
+it entirely when another process in the same pod/network namespace terminates
+TLS on `:443`. Disabling skips both the bind and certificate generation.
 Modern Docker/k8s allow a non-root process to bind 443; if your runtime does not,
 add `--sysctl net.ipv4.ip_unprivileged_port_start=0` (Docker) or a
 `NET_BIND_SERVICE` capability (k8s).

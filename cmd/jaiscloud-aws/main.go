@@ -436,6 +436,8 @@ func startCmd() *cobra.Command {
 	}
 
 	cmd.Flags().Int("port", 4566, "Listen port")
+	cmd.Flags().Int("https-port", 443, `TLS listener port.
+	0 disables the HTTPS listener. Env var: JAISCLOUD_HTTPS_PORT`)
 	cmd.Flags().Bool("ephemeral", false, `Run with purely in-memory state — no periodic saves to disk.
 	Use for CI, unit tests, and throw-away runs where a clean slate on every start is desired.
 	Mutually exclusive with --dsn.
@@ -514,6 +516,7 @@ func startCmd() *cobra.Command {
 // them up. Must be called at the start of RunE, after flag parsing is complete.
 func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("port", cmd.Flags().Lookup("port"))
+	viper.BindPFlag("https_port", cmd.Flags().Lookup("https-port"))
 	viper.BindPFlag("plugins", cmd.Flags().Lookup("plugin"))
 	viper.BindPFlag("plugin_timeout", cmd.Flags().Lookup("plugin-timeout"))
 	viper.BindPFlag("plugin_wait", cmd.Flags().Lookup("plugin-wait"))

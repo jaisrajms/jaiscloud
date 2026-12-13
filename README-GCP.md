@@ -587,6 +587,7 @@ The most common flags — all have an equivalent `JAISCLOUD_*` env var.
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `--port` | `JAISCLOUD_PORT` | `8080` | HTTP listen port — serves the GCP REST API when `rest` is selected, plus the always-on admin plane |
+| `--https-port` | `JAISCLOUD_HTTPS_PORT` | `443` | TLS listener port; `0` disables the HTTPS listener (for example when a TLS-terminating sidecar owns `:443`) |
 | `--grpc-port` | — | `8081` | gRPC (h2c, plaintext) listen port — bound only when `grpc` is selected |
 | `--transports` | `JAISCLOUD_TRANSPORTS` | `rest,grpc` | Wire transports to expose globally: `rest`, `grpc`, `both`/`all`, or `none` |
 | `--transport-overrides` | `JAISCLOUD_TRANSPORT_OVERRIDES` | — | Per-service transport override, e.g. `storage=grpc,pubsub=rest,redis=none`; each value is `rest`, `grpc`, `both`, or `none` |
@@ -621,6 +622,8 @@ The most common flags — all have an equivalent `JAISCLOUD_*` env var.
 **Throttle runtime control.** The injector policy can be changed mid-test without a restart via the admin plane: `POST /_jaiscloud/throttle` with a JSON body (`mode`, `rps`, `burst`, `services`, `failFirst`, `failEvery`, `failCount`, `status`, `retryDelay`) fully replaces the running configuration and clears accumulated counters; `GET /_jaiscloud/throttle` returns the current state. It is wired even when `JAISCLOUD_GCP_THROTTLE` is unset, so a test can arm a failure on demand; an unarmed injector is a no-op (local testing only — see [Known Limitations](#known-limitations)).
 
 **Transport selection.** `--transports` sets the global default and `--transport-overrides` refines it per service (an override wins). A service is constructed and registered only when at least one transport is selected for it, and only the selected listeners bind — `--transports=rest` opens no `:8081`, while `--transports=grpc` serves the GCP REST API nowhere but keeps the always-on `/_jaiscloud/*` admin plane (and `/metrics`) on `--port`. Per-service selection gates construction and which gRPC services register; `none` removes a service from both transports (a later request for it fails with a registry `no handler` error). The REST API is mounted as one route set, so it is gated by the global `--transports` setting rather than per service. Per-service override names are the **wire** names: `storage`, `pubsub`, `secretmanager`, `kms`, `iam`, `firestore`, `firestoreadmin`, `datastore`, `logging`, `monitoring`, `functions`, `workflows`, `workflowexecutions`, `dataproc`, `managedkafka`, `metastore`, `eventarc`, `serviceusage`, `resourcemanager`, `bigquery`, `dns`, `sqladmin`, `compute`, `iceberg`, `redis` (Memorystore), `scheduler`, `tasks`. An unknown service or transport token fails startup loudly.
+
+**HTTPS listener.** TLS serves the REST/admin plane on `:443` by default. Set `--https-port` / `JAISCLOUD_HTTPS_PORT` to move it, or to `0` (or an empty `JAISCLOUD_HTTPS_PORT=`) to disable it entirely — useful when a TLS-terminating sidecar in the same pod needs `:443`. Disabling it skips both the bind and certificate generation. An explicitly configured port makes a bind failure fatal; the implicit `443` default keeps the log-and-continue HTTP-only fallback.
 
 ```bash
 ./jaiscloud-gcp start --transports=rest                                  # REST + admin only (no :8081)
