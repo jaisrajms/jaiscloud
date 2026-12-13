@@ -37,6 +37,20 @@ resource "aws_sqs_queue" "compat" {
   kms_master_key_id = aws_kms_key.compat.arn
 }
 
+# ── SNS ──────────────────────────────────────────────────────────────────────
+# display_name is optional and not computed. A topic created without one must
+# read back empty; when the emulator echoed the topic name, every refresh
+# planned a removal of display_name.
+resource "aws_sns_topic" "compat" {
+  name = "jaiscloud-tf-sns-${var.run_id}"
+}
+
+# Positive case: an explicit display name must round-trip.
+resource "aws_sns_topic" "compat_named" {
+  name         = "jaiscloud-tf-sns-named-${var.run_id}"
+  display_name = "Compat Display"
+}
+
 # ── S3 ──────────────────────────────────────────────────────────────────────
 resource "aws_s3_bucket" "compat" {
   bucket        = "jaiscloud-tf-lifecycle-${var.run_id}"

@@ -74,6 +74,22 @@ check_state() {
   PASS=$((PASS + 1))
 }
 
+# reject_state NAME RESOURCE REGEX — fail if the regex matches `terraform state
+# show RESOURCE`. Used where the correct value is empty/absent, which
+# check_state cannot express.
+reject_state() {
+  local name="$1" resource="$2" pattern="$3"
+  local state
+  state="$(tf state show -no-color "$resource" 2>/dev/null || true)"
+  if grep -Eq "$pattern" <<<"$state"; then
+    printf '  [FAIL] %s (unexpected: %s)\n' "$name" "$pattern"
+    FAIL=$((FAIL + 1))
+    return 0
+  fi
+  printf '  [PASS] %s\n' "$name"
+  PASS=$((PASS + 1))
+}
+
 echo "== $TF: init / validate / plan / apply (endpoint=$ENDPOINT)"
 tf init -input=false -no-color >/dev/null
 tf validate -no-color >/dev/null
@@ -100,6 +116,10 @@ check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'key_spec *= *"SYMMETRIC_DEFAULT"'
 check_state "SQS keeps the customer managed key" aws_sqs_queue.compat \
   'kms_master_key_id *= *"arn:aws:kms:'
+check_state "SNS keeps an explicit display name" aws_sns_topic.compat_named \
+  'display_name *= *"Compat Display"'
+reject_state "SNS does not default display_name to the topic name" aws_sns_topic.compat \
+  'display_name *= *"jaiscloud-tf-sns-'
 check_state "lifecycle filter + expiration days" aws_s3_bucket_lifecycle_configuration.compat \
   'prefix *= *"tmp/"' \
   'abort_incomplete_multipart_upload \{' \

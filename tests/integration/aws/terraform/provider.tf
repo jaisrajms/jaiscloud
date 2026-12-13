@@ -47,6 +47,7 @@ provider "aws" {
   endpoints {
     kms = var.endpoint
     s3  = var.endpoint
+    sns = var.endpoint
     sqs = var.endpoint
   }
 }

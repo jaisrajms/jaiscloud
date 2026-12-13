@@ -216,6 +216,61 @@ type topicData struct {
 	DedupCache map[string]int64 `json:"DedupCache,omitempty"`
 }
 
+// errTopicExistsDifferentAttrs is the message real SNS returns when CreateTopic
+// names an existing topic with different attributes. The InvalidParameter code
+// and 400 status are documented in the SNS API reference; this exact message is
+// observed real-AWS behavior and is not documented.
+const errTopicExistsDifferentAttrs = "Invalid parameter: Attributes Reason: Topic already exists with different attributes"
+
+// defaultTopicPolicy is the policy real SNS attaches to a topic that was
+// created without one. Terraform's aws_sns_topic read fails when the topic has
+// no Policy attribute, and every real topic has this default.
+func defaultTopicPolicy(arn, account string) string {
+	policy := map[string]any{
+		"Version": "2012-10-17",
+		"Id":      "__default_policy_ID",
+		"Statement": []any{
+			map[string]any{
+				"Sid":       "__default_statement_ID",
+				"Effect":    "Allow",
+				"Principal": map[string]any{"AWS": "*"},
+				"Action": []string{
+					"SNS:GetTopicAttributes",
+					"SNS:SetTopicAttributes",
+					"SNS:AddPermission",
+					"SNS:RemovePermission",
+					"SNS:DeleteTopic",
+					"SNS:Subscribe",
+					"SNS:ListSubscriptionsByTopic",
+					"SNS:Publish",
+				},
+				"Resource":  arn,
+				"Condition": map[string]any{"StringEquals": map[string]any{"AWS:SourceOwner": account}},
+			},
+		},
+	}
+	raw, _ := json.Marshal(policy)
+	return string(raw)
+}
+
+// topicAttrsConflict reports whether caller-supplied attributes disagree with
+// the stored topic. Only attributes present in the request are constraints: an
+// omitted attribute is not a conflict, as on AWS. AWS does not store explicit
+// boolean false (e.g. FifoTopic=false on a standard topic), so a supplied false
+// matches an absent attribute.
+func topicAttrsConflict(stored, supplied map[string]string) bool {
+	for k, v := range supplied {
+		have := stored[k]
+		if v == "false" && have == "" && (k == "FifoTopic" || k == "ContentBasedDeduplication") {
+			continue
+		}
+		if have != v {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "Name")
 	if name == "" {
@@ -223,35 +278,63 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 	}
 	arn := topicArn(nr, name)
 
+	// Snapshot the caller's attributes before adding defaults: only these
+	// constrain an existing topic on an idempotent re-create.
+	callerAttrs := stringMapParam(nr.Params["Attributes"])
 	isFIFO := strings.HasSuffix(name, ".fifo")
-	attrs := map[string]string{
-		"TopicArn":                arn,
-		"DisplayName":             name,
-		"SubscriptionsConfirmed":  "0",
-		"SubscriptionsPending":    "0",
-		"SubscriptionsDeleted":    "0",
-		"EffectiveDeliveryPolicy": `{"defaultHealthyRetryPolicy":{"numRetries":3}}`,
-	}
-	if isFIFO {
-		attrs["FifoTopic"] = "true"
-		attrs["ContentBasedDeduplication"] = "false"
-		// Allow caller to override ContentBasedDeduplication via Attributes
-	}
-	// Apply caller-provided attributes (e.g., ContentBasedDeduplication)
-	if attrsMap := stringMapParam(nr.Params["Attributes"]); attrsMap != nil {
-		for k, v := range attrsMap {
-			attrs[k] = v
-		}
-	}
 
-	td := topicData{
-		TopicArn:   arn,
-		Attributes: attrs,
-		Tags:       map[string]string{},
-		CreatedAt:  clock.Now(),
-	}
-	applyTagParam(td.Tags, nr.Params["Tags"])
-	if err := saveEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, td); err != nil {
+	// CreateTopic is idempotent. The atomic read-mutate-write keeps two
+	// concurrent creates from both passing the conflict check and clobbering
+	// each other, and leaves an existing topic untouched (its tags, FIFO dedup
+	// cache and attributes set through SetTopicAttributes survive a re-create).
+	_, err := p.resources.UpsertAtomic(ctx, nr.AccountID, nr.Region, "sns_topics", arn,
+		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
+			if exists {
+				var td topicData
+				if err := json.Unmarshal(current.Data, &td); err != nil {
+					return store.ResourceEntry{}, err
+				}
+				if topicAttrsConflict(td.Attributes, callerAttrs) {
+					return store.ResourceEntry{}, model.NewProviderError("InvalidParameter", errTopicExistsDifferentAttrs, 400)
+				}
+				return current, nil
+			}
+
+			attrs := map[string]string{
+				"TopicArn":                arn,
+				"Owner":                   nr.AccountID,
+				"DisplayName":             "", // real SNS keeps the key empty, not the topic name
+				"Policy":                  defaultTopicPolicy(arn, nr.AccountID),
+				"SubscriptionsConfirmed":  "0",
+				"SubscriptionsPending":    "0",
+				"SubscriptionsDeleted":    "0",
+				"EffectiveDeliveryPolicy": `{"defaultHealthyRetryPolicy":{"numRetries":3}}`,
+			}
+			if isFIFO {
+				attrs["FifoTopic"] = "true"
+				attrs["ContentBasedDeduplication"] = "false"
+				// Allow caller to override ContentBasedDeduplication via Attributes
+			}
+			// Apply caller-provided attributes (e.g., DisplayName,
+			// ContentBasedDeduplication).
+			for k, v := range callerAttrs {
+				attrs[k] = v
+			}
+
+			td := topicData{
+				TopicArn:   arn,
+				Attributes: attrs,
+				Tags:       map[string]string{},
+				CreatedAt:  clock.Now(),
+			}
+			applyTagParam(td.Tags, nr.Params["Tags"])
+			raw, err := json.Marshal(td)
+			if err != nil {
+				return store.ResourceEntry{}, err
+			}
+			return store.ResourceEntry{Type: "sns_topics", ID: arn, Data: json.RawMessage(raw)}, nil
+		})
+	if err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{"TopicArn": arn}), nil

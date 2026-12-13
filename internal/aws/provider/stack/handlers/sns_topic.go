@@ -12,7 +12,14 @@ func NewSNSTopicHandler(call Invoker) stackprovider.ResourceHandler {
 	return stackprovider.ResourceHandler{
 		Create: func(ctx context.Context, logicalID string, props map[string]any, nr *model.NormalizedRequest) (string, map[string]any, error) {
 			name := propStr(props, "TopicName", logicalID)
-			resp, err := call(ctx, "Notification.CreateTopic", child(nr, map[string]any{"Name": name}))
+			params := map[string]any{"Name": name}
+			// DisplayName is an optional, no-interruption property, so it must
+			// be applied at create. Check presence directly: propStr collapses
+			// an explicit empty string into "absent".
+			if v, ok := props["DisplayName"].(string); ok && v != "" {
+				params["Attributes"] = map[string]string{"DisplayName": v}
+			}
+			resp, err := call(ctx, "Notification.CreateTopic", child(nr, params))
 			if err != nil {
 				return "", nil, err
 			}
