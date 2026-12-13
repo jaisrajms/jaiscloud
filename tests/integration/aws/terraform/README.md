@@ -1,0 +1,28 @@
+# AWS Terraform compatibility fixture
+
+Drives the real `hashicorp/aws` provider against a running `jaiscloud-aws` and
+fails on read-after-write drift: after `apply`, a `terraform plan -refresh=true`
+must report no changes, and the state must contain every field the fixture wrote.
+
+The fixture is deliberately small and targets the gaps found by running the
+provider against the emulator:
+
+| resource | why |
+|---|---|
+| `aws_kms_key` | `customer_master_key_spec` is `ForceNew` and read from `KeyMetadata.CustomerMasterKeySpec`; when the emulator omitted the deprecated alias, every plan replaced the key. |
+| `aws_sqs_queue` | dependent resource holding `kms_master_key_id`; it showed the changed key on plans. |
+| `aws_s3_bucket_lifecycle_configuration` | the full rule document must round-trip (Filter empty/prefix/tag/And/size bounds, Expiration days/date/expired delete marker, NoncurrentVersionExpiration, AbortIncompleteMultipartUpload, Transitions, NoncurrentVersionTransitions) plus the `transition_default_minimum_object_size` header the provider waits on. |
+
+## Run
+
+```bash
+# starts the emulator, runs the fixture, cleans up
+make test-aws-terraform
+
+# or against an already-running emulator
+tests/integration/aws/terraform/run.sh http://localhost:4566
+```
+
+`TF_BIN=tofu` runs the same fixture under OpenTofu. The suite skips when the
+toolchain is absent. `terraform init` downloads the provider on first use; the
+working directory is gitignored.

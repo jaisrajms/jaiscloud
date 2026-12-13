@@ -1,0 +1,172 @@
+# Resources exercised by the jaiscloud-aws Terraform compatibility suite.
+#
+# Scope: only services jaiscloud-aws implements, and only the shapes whose
+# read-after-write fidelity is being pinned. Adding a resource the emulator does
+# not serve makes apply fail and aborts the whole run; keep this file in sync
+# with the emulator's supported surface.
+
+# run_id makes the bucket and queue names unique per invocation: S3 rejects a
+# name owned by a leftover state, and SQS refuses a reused name for 60s after
+# deletion (QueueDeletedRecently). run.sh passes one stable id per run, so the
+# re-plan below still sees the same names.
+variable "run_id" {
+  type        = string
+  description = "Unique suffix for globally named resources (one per suite run)."
+  default     = "local"
+}
+
+# ── KMS ──────────────────────────────────────────────────────────────────────
+# Read after apply must return customer_master_key_spec alongside key_spec:
+# the attribute is ForceNew in the provider, so an absent alias planned a key
+# replacement on every refresh.
+resource "aws_kms_key" "compat" {
+  description             = "jaiscloud terraform compat"
+  deletion_window_in_days = 7
+  enable_key_rotation     = true
+
+  tags = {
+    env = "compat-test"
+  }
+}
+
+# ── SQS ──────────────────────────────────────────────────────────────────────
+# Dependent resource: it references the key ARN, and the reported symptom was a
+# changed kms_master_key_id whenever the key was planned for replacement.
+resource "aws_sqs_queue" "compat" {
+  name              = "jaiscloud-tf-compat-${var.run_id}"
+  kms_master_key_id = aws_kms_key.compat.arn
+}
+
+# ── S3 ──────────────────────────────────────────────────────────────────────
+resource "aws_s3_bucket" "compat" {
+  bucket        = "jaiscloud-tf-lifecycle-${var.run_id}"
+  force_destroy = true
+}
+
+# Noncurrent-version rules target a versioned bucket.
+resource "aws_s3_bucket_versioning" "compat" {
+  bucket = aws_s3_bucket.compat.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# Every rule element the emulator must round-trip: Filter (empty, prefix, tag,
+# and with tags/size, size bounds), Expiration (days, date, expired delete
+# marker), NoncurrentVersionExpiration (both fields), AbortIncompleteMultipartUpload,
+# Transitions and NoncurrentVersionTransitions.
+resource "aws_s3_bucket_lifecycle_configuration" "compat" {
+  bucket = aws_s3_bucket.compat.id
+
+  rule {
+    id     = "expire-tmp"
+    status = "Enabled"
+
+    filter {
+      prefix = "tmp/"
+    }
+
+    expiration {
+      days = 1
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  rule {
+    id     = "delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
+  rule {
+    id     = "tagged-cold"
+    status = "Enabled"
+
+    filter {
+      tag {
+        key   = "tier"
+        value = "cold"
+      }
+    }
+
+    expiration {
+      date = "2030-01-01T00:00:00Z"
+    }
+  }
+
+  rule {
+    id     = "archive-and"
+    status = "Disabled"
+
+    filter {
+      and {
+        prefix = "archive/"
+
+        tags = {
+          tier = "cold"
+        }
+
+        object_size_greater_than = 1024
+      }
+    }
+
+    transition {
+      days          = 30
+      storage_class = "STANDARD_IA"
+    }
+  }
+
+  # The provider allows only one of filter.prefix/and/tag/object_size_* per
+  # rule, so the two size bounds live on separate rules.
+  rule {
+    id     = "size-greater-noncurrent"
+    status = "Enabled"
+
+    filter {
+      object_size_greater_than = 1024
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days           = 7
+      newer_noncurrent_versions = 3
+    }
+
+    noncurrent_version_transition {
+      noncurrent_days           = 90
+      newer_noncurrent_versions = 2
+      storage_class             = "GLACIER"
+    }
+  }
+
+  rule {
+    id     = "size-less"
+    status = "Enabled"
+
+    filter {
+      object_size_less_than = 1048576
+    }
+
+    expiration {
+      days = 365
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.compat]
+}
+
+output "kms_key_arn" {
+  value = aws_kms_key.compat.arn
+}
+
+output "bucket" {
+  value = aws_s3_bucket.compat.bucket
+}
