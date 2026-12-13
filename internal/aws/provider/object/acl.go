@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	objectstore "jaiscloud/internal/aws/store/object"
 	"jaiscloud/internal/model"
@@ -278,113 +277,6 @@ func (p *ObjectProvider) DeleteBucketOwnershipControls(ctx context.Context, nr *
 		return nil, model.NewProviderError("NoSuchBucket", "The specified bucket does not exist", 404)
 	}
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
-}
-
-// ─── P2-5: Lifecycle ──────────────────────────────────────────────────────────
-
-func (p *ObjectProvider) PutBucketLifecycleConfiguration(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	bucket := strParam(nr.Params, "_bucket")
-	body, _ := nr.Params["_body"].([]byte)
-	var req struct {
-		XMLName xml.Name `xml:"LifecycleConfiguration"`
-		Rules   []struct {
-			ID     string `xml:"ID"`
-			Status string `xml:"Status"`
-			Filter struct {
-				Prefix string `xml:"Prefix"`
-			} `xml:"Filter"`
-			Expiration struct {
-				Days int    `xml:"Days"`
-				Date string `xml:"Date"`
-			} `xml:"Expiration"`
-		} `xml:"Rule"`
-	}
-	if err := xml.Unmarshal(body, &req); err != nil {
-		return nil, model.NewProviderError("MalformedXML", "Invalid XML", 400)
-	}
-	rules := make([]any, 0, len(req.Rules))
-	for _, r := range req.Rules {
-		rules = append(rules, map[string]any{
-			"ID": r.ID, "Status": r.Status,
-			"Prefix":         r.Filter.Prefix,
-			"ExpirationDays": r.Expiration.Days,
-			"ExpirationDate": r.Expiration.Date,
-		})
-	}
-	if err := p.updateBucketConfig(ctx, bucket, func(meta map[string]any) {
-		meta["lifecycle_rules"] = rules
-	}); err != nil {
-		return nil, model.NewProviderError("NoSuchBucket", "The specified bucket does not exist", 404)
-	}
-	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
-}
-
-func (p *ObjectProvider) GetBucketLifecycleConfiguration(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	bucket := strParam(nr.Params, "_bucket")
-	meta, err := p.meta.GetBucket(ctx, bucket)
-	if err != nil {
-		return nil, model.NewProviderError("NoSuchBucket", "The specified bucket does not exist", 404)
-	}
-	rules, _ := meta["lifecycle_rules"].([]any)
-	if rules == nil {
-		return nil, model.NewProviderError("NoSuchLifecycleConfiguration",
-			"The lifecycle configuration does not exist", 404)
-	}
-	return provider.OK(map[string]any{"LifecycleRules": rules}), nil
-}
-
-func (p *ObjectProvider) DeleteBucketLifecycle(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	bucket := strParam(nr.Params, "_bucket")
-	if err := p.updateBucketConfig(ctx, bucket, func(meta map[string]any) {
-		delete(meta, "lifecycle_rules")
-	}); err != nil {
-		return nil, model.NewProviderError("NoSuchBucket", "The specified bucket does not exist", 404)
-	}
-	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
-}
-
-// computeLifecycleExpiration returns the x-amz-expiration header value if a matching
-// lifecycle rule is found. Returns "" if no rule matches.
-func computeLifecycleExpiration(bucketMeta map[string]any, key string, lastModified time.Time) string {
-	rulesRaw, ok := bucketMeta["lifecycle_rules"]
-	if !ok {
-		return ""
-	}
-	var rules []map[string]any
-	switch v := rulesRaw.(type) {
-	case []map[string]any:
-		rules = v
-	case []any:
-		for _, r := range v {
-			if m, ok := r.(map[string]any); ok {
-				rules = append(rules, m)
-			}
-		}
-	}
-	for _, rule := range rules {
-		status, _ := rule["Status"].(string)
-		if status != objectstore.VersioningEnabled {
-			continue
-		}
-		prefix, _ := rule["Prefix"].(string)
-		if !strings.HasPrefix(key, prefix) {
-			continue
-		}
-		days := 0
-		switch d := rule["ExpirationDays"].(type) {
-		case int:
-			days = d
-		case float64:
-			days = int(d)
-		}
-		if days > 0 {
-			expiry := lastModified.Add(time.Duration(days) * 24 * time.Hour)
-			return fmt.Sprintf(`expiry-date="%s", rule-id="%s"`,
-				expiry.UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT"),
-				fmt.Sprint(rule["ID"]))
-		}
-	}
-	return ""
 }
 
 // ─── P2-6: CORS ───────────────────────────────────────────────────────────────
