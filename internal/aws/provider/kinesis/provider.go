@@ -109,6 +109,7 @@ func (p *Provider) liteRoutes() map[string]provider.HandlerFunc {
 		"Kinesis.DescribeStreamSummary": p.DescribeStreamSummary,
 		"Kinesis.ListStreams":           p.ListStreams,
 		"Kinesis.UpdateStreamMode":      p.UpdateStreamMode,
+		"Kinesis.DescribeLimits":        p.DescribeLimits,
 		// Records
 		"Kinesis.PutRecord":        p.PutRecord,
 		"Kinesis.PutRecords":       p.PutRecords,
@@ -314,6 +315,39 @@ func (p *Provider) ListStreams(_ context.Context, nr *model.NormalizedRequest) (
 		result["NextToken"] = names[len(names)-1]
 	}
 	return provider.OK(result), nil
+}
+
+const (
+	kinesisShardLimit          = 500
+	kinesisOnDemandStreamLimit = 50
+)
+
+// DescribeLimits reports the account/region shard and on-demand stream usage.
+// The limits match the values used by kinesis-mock in full mode.
+func (p *Provider) DescribeLimits(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	streams := p.store.ListStreamsInScope(nr.AccountID, nr.Region)
+	openShards := 0
+	onDemand := 0
+	for _, stream := range streams {
+		if stream.Mode == kinesisstore.StreamModeOnDemand {
+			onDemand++
+		}
+		shards, err := p.store.ListShardsInScope(nr.AccountID, nr.Region, stream.Name)
+		if err != nil {
+			continue
+		}
+		for _, shard := range shards {
+			if shard.IsOpen {
+				openShards++
+			}
+		}
+	}
+	return provider.OK(map[string]any{
+		"ShardLimit":               kinesisShardLimit,
+		"OpenShardCount":           openShards,
+		"OnDemandStreamCount":      onDemand,
+		"OnDemandStreamCountLimit": kinesisOnDemandStreamLimit,
+	}), nil
 }
 
 func (p *Provider) UpdateStreamMode(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

@@ -63,10 +63,11 @@ type queryExecution struct {
 }
 
 type workGroup struct {
-	Name         string    `json:"Name"`
-	State        string    `json:"State"`
-	Description  string    `json:"Description"`
-	CreationTime time.Time `json:"CreationTime"`
+	Name          string         `json:"Name"`
+	State         string         `json:"State"`
+	Description   string         `json:"Description"`
+	CreationTime  time.Time      `json:"CreationTime"`
+	Configuration map[string]any `json:"Configuration,omitempty"`
 }
 
 func randHex(n int) string {
@@ -109,11 +110,16 @@ func execToWire(q queryExecution) map[string]any {
 }
 
 func wgToWire(wg workGroup) map[string]any {
+	config := wg.Configuration
+	if config == nil {
+		config = map[string]any{}
+	}
 	return map[string]any{
-		"Name":         wg.Name,
-		"State":        wg.State,
-		"Description":  wg.Description,
-		"CreationTime": wg.CreationTime.Unix(),
+		"Name":          wg.Name,
+		"State":         wg.State,
+		"Description":   wg.Description,
+		"CreationTime":  wg.CreationTime.Unix(),
+		"Configuration": config,
 	}
 }
 
@@ -235,19 +241,53 @@ func (p *Provider) CreateWorkGroup(ctx context.Context, nr *model.NormalizedRequ
 	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtWorkGroup, name); err == nil {
 		return nil, athErr("InvalidRequestException", "WorkGroup "+name+" already exists")
 	}
+	config := map[string]any{}
+	if v, ok := nr.Params["Configuration"].(map[string]any); ok {
+		config = v
+	}
 	wg := workGroup{
-		Name:         name,
-		State:        "ENABLED",
-		Description:  str(nr.Params, "Description"),
-		CreationTime: clock.Now(),
+		Name:          name,
+		State:         "ENABLED",
+		Description:   str(nr.Params, "Description"),
+		CreationTime:  clock.Now(),
+		Configuration: config,
 	}
 	data, _ := json.Marshal(wg)
 	_ = p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtWorkGroup, ID: name, Data: data})
+	if raw, ok := nr.Params["Tags"].([]any); ok {
+		tags := loadAthenaTags(ctx, p.resources, nr.AccountID, nr.Region, nr.ResourceID("athena-workgroup", name))
+		for _, item := range raw {
+			if m, ok := item.(map[string]any); ok {
+				k, _ := m["Key"].(string)
+				if k == "" {
+					k, _ = m["key"].(string)
+				}
+				v, _ := m["Value"].(string)
+				if _, ok := m["Value"]; !ok {
+					v, _ = m["value"].(string)
+				}
+				if k != "" {
+					tags[k] = v
+				}
+			}
+		}
+		saveAthenaTags(ctx, p.resources, nr.AccountID, nr.Region, nr.ResourceID("athena-workgroup", name), tags)
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
 func (p *Provider) GetWorkGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := str(nr.Params, "WorkGroup")
+	if name == "primary" {
+		if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtWorkGroup, name); err != nil {
+			return provider.OK(map[string]any{"WorkGroup": wgToWire(workGroup{
+				Name:          "primary",
+				State:         "ENABLED",
+				Description:   "",
+				Configuration: map[string]any{},
+			})}), nil
+		}
+	}
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtWorkGroup, name)
 	if err != nil {
 		return nil, athErr("InvalidRequestException", "WorkGroup not found: "+name)
@@ -271,6 +311,23 @@ func (p *Provider) UpdateWorkGroup(ctx context.Context, nr *model.NormalizedRequ
 	if v := str(nr.Params, "State"); v != "" {
 		wg.State = v
 	}
+	if updates, ok := nr.Params["ConfigurationUpdates"].(map[string]any); ok {
+		if wg.Configuration == nil {
+			wg.Configuration = map[string]any{}
+		}
+		for k, v := range updates {
+			if existing, ok := wg.Configuration[k].(map[string]any); ok {
+				if incoming, ok := v.(map[string]any); ok {
+					for ik, iv := range incoming {
+						existing[ik] = iv
+					}
+					wg.Configuration[k] = existing
+					continue
+				}
+			}
+			wg.Configuration[k] = v
+		}
+	}
 	data, _ := json.Marshal(wg)
 	_ = p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtWorkGroup, ID: name, Data: data})
 	return provider.OK(map[string]any{}), nil
@@ -284,7 +341,20 @@ func (p *Provider) DeleteWorkGroup(ctx context.Context, nr *model.NormalizedRequ
 	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtWorkGroup, name); err != nil {
 		return nil, athErr("InvalidRequestException", "WorkGroup not found: "+name)
 	}
+	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtQueryExec, "")
+	hasQueries := false
+	for _, e := range entries {
+		var q queryExecution
+		if json.Unmarshal(e.Data, &q) == nil && q.WorkGroup == name {
+			hasQueries = true
+			break
+		}
+	}
+	if hasQueries && !boolParam(nr.Params, "RecursiveDeleteOption") {
+		return nil, athErr("InvalidRequestException", "WorkGroup "+name+" has queries. Use RecursiveDeleteOption")
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtWorkGroup, name)
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtAthenaTags, nr.ResourceID("athena-workgroup", name))
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -309,8 +379,16 @@ func (p *Provider) TagResource(ctx context.Context, nr *model.NormalizedRequest)
 		for _, item := range raw {
 			if m, ok := item.(map[string]any); ok {
 				k, _ := m["Key"].(string)
+				if k == "" {
+					k, _ = m["key"].(string)
+				}
 				v, _ := m["Value"].(string)
-				tags[k] = v
+				if _, ok := m["Value"]; !ok {
+					v, _ = m["value"].(string)
+				}
+				if k != "" {
+					tags[k] = v
+				}
 			}
 		}
 	}
@@ -356,6 +434,16 @@ func saveAthenaTags(ctx context.Context, res store.ResourceStore, account, regio
 	data, _ := json.Marshal(tags)
 	entry := store.ResourceEntry{Type: rtAthenaTags, ID: arn, Data: data}
 	_ = res.Upsert(ctx, account, region, entry)
+}
+
+func boolParam(params map[string]any, key string) bool {
+	switch v := params[key].(type) {
+	case bool:
+		return v
+	case string:
+		return v == "true"
+	}
+	return false
 }
 
 // Silence unused import warning

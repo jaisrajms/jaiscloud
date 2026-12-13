@@ -80,17 +80,105 @@ resource "aws_route_table" "compat" {
 resource "aws_db_subnet_group" "compat" {
   name       = "jaiscloud-tf-subnets-${var.run_id}"
   subnet_ids = [aws_subnet.compat.id, aws_subnet.compat_b.id]
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
 }
 
 data "aws_security_group" "default" {
   name = "default"
 }
 
+# ── Security groups and rule resources ───────────────────────────────────────
+# The classic resource issues Authorize/Revoke calls; the rule resources use the
+# SecurityGroupRule APIs (authorize response IDs, DescribeSecurityGroupRules,
+# ModifySecurityGroupRules and revoke by rule ID).
+resource "aws_security_group" "rules" {
+  name        = "jaiscloud-tf-sg-${var.run_id}"
+  description = "compat security group"
+  vpc_id      = aws_vpc.compat.id
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "compat" {
+  security_group_id = aws_security_group.rules.id
+  cidr_ipv4         = "10.0.0.0/8"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+  description       = "https"
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_vpc_security_group_egress_rule" "compat" {
+  security_group_id = aws_security_group.rules.id
+  cidr_ipv4         = "10.0.0.0/8"
+  ip_protocol       = "-1"
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+# ── VPC endpoints ────────────────────────────────────────────────────────────
+# The data source exercises DescribeVpcEndpointServices; the resources exercise
+# Create/Describe/Modify/DeleteVpcEndpoints for Interface and Gateway.
+data "aws_vpc_endpoint_service" "kinesis" {
+  service = "kinesis-streams"
+}
+
+data "aws_vpc_endpoint_service" "s3" {
+  service = "s3"
+}
+
+resource "aws_vpc_endpoint" "kinesis" {
+  vpc_id              = aws_vpc.compat.id
+  service_name        = data.aws_vpc_endpoint_service.kinesis.service_name
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = [aws_subnet.compat.id]
+  security_group_ids  = [aws_security_group.rules.id]
+  private_dns_enabled = true
+  policy              = jsonencode({ Version = "2012-10-17", Statement = [] })
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.compat.id
+  service_name      = data.aws_vpc_endpoint_service.s3.service_name
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.compat.id]
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
 # ── IAM ──────────────────────────────────────────────────────────────────────
+resource "aws_iam_policy" "boundary" {
+  name   = "jaiscloud-tf-boundary-${var.run_id}"
+  policy = jsonencode({ Version = "2012-10-17", Statement = [] })
+}
 # Terraform calls ListInstanceProfilesForRole before deleting a role; the role
 # is also reused by the RDS and Backup resources below.
 resource "aws_iam_role" "compat" {
-  name = "jaiscloud-tf-role-${var.run_id}"
+  name                 = "jaiscloud-tf-role-${var.run_id}"
+  permissions_boundary = aws_iam_policy.boundary.arn
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -107,9 +195,31 @@ resource "aws_iam_role" "compat" {
   }
 }
 
+resource "aws_iam_user" "compat" {
+  name                 = "jaiscloud-tf-user-${var.run_id}"
+  permissions_boundary = aws_iam_policy.boundary.arn
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
 # ── RDS parameter groups ─────────────────────────────────────────────────────
 # Create calls ModifyDBParameterGroup with the two parameters; read calls
 # DescribeDBParameterGroups then DescribeDBParameters(Source=user).
+resource "aws_db_option_group" "compat" {
+  name                     = "jaiscloud-tf-og-${var.run_id}"
+  engine_name              = "postgres"
+  major_engine_version     = "15"
+  option_group_description = "compat option group"
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
 resource "aws_db_parameter_group" "compat" {
   name   = "jaiscloud-tf-pg-${var.run_id}"
   family = "postgres15"
@@ -174,6 +284,7 @@ resource "aws_db_instance" "compat" {
     data.aws_security_group.default.id,
   ]
   parameter_group_name = aws_db_parameter_group.compat.name
+  option_group_name    = aws_db_option_group.compat.name
 
   backup_retention_period = 7
   backup_window           = "04:00-04:30"
@@ -192,6 +303,16 @@ resource "aws_db_instance" "compat" {
   copy_tags_to_snapshot               = true
   deletion_protection                 = false
   skip_final_snapshot                 = true
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_db_snapshot" "compat" {
+  db_instance_identifier = aws_db_instance.compat.identifier
+  db_snapshot_identifier = "jaiscloud-tf-snap-${var.run_id}"
 
   tags = {
     env = "compat-test"
@@ -297,6 +418,24 @@ resource "aws_kms_key" "compat" {
   }
 }
 
+resource "aws_ebs_default_kms_key" "compat" {
+  key_arn = aws_kms_key.compat.arn
+}
+
+resource "aws_ebs_encryption_by_default" "compat" {
+  enabled = true
+}
+
+# ── CloudWatch Logs ──────────────────────────────────────────────────────────
+resource "aws_cloudwatch_log_group" "compat" {
+  name = "/jaiscloud/compat-${var.run_id}"
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
 # ── SQS ──────────────────────────────────────────────────────────────────────
 # Dependent resource: it references the key ARN, and the reported symptom was a
 # changed kms_master_key_id whenever the key was planned for replacement.
@@ -317,6 +456,14 @@ resource "aws_sns_topic" "compat" {
 resource "aws_sns_topic" "compat_named" {
   name         = "jaiscloud-tf-sns-named-${var.run_id}"
   display_name = "Compat Display"
+}
+
+resource "aws_sns_topic_subscription" "compat" {
+  topic_arn            = aws_sns_topic.compat.arn
+  protocol             = "sqs"
+  endpoint             = aws_sqs_queue.compat.arn
+  raw_message_delivery = true
+  filter_policy        = jsonencode({ env = ["prod"] })
 }
 
 # ── S3 ──────────────────────────────────────────────────────────────────────
@@ -451,4 +598,49 @@ output "kms_key_arn" {
 
 output "bucket" {
   value = aws_s3_bucket.compat.bucket
+}
+
+# ── Athena ───────────────────────────────────────────────────────────────────
+resource "aws_athena_workgroup" "compat" {
+  name        = "jaiscloud-tf-wg-${var.run_id}"
+  description = "compat workgroup"
+
+  configuration {
+    enforce_workgroup_configuration    = true
+    publish_cloudwatch_metrics_enabled = true
+    bytes_scanned_cutoff_per_query     = 10485760
+
+    result_configuration {
+      output_location = "s3://jaiscloud-tf-lifecycle-${var.run_id}/athena/"
+    }
+
+    engine_version {
+      selected_engine_version = "AUTO"
+    }
+  }
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+# ── AWS Backup settings ──────────────────────────────────────────────────────
+resource "aws_backup_region_settings" "compat" {
+  resource_type_opt_in_preference = {
+    Aurora         = true
+    DocumentDB     = true
+    DynamoDB       = true
+    EBS            = true
+    EC2            = true
+    EFS            = true
+    FSx            = true
+    Neptune        = true
+    RDS            = true
+    S3             = false
+    "SAP HANA"     = true
+    "Storage Gateway" = true
+    Timestream     = true
+    VirtualMachine = true
+  }
 }

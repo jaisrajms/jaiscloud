@@ -810,18 +810,45 @@ func (p *SNSProvider) GetSubscriptionAttributes(ctx context.Context, nr *model.N
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_subscriptions", sArn, &sd); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Subscription not found")
 	}
+	pending := "false"
+	if !sd.Confirmed {
+		pending = "true"
+	}
 	attrs := map[string]string{
-		"SubscriptionArn": sd.SubscriptionArn,
-		"TopicArn":        sd.TopicArn,
-		"Protocol":        sd.Protocol,
-		"Endpoint":        sd.Endpoint,
-		"Owner":           sd.Owner,
+		"SubscriptionArn":              sd.SubscriptionArn,
+		"TopicArn":                     sd.TopicArn,
+		"Protocol":                     sd.Protocol,
+		"Endpoint":                     sd.Endpoint,
+		"Owner":                        sd.Owner,
+		"PendingConfirmation":          pending,
+		"ConfirmationWasAuthenticated": "true",
+		"RawMessageDelivery":           "false",
+		"EffectiveDeliveryPolicy":      defaultEffectiveDeliveryPolicy,
 	}
 	for k, v := range sd.Attributes {
+		if v == "" {
+			continue
+		}
 		attrs[k] = v
+	}
+	if raw, ok := sd.Attributes["RawMessageDelivery"]; ok && raw != "" {
+		attrs["RawMessageDelivery"] = raw
+	}
+	if filter, ok := sd.Attributes["FilterPolicy"]; ok && filter != "" {
+		attrs["FilterPolicy"] = filter
+		if scope := sd.Attributes["FilterPolicyScope"]; scope != "" {
+			attrs["FilterPolicyScope"] = scope
+		} else {
+			attrs["FilterPolicyScope"] = "MessageAttributes"
+		}
+	}
+	if sd.RedrivePolicy != "" {
+		attrs["RedrivePolicy"] = sd.RedrivePolicy
 	}
 	return provider.OK(map[string]any{"Attributes": attrs}), nil
 }
+
+const defaultEffectiveDeliveryPolicy = `{"healthyRetryPolicy":{"minDelayTarget":20,"maxDelayTarget":20,"numRetries":3,"numMaxDelayRetries":0,"numNoDelayRetries":0,"numMinDelayRetries":0,"backoffFunction":"linear"},"sicklyRetryPolicy":null,"throttlePolicy":null,"guaranteed":false}`
 
 func (p *SNSProvider) SetSubscriptionAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	sArn := strParam(nr.Params, "SubscriptionArn")
@@ -836,6 +863,9 @@ func (p *SNSProvider) SetSubscriptionAttributes(ctx context.Context, nr *model.N
 	var sd subscriptionData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_subscriptions", sArn, &sd); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Subscription not found")
+	}
+	if sd.Attributes == nil {
+		sd.Attributes = map[string]string{}
 	}
 	sd.Attributes[attr] = val
 	if attr == "RedrivePolicy" {

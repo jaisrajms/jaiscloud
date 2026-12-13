@@ -166,6 +166,18 @@ func encodeEC2Result(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</securityGroupInfo>")
+	case "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupEgress":
+		sb.WriteString("<return>true</return>")
+		sb.WriteString(encodeSGRuleSet("securityGroupRuleSet", data["SecurityGroupRules"]))
+	case "RevokeSecurityGroupIngress", "RevokeSecurityGroupEgress",
+		"ModifySecurityGroupRules",
+		"UpdateSecurityGroupRuleDescriptionsIngress", "UpdateSecurityGroupRuleDescriptionsEgress":
+		sb.WriteString("<return>true</return>")
+	case "DescribeSecurityGroupRules":
+		sb.WriteString(encodeSGRuleSet("securityGroupRuleSet", data["SecurityGroupRules"]))
+		if token := str(data["NextToken"]); token != "" {
+			sb.WriteString(xmlTag("nextToken", token))
+		}
 	// ── Key Pairs ─────────────────────────────────────────────────────────────
 	case "CreateKeyPair":
 		sb.WriteString(xmlTag("keyName", str(data["KeyName"])))
@@ -282,6 +294,12 @@ func encodeEC2Result(action string, data map[string]any) string {
 				sb.WriteString(xmlTag("vpcId", str(eni["VpcId"])))
 				sb.WriteString(xmlTag("subnetId", str(eni["SubnetId"])))
 				sb.WriteString(xmlTag("status", str(eni["Status"])))
+				if ip := str(eni["PrivateIpAddress"]); ip != "" {
+					sb.WriteString(xmlTag("privateIpAddress", ip))
+				}
+				if owner := str(eni["OwnerId"]); owner != "" {
+					sb.WriteString(xmlTag("ownerId", owner))
+				}
 				sb.WriteString("</item>")
 			}
 		}
@@ -430,6 +448,53 @@ func encodeEC2Result(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</instanceStatusSet>")
+	case "DeleteVpcEndpoints":
+		sb.WriteString(encodeUnsuccessfulItems(data["Unsuccessful"]))
+	case "CreateVpcEndpoint":
+		if ep, ok := data["VpcEndpoint"].(map[string]any); ok {
+			sb.WriteString(encodeVpcEndpoint(ep, "vpcEndpoint"))
+		}
+		if token := str(data["ClientToken"]); token != "" {
+			sb.WriteString(xmlTag("clientToken", token))
+		}
+	case "DescribeVpcEndpoints":
+		sb.WriteString("<vpcEndpointSet>")
+		for _, ep := range mapSlice(data["VpcEndpoints"]) {
+			sb.WriteString(encodeVpcEndpoint(ep, "item"))
+		}
+		sb.WriteString("</vpcEndpointSet>")
+		if token := str(data["NextToken"]); token != "" {
+			sb.WriteString(xmlTag("nextToken", token))
+		}
+	case "DescribeVpcEndpointServices":
+		sb.WriteString(encodeStringItemSet("serviceNameSet", data["ServiceNames"]))
+		sb.WriteString("<serviceDetailSet>")
+		for _, detail := range mapSlice(data["ServiceDetails"]) {
+			sb.WriteString(encodeVpcEndpointServiceDetail(detail))
+		}
+		sb.WriteString("</serviceDetailSet>")
+		if token := str(data["NextToken"]); token != "" {
+			sb.WriteString(xmlTag("nextToken", token))
+		}
+	case "ModifyVpcEndpoint":
+		sb.WriteString("<return>true</return>")
+	case "DescribePrefixLists":
+		sb.WriteString("<prefixListSet>")
+		for _, pl := range mapSlice(data["PrefixLists"]) {
+			sb.WriteString("<item>")
+			sb.WriteString(xmlTag("prefixListId", str(pl["PrefixListId"])))
+			sb.WriteString(xmlTag("prefixListName", str(pl["PrefixListName"])))
+			sb.WriteString(encodeStringItemSet("cidrSet", pl["Cidrs"]))
+			sb.WriteString("</item>")
+		}
+		sb.WriteString("</prefixListSet>")
+		if token := str(data["NextToken"]); token != "" {
+			sb.WriteString(xmlTag("nextToken", token))
+		}
+	case "GetEbsDefaultKmsKeyId", "ModifyEbsDefaultKmsKeyId", "ResetEbsDefaultKmsKeyId":
+		sb.WriteString(xmlTag("kmsKeyId", str(data["KmsKeyId"])))
+	case "GetEbsEncryptionByDefault", "EnableEbsEncryptionByDefault", "DisableEbsEncryptionByDefault":
+		sb.WriteString(xmlTag("ebsEncryptionByDefault", boolStr(data["EbsEncryptionByDefault"])))
 	default:
 		sb.WriteString("<return>true</return>")
 	}
@@ -618,12 +683,43 @@ func encodeSGIPPermissions(label string, v any) string {
 		} else {
 			sb.WriteString("<ipRanges/>")
 		}
+		if ranges := mapSlice(r["Ipv6Ranges"]); len(ranges) > 0 {
+			sb.WriteString("<ipv6Ranges>")
+			for _, rng := range ranges {
+				sb.WriteString("<item>")
+				sb.WriteString(xmlTag("cidrIpv6", str(rng["CidrIpv6"])))
+				if desc := str(rng["Description"]); desc != "" {
+					sb.WriteString(xmlTag("description", desc))
+				}
+				sb.WriteString("</item>")
+			}
+			sb.WriteString("</ipv6Ranges>")
+		} else {
+			sb.WriteString("<ipv6Ranges/>")
+		}
+		if prefixes := mapSlice(r["PrefixListIds"]); len(prefixes) > 0 {
+			sb.WriteString("<prefixListIds>")
+			for _, pl := range prefixes {
+				sb.WriteString("<item>")
+				sb.WriteString(xmlTag("prefixListId", str(pl["PrefixListId"])))
+				if desc := str(pl["Description"]); desc != "" {
+					sb.WriteString(xmlTag("description", desc))
+				}
+				sb.WriteString("</item>")
+			}
+			sb.WriteString("</prefixListIds>")
+		} else {
+			sb.WriteString("<prefixListIds/>")
+		}
 		if pairs := mapSlice(r["UserIdGroupPairs"]); len(pairs) > 0 {
 			sb.WriteString("<groups>")
 			for _, pair := range pairs {
 				sb.WriteString("<item>")
 				sb.WriteString(xmlTag("userId", str(pair["UserId"])))
 				sb.WriteString(xmlTag("groupId", str(pair["GroupId"])))
+				if desc := str(pair["Description"]); desc != "" {
+					sb.WriteString(xmlTag("description", desc))
+				}
 				sb.WriteString("</item>")
 			}
 			sb.WriteString("</groups>")
@@ -633,5 +729,231 @@ func encodeSGIPPermissions(label string, v any) string {
 		sb.WriteString("</item>")
 	}
 	sb.WriteString("</" + label + ">")
+	return sb.String()
+}
+
+// encodeSGRuleSet serialises the SecurityGroupRule list returned by
+// AuthorizeSecurityGroup* and DescribeSecurityGroupRules.
+func encodeSGRuleSet(label string, v any) string {
+	rules := mapSlice(v)
+	if len(rules) == 0 {
+		return "<" + label + "/>"
+	}
+	var sb strings.Builder
+	sb.WriteString("<" + label + ">")
+	for _, r := range rules {
+		sb.WriteString("<item>")
+		sb.WriteString(xmlTag("securityGroupRuleId", str(r["SecurityGroupRuleId"])))
+		sb.WriteString(xmlTag("groupId", str(r["GroupId"])))
+		if owner := str(r["GroupOwnerId"]); owner != "" {
+			sb.WriteString(xmlTag("groupOwnerId", owner))
+		}
+		sb.WriteString(xmlTag("isEgress", boolStr(r["IsEgress"])))
+		sb.WriteString(xmlTag("ipProtocol", str(r["IpProtocol"])))
+		if from := str(r["FromPort"]); from != "" {
+			sb.WriteString(xmlTag("fromPort", from))
+		}
+		if to := str(r["ToPort"]); to != "" {
+			sb.WriteString(xmlTag("toPort", to))
+		}
+		if cidr := str(r["CidrIpv4"]); cidr != "" {
+			sb.WriteString(xmlTag("cidrIpv4", cidr))
+		}
+		if cidr := str(r["CidrIpv6"]); cidr != "" {
+			sb.WriteString(xmlTag("cidrIpv6", cidr))
+		}
+		if pl := str(r["PrefixListId"]); pl != "" {
+			sb.WriteString(xmlTag("prefixListId", pl))
+		}
+		if info, ok := r["ReferencedGroupInfo"].(map[string]any); ok {
+			sb.WriteString("<referencedGroupInfo>")
+			if gid := str(info["GroupId"]); gid != "" {
+				sb.WriteString(xmlTag("groupId", gid))
+			}
+			if uid := str(info["UserId"]); uid != "" {
+				sb.WriteString(xmlTag("userId", uid))
+			}
+			if vpc := str(info["VpcId"]); vpc != "" {
+				sb.WriteString(xmlTag("vpcId", vpc))
+			}
+			if pcx := str(info["VpcPeeringConnectionId"]); pcx != "" {
+				sb.WriteString(xmlTag("vpcPeeringConnectionId", pcx))
+			}
+			sb.WriteString("</referencedGroupInfo>")
+		}
+		if desc := str(r["Description"]); desc != "" {
+			sb.WriteString(xmlTag("description", desc))
+		}
+		if arn := str(r["SecurityGroupRuleArn"]); arn != "" {
+			sb.WriteString(xmlTag("securityGroupRuleArn", arn))
+		}
+		sb.WriteString(encodeTagSet(r["Tags"]))
+		sb.WriteString("</item>")
+	}
+	sb.WriteString("</" + label + ">")
+	return sb.String()
+}
+
+func boolStr(v any) string {
+	switch b := v.(type) {
+	case bool:
+		if b {
+			return "true"
+		}
+		return "false"
+	case string:
+		return b
+	}
+	return "false"
+}
+
+func stringSlice(v any) []string {
+	switch items := v.(type) {
+	case []string:
+		return items
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			out = append(out, str(item))
+		}
+		return out
+	}
+	return nil
+}
+
+func encodeStringItemSet(label string, v any) string {
+	items := stringSlice(v)
+	if len(items) == 0 {
+		return "<" + label + "/>"
+	}
+	var sb strings.Builder
+	sb.WriteString("<" + label + ">")
+	for _, item := range items {
+		sb.WriteString(xmlTag("item", item))
+	}
+	sb.WriteString("</" + label + ">")
+	return sb.String()
+}
+
+func encodeUnsuccessfulItems(v any) string {
+	items := mapSlice(v)
+	if len(items) == 0 {
+		return "<unsuccessful/>"
+	}
+	var sb strings.Builder
+	sb.WriteString("<unsuccessful>")
+	for _, item := range items {
+		sb.WriteString("<item>")
+		sb.WriteString(xmlTag("resourceId", str(item["ResourceId"])))
+		if e, ok := item["Error"].(map[string]any); ok {
+			sb.WriteString("<error>")
+			sb.WriteString(xmlTag("code", str(e["Code"])))
+			sb.WriteString(xmlTag("message", str(e["Message"])))
+			sb.WriteString("</error>")
+		}
+		sb.WriteString("</item>")
+	}
+	sb.WriteString("</unsuccessful>")
+	return sb.String()
+}
+
+func encodeVpcEndpoint(ep map[string]any, wrapper string) string {
+	var sb strings.Builder
+	sb.WriteString("<" + wrapper + ">")
+	sb.WriteString(xmlTag("vpcEndpointId", str(ep["VpcEndpointId"])))
+	sb.WriteString(xmlTag("vpcId", str(ep["VpcId"])))
+	sb.WriteString(xmlTag("serviceName", str(ep["ServiceName"])))
+	sb.WriteString(xmlTag("vpcEndpointType", str(ep["VpcEndpointType"])))
+	sb.WriteString(xmlTag("state", str(ep["State"])))
+	sb.WriteString(xmlTag("ownerId", str(ep["OwnerId"])))
+	sb.WriteString(xmlTag("requesterManaged", boolStr(ep["RequesterManaged"])))
+	if created := str(ep["CreationTimestamp"]); created != "" {
+		sb.WriteString(xmlTag("creationTimestamp", created))
+	}
+	if policy := str(ep["PolicyDocument"]); policy != "" {
+		sb.WriteString(xmlTag("policyDocument", policy))
+	}
+	sb.WriteString(xmlTag("privateDnsEnabled", boolStr(ep["PrivateDnsEnabled"])))
+	if ipType := str(ep["IpAddressType"]); ipType != "" {
+		sb.WriteString(xmlTag("ipAddressType", ipType))
+	}
+	if opts, ok := ep["DnsOptions"].(map[string]any); ok {
+		sb.WriteString("<dnsOptions>")
+		if v := str(opts["DnsRecordIpType"]); v != "" {
+			sb.WriteString(xmlTag("dnsRecordIpType", v))
+		}
+		if _, ok := opts["PrivateDnsOnlyForInboundResolverEndpoint"]; ok {
+			sb.WriteString(xmlTag("privateDnsOnlyForInboundResolverEndpoint", boolStr(opts["PrivateDnsOnlyForInboundResolverEndpoint"])))
+		}
+		sb.WriteString("</dnsOptions>")
+	}
+	if groups := mapSlice(ep["Groups"]); len(groups) > 0 {
+		sb.WriteString("<groupSet>")
+		for _, group := range groups {
+			sb.WriteString("<item>")
+			sb.WriteString(xmlTag("groupId", str(group["GroupId"])))
+			if name := str(group["GroupName"]); name != "" {
+				sb.WriteString(xmlTag("groupName", name))
+			}
+			sb.WriteString("</item>")
+		}
+		sb.WriteString("</groupSet>")
+	}
+	sb.WriteString(encodeStringItemSet("subnetIdSet", ep["SubnetIds"]))
+	sb.WriteString(encodeStringItemSet("routeTableIdSet", ep["RouteTableIds"]))
+	sb.WriteString(encodeStringItemSet("networkInterfaceIdSet", ep["NetworkInterfaceIds"]))
+	if entries := mapSlice(ep["DnsEntries"]); len(entries) > 0 {
+		sb.WriteString("<dnsEntrySet>")
+		for _, entry := range entries {
+			sb.WriteString("<item>")
+			sb.WriteString(xmlTag("dnsName", str(entry["DnsName"])))
+			sb.WriteString(xmlTag("hostedZoneId", str(entry["HostedZoneId"])))
+			sb.WriteString("</item>")
+		}
+		sb.WriteString("</dnsEntrySet>")
+	}
+	sb.WriteString(encodeTagSet(ep["Tags"]))
+	sb.WriteString("</" + wrapper + ">")
+	return sb.String()
+}
+
+func encodeVpcEndpointServiceDetail(detail map[string]any) string {
+	var sb strings.Builder
+	sb.WriteString("<item>")
+	sb.WriteString(xmlTag("serviceName", str(detail["ServiceName"])))
+	sb.WriteString(xmlTag("serviceId", str(detail["ServiceId"])))
+	sb.WriteString("<serviceType>")
+	for _, st := range mapSlice(detail["ServiceType"]) {
+		sb.WriteString("<item>")
+		sb.WriteString(xmlTag("serviceType", str(st["ServiceType"])))
+		sb.WriteString("</item>")
+	}
+	sb.WriteString("</serviceType>")
+	sb.WriteString(encodeStringItemSet("availabilityZoneSet", detail["AvailabilityZones"]))
+	if owner := str(detail["Owner"]); owner != "" {
+		sb.WriteString(xmlTag("owner", owner))
+	}
+	sb.WriteString(encodeStringItemSet("baseEndpointDnsNameSet", detail["BaseEndpointDnsNames"]))
+	if private := str(detail["PrivateDnsName"]); private != "" {
+		sb.WriteString(xmlTag("privateDnsName", private))
+	}
+	sb.WriteString("<privateDnsNameSet>")
+	for _, name := range mapSlice(detail["PrivateDnsNames"]) {
+		sb.WriteString("<item>")
+		sb.WriteString(xmlTag("privateDnsName", str(name["PrivateDnsName"])))
+		sb.WriteString("</item>")
+	}
+	sb.WriteString("</privateDnsNameSet>")
+	sb.WriteString(xmlTag("vpcEndpointPolicySupported", boolStr(detail["VpcEndpointPolicySupported"])))
+	sb.WriteString(xmlTag("acceptanceRequired", boolStr(detail["AcceptanceRequired"])))
+	sb.WriteString(xmlTag("managesVpcEndpoints", boolStr(detail["ManagesVpcEndpoints"])))
+	if payer := str(detail["PayerResponsibility"]); payer != "" {
+		sb.WriteString(xmlTag("payerResponsibility", payer))
+	}
+	if region := str(detail["ServiceRegion"]); region != "" {
+		sb.WriteString(xmlTag("serviceRegion", region))
+	}
+	sb.WriteString(encodeTagSet(detail["Tags"]))
+	sb.WriteString("</item>")
 	return sb.String()
 }

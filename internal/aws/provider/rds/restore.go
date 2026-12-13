@@ -49,5 +49,8 @@ func (p *RelationalProvider) RestoreDBInstanceFromDBSnapshot(ctx context.Context
 		}
 		return nil, err
 	}
+	if tags := extractRDSTags(nr.Params); len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn, tags)
+	}
 	return provider.OK(map[string]any{"DBInstance": inst.toWire()}), nil
 }

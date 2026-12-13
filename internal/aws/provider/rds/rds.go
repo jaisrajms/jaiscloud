@@ -44,11 +44,18 @@ func (p *RelationalProvider) Routes() map[string]provider.HandlerFunc {
 		"RDS.CreateDBSubnetGroup":    p.CreateDBSubnetGroup,
 		"RDS.DescribeDBSubnetGroups": p.DescribeDBSubnetGroups,
 		"RDS.DeleteDBSubnetGroup":    p.DeleteDBSubnetGroup,
+		// DB Option Groups
+		"RDS.CreateOptionGroup":    p.CreateOptionGroup,
+		"RDS.DescribeOptionGroups": p.DescribeOptionGroups,
+		"RDS.ModifyOptionGroup":    p.ModifyOptionGroup,
+		"RDS.DeleteOptionGroup":    p.DeleteOptionGroup,
 		// Snapshots (14.7)
-		"RDS.CreateDBSnapshot":    p.CreateDBSnapshot,
-		"RDS.DescribeDBSnapshots": p.DescribeDBSnapshots,
-		"RDS.DeleteDBSnapshot":    p.DeleteDBSnapshot,
-		"RDS.CopyDBSnapshot":      p.CopyDBSnapshot,
+		"RDS.CreateDBSnapshot":             p.CreateDBSnapshot,
+		"RDS.DescribeDBSnapshots":          p.DescribeDBSnapshots,
+		"RDS.DescribeDBSnapshotAttributes": p.DescribeDBSnapshotAttributes,
+		"RDS.ModifyDBSnapshotAttribute":    p.ModifyDBSnapshotAttribute,
+		"RDS.DeleteDBSnapshot":             p.DeleteDBSnapshot,
+		"RDS.CopyDBSnapshot":               p.CopyDBSnapshot,
 		// Tagging (14.7)
 		"RDS.AddTagsToResource":      p.AddTagsToResource,
 		"RDS.RemoveTagsFromResource": p.RemoveTagsFromResource,
@@ -84,6 +91,7 @@ const (
 	rtDBSubnetGroup           = "rds_db_subnet_group"
 	rtDBParameterGroup        = "rds_db_parameter_group"
 	rtDBClusterParameterGroup = "rds_db_cluster_parameter_group"
+	rtDBOptionGroup           = "rds_db_option_group"
 )
 
 func newID() string {
@@ -881,6 +889,9 @@ func (p *RelationalProvider) CreateDBInstanceReadReplica(ctx context.Context, nr
 		}
 		return nil, err
 	}
+	if tags := extractRDSTags(nr.Params); len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, replica.DBInstanceArn, tags)
+	}
 	return provider.OK(map[string]any{"DBInstanceReadReplica": replica.toWire()}), nil
 }
 
@@ -1297,6 +1308,9 @@ func (p *RelationalProvider) CreateDBSubnetGroup(ctx context.Context, nr *model.
 			return nil, &model.ProviderError{Code: "DBSubnetGroupAlreadyExists", Message: "DB subnet group already exists", HTTPStatus: http.StatusBadRequest}
 		}
 		return nil, err
+	}
+	if tags := extractRDSTags(nr.Params); len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, sg.DBSubnetGroupArn, tags)
 	}
 	return &model.ProviderResponse{
 		HTTPStatus: http.StatusOK,

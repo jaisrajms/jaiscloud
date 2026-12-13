@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -44,11 +45,13 @@ func (p *IAMProvider) OnRestore(context.Context) error { return nil }
 func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		// Roles
-		"IAM.CreateRole":             p.CreateRole,
-		"IAM.GetRole":                p.GetRole,
-		"IAM.DeleteRole":             p.DeleteRole,
-		"IAM.ListRoles":              p.ListRoles,
-		"IAM.UpdateAssumeRolePolicy": p.UpdateAssumeRolePolicy,
+		"IAM.CreateRole":                    p.CreateRole,
+		"IAM.GetRole":                       p.GetRole,
+		"IAM.DeleteRole":                    p.DeleteRole,
+		"IAM.ListRoles":                     p.ListRoles,
+		"IAM.UpdateAssumeRolePolicy":        p.UpdateAssumeRolePolicy,
+		"IAM.PutRolePermissionsBoundary":    p.PutRolePermissionsBoundary,
+		"IAM.DeleteRolePermissionsBoundary": p.DeleteRolePermissionsBoundary,
 		// Policies
 		"IAM.CreatePolicy": p.CreatePolicy,
 		"IAM.GetPolicy":    p.GetPolicy,
@@ -63,11 +66,13 @@ func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
 		"IAM.DeleteRolePolicy":         p.DeleteRolePolicy,
 		"IAM.ListRolePolicies":         p.ListRolePolicies,
 		// Users
-		"IAM.CreateUser": p.CreateUser,
-		"IAM.GetUser":    p.GetUser,
-		"IAM.DeleteUser": p.DeleteUser,
-		"IAM.ListUsers":  p.ListUsers,
-		"IAM.UpdateUser": p.UpdateUser,
+		"IAM.CreateUser":                    p.CreateUser,
+		"IAM.GetUser":                       p.GetUser,
+		"IAM.DeleteUser":                    p.DeleteUser,
+		"IAM.ListUsers":                     p.ListUsers,
+		"IAM.UpdateUser":                    p.UpdateUser,
+		"IAM.PutUserPermissionsBoundary":    p.PutUserPermissionsBoundary,
+		"IAM.DeleteUserPermissionsBoundary": p.DeleteUserPermissionsBoundary,
 		// User policy attachments
 		"IAM.AttachUserPolicy":         p.AttachUserPolicy,
 		"IAM.DetachUserPolicy":         p.DetachUserPolicy,
@@ -248,6 +253,7 @@ type roleData struct {
 	AssumeRolePolicyDocument string            `json:"AssumeRolePolicyDocument"`
 	Description              string            `json:"Description"`
 	MaxSessionDuration       int               `json:"MaxSessionDuration"`
+	PermissionsBoundaryArn   string            `json:"PermissionsBoundaryArn,omitempty"`
 	Tags                     map[string]string `json:"Tags"`
 	CreateDate               time.Time         `json:"CreateDate"`
 }
@@ -270,6 +276,10 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 	if v, ok := intParam(nr.Params, "MaxSessionDuration"); ok && v > 0 {
 		maxDur = v
 	}
+	boundary := strParam(nr.Params, "PermissionsBoundary")
+	if boundary != "" && !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+	}
 	r := roleData{
 		RoleName:                 name,
 		RoleID:                   "AROA" + randID(16),
@@ -278,6 +288,7 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 		AssumeRolePolicyDocument: assumeDoc,
 		Description:              strParam(nr.Params, "Description"),
 		MaxSessionDuration:       maxDur,
+		PermissionsBoundaryArn:   boundary,
 		Tags:                     tagsFromParam(nr.Params["Tags"]),
 		CreateDate:               clock.Now(),
 	}
@@ -377,6 +388,32 @@ func (p *IAMProvider) UpdateAssumeRolePolicy(ctx context.Context, nr *model.Norm
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
 }
 
+func (p *IAMProvider) PutRolePermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "RoleName")
+	arn := nr.ResourceID("iam-role", name)
+	var r roleData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	}
+	boundary := strParam(nr.Params, "PermissionsBoundary")
+	if !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+	}
+	r.PermissionsBoundaryArn = boundary
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
+}
+
+func (p *IAMProvider) DeleteRolePermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "RoleName")
+	arn := nr.ResourceID("iam-role", name)
+	var r roleData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	}
+	r.PermissionsBoundaryArn = ""
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
+}
+
 func roleMap(r roleData, withTags bool) map[string]any {
 	m := map[string]any{
 		"RoleName":                 r.RoleName,
@@ -388,10 +425,20 @@ func roleMap(r roleData, withTags bool) map[string]any {
 		"MaxSessionDuration":       r.MaxSessionDuration,
 		"CreateDate":               r.CreateDate.UTC().Format(time.RFC3339),
 	}
+	if r.PermissionsBoundaryArn != "" {
+		m["PermissionsBoundary"] = permissionsBoundaryMap(r.PermissionsBoundaryArn)
+	}
 	if withTags {
 		m["Tags"] = tagsWire(r.Tags)
 	}
 	return m
+}
+
+func permissionsBoundaryMap(arn string) map[string]any {
+	return map[string]any{
+		"PermissionsBoundaryType": "PermissionsBoundaryPolicy",
+		"PermissionsBoundaryArn":  arn,
+	}
 }
 
 // ─── Policies ────────────────────────────────────────────────────────────────
@@ -612,6 +659,17 @@ func (p *IAMProvider) roleExists(ctx context.Context, account, roleARN string) b
 	return loadEntry(ctx, p.resources, account, "iam_roles", roleARN, &r) == nil
 }
 
+func (p *IAMProvider) permissionsBoundaryExists(ctx context.Context, account, policyARN string) bool {
+	if policyARN == "" {
+		return false
+	}
+	if _, ok := lookupManagedPolicy(policyARN); ok {
+		return true
+	}
+	var pol policyData
+	return loadEntry(ctx, p.resources, account, "iam_policies", policyARN, &pol) == nil
+}
+
 func policyNameForARN(policyArn string) string {
 	if def, ok := lookupManagedPolicy(policyArn); ok {
 		return def.PolicyName
@@ -769,12 +827,13 @@ func (p *IAMProvider) ListRolePolicies(ctx context.Context, nr *model.Normalized
 // ─── Users ────────────────────────────────────────────────────────────────────
 
 type userData struct {
-	UserName   string            `json:"UserName"`
-	UserID     string            `json:"UserID"`
-	Arn        string            `json:"Arn"`
-	Path       string            `json:"Path"`
-	Tags       map[string]string `json:"Tags"`
-	CreateDate time.Time         `json:"CreateDate"`
+	UserName               string            `json:"UserName"`
+	UserID                 string            `json:"UserID"`
+	Arn                    string            `json:"Arn"`
+	Path                   string            `json:"Path"`
+	PermissionsBoundaryArn string            `json:"PermissionsBoundaryArn,omitempty"`
+	Tags                   map[string]string `json:"Tags"`
+	CreateDate             time.Time         `json:"CreateDate"`
 }
 
 func (p *IAMProvider) CreateUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -787,13 +846,18 @@ func (p *IAMProvider) CreateUser(ctx context.Context, nr *model.NormalizedReques
 	if path == "" {
 		path = "/"
 	}
+	boundary := strParam(nr.Params, "PermissionsBoundary")
+	if boundary != "" && !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+	}
 	u := userData{
-		UserName:   name,
-		UserID:     "AIDA" + randID(16),
-		Arn:        arn,
-		Path:       path,
-		Tags:       tagsFromParam(nr.Params["Tags"]),
-		CreateDate: clock.Now(),
+		UserName:               name,
+		UserID:                 "AIDA" + randID(16),
+		Arn:                    arn,
+		Path:                   path,
+		PermissionsBoundaryArn: boundary,
+		Tags:                   tagsFromParam(nr.Params["Tags"]),
+		CreateDate:             clock.Now(),
 	}
 	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -809,10 +873,11 @@ func (p *IAMProvider) GetUser(ctx context.Context, nr *model.NormalizedRequest) 
 	if name == "" {
 		// GetUser with no UserName returns the caller's identity.
 		return provider.OK(map[string]any{"User": map[string]any{
-			"UserName": "root",
-			"UserId":   nr.AccountID,
-			"Arn":      nr.ResourceID("iam-root", ""),
-			"Path":     "/",
+			"UserName":   "root",
+			"UserId":     nr.AccountID,
+			"Arn":        nr.ResourceID("iam-root", ""),
+			"Path":       "/",
+			"CreateDate": clock.Now().UTC().Format(time.RFC3339),
 		}}), nil
 	}
 	arn := nr.ResourceID("iam-user", name)
@@ -878,6 +943,9 @@ func userMap(u userData, withTags bool) map[string]any {
 		"Arn":        u.Arn,
 		"Path":       u.Path,
 		"CreateDate": u.CreateDate.UTC().Format(time.RFC3339),
+	}
+	if u.PermissionsBoundaryArn != "" {
+		m["PermissionsBoundary"] = permissionsBoundaryMap(u.PermissionsBoundaryArn)
 	}
 	if withTags {
 		m["Tags"] = tagsWire(u.Tags)
@@ -1052,6 +1120,32 @@ func (p *IAMProvider) UpdateUser(ctx context.Context, nr *model.NormalizedReques
 		_ = saveEntry(ctx, p.resources, nr.AccountID, "iam_users", u.Arn, u)
 	}
 	return provider.OK(nil), nil
+}
+
+func (p *IAMProvider) PutUserPermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "UserName")
+	arn := nr.ResourceID("iam-user", name)
+	var u userData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	}
+	boundary := strParam(nr.Params, "PermissionsBoundary")
+	if !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+	}
+	u.PermissionsBoundaryArn = boundary
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u)
+}
+
+func (p *IAMProvider) DeleteUserPermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "UserName")
+	arn := nr.ResourceID("iam-user", name)
+	var u userData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	}
+	u.PermissionsBoundaryArn = ""
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u)
 }
 
 // ─── User policy attachments ──────────────────────────────────────────────────

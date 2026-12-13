@@ -121,6 +121,8 @@ var formatters = map[string]func(region, accountID, name string) string{
 	// AWS Backup
 	"backup-vault": func(r, a, n string) string { return fmt.Sprintf("arn:aws:backup:%s:%s:backup-vault:%s", r, a, n) },
 	"backup-plan":  func(r, a, n string) string { return fmt.Sprintf("arn:aws:backup:%s:%s:plan:%s", r, a, n) },
+	// EC2
+	"security-group-rule": func(r, a, n string) string { return fmt.Sprintf("arn:aws:ec2:%s:%s:security-group-rule/%s", r, a, n) },
 	// RDS
 	"rds-cluster":     func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:cluster:%s", r, a, n) },
 	"rds-instance":    func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:db:%s", r, a, n) },
@@ -128,6 +130,14 @@ var formatters = map[string]func(region, accountID, name string) string{
 	"rds-snapshot":    func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:snapshot:%s", r, a, n) },
 	"rds-pg":          func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:pg:%s", r, a, n) },
 	"rds-cluster-pg":  func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:cluster-pg:%s", r, a, n) },
+	"rds-optiongroup": func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:og:%s", r, a, n) },
+	// Redshift Serverless
+	"redshift-serverless-namespace": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:redshift-serverless:%s:%s:namespace/%s", r, a, n)
+	},
+	"redshift-serverless-workgroup": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:redshift-serverless:%s:%s:workgroup/%s", r, a, n)
+	},
 	// STS / IAM additional types
 	"sts-assumed-role":     func(_, a, n string) string { return fmt.Sprintf("arn:aws:sts::%s:assumed-role/%s", a, n) },
 	"sts-federated-user":   func(_, a, n string) string { return fmt.Sprintf("arn:aws:sts::%s:federated-user/%s", a, n) },

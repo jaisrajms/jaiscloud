@@ -59,6 +59,7 @@ import (
 	cognitoidentityprovider "jaiscloud/internal/aws/provider/cognitoidentity"
 	firehoseprovider "jaiscloud/internal/aws/provider/firehose"
 	redshiftprovider "jaiscloud/internal/aws/provider/redshift"
+	redshiftserverlessprovider "jaiscloud/internal/aws/provider/redshiftserverless"
 	sesprovider "jaiscloud/internal/aws/provider/ses"
 
 	// G-PENDING new providers
@@ -1125,6 +1126,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 	reg.Register(cloudfrontprovider.New(res))
 	reg.Register(athenaprovider.New(res))
 	reg.Register(redshiftprovider.New(res))
+	reg.Register(redshiftserverlessprovider.New(res))
 	reg.Register(backupprovider.New(res))
 	reg.Register(elbv2P)
 	reg.Register(awsconfigprovider.New(res))
@@ -1196,37 +1198,39 @@ func registerCFNHandlers(stackP *stackprovider.StackProvider, call handlers.Invo
 func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 	iamCodec := &services.IAMCodec{}
 	return awsadapter.NewAdapter(map[string]adapter.Codec{
-		"kms":             &services.KMSCodec{},
-		"account":         &services.AccountCodec{},
-		"secretsmanager":  &services.SecretsManagerCodec{},
-		"ssm":             &services.SSMCodec{},
-		"sqs":             &services.SQSCodec{},
-		"iam":             iamCodec,
-		"sts":             iamCodec,
-		"sns":             &services.SNSCodec{},
-		"dynamodb":        &services.DynamoDBCodec{},
-		"s3":              &services.S3Codec{VirtualHostBases: s3VirtualHostBases},
-		"lambda":          &services.LambdaCodec{},
-		"glue":            &services.GlueCodec{},
-		"ec2":             services.NewEC2Codec("ec2"),
-		"route53":         &services.Route53Codec{},
-		"rds":             &services.RDSCodec{},
-		"elasticache":     &services.ElastiCacheCodec{},
-		"ecs":             &services.ECSCodec{},
-		"dynamodbstreams": &services.DynamoDBStreamsCodec{},
-		"cloudformation":  &services.CloudFormationCodec{},
-		"emr":             &services.EMRCodec{},
-		"emr-containers":  &services.EMRContainersCodec{},
-		"events":          &services.EventBridgeCodec{},
-		"eks":             &services.EKSCodec{},
-		"apigateway":      &services.APIGatewayCodec{},
-		"execute-api":     &services.ExecuteAPICodec{},
-		"monitoring":      &services.CloudWatchCodec{},
-		"logs":            &services.LogsCodec{},
-		"ecr":             &services.ECRCodec{},
-		"states":          &services.StepFunctionsCodec{},
-		"kinesis":         &services.KinesisCodec{},
-		"backup":          &services.BackupCodec{},
+		"kms":                 &services.KMSCodec{},
+		"account":             &services.AccountCodec{},
+		"secretsmanager":      &services.SecretsManagerCodec{},
+		"ssm":                 &services.SSMCodec{},
+		"sqs":                 &services.SQSCodec{},
+		"iam":                 iamCodec,
+		"sts":                 iamCodec,
+		"sns":                 &services.SNSCodec{},
+		"dynamodb":            &services.DynamoDBCodec{},
+		"s3":                  &services.S3Codec{VirtualHostBases: s3VirtualHostBases},
+		"lambda":              &services.LambdaCodec{},
+		"glue":                &services.GlueCodec{},
+		"ec2":                 services.NewEC2Codec("ec2"),
+		"route53":             &services.Route53Codec{},
+		"rds":                 &services.RDSCodec{},
+		"elasticache":         &services.ElastiCacheCodec{},
+		"ecs":                 &services.ECSCodec{},
+		"dynamodbstreams":     &services.DynamoDBStreamsCodec{},
+		"cloudformation":      &services.CloudFormationCodec{},
+		"emr":                 &services.EMRCodec{},
+		"emr-containers":      &services.EMRContainersCodec{},
+		"events":              &services.EventBridgeCodec{},
+		"eks":                 &services.EKSCodec{},
+		"apigateway":          &services.APIGatewayCodec{},
+		"execute-api":         &services.ExecuteAPICodec{},
+		"monitoring":          &services.CloudWatchCodec{},
+		"logs":                &services.LogsCodec{},
+		"ecr":                 &services.ECRCodec{},
+		"states":              &services.StepFunctionsCodec{},
+		"kinesis":             &services.KinesisCodec{},
+		"backup":              &services.BackupCodec{},
+		"athena":              &services.GenericJSONTargetCodec{Service: "athena", TargetPrefix: "AmazonAthena."},
+		"redshift-serverless": &services.GenericJSONTargetCodec{Service: "redshift-serverless", TargetPrefix: "RedshiftServerless."},
 		// G-PENDING new codecs
 		"elasticloadbalancing": &services.ELBv2Codec{},
 		"config":               &services.GenericJSONTargetCodec{Service: "config", TargetPrefix: "StarlingDoveService."},
@@ -1396,6 +1400,7 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 	h.RegisterServiceResetter("cloudfront", func(ctx context.Context) error { return purge(ctx, "cloudfront_") })
 	h.RegisterServiceResetter("athena", func(ctx context.Context) error { return purge(ctx, "athena_") })
 	h.RegisterServiceResetter("redshift", func(ctx context.Context) error { return purge(ctx, "redshift_") })
+	h.RegisterServiceResetter("redshift-serverless", func(ctx context.Context) error { return purge(ctx, "redshift_serverless_") })
 	h.RegisterServiceResetter("backup", func(ctx context.Context) error { return purge(ctx, "backup_") })
 	h.RegisterServiceResetter("config", func(ctx context.Context) error { return purge(ctx, "config_") })
 	h.RegisterServiceResetter("cognito-idp", func(ctx context.Context) error { return purge(ctx, "cognito_") })
