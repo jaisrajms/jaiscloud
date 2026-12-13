@@ -548,6 +548,7 @@ func (p *RelationalProvider) DeleteDBParameterGroup(ctx context.Context, nr *mod
 		}
 		return nil, err
 	}
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, nr.ResourceID("rds-pg", name))
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -727,5 +728,6 @@ func (p *RelationalProvider) DeleteDBClusterParameterGroup(ctx context.Context, 
 		}
 		return nil, err
 	}
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, nr.ResourceID("rds-cluster-pg", name))
 	return provider.OK(map[string]any{}), nil
 }

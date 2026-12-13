@@ -1333,9 +1333,13 @@ func (p *RelationalProvider) DescribeDBSubnetGroups(ctx context.Context, nr *mod
 
 func (p *RelationalProvider) DeleteDBSubnetGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "DBSubnetGroupName")
-	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBSubnetGroup, name); err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBSubnetGroupNotFoundFault", Message: "DB subnet group not found", HTTPStatus: http.StatusNotFound}
+	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBSubnetGroup, name); err != nil {
+		if err == store.ErrNotFound {
+			return nil, &model.ProviderError{Code: "DBSubnetGroupNotFoundFault", Message: "DB subnet group not found", HTTPStatus: http.StatusNotFound}
+		}
+		return nil, err
 	}
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, nr.ResourceID("rds-subnetgroup", name))
 	return provider.OK(nil), nil
 }
 
