@@ -47,9 +47,18 @@ func (p *RelationalProvider) Routes() map[string]provider.HandlerFunc {
 		"RDS.RemoveTagsFromResource": p.RemoveTagsFromResource,
 		"RDS.ListTagsForResource":    p.ListTagsForResource,
 		// Parameter Groups
-		"RDS.CreateDBParameterGroup":    p.CreateDBParameterGroup,
-		"RDS.DescribeDBParameterGroups": p.DescribeDBParameterGroups,
-		"RDS.DeleteDBParameterGroup":    p.DeleteDBParameterGroup,
+		"RDS.CreateDBParameterGroup":           p.CreateDBParameterGroup,
+		"RDS.DescribeDBParameterGroups":        p.DescribeDBParameterGroups,
+		"RDS.ModifyDBParameterGroup":           p.ModifyDBParameterGroup,
+		"RDS.DescribeDBParameters":             p.DescribeDBParameters,
+		"RDS.ResetDBParameterGroup":            p.ResetDBParameterGroup,
+		"RDS.DeleteDBParameterGroup":           p.DeleteDBParameterGroup,
+		"RDS.CreateDBClusterParameterGroup":    p.CreateDBClusterParameterGroup,
+		"RDS.DescribeDBClusterParameterGroups": p.DescribeDBClusterParameterGroups,
+		"RDS.ModifyDBClusterParameterGroup":    p.ModifyDBClusterParameterGroup,
+		"RDS.DescribeDBClusterParameters":      p.DescribeDBClusterParameters,
+		"RDS.ResetDBClusterParameterGroup":     p.ResetDBClusterParameterGroup,
+		"RDS.DeleteDBClusterParameterGroup":    p.DeleteDBClusterParameterGroup,
 		// Restore
 		"RDS.RestoreDBInstanceFromDBSnapshot": p.RestoreDBInstanceFromDBSnapshot,
 		// Lifecycle
@@ -62,10 +71,11 @@ func (p *RelationalProvider) Routes() map[string]provider.HandlerFunc {
 }
 
 const (
-	rtDBInstance       = "rds_db_instance"
-	rtDBCluster        = "rds_db_cluster"
-	rtDBSubnetGroup    = "rds_db_subnet_group"
-	rtDBParameterGroup = "rds_db_parameter_group"
+	rtDBInstance              = "rds_db_instance"
+	rtDBCluster               = "rds_db_cluster"
+	rtDBSubnetGroup           = "rds_db_subnet_group"
+	rtDBParameterGroup        = "rds_db_parameter_group"
+	rtDBClusterParameterGroup = "rds_db_cluster_parameter_group"
 )
 
 func newID() string {
@@ -227,25 +237,40 @@ func (p *RelationalProvider) CreateDBInstance(ctx context.Context, nr *model.Nor
 	}, nil
 }
 
-// parseRDSFilters parses AWS RDS filter format: Filters.member.N.Name / Filters.member.N.Values.member.M
+// parseRDSFilters parses both the SDK v2 filter shape
+// (Filters.Filter.N.Name / Filters.Filter.N.Values.Value.M) and the legacy
+// Filters.member.N shape.
 func parseRDSFilters(params map[string]any) map[string][]string {
 	filters := map[string][]string{}
-	for i := 1; ; i++ {
-		prefix := fmt.Sprintf("Filters.member.%d", i)
-		name, ok := params[prefix+".Name"].(string)
-		if !ok || name == "" {
-			break
-		}
-		var vals []string
-		for j := 1; ; j++ {
-			v, ok := params[fmt.Sprintf("%s.Values.member.%d", prefix, j)].(string)
-			if !ok || v == "" {
+	for _, shape := range []struct {
+		item   string
+		values string
+	}{
+		{"Filters.Filter", "Values.Value"},
+		{"Filters.member", "Values.member"},
+	} {
+		found := false
+		for i := 1; ; i++ {
+			prefix := fmt.Sprintf("%s.%d", shape.item, i)
+			name := strParam(params, prefix+".Name")
+			if name == "" {
 				break
 			}
-			vals = append(vals, v)
+			found = true
+			var vals []string
+			for j := 1; ; j++ {
+				v := strParam(params, fmt.Sprintf("%s.%s.%d", prefix, shape.values, j))
+				if v == "" {
+					break
+				}
+				vals = append(vals, v)
+			}
+			if len(vals) > 0 {
+				filters[name] = vals
+			}
 		}
-		if len(vals) > 0 {
-			filters[name] = vals
+		if found {
+			break
 		}
 	}
 	return filters
@@ -531,28 +556,30 @@ func firstNonEmpty(vals ...string) string {
 // ─── DB Clusters ──────────────────────────────────────────────────────────────
 
 type dbCluster struct {
-	DBClusterIdentifier string `json:"DBClusterIdentifier"`
-	DBClusterArn        string `json:"DBClusterArn"`
-	Status              string `json:"Status"`
-	Engine              string `json:"Engine"`
-	EngineVersion       string `json:"EngineVersion"`
-	MasterUsername      string `json:"MasterUsername"`
-	DatabaseName        string `json:"DatabaseName"`
-	Port                int    `json:"Port"`
+	DBClusterIdentifier         string `json:"DBClusterIdentifier"`
+	DBClusterArn                string `json:"DBClusterArn"`
+	Status                      string `json:"Status"`
+	Engine                      string `json:"Engine"`
+	EngineVersion               string `json:"EngineVersion"`
+	MasterUsername              string `json:"MasterUsername"`
+	DatabaseName                string `json:"DatabaseName"`
+	Port                        int    `json:"Port"`
+	DBClusterParameterGroupName string `json:"DBClusterParameterGroupName"`
 }
 
 func (c dbCluster) toWire() map[string]any {
 	return map[string]any{
-		"DBClusterIdentifier": c.DBClusterIdentifier,
-		"DBClusterArn":        c.DBClusterArn,
-		"Status":              c.Status,
-		"Engine":              c.Engine,
-		"EngineVersion":       c.EngineVersion,
-		"MasterUsername":      c.MasterUsername,
-		"DatabaseName":        c.DatabaseName,
-		"Endpoint":            c.DBClusterIdentifier + ".cluster.jaiscloud.local",
-		"ReaderEndpoint":      c.DBClusterIdentifier + ".cluster-ro.jaiscloud.local",
-		"Port":                fmt.Sprintf("%d", c.Port),
+		"DBClusterIdentifier":         c.DBClusterIdentifier,
+		"DBClusterArn":                c.DBClusterArn,
+		"Status":                      c.Status,
+		"Engine":                      c.Engine,
+		"EngineVersion":               c.EngineVersion,
+		"MasterUsername":              c.MasterUsername,
+		"DatabaseName":                c.DatabaseName,
+		"Endpoint":                    c.DBClusterIdentifier + ".cluster.jaiscloud.local",
+		"ReaderEndpoint":              c.DBClusterIdentifier + ".cluster-ro.jaiscloud.local",
+		"Port":                        fmt.Sprintf("%d", c.Port),
+		"DBClusterParameterGroupName": c.DBClusterParameterGroupName,
 	}
 }
 
@@ -563,14 +590,15 @@ func (p *RelationalProvider) CreateDBCluster(ctx context.Context, nr *model.Norm
 	}
 	engine := strParam(nr.Params, "Engine")
 	c := dbCluster{
-		DBClusterIdentifier: id,
-		DBClusterArn:        nr.ResourceID("rds-cluster", id),
-		Status:              "available",
-		Engine:              engine,
-		EngineVersion:       strParam(nr.Params, "EngineVersion"),
-		MasterUsername:      strParam(nr.Params, "MasterUsername"),
-		DatabaseName:        strParam(nr.Params, "DatabaseName"),
-		Port:                defaultPort(engine),
+		DBClusterIdentifier:         id,
+		DBClusterArn:                nr.ResourceID("rds-cluster", id),
+		Status:                      "available",
+		Engine:                      engine,
+		EngineVersion:               strParam(nr.Params, "EngineVersion"),
+		MasterUsername:              strParam(nr.Params, "MasterUsername"),
+		DatabaseName:                strParam(nr.Params, "DatabaseName"),
+		Port:                        defaultPort(engine),
+		DBClusterParameterGroupName: strParam(nr.Params, "DBClusterParameterGroupName"),
 	}
 	if c.EngineVersion == "" {
 		c.EngineVersion = "8.0"
@@ -677,20 +705,29 @@ func (p *RelationalProvider) DeleteDBCluster(ctx context.Context, nr *model.Norm
 // ─── DB Subnet Groups ─────────────────────────────────────────────────────────
 
 type dbSubnetGroup struct {
-	DBSubnetGroupName        string `json:"DBSubnetGroupName"`
-	DBSubnetGroupDescription string `json:"DBSubnetGroupDescription"`
-	VpcId                    string `json:"VpcId"`
-	SubnetGroupStatus        string `json:"SubnetGroupStatus"`
-	DBSubnetGroupArn         string `json:"DBSubnetGroupArn,omitempty"`
+	DBSubnetGroupName        string   `json:"DBSubnetGroupName"`
+	DBSubnetGroupDescription string   `json:"DBSubnetGroupDescription"`
+	VpcId                    string   `json:"VpcId"`
+	SubnetGroupStatus        string   `json:"SubnetGroupStatus"`
+	DBSubnetGroupArn         string   `json:"DBSubnetGroupArn,omitempty"`
+	SubnetIds                []string `json:"SubnetIds,omitempty"`
 }
 
 func (s dbSubnetGroup) toWire() map[string]any {
+	subnets := make([]map[string]any, 0, len(s.SubnetIds))
+	for _, id := range s.SubnetIds {
+		subnets = append(subnets, map[string]any{
+			"SubnetIdentifier": id,
+			"SubnetStatus":     "Active",
+		})
+	}
 	return map[string]any{
 		"DBSubnetGroupName":        s.DBSubnetGroupName,
 		"DBSubnetGroupDescription": s.DBSubnetGroupDescription,
 		"VpcId":                    s.VpcId,
 		"SubnetGroupStatus":        s.SubnetGroupStatus,
 		"DBSubnetGroupArn":         s.DBSubnetGroupArn,
+		"Subnets":                  subnets,
 	}
 }
 
@@ -705,6 +742,7 @@ func (p *RelationalProvider) CreateDBSubnetGroup(ctx context.Context, nr *model.
 		VpcId:                    strParam(nr.Params, "VpcId"),
 		SubnetGroupStatus:        "Complete",
 		DBSubnetGroupArn:         nr.ResourceID("rds-subnetgroup", name),
+		SubnetIds:                parseRDSSubnetIDs(nr.Params),
 	}
 	data, _ := json.Marshal(sg)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBSubnetGroup, ID: name, Data: data}); err != nil {
@@ -791,16 +829,41 @@ func boolParam(params map[string]any, key string) bool {
 	return false
 }
 
-// parseVpcSecurityGroupIds parses VpcSecurityGroupIds.member.N from Query-protocol params.
+// parseVpcSecurityGroupIds parses the SDK v2
+// VpcSecurityGroupIds.VpcSecurityGroupId.N shape and the legacy
+// VpcSecurityGroupIds.member.N shape.
 func parseVpcSecurityGroupIds(params map[string]any) []string {
 	var ids []string
-	for i := 1; ; i++ {
-		key := fmt.Sprintf("VpcSecurityGroupIds.member.%d", i)
-		v, ok := params[key].(string)
-		if !ok || v == "" {
+	for _, prefix := range []string{"VpcSecurityGroupIds.VpcSecurityGroupId", "VpcSecurityGroupIds.member"} {
+		for i := 1; ; i++ {
+			v := strParam(params, fmt.Sprintf("%s.%d", prefix, i))
+			if v == "" {
+				break
+			}
+			ids = append(ids, v)
+		}
+		if len(ids) > 0 {
 			break
 		}
-		ids = append(ids, v)
+	}
+	return ids
+}
+
+// parseRDSSubnetIDs parses SubnetIds.SubnetIdentifier.N and the legacy
+// SubnetIds.member.N shape.
+func parseRDSSubnetIDs(params map[string]any) []string {
+	var ids []string
+	for _, prefix := range []string{"SubnetIds.SubnetIdentifier", "SubnetIds.member"} {
+		for i := 1; ; i++ {
+			v := strParam(params, fmt.Sprintf("%s.%d", prefix, i))
+			if v == "" {
+				break
+			}
+			ids = append(ids, v)
+		}
+		if len(ids) > 0 {
+			break
+		}
 	}
 	return ids
 }

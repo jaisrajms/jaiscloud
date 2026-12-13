@@ -48,6 +48,7 @@ provider "aws" {
     ec2 = var.endpoint
     iam = var.endpoint
     kms = var.endpoint
+    rds = var.endpoint
     s3  = var.endpoint
     sns = var.endpoint
     sqs = var.endpoint

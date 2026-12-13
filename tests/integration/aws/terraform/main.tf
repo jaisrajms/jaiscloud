@@ -87,6 +87,44 @@ resource "aws_iam_role" "compat" {
   }
 }
 
+# ── RDS parameter groups ─────────────────────────────────────────────────────
+# Create calls ModifyDBParameterGroup with the two parameters; read calls
+# DescribeDBParameterGroups then DescribeDBParameters(Source=user).
+resource "aws_db_parameter_group" "compat" {
+  name   = "jaiscloud-tf-pg-${var.run_id}"
+  family = "postgres15"
+
+  parameter {
+    name  = "max_connections"
+    value = "100"
+  }
+
+  parameter {
+    name  = "work_mem"
+    value = "4MB"
+  }
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_rds_cluster_parameter_group" "compat" {
+  name   = "jaiscloud-tf-cluster-pg-${var.run_id}"
+  family = "aurora-postgresql15"
+
+  parameter {
+    name  = "statement_timeout"
+    value = "5000"
+  }
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
 # ── KMS ──────────────────────────────────────────────────────────────────────
 # Read after apply must return customer_master_key_spec alongside key_spec:
 # the attribute is ForceNew in the provider, so an absent alias planned a key

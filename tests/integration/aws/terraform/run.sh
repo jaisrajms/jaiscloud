@@ -144,6 +144,16 @@ check_state "route table tags round-trip" aws_route_table.compat \
 check_state "IAM role delete path and tags round-trip" aws_iam_role.compat \
   '"env" *= *"compat-test"' \
   '"rev" *= *"2"'
+check_state "DB parameter group parameters round-trip" aws_db_parameter_group.compat \
+  'max_connections' \
+  '100' \
+  'work_mem' \
+  '4MB' \
+  '"env" *= *"compat-test"'
+check_state "cluster parameter group parameters round-trip" aws_rds_cluster_parameter_group.compat \
+  'statement_timeout' \
+  '5000' \
+  '"env" *= *"compat-test"'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'

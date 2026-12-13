@@ -150,6 +150,42 @@ func buildRDSXML(action string, data map[string]any) string {
 		sb.WriteString(`</DBParameterGroups>`)
 		return wrap("DescribeDBParameterGroups", sb.String())
 	}
+	if v, ok := data["DBClusterParameterGroup"]; ok {
+		a := action
+		if a == "" {
+			a = "CreateDBClusterParameterGroup"
+		}
+		return wrap(a, encodeDBClusterParameterGroup(v))
+	}
+	if list, ok := data["DBClusterParameterGroups"]; ok {
+		var sb strings.Builder
+		sb.WriteString(`<DBClusterParameterGroups>`)
+		if items, ok := list.([]any); ok {
+			for _, item := range items {
+				sb.WriteString(encodeDBClusterParameterGroup(item))
+			}
+		}
+		sb.WriteString(`</DBClusterParameterGroups>`)
+		return wrap("DescribeDBClusterParameterGroups", sb.String())
+	}
+	if list, ok := data["Parameters"]; ok {
+		var sb strings.Builder
+		sb.WriteString(`<Parameters>`)
+		if items, ok := list.([]map[string]any); ok {
+			for _, item := range items {
+				sb.WriteString(encodeDBParameter(item))
+			}
+		}
+		sb.WriteString(`</Parameters>`)
+		a := action
+		if a == "" {
+			a = "DescribeDBParameters"
+		}
+		if marker, ok := data["Marker"].(string); ok && marker != "" {
+			sb.WriteString(xmlTag("Marker", marker))
+		}
+		return wrap(a, sb.String())
+	}
 	// TagList check comes last so action-specific shapes take priority.
 	if _, ok := data["TagList"]; ok {
 		a := action
@@ -206,6 +242,42 @@ func encodeDBParameterGroup(v any) string {
 	sb.WriteString(xmlTag("Description", str(m["Description"])))
 	sb.WriteString(xmlTag("DBParameterGroupArn", str(m["DBParameterGroupArn"])))
 	sb.WriteString(`</DBParameterGroup>`)
+	return sb.String()
+}
+
+func encodeDBClusterParameterGroup(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(`<DBClusterParameterGroup>`)
+	sb.WriteString(xmlTag("DBClusterParameterGroupName", str(m["DBClusterParameterGroupName"])))
+	sb.WriteString(xmlTag("DBParameterGroupFamily", str(m["DBParameterGroupFamily"])))
+	sb.WriteString(xmlTag("Description", str(m["Description"])))
+	sb.WriteString(xmlTag("DBClusterParameterGroupArn", str(m["DBClusterParameterGroupArn"])))
+	sb.WriteString(`</DBClusterParameterGroup>`)
+	return sb.String()
+}
+
+func encodeDBParameter(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(`<Parameter>`)
+	sb.WriteString(xmlTag("ParameterName", str(m["ParameterName"])))
+	sb.WriteString(xmlTag("ParameterValue", str(m["ParameterValue"])))
+	sb.WriteString(xmlTag("Description", str(m["Description"])))
+	sb.WriteString(xmlTag("Source", str(m["Source"])))
+	sb.WriteString(xmlTag("ApplyType", str(m["ApplyType"])))
+	sb.WriteString(xmlTag("DataType", str(m["DataType"])))
+	sb.WriteString(xmlTag("IsModifiable", str(m["IsModifiable"])))
+	sb.WriteString(xmlTag("ApplyMethod", str(m["ApplyMethod"])))
+	sb.WriteString(xmlTag("AllowedValues", str(m["AllowedValues"])))
+	sb.WriteString(xmlTag("MinimumEngineVersion", str(m["MinimumEngineVersion"])))
+	sb.WriteString(`</Parameter>`)
 	return sb.String()
 }
 
@@ -316,6 +388,16 @@ func encodeDBSubnetGroup(v any) string {
 	if arn := str(m["DBSubnetGroupArn"]); arn != "" {
 		sb.WriteString(xmlTag("DBSubnetGroupArn", arn))
 	}
+	sb.WriteString(`<Subnets>`)
+	if subnets, ok := m["Subnets"].([]map[string]any); ok {
+		for _, subnet := range subnets {
+			sb.WriteString(`<Subnet>`)
+			sb.WriteString(xmlTag("SubnetIdentifier", str(subnet["SubnetIdentifier"])))
+			sb.WriteString(xmlTag("SubnetStatus", str(subnet["SubnetStatus"])))
+			sb.WriteString(`</Subnet>`)
+		}
+	}
+	sb.WriteString(`</Subnets>`)
 	sb.WriteString(`</DBSubnetGroup>`)
 	return sb.String()
 }

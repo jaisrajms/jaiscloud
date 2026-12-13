@@ -9,6 +9,7 @@ import (
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
+	"jaiscloud/internal/pagination"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/store"
 )
@@ -223,11 +224,146 @@ func (p *RelationalProvider) ListTagsForResource(ctx context.Context, nr *model.
 
 // ─── DB Parameter Groups ──────────────────────────────────────────────────────
 
+type dbParameter struct {
+	ParameterName        string `json:"ParameterName"`
+	ParameterValue       string `json:"ParameterValue"`
+	ApplyMethod          string `json:"ApplyMethod,omitempty"`
+	Source               string `json:"Source,omitempty"`
+	ApplyType            string `json:"ApplyType,omitempty"`
+	DataType             string `json:"DataType,omitempty"`
+	IsModifiable         bool   `json:"IsModifiable,omitempty"`
+	Description          string `json:"Description,omitempty"`
+	AllowedValues        string `json:"AllowedValues,omitempty"`
+	MinimumEngineVersion string `json:"MinimumEngineVersion,omitempty"`
+}
+
+func (p dbParameter) toWire() map[string]any {
+	source := p.Source
+	if source == "" {
+		source = "user"
+	}
+	applyType := p.ApplyType
+	if applyType == "" {
+		applyType = "dynamic"
+	}
+	dataType := p.DataType
+	if dataType == "" {
+		dataType = "string"
+	}
+	return map[string]any{
+		"ParameterName":        p.ParameterName,
+		"ParameterValue":       p.ParameterValue,
+		"Source":               source,
+		"ApplyType":            applyType,
+		"DataType":             dataType,
+		"IsModifiable":         true,
+		"ApplyMethod":          p.ApplyMethod,
+		"Description":          p.Description,
+		"AllowedValues":        p.AllowedValues,
+		"MinimumEngineVersion": p.MinimumEngineVersion,
+	}
+}
+
+func parameterFromParams(params map[string]any, base string) (dbParameter, bool) {
+	name := strParam(params, base+".ParameterName")
+	if name == "" {
+		return dbParameter{}, false
+	}
+	applyMethod := strParam(params, base+".ApplyMethod")
+	if applyMethod == "" {
+		applyMethod = "immediate"
+	}
+	return dbParameter{
+		ParameterName:  name,
+		ParameterValue: strParam(params, base+".ParameterValue"),
+		ApplyMethod:    applyMethod,
+		Source:         "user",
+		ApplyType:      "dynamic",
+		DataType:       "string",
+		IsModifiable:   true,
+	}, true
+}
+
+// extractRDSParameters reads parameter lists from either the SDK v2
+// Parameters.Parameter.N shape or the legacy Parameters.member.N shape.
+func extractRDSParameters(params map[string]any) []dbParameter {
+	var out []dbParameter
+	for _, prefix := range []string{"Parameters.Parameter", "Parameters.member"} {
+		for i := 1; ; i++ {
+			param, ok := parameterFromParams(params, fmt.Sprintf("%s.%d", prefix, i))
+			if !ok {
+				break
+			}
+			out = append(out, param)
+		}
+		if len(out) > 0 {
+			break
+		}
+	}
+	return out
+}
+
+// extractRDSClusterParameterNames reads the name-only list used by reset.
+func extractRDSClusterParameterNames(params map[string]any) []string {
+	var out []string
+	for _, prefix := range []string{"Parameters.Parameter", "Parameters.member"} {
+		for i := 1; ; i++ {
+			name := strParam(params, fmt.Sprintf("%s.%d.ParameterName", prefix, i))
+			if name == "" {
+				break
+			}
+			out = append(out, name)
+		}
+		if len(out) > 0 {
+			break
+		}
+	}
+	return out
+}
+
+func upsertDBParameters(existing, incoming []dbParameter) []dbParameter {
+	index := make(map[string]int, len(existing))
+	for i, p := range existing {
+		index[p.ParameterName] = i
+	}
+	for _, p := range incoming {
+		p.Source = "user"
+		if p.ApplyMethod == "" {
+			p.ApplyMethod = "immediate"
+		}
+		p.ApplyType = "dynamic"
+		p.DataType = "string"
+		p.IsModifiable = true
+		if i, ok := index[p.ParameterName]; ok {
+			existing[i] = p
+			continue
+		}
+		index[p.ParameterName] = len(existing)
+		existing = append(existing, p)
+	}
+	return existing
+}
+
+func parameterPages(parameters []dbParameter, params map[string]any, op string) ([]map[string]any, string, error) {
+	maxRecords := intParam(params, "MaxRecords", 100)
+	marker := strParam(params, "Marker")
+	page, next, err := pagination.Paginate(parameters, maxRecords, marker, op)
+	if err != nil {
+		return nil, "", err
+	}
+	list := make([]map[string]any, 0, len(page))
+	for _, p := range page {
+		list = append(list, p.toWire())
+	}
+	return list, next, nil
+}
+
 type dbParameterGroup struct {
-	DBParameterGroupName   string `json:"DBParameterGroupName"`
-	DBParameterGroupFamily string `json:"DBParameterGroupFamily"`
-	Description            string `json:"Description"`
-	DBParameterGroupArn    string `json:"DBParameterGroupArn"`
+	DBParameterGroupName   string        `json:"DBParameterGroupName"`
+	DBParameterGroupFamily string        `json:"DBParameterGroupFamily"`
+	Description            string        `json:"Description"`
+	DBParameterGroupArn    string        `json:"DBParameterGroupArn"`
+	Parameters             []dbParameter `json:"Parameters,omitempty"`
 }
 
 func (g dbParameterGroup) toWire() map[string]any {
@@ -249,6 +385,7 @@ func (p *RelationalProvider) CreateDBParameterGroup(ctx context.Context, nr *mod
 		DBParameterGroupFamily: strParam(nr.Params, "DBParameterGroupFamily"),
 		Description:            strParam(nr.Params, "Description"),
 		DBParameterGroupArn:    nr.ResourceID("rds-pg", name),
+		Parameters:             []dbParameter{},
 	}
 	data, _ := json.Marshal(grp)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBParameterGroup, ID: name, Data: data}); err != nil {
@@ -256,6 +393,9 @@ func (p *RelationalProvider) CreateDBParameterGroup(ctx context.Context, nr *mod
 			return nil, &model.ProviderError{Code: "DBParameterGroupAlreadyExists", Message: "DB parameter group already exists", HTTPStatus: http.StatusBadRequest}
 		}
 		return nil, err
+	}
+	if tags := extractRDSTags(nr.Params); len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, grp.DBParameterGroupArn, tags)
 	}
 	return provider.OK(map[string]any{"DBParameterGroup": grp.toWire()}), nil
 }
@@ -287,14 +427,305 @@ func (p *RelationalProvider) DescribeDBParameterGroups(ctx context.Context, nr *
 	return provider.OK(map[string]any{"DBParameterGroups": groups}), nil
 }
 
+func (p *RelationalProvider) ModifyDBParameterGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBParameterGroupName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBParameterGroup, name)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBParameterGroupNotFound", Message: "DB parameter group not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var grp dbParameterGroup
+	if err := json.Unmarshal(e.Data, &grp); err != nil {
+		return nil, err
+	}
+	grp.Parameters = upsertDBParameters(grp.Parameters, extractRDSParameters(nr.Params))
+	data, _ := json.Marshal(grp)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBParameterGroup, ID: name, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"DBParameterGroupName": name}), nil
+}
+
+func (p *RelationalProvider) DescribeDBParameters(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBParameterGroupName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBParameterGroup, name)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBParameterGroupNotFound", Message: "DB parameter group not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var grp dbParameterGroup
+	if err := json.Unmarshal(e.Data, &grp); err != nil {
+		return nil, err
+	}
+	source := strParam(nr.Params, "Source")
+	filtered := make([]dbParameter, 0, len(grp.Parameters))
+	for _, param := range grp.Parameters {
+		if source != "" && param.toWire()["Source"] != source {
+			continue
+		}
+		filtered = append(filtered, param)
+	}
+	list, next, err := parameterPages(filtered, nr.Params, "DescribeDBParameters")
+	if err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
+	}
+	resp := map[string]any{"Parameters": list}
+	if next != "" {
+		resp["Marker"] = next
+	}
+	return provider.OK(resp), nil
+}
+
+func (p *RelationalProvider) ResetDBParameterGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBParameterGroupName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBParameterGroup, name)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBParameterGroupNotFound", Message: "DB parameter group not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var grp dbParameterGroup
+	if err := json.Unmarshal(e.Data, &grp); err != nil {
+		return nil, err
+	}
+	if boolParam(nr.Params, "ResetAllParameters") {
+		grp.Parameters = nil
+	} else {
+		remove := map[string]bool{}
+		for _, n := range extractRDSClusterParameterNames(nr.Params) {
+			remove[n] = true
+		}
+		remaining := make([]dbParameter, 0, len(grp.Parameters))
+		for _, param := range grp.Parameters {
+			if !remove[param.ParameterName] {
+				remaining = append(remaining, param)
+			}
+		}
+		grp.Parameters = remaining
+	}
+	data, _ := json.Marshal(grp)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBParameterGroup, ID: name, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"DBParameterGroupName": name}), nil
+}
+
+// parameterGroupInUse reports whether an instance (or cluster) still references
+// the group. AWS rejects deletion with InvalidDBParameterGroupState.
+func (p *RelationalProvider) parameterGroupInUse(ctx context.Context, account, region, name string) bool {
+	entries, _ := p.resources.List(ctx, account, region, rtDBInstance, "")
+	for _, e := range entries {
+		var inst dbInstance
+		if json.Unmarshal(e.Data, &inst) == nil && inst.DBParameterGroupName == name {
+			return true
+		}
+	}
+	clusters, _ := p.resources.List(ctx, account, region, rtDBCluster, "")
+	for _, e := range clusters {
+		var c dbCluster
+		if json.Unmarshal(e.Data, &c) == nil && c.DBClusterParameterGroupName == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *RelationalProvider) DeleteDBParameterGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "DBParameterGroupName")
-	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBParameterGroup, name); err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBParameterGroupNotFound", Message: "DB parameter group not found", HTTPStatus: http.StatusNotFound}
+	if p.parameterGroupInUse(ctx, nr.AccountID, nr.Region, name) {
+		return nil, &model.ProviderError{Code: "InvalidDBParameterGroupState",
+			Message:    fmt.Sprintf("The parameter group %s is in use", name),
+			HTTPStatus: http.StatusBadRequest}
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBParameterGroup, name); err != nil {
+		if err == store.ErrNotFound {
+			return nil, &model.ProviderError{Code: "DBParameterGroupNotFound", Message: "DB parameter group not found", HTTPStatus: http.StatusNotFound}
+		}
+		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
 }
 
 func (p *RelationalProvider) DeleteDBParameterGroupIgnoreNotFound(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	return p.DeleteDBParameterGroup(ctx, nr)
+}
+
+// ─── DB Cluster Parameter Groups ──────────────────────────────────────────────
+
+type dbClusterParameterGroup struct {
+	DBClusterParameterGroupName string        `json:"DBClusterParameterGroupName"`
+	DBParameterGroupFamily      string        `json:"DBParameterGroupFamily"`
+	Description                 string        `json:"Description"`
+	DBClusterParameterGroupArn  string        `json:"DBClusterParameterGroupArn"`
+	Parameters                  []dbParameter `json:"Parameters,omitempty"`
+}
+
+func (g dbClusterParameterGroup) toWire() map[string]any {
+	return map[string]any{
+		"DBClusterParameterGroupName": g.DBClusterParameterGroupName,
+		"DBParameterGroupFamily":      g.DBParameterGroupFamily,
+		"Description":                 g.Description,
+		"DBClusterParameterGroupArn":  g.DBClusterParameterGroupArn,
+	}
+}
+
+func (p *RelationalProvider) CreateDBClusterParameterGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBClusterParameterGroupName")
+	if name == "" {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: "DBClusterParameterGroupName is required", HTTPStatus: http.StatusBadRequest}
+	}
+	grp := dbClusterParameterGroup{
+		DBClusterParameterGroupName: name,
+		DBParameterGroupFamily:      strParam(nr.Params, "DBParameterGroupFamily"),
+		Description:                 strParam(nr.Params, "Description"),
+		DBClusterParameterGroupArn:  nr.ResourceID("rds-cluster-pg", name),
+		Parameters:                  []dbParameter{},
+	}
+	data, _ := json.Marshal(grp)
+	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBClusterParameterGroup, ID: name, Data: data}); err != nil {
+		if err == store.ErrAlreadyExists {
+			return nil, &model.ProviderError{Code: "DBClusterParameterGroupAlreadyExists", Message: "DB cluster parameter group already exists", HTTPStatus: http.StatusBadRequest}
+		}
+		return nil, err
+	}
+	if tags := extractRDSTags(nr.Params); len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, grp.DBClusterParameterGroupArn, tags)
+	}
+	return provider.OK(map[string]any{"DBClusterParameterGroup": grp.toWire()}), nil
+}
+
+func (p *RelationalProvider) DescribeDBClusterParameterGroups(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBClusterParameterGroupName")
+	if name != "" {
+		e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBClusterParameterGroup, name)
+		if err == store.ErrNotFound {
+			return nil, &model.ProviderError{Code: "DBClusterParameterGroupNotFound", Message: "DB cluster parameter group not found", HTTPStatus: http.StatusNotFound}
+		}
+		if err != nil {
+			return nil, err
+		}
+		var grp dbClusterParameterGroup
+		json.Unmarshal(e.Data, &grp)
+		return provider.OK(map[string]any{"DBClusterParameterGroups": []any{grp.toWire()}}), nil
+	}
+	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtDBClusterParameterGroup, "")
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]any, 0, len(entries))
+	for _, e := range entries {
+		var grp dbClusterParameterGroup
+		json.Unmarshal(e.Data, &grp)
+		groups = append(groups, grp.toWire())
+	}
+	return provider.OK(map[string]any{"DBClusterParameterGroups": groups}), nil
+}
+
+func (p *RelationalProvider) ModifyDBClusterParameterGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBClusterParameterGroupName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBClusterParameterGroup, name)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBClusterParameterGroupNotFound", Message: "DB cluster parameter group not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var grp dbClusterParameterGroup
+	if err := json.Unmarshal(e.Data, &grp); err != nil {
+		return nil, err
+	}
+	grp.Parameters = upsertDBParameters(grp.Parameters, extractRDSParameters(nr.Params))
+	data, _ := json.Marshal(grp)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBClusterParameterGroup, ID: name, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"DBClusterParameterGroupName": name}), nil
+}
+
+func (p *RelationalProvider) DescribeDBClusterParameters(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBClusterParameterGroupName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBClusterParameterGroup, name)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBClusterParameterGroupNotFound", Message: "DB cluster parameter group not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var grp dbClusterParameterGroup
+	if err := json.Unmarshal(e.Data, &grp); err != nil {
+		return nil, err
+	}
+	source := strParam(nr.Params, "Source")
+	filtered := make([]dbParameter, 0, len(grp.Parameters))
+	for _, param := range grp.Parameters {
+		if source != "" && param.toWire()["Source"] != source {
+			continue
+		}
+		filtered = append(filtered, param)
+	}
+	list, next, err := parameterPages(filtered, nr.Params, "DescribeDBClusterParameters")
+	if err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
+	}
+	resp := map[string]any{"Parameters": list}
+	if next != "" {
+		resp["Marker"] = next
+	}
+	return provider.OK(resp), nil
+}
+
+func (p *RelationalProvider) ResetDBClusterParameterGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBClusterParameterGroupName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBClusterParameterGroup, name)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBClusterParameterGroupNotFound", Message: "DB cluster parameter group not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var grp dbClusterParameterGroup
+	if err := json.Unmarshal(e.Data, &grp); err != nil {
+		return nil, err
+	}
+	if boolParam(nr.Params, "ResetAllParameters") {
+		grp.Parameters = nil
+	} else {
+		remove := map[string]bool{}
+		for _, n := range extractRDSClusterParameterNames(nr.Params) {
+			remove[n] = true
+		}
+		remaining := make([]dbParameter, 0, len(grp.Parameters))
+		for _, param := range grp.Parameters {
+			if !remove[param.ParameterName] {
+				remaining = append(remaining, param)
+			}
+		}
+		grp.Parameters = remaining
+	}
+	data, _ := json.Marshal(grp)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBClusterParameterGroup, ID: name, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"DBClusterParameterGroupName": name}), nil
+}
+
+func (p *RelationalProvider) DeleteDBClusterParameterGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "DBClusterParameterGroupName")
+	if p.parameterGroupInUse(ctx, nr.AccountID, nr.Region, name) {
+		return nil, &model.ProviderError{Code: "InvalidDBClusterParameterGroupState",
+			Message:    fmt.Sprintf("The cluster parameter group %s is in use", name),
+			HTTPStatus: http.StatusBadRequest}
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBClusterParameterGroup, name); err != nil {
+		if err == store.ErrNotFound {
+			return nil, &model.ProviderError{Code: "DBClusterParameterGroupNotFound", Message: "DB cluster parameter group not found", HTTPStatus: http.StatusNotFound}
+		}
+		return nil, err
+	}
+	return provider.OK(map[string]any{}), nil
 }

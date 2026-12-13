@@ -124,6 +124,7 @@ var formatters = map[string]func(region, accountID, name string) string{
 	"rds-subnetgroup": func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:subgrp:%s", r, a, n) },
 	"rds-snapshot":    func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:snapshot:%s", r, a, n) },
 	"rds-pg":          func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:pg:%s", r, a, n) },
+	"rds-cluster-pg":  func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:cluster-pg:%s", r, a, n) },
 	// STS / IAM additional types
 	"sts-assumed-role":     func(_, a, n string) string { return fmt.Sprintf("arn:aws:sts::%s:assumed-role/%s", a, n) },
 	"sts-federated-user":   func(_, a, n string) string { return fmt.Sprintf("arn:aws:sts::%s:federated-user/%s", a, n) },
