@@ -200,6 +200,182 @@ func TestCreateQueue_DifferentAttrs_QueueNameExists(t *testing.T) {
 	assertAWSError(t, err, "QueueAlreadyExists")
 }
 
+// TestCreateQueue_SameEncryptionAttrs_ReturnsExisting verifies that an existing
+// queue with the same encryption attributes is idempotent.
+func TestCreateQueue_SameEncryptionAttrs_ReturnsExisting(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	attrs := map[string]string{
+		"KmsMasterKeyId":               "alias/aws/sqs",
+		"KmsDataKeyReusePeriodSeconds": "300",
+		"SqsManagedSseEnabled":         "false",
+	}
+
+	out1, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("encryption-idempotent"),
+		Attributes: attrs,
+	})
+	require.NoError(t, err)
+
+	out2, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("encryption-idempotent"),
+		Attributes: attrs,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, aws.ToString(out1.QueueUrl), aws.ToString(out2.QueueUrl))
+}
+
+// TestCreateQueue_DifferentKMSKey_QueueNameExists verifies that a different
+// KmsMasterKeyId for an existing queue returns QueueAlreadyExists.
+func TestCreateQueue_DifferentKMSKey_QueueNameExists(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	_, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("kms-conflict-queue"),
+		Attributes: map[string]string{"KmsMasterKeyId": "alias/key-a"},
+	})
+	require.NoError(t, err)
+
+	_, err = c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("kms-conflict-queue"),
+		Attributes: map[string]string{"KmsMasterKeyId": "alias/key-b"},
+	})
+	require.Error(t, err)
+	assertAWSError(t, err, "QueueAlreadyExists")
+}
+
+// TestCreateQueue_KMSKeyOnManagedQueue_QueueNameExists verifies that adding a
+// KMS key to an existing SSE-managed queue is rejected instead of ignored.
+func TestCreateQueue_KMSKeyOnManagedQueue_QueueNameExists(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	_, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName: aws.String("managed-sse-queue"),
+	})
+	require.NoError(t, err)
+
+	_, err = c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("managed-sse-queue"),
+		Attributes: map[string]string{"KmsMasterKeyId": "alias/aws/sqs"},
+	})
+	require.Error(t, err)
+	assertAWSError(t, err, "QueueAlreadyExists")
+}
+
+// TestCreateQueue_ExistingKMSKey_Omitted_ReturnsExisting verifies that omitting
+// an attribute the existing queue already has is not a conflict.
+func TestCreateQueue_ExistingKMSKey_Omitted_ReturnsExisting(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	out1, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("kms-omitted-queue"),
+		Attributes: map[string]string{"KmsMasterKeyId": "alias/aws/sqs"},
+	})
+	require.NoError(t, err)
+
+	out2, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName: aws.String("kms-omitted-queue"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, aws.ToString(out1.QueueUrl), aws.ToString(out2.QueueUrl))
+}
+
+// TestCreateQueue_SqsManagedSseDisabled_AgainstManagedQueue_QueueNameExists
+// verifies that explicitly disabling SSE against an SSE-managed queue fails.
+func TestCreateQueue_SqsManagedSseDisabled_AgainstManagedQueue_QueueNameExists(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	_, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName: aws.String("managed-sse-disable-queue"),
+	})
+	require.NoError(t, err)
+
+	_, err = c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("managed-sse-disable-queue"),
+		Attributes: map[string]string{"SqsManagedSseEnabled": "false"},
+	})
+	require.Error(t, err)
+	assertAWSError(t, err, "QueueAlreadyExists")
+}
+
+// TestCreateQueue_DifferentKmsDataKeyReusePeriod_QueueNameExists verifies that
+// the KMS data key reuse period participates in the idempotency check.
+func TestCreateQueue_DifferentKmsDataKeyReusePeriod_QueueNameExists(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	_, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName: aws.String("kms-reuse-conflict-queue"),
+		Attributes: map[string]string{
+			"KmsMasterKeyId":               "alias/aws/sqs",
+			"KmsDataKeyReusePeriodSeconds": "600",
+		},
+	})
+	require.NoError(t, err)
+
+	_, err = c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("kms-reuse-conflict-queue"),
+		Attributes: map[string]string{"KmsDataKeyReusePeriodSeconds": "300"},
+	})
+	require.Error(t, err)
+	assertAWSError(t, err, "QueueAlreadyExists")
+}
+
+// TestCreateQueue_KMSKey_RoundTripsThroughGetQueueAttributes verifies that a
+// key supplied on the first CreateQueue call is returned by GetQueueAttributes.
+func TestCreateQueue_KMSKey_RoundTripsThroughGetQueueAttributes(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	const key = "alias/aws/sqs"
+	out, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("kms-roundtrip-queue"),
+		Attributes: map[string]string{"KmsMasterKeyId": key},
+	})
+	require.NoError(t, err)
+
+	attrs, err := c.GetQueueAttributes(ctx, &sqs.GetQueueAttributesInput{
+		QueueUrl:       out.QueueUrl,
+		AttributeNames: []sqstypes.QueueAttributeName{sqstypes.QueueAttributeNameAll},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, key, attrs.Attributes["KmsMasterKeyId"])
+	assert.Equal(t, "false", attrs.Attributes["SqsManagedSseEnabled"])
+}
+
+// TestCreateQueue_FIFO_ContentBasedDeduplicationConflict verifies that a FIFO
+// attribute conflict is reported for an existing queue.
+func TestCreateQueue_FIFO_ContentBasedDeduplicationConflict(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newSQSClient(t)
+
+	_, err := c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("dedup-conflict.fifo"),
+		Attributes: map[string]string{"ContentBasedDeduplication": "true"},
+	})
+	require.NoError(t, err)
+
+	_, err = c.CreateQueue(ctx, &sqs.CreateQueueInput{
+		QueueName:  aws.String("dedup-conflict.fifo"),
+		Attributes: map[string]string{"ContentBasedDeduplication": "false"},
+	})
+	require.Error(t, err)
+	assertAWSError(t, err, "QueueAlreadyExists")
+}
+
 // TestSendMessage_DelaySeconds_Above900_Error verifies that SendMessage with
 // DelaySeconds=901 is rejected with an error (AWS maximum is 900s).
 func TestSendMessage_DelaySeconds_Above900_Error(t *testing.T) {

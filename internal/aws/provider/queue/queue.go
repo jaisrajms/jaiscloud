@@ -178,17 +178,24 @@ func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedReq
 
 	// Idempotency: if queue exists, check for attribute mismatch (Task 1.10).
 	if existing, err := p.findQueueByName(ctx, nr.AccountID, nr.Region, nr.Port, name); err == nil {
-		if len(attrs) > 0 {
-			var existingState map[string]any
-			json.Unmarshal(existing.Data, &existingState)
-			existingAttrs := attrsFromState(existingState)
-			mismatch := []string{"VisibilityTimeout", "MaximumMessageSize", "MessageRetentionPeriod", "DelaySeconds", "ReceiveMessageWaitTimeSeconds"}
-			for _, k := range mismatch {
-				req := attrs[k]
-				if req != "" && existingAttrs[k] != "" && existingAttrs[k] != req {
-					return nil, model.NewProviderError("QueueAlreadyExists",
-						"A queue already exists with the same name and a different value for attribute "+k, 400)
-				}
+		var existingState map[string]any
+		json.Unmarshal(existing.Data, &existingState)
+		existingAttrs := effectiveQueueAttrs(existingState)
+		mismatch := []string{
+			"VisibilityTimeout", "MaximumMessageSize", "MessageRetentionPeriod",
+			"DelaySeconds", "ReceiveMessageWaitTimeSeconds",
+			"KmsMasterKeyId", "KmsDataKeyReusePeriodSeconds", "SqsManagedSseEnabled",
+			"ContentBasedDeduplication", "DeduplicationScope", "FifoThroughputLimit",
+		}
+		for _, k := range mismatch {
+			req := attrs[k]
+			// An attribute the request omits is no constraint, as on AWS.
+			if req == "" {
+				continue
+			}
+			if existingAttrs[k] != req {
+				return nil, model.NewProviderError("QueueAlreadyExists",
+					"A queue already exists with the same name and a different value for attribute "+k, 400)
 			}
 		}
 		return provider.OK(map[string]any{"QueueUrl": publicQueueURL(nr, nr.AccountID, name)}), nil
@@ -1317,6 +1324,27 @@ func buildAttributes(state map[string]any, visible, notVisible, delayed int) map
 			if v, ok := queueAttrs[k]; ok && v != "" && a[k] == "" {
 				a[k] = v
 			}
+		}
+	}
+	return a
+}
+
+// effectiveQueueAttrs returns the values GetQueueAttributes reports for a queue,
+// including the AWS defaults for attributes that were never stored, plus the AWS
+// defaults for unset FIFO attributes, so CreateQueue idempotency compares
+// against effective rather than raw values.
+func effectiveQueueAttrs(state map[string]any) map[string]string {
+	a := buildAttributes(state, 0, 0, 0)
+	// AWS defaults for unset FIFO attributes.
+	if isFIFO, _ := state["IsFifo"].(bool); isFIFO {
+		if _, ok := a["ContentBasedDeduplication"]; !ok {
+			a["ContentBasedDeduplication"] = "false"
+		}
+		if _, ok := a["DeduplicationScope"]; !ok {
+			a["DeduplicationScope"] = "queue"
+		}
+		if _, ok := a["FifoThroughputLimit"]; !ok {
+			a["FifoThroughputLimit"] = "perQueue"
 		}
 	}
 	return a
