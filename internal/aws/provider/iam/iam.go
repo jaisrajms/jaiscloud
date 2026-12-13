@@ -104,6 +104,7 @@ func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
 		"IAM.AddRoleToInstanceProfile":      p.AddRoleToInstanceProfile,
 		"IAM.RemoveRoleFromInstanceProfile": p.RemoveRoleFromInstanceProfile,
 		"IAM.ListInstanceProfiles":          p.ListInstanceProfiles,
+		"IAM.ListInstanceProfilesForRole":   p.ListInstanceProfilesForRole,
 		// Policy simulation
 		"IAM.SimulatePrincipalPolicy": p.SimulatePrincipalPolicy,
 		"IAM.SimulateCustomPolicy":    p.SimulateCustomPolicy,
@@ -1516,6 +1517,55 @@ func (p *IAMProvider) ListInstanceProfiles(ctx context.Context, nr *model.Normal
 	}
 	marker, _ := nr.Params["Marker"].(string)
 	page, nextMarker, err := pagination.Paginate(profiles, maxItems, marker, "ListInstanceProfiles")
+	if err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: 400}
+	}
+	resp := map[string]any{"InstanceProfiles": page, "IsTruncated": nextMarker != ""}
+	if nextMarker != "" {
+		resp["Marker"] = nextMarker
+	}
+	return provider.OK(resp), nil
+}
+
+func (p *IAMProvider) ListInstanceProfilesForRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	roleName := strParam(nr.Params, "RoleName")
+	if roleName == "" {
+		return nil, model.NewProviderError("ValidationError", "RoleName is required", 400)
+	}
+	// Match AWS: an unknown role is NoSuchEntity, not an empty list.
+	roleArn := nr.ResourceID("iam-role", roleName)
+	var role roleData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", roleArn, &role); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	}
+
+	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_instance_profiles", "")
+	profiles := []map[string]any{}
+	for _, e := range entries {
+		var ip instanceProfileData
+		if json.Unmarshal(e.Data, &ip) != nil {
+			continue
+		}
+		contains := false
+		for _, rn := range ip.RoleNames {
+			if rn == roleName {
+				contains = true
+				break
+			}
+		}
+		if !contains {
+			continue
+		}
+		roles := p.loadProfileRoles(ctx, nr.AccountID, ip, nr.ResourceID)
+		profiles = append(profiles, instanceProfileMap(ip, roles))
+	}
+
+	maxItems := 100
+	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
+		maxItems = int(v)
+	}
+	marker, _ := nr.Params["Marker"].(string)
+	page, nextMarker, err := pagination.Paginate(profiles, maxItems, marker, "ListInstanceProfilesForRole")
 	if err != nil {
 		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: 400}
 	}

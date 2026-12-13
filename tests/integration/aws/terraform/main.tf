@@ -66,6 +66,27 @@ resource "aws_route_table" "compat" {
   }
 }
 
+# ── IAM ──────────────────────────────────────────────────────────────────────
+# Terraform calls ListInstanceProfilesForRole before deleting a role; the role
+# is also reused by the RDS and Backup resources below.
+resource "aws_iam_role" "compat" {
+  name = "jaiscloud-tf-role-${var.run_id}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
 # ── KMS ──────────────────────────────────────────────────────────────────────
 # Read after apply must return customer_master_key_spec alongside key_spec:
 # the attribute is ForceNew in the provider, so an absent alias planned a key

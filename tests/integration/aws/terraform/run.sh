@@ -141,6 +141,9 @@ check_state "subnet public-IP flag and tags round-trip" aws_subnet.compat \
 check_state "route table tags round-trip" aws_route_table.compat \
   '"env" *= *"compat-test"' \
   '"rev" *= *"2"'
+check_state "IAM role delete path and tags round-trip" aws_iam_role.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'

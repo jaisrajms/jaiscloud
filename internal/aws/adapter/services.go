@@ -67,6 +67,9 @@ var awsServices = []ServiceDescriptor{
 			"CreateUser", "GetUser", "DeleteUser", "ListUsers",
 			"CreateAccessKey", "DeleteAccessKey", "ListAccessKeys",
 			"TagRole", "UntagRole", "ListRoleTags",
+			"CreateInstanceProfile", "DeleteInstanceProfile", "GetInstanceProfile",
+			"AddRoleToInstanceProfile", "RemoveRoleFromInstanceProfile",
+			"ListInstanceProfiles", "ListInstanceProfilesForRole",
 		},
 	},
 	{

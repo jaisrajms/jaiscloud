@@ -488,7 +488,7 @@ func buildIAMResult(action string, data map[string]any) string {
 			sb.WriteString(instanceProfileInline(ip))
 			sb.WriteString("</InstanceProfile>")
 		}
-	case "ListInstanceProfiles":
+	case "ListInstanceProfiles", "ListInstanceProfilesForRole":
 		sb.WriteString("<InstanceProfiles>")
 		if ips, ok := data["InstanceProfiles"].([]map[string]any); ok {
 			for _, ip := range ips {
