@@ -42,7 +42,10 @@ type Server struct {
 	registry     *provider.Registry
 	cloudAdapter adapter.CloudAdapter
 	certs        certstore.CertStore
-	extraRoutes  []func(chi.Router)
+	// listenTCP binds the optional HTTPS listener. Tests override it; nil means
+	// net.Listen.
+	listenTCP   func(network, addr string) (net.Listener, error)
+	extraRoutes []func(chi.Router)
 	// corsLookup returns the stored CORS rules for a given S3 bucket name.
 	// If nil, CORS preflight handling is disabled.
 	corsLookup func(ctx context.Context, bucket string) []map[string]any
@@ -587,6 +590,63 @@ func (s *Server) loadOrGenerateCert(ctx context.Context) (tls.Certificate, error
 	return cert, nil
 }
 
+// startHTTPSListener starts the optional TLS listener. It returns (nil, nil)
+// when HTTPS is disabled by configuration, when certificate setup fails on the
+// implicit default port, or when the implicit default port cannot be bound.
+// A failure on an explicitly configured port is returned so startup fails.
+func (s *Server) startHTTPSListener(ctx context.Context) (*http.Server, error) {
+	port := s.cfg.HTTPSPort
+	if port == 0 {
+		slog.Info("https listener disabled by configuration")
+		return nil, nil
+	}
+
+	cert, tlsErr := tls.LoadX509KeyPair("/etc/tls/tls.crt", "/etc/tls/tls.key")
+	if tlsErr != nil {
+		cert, tlsErr = s.loadOrGenerateCert(ctx)
+		if tlsErr != nil {
+			if s.cfg.HTTPSPortConfigured {
+				return nil, fmt.Errorf("https listener: could not load or generate a TLS certificate: %w", tlsErr)
+			}
+			slog.Warn("https: could not generate TLS cert, HTTPS disabled", "err", tlsErr)
+			return nil, nil
+		}
+	}
+
+	addr := fmt.Sprintf(":%d", port)
+	tlsSrv := &http.Server{
+		Addr:    addr,
+		Handler: s.router,
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		},
+	}
+
+	tlsLn, listenErr := s.listen("tcp", addr)
+	if listenErr != nil {
+		if s.cfg.HTTPSPortConfigured {
+			return nil, fmt.Errorf("https listener: cannot bind configured port %s: %w", addr, listenErr)
+		}
+		slog.Warn("https: could not bind, HTTPS disabled", "addr", addr, "err", listenErr)
+		return nil, nil
+	}
+
+	go func() {
+		if serveErr := tlsSrv.ServeTLS(tlsLn, "", ""); serveErr != nil && serveErr != http.ErrServerClosed {
+			slog.Warn("https server error", "err", serveErr)
+		}
+	}()
+	return tlsSrv, nil
+}
+
+func (s *Server) listen(network, addr string) (net.Listener, error) {
+	if s.listenTCP != nil {
+		return s.listenTCP(network, addr)
+	}
+	return net.Listen(network, addr)
+}
+
 func (s *Server) ListenAndServe() error {
 	addr := fmt.Sprintf(":%d", s.cfg.Port)
 	srv := &http.Server{Addr: addr, Handler: s.router}
@@ -607,52 +667,17 @@ func (s *Server) ListenAndServe() error {
 		mode = "postgres"
 	}
 
-	// Start HTTPS listener on :443.
-	// httpsBound is closed exactly once: after a successful net.Listen on :443,
-	// before ServeTLS blocks. The fallback goroutine uses it to decide whether
-	// to emit an HTTP-only startup line.
-	var tlsSrv *http.Server
-	httpsBound := make(chan struct{})
-	go func() {
-		cert, tlsErr := tls.LoadX509KeyPair("/etc/tls/tls.crt", "/etc/tls/tls.key")
-		if tlsErr != nil {
-			cert, tlsErr = s.loadOrGenerateCert(ctx)
-			if tlsErr != nil {
-				slog.Warn("https: could not generate TLS cert, HTTPS disabled", "err", tlsErr)
-				close(httpsBound)
-				return
-			}
-		}
-		tlsSrv = &http.Server{
-			Addr:    ":443",
-			Handler: s.router,
-			TLSConfig: &tls.Config{
-				Certificates: []tls.Certificate{cert},
-				MinVersion:   tls.VersionTLS12,
-			},
-		}
-		tlsLn, listenErr := net.Listen("tcp", ":443")
-		if listenErr != nil {
-			slog.Warn("https: could not bind :443, HTTPS disabled", "err", listenErr)
-			close(httpsBound)
-			return
-		}
-		// HTTPS is bound — log both ports and unblock the fallback goroutine.
-		close(httpsBound)
-		slog.Info("jaiscloud started", "http_port", s.cfg.Port, "https_port", 443, "mode", mode)
-		if serveErr := tlsSrv.ServeTLS(tlsLn, "", ""); serveErr != nil && serveErr != http.ErrServerClosed {
-			slog.Warn("https server error", "err", serveErr)
-		}
-	}()
+	tlsSrv, err := s.startHTTPSListener(ctx)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
 
-	go func() {
-		<-httpsBound
-		// Only log HTTP-only if HTTPS did not bind (cert/port failure closed the channel early).
-		// If HTTPS bound successfully it already logged both ports above.
-		if tlsSrv == nil {
-			slog.Info("jaiscloud started", "http_port", s.cfg.Port, "mode", mode)
-		}
-	}()
+	if tlsSrv != nil {
+		slog.Info("jaiscloud started", "http_port", s.cfg.Port, "https_port", s.cfg.HTTPSPort, "mode", mode)
+	} else {
+		slog.Info("jaiscloud started", "http_port", s.cfg.Port, "mode", mode)
+	}
 
 	go func() {
 		if serveErr := srv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {

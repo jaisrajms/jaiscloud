@@ -292,6 +292,7 @@ JAISCLOUD_EXECUTOR_MODE=docker ./jaiscloud-aws start --dsn "postgres://..."
 
 ```bash
 JAISCLOUD_PORT=4566
+JAISCLOUD_HTTPS_PORT=443             # TLS listener port; 0 disables the HTTPS listener
 JAISCLOUD_EPHEMERAL=false            # true = no persistence (CI/tests); mutually exclusive with JAISCLOUD_DSN
 JAISCLOUD_DSN=                       # PostgreSQL DSN; when set all state is stored in PostgreSQL
 JAISCLOUD_REGION=us-east-1

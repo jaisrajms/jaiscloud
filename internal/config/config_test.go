@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"os"
 	"testing"
 
 	"jaiscloud/internal/config"
@@ -65,5 +66,72 @@ func TestConfig_CloudSpecificIsolation(t *testing.T) {
 	if aws.GCPServiceAccount != "" || aws.GCPMetadataEnabled || aws.ProjectID != "" {
 		t.Errorf("AWS load must not set GCP-specific config: sa=%q metadata=%v project=%q",
 			aws.GCPServiceAccount, aws.GCPMetadataEnabled, aws.ProjectID)
+	}
+}
+
+func unsetEnv(t *testing.T, key string) {
+	t.Helper()
+	old, ok := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unset %s: %v", key, err)
+	}
+	t.Cleanup(func() {
+		if ok {
+			_ = os.Setenv(key, old)
+		} else {
+			_ = os.Unsetenv(key)
+		}
+	})
+}
+
+func TestConfig_HTTPSPortDefault(t *testing.T) {
+	unsetEnv(t, "JAISCLOUD_HTTPS_PORT")
+
+	for _, cloud := range []model.Cloud{model.CloudAWS, model.CloudGCP} {
+		cfg, err := config.Load(cloud)
+		if err != nil {
+			t.Fatalf("Load(%s): %v", cloud, err)
+		}
+		if cfg.HTTPSPort != 443 {
+			t.Errorf("Load(%s): HTTPSPort = %d, want 443", cloud, cfg.HTTPSPort)
+		}
+		if cfg.HTTPSPortConfigured {
+			t.Errorf("Load(%s): HTTPSPortConfigured = true, want false", cloud)
+		}
+	}
+}
+
+func TestConfig_HTTPSPortExplicit(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		wantPort  int
+		wantError bool
+	}{
+		{name: "custom port", value: "8443", wantPort: 8443},
+		{name: "disabled with zero", value: "0", wantPort: 0},
+		{name: "disabled with empty", value: "", wantPort: 0},
+		{name: "negative rejected", value: "-1", wantError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("JAISCLOUD_HTTPS_PORT", tt.value)
+			cfg, err := config.Load(model.CloudAWS)
+			if tt.wantError {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load(): %v", err)
+			}
+			if cfg.HTTPSPort != tt.wantPort {
+				t.Errorf("HTTPSPort = %d, want %d", cfg.HTTPSPort, tt.wantPort)
+			}
+			if !cfg.HTTPSPortConfigured {
+				t.Error("HTTPSPortConfigured = false, want true")
+			}
+		})
 	}
 }

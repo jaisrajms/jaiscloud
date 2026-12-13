@@ -1837,6 +1837,8 @@ func startCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().Int("port", 8080, "Listen port")
+	cmd.Flags().Int("https-port", 443, `TLS listener port.
+	0 disables the HTTPS listener. Env var: JAISCLOUD_HTTPS_PORT`)
 	cmd.Flags().Bool("ephemeral", false, "Run with purely in-memory state (no persistence)")
 	cmd.Flags().String("dsn", "", "PostgreSQL connection string (postgres://...)")
 	cmd.Flags().String("data-dir", "", "Root data directory for blobs and snapshots")
@@ -1876,6 +1878,7 @@ func startCmd() *cobra.Command {
 
 func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("port", cmd.Flags().Lookup("port"))
+	viper.BindPFlag("https_port", cmd.Flags().Lookup("https-port"))
 	viper.BindPFlag("ephemeral", cmd.Flags().Lookup("ephemeral"))
 	viper.BindPFlag("dsn", cmd.Flags().Lookup("dsn"))
 	viper.BindPFlag("plugins", cmd.Flags().Lookup("plugin"))

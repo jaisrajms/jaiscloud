@@ -39,6 +39,7 @@ func startCmd() *cobra.Command {
 		Short: "Start the emulator",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			viper.BindPFlag("port", cmd.Flags().Lookup("port"))
+			viper.BindPFlag("https_port", cmd.Flags().Lookup("https-port"))
 			viper.BindPFlag("mode", cmd.Flags().Lookup("mode"))
 			viper.BindPFlag("log_level", cmd.Flags().Lookup("log-level"))
 
@@ -70,6 +71,7 @@ func startCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().Int("port", 4566, "Listen port")
+	cmd.Flags().Int("https-port", 443, "TLS listener port (0 disables the HTTPS listener)")
 	cmd.Flags().String("mode", "lite", "Mode: lite or full")
 	cmd.Flags().String("log-level", "info", "Log level: debug/info/warn/error")
 	return cmd
