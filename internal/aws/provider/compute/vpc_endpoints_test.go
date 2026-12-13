@@ -69,3 +69,53 @@ func TestVpcEndpointServiceCatalogAndCRUD(t *testing.T) {
 	described = callCompute(t, routes, "DescribeVpcEndpoints", map[string]any{"VpcEndpointId.1": epID})
 	assert.Empty(t, described["VpcEndpoints"].([]map[string]any))
 }
+
+func TestVpcEndpointServiceCatalogEnvOverrides(t *testing.T) {
+	t.Setenv("JAISCLOUD_VPC_ENDPOINT_SERVICES", "datasync, kinesis-streams:Gateway, custom-svc:gateway, ignored:Bogus")
+	p := compute.New(store.NewMemoryResourceStore(), "000000000000", "us-east-1")
+	routes := p.Routes()
+
+	datasync := callCompute(t, routes, "DescribeVpcEndpointServices", map[string]any{
+		"ServiceName.1": "com.amazonaws.us-east-1.datasync",
+	})
+	details := datasync["ServiceDetails"].([]map[string]any)
+	require.Len(t, details, 1)
+	assert.Equal(t, "datasync.us-east-1.amazonaws.com", details[0]["PrivateDnsName"])
+
+	override := callCompute(t, routes, "DescribeVpcEndpointServices", map[string]any{
+		"ServiceName.1": "com.amazonaws.us-east-1.kinesis-streams",
+	})
+	details = override["ServiceDetails"].([]map[string]any)
+	require.Len(t, details, 1)
+	assert.Equal(t, "Gateway", details[0]["ServiceType"].([]map[string]any)[0]["ServiceType"])
+
+	custom := callCompute(t, routes, "DescribeVpcEndpointServices", map[string]any{
+		"ServiceName.1": "com.amazonaws.us-east-1.custom-svc",
+	})
+	details = custom["ServiceDetails"].([]map[string]any)
+	require.Len(t, details, 1)
+	assert.Equal(t, "Gateway", details[0]["ServiceType"].([]map[string]any)[0]["ServiceType"])
+
+	assert.NotContains(t, details[0]["ServiceName"], "ignored")
+	pe := callComputeErr(t, routes, "DescribeVpcEndpointServices", map[string]any{
+		"ServiceName.1": "com.amazonaws.us-east-1.ignored",
+	})
+	assert.Equal(t, "InvalidServiceName", pe.Code)
+}
+
+func TestVpcEndpointServiceCatalogCoversBatch4Services(t *testing.T) {
+	p := compute.New(store.NewMemoryResourceStore(), "000000000000", "us-east-1")
+	routes := p.Routes()
+	for _, suffix := range []string{
+		"datasync", "ecs", "ecs-agent", "ecs-telemetry", "elasticmapreduce",
+		"autoscaling", "backup", "redshift", "redshift-data", "sagemaker.api",
+		"sagemaker.runtime", "bedrock-runtime", "kinesis-firehose",
+		"cloudformation", "codebuild", "config", "eks", "elasticfilesystem",
+		"states", "sync-states", "execute-api",
+	} {
+		out := callCompute(t, routes, "DescribeVpcEndpointServices", map[string]any{
+			"ServiceName.1": "com.amazonaws.us-east-1." + suffix,
+		})
+		assert.Len(t, out["ServiceDetails"].([]map[string]any), 1, suffix)
+	}
+}

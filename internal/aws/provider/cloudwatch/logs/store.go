@@ -52,6 +52,15 @@ type LogGroup struct {
 	RetentionInDays *int
 	Arn             string
 	StoredBytes     int64
+	KmsKeyID        string
+}
+
+// ResourcePolicy is an account-level CloudWatch Logs resource policy.
+type ResourcePolicy struct {
+	PolicyName      string `json:"policyName"`
+	PolicyDocument  string `json:"policyDocument"`
+	LastUpdatedTime int64  `json:"lastUpdatedTime"`
+	PolicyScope     string `json:"policyScope,omitempty"`
 }
 
 // LogStream holds metadata for a CloudWatch Logs log stream.
@@ -152,6 +161,8 @@ type memStore struct {
 	exportTasks map[string]*ExportTask
 	// metricFilters maps logGroupName → filterName → *MetricFilter
 	metricFilters map[string]map[string]*MetricFilter
+	// resourcePolicies maps policyName → *ResourcePolicy
+	resourcePolicies map[string]*ResourcePolicy
 }
 
 // MetricFilter holds a CloudWatch Logs metric filter.
@@ -179,6 +190,7 @@ func (s *memStore) reset() {
 	s.queryDefinitions = make(map[string]*QueryDefinition)
 	s.exportTasks = make(map[string]*ExportTask)
 	s.metricFilters = make(map[string]map[string]*MetricFilter)
+	s.resourcePolicies = make(map[string]*ResourcePolicy)
 }
 
 // Reset wipes all state (called on POST /_jaiscloud/reset).
@@ -198,6 +210,7 @@ type cwlSnapshot struct {
 	SubscriptionFilters map[string]map[string]*SubscriptionFilter `json:"subscription_filters"`
 	MetricFilters       map[string]map[string]*MetricFilter       `json:"metric_filters"`
 	QueryDefinitions    map[string]*QueryDefinition               `json:"query_definitions"`
+	ResourcePolicies    map[string]*ResourcePolicy                `json:"resource_policies"`
 }
 
 // IsEmpty returns true when no log groups have been created.
@@ -230,6 +243,7 @@ func (s *memStore) Snapshot(_ context.Context, w io.Writer) error {
 		SubscriptionFilters: s.subscriptionFilters,
 		MetricFilters:       s.metricFilters,
 		QueryDefinitions:    s.queryDefinitions,
+		ResourcePolicies:    s.resourcePolicies,
 	}
 	return json.NewEncoder(w).Encode(snap)
 }
@@ -276,6 +290,9 @@ func (s *memStore) Restore(_ context.Context, r io.Reader) error {
 	}
 	if snap.QueryDefinitions != nil {
 		s.queryDefinitions = snap.QueryDefinitions
+	}
+	if snap.ResourcePolicies != nil {
+		s.resourcePolicies = snap.ResourcePolicies
 	}
 	return nil
 }

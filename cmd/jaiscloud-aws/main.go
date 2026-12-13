@@ -947,6 +947,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	apigwP := apigwprovider.New(s.resources)
 	cwP := cloudwatchprovider.New(s.resources, bus)
 	logsProvider := cwlogs.New()
+	logsProvider.SetKMSResolver(seamSet.KMS())
 	sesP := sesprovider.New(s.resources)
 	firehoseP := firehoseprovider.New(s.resources).WithS3Meta(seamSet.S3()).WithS3Writer(s3Seam)
 

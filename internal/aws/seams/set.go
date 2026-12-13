@@ -752,8 +752,31 @@ func toInt64(v any) int64 {
 type KMS struct{ s *Set }
 
 var _ model.KeyEncryptor = (*KMS)(nil)
+var _ cwlogs.KMSKeyResolver = (*KMS)(nil)
 
 func (s *Set) KMS() *KMS { return &KMS{s} }
+
+// ResolveKeyARN resolves a key ID, ARN, or alias to its canonical key ARN for
+// callers that store a KMS key reference (CloudWatch Logs).
+func (k *KMS) ResolveKeyARN(ctx context.Context, accountID, region, keyID string) (string, error) {
+	if accountID == "" {
+		accountID = k.s.scope.Account
+	}
+	if region == "" {
+		region = k.s.scope.Region
+	}
+	req := k.s.request("kms", "DescribeKey", accountID, region, map[string]any{"KeyId": keyID}, queue.SourceContext{})
+	resp, err := k.s.reg.Dispatch(ctx, k.s.key("kms", "DescribeKey"), req)
+	if err != nil {
+		return "", err
+	}
+	meta, _ := resp.Data["KeyMetadata"].(map[string]any)
+	arn, _ := meta["Arn"].(string)
+	if arn == "" {
+		return "", fmt.Errorf("kms: DescribeKey returned no ARN for %s", keyID)
+	}
+	return arn, nil
+}
 
 func (k *KMS) call(ctx context.Context, action, keyID string, params map[string]any) (*model.ProviderResponse, error) {
 	return k.s.call(ctx, "kms", action, keyID, params, queue.SourceContext{})

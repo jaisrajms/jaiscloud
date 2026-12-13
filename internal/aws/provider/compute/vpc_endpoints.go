@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
+	"strings"
 
 	"jaiscloud/internal/aws/identity"
 	"jaiscloud/internal/clock"
@@ -55,9 +57,74 @@ var vpcServiceCatalog = []vpcServiceEntry{
 	{Name: "rds-data", Type: "Interface", PrivateDNS: "rds-data"},
 	{Name: "elasticache", Type: "Interface", PrivateDNS: "elasticache"},
 	{Name: "states", Type: "Interface", PrivateDNS: "states"},
+	{Name: "sync-states", Type: "Interface", PrivateDNS: "sync-states"},
 	{Name: "email-smtp", Type: "Interface", PrivateDNS: "email-smtp"},
+	{Name: "datasync", Type: "Interface", PrivateDNS: "datasync"},
+	{Name: "ecs", Type: "Interface", PrivateDNS: "ecs"},
+	{Name: "ecs-agent", Type: "Interface", PrivateDNS: "ecs-agent"},
+	{Name: "ecs-telemetry", Type: "Interface", PrivateDNS: "ecs-telemetry"},
+	{Name: "elasticmapreduce", Type: "Interface", PrivateDNS: "elasticmapreduce"},
+	{Name: "autoscaling", Type: "Interface", PrivateDNS: "autoscaling"},
+	{Name: "backup", Type: "Interface", PrivateDNS: "backup"},
+	{Name: "redshift", Type: "Interface", PrivateDNS: "redshift"},
+	{Name: "redshift-data", Type: "Interface", PrivateDNS: "redshift-data"},
+	{Name: "sagemaker.api", Type: "Interface", PrivateDNS: "api.sagemaker"},
+	{Name: "sagemaker.runtime", Type: "Interface", PrivateDNS: "runtime.sagemaker"},
+	{Name: "bedrock-runtime", Type: "Interface", PrivateDNS: "bedrock-runtime"},
+	{Name: "kinesis-firehose", Type: "Interface", PrivateDNS: "firehose"},
+	{Name: "cloudformation", Type: "Interface", PrivateDNS: "cloudformation"},
+	{Name: "codebuild", Type: "Interface", PrivateDNS: "codebuild"},
+	{Name: "config", Type: "Interface", PrivateDNS: "config"},
+	{Name: "eks", Type: "Interface", PrivateDNS: "eks"},
+	{Name: "elasticfilesystem", Type: "Interface", PrivateDNS: "elasticfilesystem"},
 	{Name: "s3", Type: "Gateway"},
 	{Name: "dynamodb", Type: "Gateway"},
+}
+
+// vpcServiceCatalogFor builds the effective catalog: the static list plus any
+// operator additions/overrides from JAISCLOUD_VPC_ENDPOINT_SERVICES
+// ("name" or "name:Interface|Gateway", comma-separated). An existing name is
+// overridden in place; new names are appended.
+func vpcServiceCatalogFor() []vpcServiceEntry {
+	merged := make([]vpcServiceEntry, len(vpcServiceCatalog))
+	copy(merged, vpcServiceCatalog)
+	indexes := make(map[string]int, len(merged))
+	for i, entry := range merged {
+		indexes[entry.Name] = i
+	}
+
+	for _, item := range strings.Split(os.Getenv("JAISCLOUD_VPC_ENDPOINT_SERVICES"), ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		name, serviceType := item, ""
+		if idx := strings.IndexByte(item, ':'); idx >= 0 {
+			name = strings.TrimSpace(item[:idx])
+			serviceType = strings.TrimSpace(item[idx+1:])
+		}
+		if name == "" {
+			continue
+		}
+		if serviceType == "" {
+			serviceType = "Interface"
+		}
+		switch strings.ToLower(serviceType) {
+		case "interface":
+			serviceType = "Interface"
+		case "gateway":
+			serviceType = "Gateway"
+		default:
+			continue
+		}
+		if idx, ok := indexes[name]; ok {
+			merged[idx].Type = serviceType
+			continue
+		}
+		merged = append(merged, vpcServiceEntry{Name: name, Type: serviceType, PrivateDNS: name})
+		indexes[name] = len(merged) - 1
+	}
+	return merged
 }
 
 func serviceNameFor(region, suffix string) string {
@@ -98,7 +165,7 @@ func vpcServiceDetail(region string, entry vpcServiceEntry) map[string]any {
 }
 
 func lookupVpcService(region, name string) (map[string]any, bool) {
-	for _, entry := range vpcServiceCatalog {
+	for _, entry := range vpcServiceCatalogFor() {
 		if serviceNameFor(region, entry.Name) == name {
 			return vpcServiceDetail(region, entry), true
 		}
@@ -121,7 +188,7 @@ func (p *ComputeProvider) DescribeVpcEndpointServices(ctx context.Context, nr *m
 	}
 	details := []map[string]any{}
 	serviceNames := []string{}
-	for _, entry := range vpcServiceCatalog {
+	for _, entry := range vpcServiceCatalogFor() {
 		detail := vpcServiceDetail(nr.Region, entry)
 		if len(wanted) > 0 && !wanted[detail["ServiceName"].(string)] {
 			continue
