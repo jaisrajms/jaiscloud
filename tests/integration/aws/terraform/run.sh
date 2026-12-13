@@ -274,6 +274,13 @@ check_state "lifecycle noncurrent rules + size bounds" aws_s3_bucket_lifecycle_c
 check_state "lifecycle transition default minimum object size" aws_s3_bucket_lifecycle_configuration.compat \
   'transition_default_minimum_object_size *= *"all_storage_classes_128K"'
 
+# Batch 4 slices add their own assertion files so each change stays isolated.
+for extra in "$DIR"/checks_batch4_*.sh; do
+  [[ -e "$extra" ]] || continue
+  # shellcheck disable=SC1090
+  source "$extra"
+done
+
 echo
 if [[ "$FAIL" -eq 0 ]]; then
   echo "== OK: $PASS checks passed, refresh re-plan is clean"

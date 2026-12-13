@@ -30,6 +30,18 @@ func iamNR(params map[string]any) *model.NormalizedRequest {
 		Clock:     clock.RealClock{},
 		Params:    params,
 		ResourceID: func(resourceType, name string) string {
+			switch resourceType {
+			case "iam-role":
+				return "arn:aws:iam::000000000000:role/" + name
+			case "iam-instance-profile":
+				return "arn:aws:iam::000000000000:instance-profile/" + name
+			case "iam-user":
+				return "arn:aws:iam::000000000000:user/" + name
+			case "iam-group":
+				return "arn:aws:iam::000000000000:group/" + name
+			case "iam-oidc-provider":
+				return "arn:aws:iam::000000000000:oidc-provider/" + name
+			}
 			return "arn:aws:iam::000000000000:policy/" + name
 		},
 	}
