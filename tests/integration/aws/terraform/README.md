@@ -17,13 +17,18 @@ provider against the emulator:
 ## Run
 
 ```bash
-# starts the emulator, runs the fixture, cleans up
+# starts an ephemeral emulator on :4599, runs the fixture, cleans up
 make test-aws-terraform
+
+# override the port if 4599 is taken
+make test-aws-terraform AWS_TF_PORT=14599
 
 # or against an already-running emulator
 tests/integration/aws/terraform/run.sh http://localhost:4566
 ```
 
-`TF_BIN=tofu` runs the same fixture under OpenTofu. The suite skips when the
-toolchain is absent. `terraform init` downloads the provider on first use; the
-working directory is gitignored.
+The Makefile target refuses to start when the port is already in use (rather
+than killing whatever is listening), builds the binary in a temporary directory,
+and removes it on exit. `TF_BIN=tofu` runs the same fixture under OpenTofu. The
+suite skips when the toolchain is absent. `terraform init` downloads the
+provider on first use; the working directory is gitignored.

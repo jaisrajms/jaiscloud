@@ -221,7 +221,7 @@ func TestCreateTopic_DefaultPolicyAndOwner(t *testing.T) {
 		} `json:"Statement"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(attrs["Policy"]), &policy))
-	assert.Equal(t, "2012-10-17", policy.Version)
+	assert.Equal(t, "2008-10-17", policy.Version)
 	assert.Equal(t, "__default_policy_ID", policy.Id)
 	require.Len(t, policy.Statement, 1)
 	stmt := policy.Statement[0]
@@ -251,6 +251,8 @@ func TestGetTopicAttributes_NormalizesLegacyEntry(t *testing.T) {
 	attrs := topicAttrs(t, p.Routes(), arn)
 	assert.Equal(t, "", attrs["DisplayName"])
 	assert.Equal(t, testAccount, attrs["Owner"])
+	assert.Equal(t, "PassThrough", attrs["TracingConfig"])
+	assert.Contains(t, attrs["EffectiveDeliveryPolicy"], `"numRetries":3`)
 	assert.NotEmpty(t, attrs["Policy"])
 	var doc map[string]any
 	assert.NoError(t, json.Unmarshal([]byte(attrs["Policy"]), &doc))
@@ -315,6 +317,172 @@ func TestCreateTopic_TagsFromConsoleMap(t *testing.T) {
 	})
 	tags := callSNS(t, routes, "ListTagsForResource", map[string]any{"ResourceArn": arn})
 	assert.Equal(t, []map[string]any{{"Key": "env", "Value": "prod"}}, tags["Tags"])
+}
+
+func TestCreateTopic_ValidatesNameAndAttributes(t *testing.T) {
+	tests := []struct {
+		name    string
+		topic   string
+		attrs   map[string]string
+		wantErr bool
+	}{
+		{name: "valid standard", topic: "valid-topic"},
+		{name: "invalid name", topic: "bad.name", wantErr: true},
+		{name: "valid fifo", topic: "valid.fifo", attrs: map[string]string{"FifoTopic": "true"}},
+		{name: "fifo attribute on standard name", topic: "standard-topic", attrs: map[string]string{"FifoTopic": "true"}, wantErr: true},
+		{name: "fifo false on fifo name", topic: "false.fifo", attrs: map[string]string{"FifoTopic": "false"}, wantErr: true},
+		{name: "content dedup on standard", topic: "dedup-standard", attrs: map[string]string{"ContentBasedDeduplication": "true"}, wantErr: true},
+		{name: "unknown attribute", topic: "unknown-attr", attrs: map[string]string{"NotAnAttribute": "x"}, wantErr: true},
+		{name: "reserved attribute", topic: "reserved-attr", attrs: map[string]string{"TopicArn": "arn:aws:sns:us-east-1:000000000000:x"}, wantErr: true},
+		{name: "valid maximum size", topic: "max-size", attrs: map[string]string{"MaximumMessageSize": "1024"}},
+		{name: "invalid maximum size", topic: "bad-max-size", attrs: map[string]string{"MaximumMessageSize": "100"}, wantErr: true},
+		{name: "valid tracing", topic: "tracing", attrs: map[string]string{"TracingConfig": "Active"}},
+		{name: "invalid tracing", topic: "bad-tracing", attrs: map[string]string{"TracingConfig": "Sometimes"}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := setupSNS(t)
+			_, err := p.Routes()["Notification.CreateTopic"](context.Background(), snsNR(map[string]any{
+				"Name":       tc.topic,
+				"Attributes": tc.attrs,
+			}))
+			if tc.wantErr {
+				require.Error(t, err)
+				var perr *model.ProviderError
+				require.ErrorAs(t, err, &perr)
+				assert.Equal(t, "InvalidParameter", perr.Code)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestSetTopicAttributes_ValidatesAttribute(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+	arn := createTopic(t, routes, map[string]any{"Name": "set-validate-topic"})
+
+	for _, attr := range []string{"NotAnAttribute", "FifoTopic", ""} {
+		_, err := routes["Notification.SetTopicAttributes"](context.Background(), snsNR(map[string]any{
+			"TopicArn": arn, "AttributeName": attr, "AttributeValue": "x",
+		}))
+		require.Error(t, err, "attribute %q should be rejected", attr)
+		var perr *model.ProviderError
+		require.ErrorAs(t, err, &perr)
+		assert.Equal(t, "InvalidParameter", perr.Code)
+	}
+
+	_, err := routes["Notification.SetTopicAttributes"](context.Background(), snsNR(map[string]any{
+		"TopicArn": arn, "AttributeName": "MaximumMessageSize", "AttributeValue": "100",
+	}))
+	require.Error(t, err)
+
+	callSNS(t, routes, "SetTopicAttributes", map[string]any{
+		"TopicArn": arn, "AttributeName": "TracingConfig", "AttributeValue": "Active",
+	})
+	assert.Equal(t, "Active", topicAttrs(t, routes, arn)["TracingConfig"])
+}
+
+func TestCreateTopic_RejectsConflictingTags(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+
+	arn := createTopic(t, routes, map[string]any{
+		"Name": "tag-conflict-topic",
+		"Tags": []any{map[string]any{"Key": "env", "Value": "prod"}},
+	})
+
+	_, err := routes["Notification.CreateTopic"](context.Background(), snsNR(map[string]any{
+		"Name": "tag-conflict-topic",
+		"Tags": []any{map[string]any{"Key": "env", "Value": "dev"}},
+	}))
+	require.Error(t, err)
+	var perr *model.ProviderError
+	require.ErrorAs(t, err, &perr)
+	assert.Contains(t, perr.Message, "different tags")
+
+	again := createTopic(t, routes, map[string]any{
+		"Name": "tag-conflict-topic",
+		"Tags": []any{map[string]any{"Key": "env", "Value": "prod"}},
+	})
+	assert.Equal(t, arn, again)
+
+	// Omitting tags is not a constraint.
+	createTopic(t, routes, map[string]any{"Name": "tag-conflict-topic"})
+	tags := callSNS(t, routes, "ListTagsForResource", map[string]any{"ResourceArn": arn})
+	assert.Equal(t, []map[string]any{{"Key": "env", "Value": "prod"}}, tags["Tags"])
+}
+
+func TestSubscribeUnsubscribe_UpdateCounters(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+	arn := createTopic(t, routes, map[string]any{"Name": "counter-topic"})
+
+	sub := callSNS(t, routes, "Subscribe", map[string]any{
+		"TopicArn": arn, "Protocol": "sqs", "Endpoint": "arn:aws:sqs:us-east-1:000000000000:q",
+	})
+	assert.Equal(t, "1", topicAttrs(t, routes, arn)["SubscriptionsConfirmed"])
+	assert.Equal(t, "0", topicAttrs(t, routes, arn)["SubscriptionsPending"])
+	assert.Equal(t, "0", topicAttrs(t, routes, arn)["SubscriptionsDeleted"])
+
+	callSNS(t, routes, "Unsubscribe", map[string]any{"SubscriptionArn": sub["SubscriptionArn"]})
+	assert.Equal(t, "0", topicAttrs(t, routes, arn)["SubscriptionsConfirmed"])
+	assert.Equal(t, "1", topicAttrs(t, routes, arn)["SubscriptionsDeleted"])
+}
+
+func TestConfirmSubscription_DoesNotDoubleCount(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+	arn := createTopic(t, routes, map[string]any{"Name": "confirm-count-topic"})
+
+	// HTTP subscriptions are auto-confirmed in the emulator.
+	callSNS(t, routes, "Subscribe", map[string]any{
+		"TopicArn": arn, "Protocol": "http", "Endpoint": "http://example.test/hook",
+	})
+	assert.Equal(t, "1", topicAttrs(t, routes, arn)["SubscriptionsConfirmed"])
+
+	callSNS(t, routes, "ConfirmSubscription", map[string]any{"TopicArn": arn, "Token": ""})
+	assert.Equal(t, "1", topicAttrs(t, routes, arn)["SubscriptionsConfirmed"])
+	assert.Equal(t, "0", topicAttrs(t, routes, arn)["SubscriptionsPending"])
+}
+
+func TestGetTopicAttributes_DefaultTracingAndDeliveryPolicy(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+
+	arn := createTopic(t, routes, map[string]any{"Name": "trace-default-topic"})
+	attrs := topicAttrs(t, routes, arn)
+	assert.Equal(t, "PassThrough", attrs["TracingConfig"])
+	assert.Contains(t, attrs["EffectiveDeliveryPolicy"], `"numRetries":3`)
+
+	arnFIFO := createTopic(t, routes, map[string]any{
+		"Name": "trace-fifo.fifo", "Attributes": map[string]string{"FifoTopic": "true"},
+	})
+	_, ok := topicAttrs(t, routes, arnFIFO)["TracingConfig"]
+	assert.False(t, ok, "TracingConfig is only supported on standard topics")
+}
+
+func TestAddPermission_RequiresLabelAccountsAndActions(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+	arn := createTopic(t, routes, map[string]any{"Name": "permission-validate-topic"})
+
+	tests := []map[string]any{
+		{"TopicArn": arn, "AWSAccountId": []string{"111122223333"}, "ActionName": []string{"Publish"}},
+		{"TopicArn": arn, "Label": "publish", "ActionName": []string{"Publish"}},
+		{"TopicArn": arn, "Label": "publish", "AWSAccountId": []string{"111122223333"}},
+	}
+	for _, params := range tests {
+		_, err := routes["Notification.AddPermission"](context.Background(), snsNR(params))
+		require.Error(t, err)
+		var perr *model.ProviderError
+		require.ErrorAs(t, err, &perr)
+		assert.Equal(t, "InvalidParameter", perr.Code)
+	}
+
+	_, err := routes["Notification.RemovePermission"](context.Background(), snsNR(map[string]any{"TopicArn": arn}))
+	require.Error(t, err)
 }
 
 func TestAddPermission_PolicyShape(t *testing.T) {

@@ -307,6 +307,8 @@ func buildSNSResult(action string, data map[string]any) string {
 		}
 		sb.WriteString("</Successful>")
 		sb.WriteString("<Failed/>")
+	case "GetDataProtectionPolicy":
+		sb.WriteString(xmlTag("DataProtectionPolicy", str(data["DataProtectionPolicy"])))
 	case "ListTagsForResource":
 		sb.WriteString("<Tags>")
 		if tags, ok := data["Tags"].([]map[string]any); ok {
