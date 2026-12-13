@@ -65,6 +65,28 @@ func TestKeyProvider_CreateDescribeKey(t *testing.T) {
 	assert.Equal(t, keyID, descMeta["KeyId"])
 }
 
+// TestKeyProvider_CustomerMasterKeySpec pins the deprecated KeySpec alias: real
+// KMS returns it alongside KeySpec with the same value, and clients that read
+// only the alias (Terraform's aws_kms_key) treat its absence as a replacement.
+func TestKeyProvider_CustomerMasterKeySpec(t *testing.T) {
+	p, _ := newKeyProvider(t)
+	routes := p.Routes()
+
+	for _, spec := range []string{"SYMMETRIC_DEFAULT", "RSA_2048", "ECC_NIST_P256", "HMAC_256"} {
+		t.Run(spec, func(t *testing.T) {
+			data := callKey(t, routes, "CreateKey", map[string]any{"KeySpec": spec})
+			created := data["KeyMetadata"].(map[string]any)
+			assert.Equal(t, spec, created["KeySpec"])
+			assert.Equal(t, spec, created["CustomerMasterKeySpec"], "CreateKey must return the KeySpec alias")
+
+			desc := callKey(t, routes, "DescribeKey", map[string]any{"KeyId": created["KeyId"].(string)})
+			meta := desc["KeyMetadata"].(map[string]any)
+			assert.Equal(t, spec, meta["KeySpec"])
+			assert.Equal(t, spec, meta["CustomerMasterKeySpec"], "DescribeKey must return the KeySpec alias")
+		})
+	}
+}
+
 // ─── Enable / Disable ─────────────────────────────────────────────────────────
 
 func TestKeyProvider_EnableDisableKey(t *testing.T) {

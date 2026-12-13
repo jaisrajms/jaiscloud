@@ -1828,18 +1828,23 @@ func keyMetadata(e KeyEntry, arn, region, accountID string) map[string]any {
 		createdAt = clock.Now()
 	}
 	m := map[string]any{
-		"KeyId":        e.KeyID,
-		"Arn":          arn,
-		"Enabled":      e.Enabled,
-		"Description":  e.Description,
-		"KeyUsage":     e.KeyUsage,
-		"KeySpec":      e.KeySpec,
-		"Origin":       e.Origin,
-		"KeyState":     keyState(e),
-		"AWSAccountId": accountID,
-		"CreationDate": createdAt.Unix(),
-		"MultiRegion":  e.MultiRegion,
-		"KeyManager":   keyManagerOf(e),
+		"KeyId":       e.KeyID,
+		"Arn":         arn,
+		"Enabled":     e.Enabled,
+		"Description": e.Description,
+		"KeyUsage":    e.KeyUsage,
+		"KeySpec":     e.KeySpec,
+		// CustomerMasterKeySpec is the deprecated alias of KeySpec. Real KMS
+		// still returns both with the same value, and clients read the alias:
+		// Terraform's aws_kms_key sets customer_master_key_spec from it on a
+		// ForceNew attribute, so an absent value plans a key replacement.
+		"CustomerMasterKeySpec": e.KeySpec,
+		"Origin":                e.Origin,
+		"KeyState":              keyState(e),
+		"AWSAccountId":          accountID,
+		"CreationDate":          createdAt.Unix(),
+		"MultiRegion":           e.MultiRegion,
+		"KeyManager":            keyManagerOf(e),
 	}
 	if algos := encryptionAlgorithmsForSpec(e.KeySpec); len(algos) > 0 {
 		m["EncryptionAlgorithms"] = algos
