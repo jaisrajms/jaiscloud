@@ -6,10 +6,14 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -180,6 +184,13 @@ func applyTagParam(dst map[string]string, raw any) {
 	}
 }
 
+// tagMap flattens the Query and console tag shapes into a plain map.
+func tagMap(raw any) map[string]string {
+	out := map[string]string{}
+	applyTagParam(out, raw)
+	return out
+}
+
 func topicArn(nr *model.NormalizedRequest, name string) string {
 	return nr.ResourceID("sns-topic", name)
 }
@@ -233,18 +244,147 @@ type topicData struct {
 	DedupCache map[string]int64 `json:"DedupCache,omitempty"`
 }
 
-// errTopicExistsDifferentAttrs is the message real SNS returns when CreateTopic
-// names an existing topic with different attributes. The InvalidParameter code
-// and 400 status are documented in the SNS API reference; this exact message is
-// observed real-AWS behavior and is not documented.
-const errTopicExistsDifferentAttrs = "Invalid parameter: Attributes Reason: Topic already exists with different attributes"
+// errTopicExistsDifferentAttrs and errTopicExistsDifferentTags are the messages
+// real SNS returns when CreateTopic names an existing topic with different
+// attributes or tags. The InvalidParameter code and 400 status are documented
+// in the SNS API reference; these exact messages are observed real-AWS
+// behavior and are not documented.
+const (
+	errTopicExistsDifferentAttrs = "Invalid parameter: Attributes Reason: Topic already exists with different attributes"
+	errTopicExistsDifferentTags  = "Invalid parameter: Tags Reason: Topic already exists with different tags"
+)
+
+// defaultEffectiveDeliveryPolicy mirrors the effective delivery policy the SNS
+// API reference returns for a topic without a custom delivery policy.
+const defaultEffectiveDeliveryPolicy = `{"http":{"defaultHealthyRetryPolicy":{"minDelayTarget":20,"maxDelayTarget":20,"numRetries":3,"numMaxDelayRetries":0,"numNoDelayRetries":0,"numMinDelayRetries":0,"backoffFunction":"linear"},"disableSubscriptionOverrides":false}}`
+
+var (
+	topicNameRe     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+	fifoTopicNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,251}\.fifo$`)
+)
+
+// topicAttributeNames are the writable topic attributes in the SNS API. Read-only
+// and internal keys (TopicArn, Owner, Subscriptions*, EffectiveDeliveryPolicy,
+// BeginningArchiveTime) are deliberately absent, so callers cannot overwrite them.
+var topicAttributeNames = map[string]bool{
+	"DisplayName":                          true,
+	"Policy":                               true,
+	"DeliveryPolicy":                       true,
+	"KmsMasterKeyId":                       true,
+	"TracingConfig":                        true,
+	"SignatureVersion":                     true,
+	"MaximumMessageSize":                   true,
+	"FifoTopic":                            true, // CreateTopic only
+	"ContentBasedDeduplication":            true,
+	"ArchivePolicy":                        true,
+	"FifoThroughputScope":                  true,
+	"HTTPSuccessFeedbackRoleArn":           true,
+	"HTTPFailureFeedbackRoleArn":           true,
+	"HTTPSuccessFeedbackSampleRate":        true,
+	"SQSSuccessFeedbackRoleArn":            true,
+	"SQSFailureFeedbackRoleArn":            true,
+	"SQSSuccessFeedbackSampleRate":         true,
+	"LambdaSuccessFeedbackRoleArn":         true,
+	"LambdaFailureFeedbackRoleArn":         true,
+	"LambdaSuccessFeedbackSampleRate":      true,
+	"FirehoseSuccessFeedbackRoleArn":       true,
+	"FirehoseFailureFeedbackRoleArn":       true,
+	"FirehoseSuccessFeedbackSampleRate":    true,
+	"ApplicationSuccessFeedbackRoleArn":    true,
+	"ApplicationFailureFeedbackRoleArn":    true,
+	"ApplicationSuccessFeedbackSampleRate": true,
+}
+
+func invalidTopicAttr(name string) error {
+	return model.NewProviderError("InvalidParameter", "Invalid parameter: Attributes Reason: Unknown attribute "+name, 400)
+}
+
+func validateTopicAttrValue(name, value string) error {
+	// An empty value clears the attribute (or resets it to its default).
+	if value == "" {
+		return nil
+	}
+	invalid := func(reason string) error {
+		return model.NewProviderError("InvalidParameter", "Invalid parameter: Attributes Reason: "+reason, 400)
+	}
+	switch name {
+	case "FifoTopic", "ContentBasedDeduplication":
+		if value != "true" && value != "false" {
+			return invalid(name + " must be true or false")
+		}
+	case "TracingConfig":
+		if value != "PassThrough" && value != "Active" {
+			return invalid("TracingConfig must be PassThrough or Active")
+		}
+	case "SignatureVersion":
+		if value != "1" && value != "2" {
+			return invalid("SignatureVersion must be 1 or 2")
+		}
+	case "MaximumMessageSize":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1024 || n > 1048576 {
+			return invalid("MaximumMessageSize must be between 1024 and 1048576")
+		}
+	case "FifoThroughputScope":
+		if value != "Topic" && value != "MessageGroup" {
+			return invalid("FifoThroughputScope must be Topic or MessageGroup")
+		}
+	case "HTTPSuccessFeedbackSampleRate", "SQSSuccessFeedbackSampleRate",
+		"LambdaSuccessFeedbackSampleRate", "FirehoseSuccessFeedbackSampleRate",
+		"ApplicationSuccessFeedbackSampleRate":
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 || n > 100 {
+			return invalid(name + " must be between 0 and 100")
+		}
+	}
+	return nil
+}
+
+// validateCreateTopicAttributes rejects attributes real SNS does not accept on
+// CreateTopic and enforces the FIFO-only invariants.
+func validateCreateTopicAttributes(name string, attrs map[string]string) error {
+	isFIFO := strings.HasSuffix(name, ".fifo")
+	re := topicNameRe
+	if isFIFO {
+		re = fifoTopicNameRe
+	}
+	if !re.MatchString(name) {
+		return model.NewProviderError("InvalidParameter", "Invalid parameter: Topic Name", 400)
+	}
+	for k, v := range attrs {
+		if !topicAttributeNames[k] {
+			return invalidTopicAttr(k)
+		}
+		if err := validateTopicAttrValue(k, v); err != nil {
+			return err
+		}
+		if k == "FifoTopic" {
+			if v == "true" && !isFIFO {
+				return model.NewProviderError("InvalidParameter", "Invalid parameter: Attributes Reason: FifoTopic requires a .fifo topic name", 400)
+			}
+			if v == "false" && isFIFO {
+				return model.NewProviderError("InvalidParameter", "Invalid parameter: Attributes Reason: FifoTopic is true for a .fifo topic name", 400)
+			}
+		}
+	}
+	if !isFIFO {
+		if attrs["ContentBasedDeduplication"] == "true" ||
+			attrs["ArchivePolicy"] != "" || attrs["FifoThroughputScope"] != "" {
+			return model.NewProviderError("InvalidParameter", "Invalid parameter: Attributes Reason: FIFO attributes require a .fifo topic name", 400)
+		}
+	} else if attrs["TracingConfig"] != "" {
+		return model.NewProviderError("InvalidParameter", "Invalid parameter: Attributes Reason: TracingConfig is only supported on standard topics", 400)
+	}
+	return nil
+}
 
 // defaultTopicPolicy is the policy real SNS attaches to a topic that was
 // created without one. Terraform's aws_sns_topic read fails when the topic has
-// no Policy attribute, and every real topic has this default.
+// no Policy attribute, and every real topic has this default. The exact
+// document varies by region; this mirrors the API reference example.
 func defaultTopicPolicy(arn, account string) string {
 	policy := map[string]any{
-		"Version": "2012-10-17",
+		"Version": "2008-10-17",
 		"Id":      "__default_policy_ID",
 		"Statement": []any{
 			map[string]any{
@@ -328,6 +468,14 @@ func normalizeTopic(td *topicData, arn, account string) {
 	if td.Attributes["Owner"] == "" {
 		td.Attributes["Owner"] = account
 	}
+	if td.Attributes["EffectiveDeliveryPolicy"] == "" {
+		td.Attributes["EffectiveDeliveryPolicy"] = defaultEffectiveDeliveryPolicy
+	}
+	// TracingConfig is only supported on standard topics; clearing it resets it
+	// to the default.
+	if td.Attributes["TracingConfig"] == "" && !strings.HasSuffix(topicNameFromARN(arn), ".fifo") {
+		td.Attributes["TracingConfig"] = "PassThrough"
+	}
 }
 
 func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -340,6 +488,10 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 	// Snapshot the caller's attributes before adding defaults: only these
 	// constrain an existing topic on an idempotent re-create.
 	callerAttrs := stringMapParam(nr.Params["Attributes"])
+	if err := validateCreateTopicAttributes(name, callerAttrs); err != nil {
+		return nil, err
+	}
+	callerTags := tagMap(nr.Params["Tags"])
 	displayNameSet := callerAttrs["DisplayName"] != ""
 	isFIFO := strings.HasSuffix(name, ".fifo")
 
@@ -358,6 +510,9 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 				if topicAttrsConflict(td.Attributes, callerAttrs) {
 					return store.ResourceEntry{}, model.NewProviderError("InvalidParameter", errTopicExistsDifferentAttrs, 400)
 				}
+				if len(callerTags) > 0 && !maps.Equal(td.Tags, callerTags) {
+					return store.ResourceEntry{}, model.NewProviderError("InvalidParameter", errTopicExistsDifferentTags, 400)
+				}
 				return current, nil
 			}
 
@@ -369,12 +524,14 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 				"SubscriptionsConfirmed":  "0",
 				"SubscriptionsPending":    "0",
 				"SubscriptionsDeleted":    "0",
-				"EffectiveDeliveryPolicy": `{"defaultHealthyRetryPolicy":{"numRetries":3}}`,
+				"EffectiveDeliveryPolicy": defaultEffectiveDeliveryPolicy,
 			}
 			if isFIFO {
 				attrs["FifoTopic"] = "true"
 				attrs["ContentBasedDeduplication"] = "false"
 				// Allow caller to override ContentBasedDeduplication via Attributes
+			} else {
+				attrs["TracingConfig"] = "PassThrough"
 			}
 			// Apply caller-provided attributes (e.g., DisplayName,
 			// ContentBasedDeduplication).
@@ -437,6 +594,15 @@ func (p *SNSProvider) SetTopicAttributes(ctx context.Context, nr *model.Normaliz
 	arn := strParam(nr.Params, "TopicArn")
 	attr := strParam(nr.Params, "AttributeName")
 	val := strParam(nr.Params, "AttributeValue")
+	if attr == "" {
+		return nil, model.NewProviderError("InvalidParameter", "AttributeName is required", 400)
+	}
+	if !topicAttributeNames[attr] || attr == "FifoTopic" {
+		return nil, invalidTopicAttr(attr)
+	}
+	if err := validateTopicAttrValue(attr, val); err != nil {
+		return nil, err
+	}
 	var td topicData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Topic not found")
@@ -519,12 +685,39 @@ func (p *SNSProvider) Subscribe(ctx context.Context, nr *model.NormalizedRequest
 	if err := saveEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_subscriptions", sArn, sd); err != nil {
 		return nil, err
 	}
+	counter := "SubscriptionsPending"
+	if confirmed {
+		counter = "SubscriptionsConfirmed"
+	}
+	if err := p.adjustTopicCounter(ctx, nr.AccountID, nr.Region, tArn, counter, 1); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{"SubscriptionArn": sArn}), nil
 }
 
 func (p *SNSProvider) Unsubscribe(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	sArn := strParam(nr.Params, "SubscriptionArn")
-	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, "sns_subscriptions", sArn)
+	var sd subscriptionData
+	err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_subscriptions", sArn, &sd)
+	if err == store.ErrNotFound {
+		return provider.OK(nil), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, "sns_subscriptions", sArn); err != nil && err != store.ErrNotFound {
+		return nil, err
+	}
+	counter := "SubscriptionsPending"
+	if sd.Confirmed {
+		counter = "SubscriptionsConfirmed"
+	}
+	if err := p.adjustTopicCounter(ctx, nr.AccountID, nr.Region, sd.TopicArn, counter, -1); err != nil {
+		return nil, err
+	}
+	if err := p.adjustTopicCounter(ctx, nr.AccountID, nr.Region, sd.TopicArn, "SubscriptionsDeleted", 1); err != nil {
+		return nil, err
+	}
 	return provider.OK(nil), nil
 }
 
@@ -540,12 +733,57 @@ func (p *SNSProvider) ConfirmSubscription(ctx context.Context, nr *model.Normali
 			continue
 		}
 		if sd.Token == token || token == "" {
+			wasConfirmed := sd.Confirmed
 			sd.Confirmed = true
-			_ = saveEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_subscriptions", sd.SubscriptionArn, sd)
+			if err := saveEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_subscriptions", sd.SubscriptionArn, sd); err != nil {
+				return nil, err
+			}
+			if !wasConfirmed {
+				if err := p.adjustTopicCounter(ctx, nr.AccountID, nr.Region, tArn, "SubscriptionsPending", -1); err != nil {
+					return nil, err
+				}
+				if err := p.adjustTopicCounter(ctx, nr.AccountID, nr.Region, tArn, "SubscriptionsConfirmed", 1); err != nil {
+					return nil, err
+				}
+			}
 			return provider.OK(map[string]any{"SubscriptionArn": sd.SubscriptionArn}), nil
 		}
 	}
 	return nil, model.NewProviderError("AuthorizationError", "invalid confirmation token", 403)
+}
+
+var errTopicMissing = errors.New("sns: topic not found")
+
+// adjustTopicCounter atomically applies delta to a subscription counter on the
+// topic. A topic that no longer exists is ignored, so a subscription can still
+// be created or removed without inventing a topic entry.
+func (p *SNSProvider) adjustTopicCounter(ctx context.Context, account, region, topicARN, field string, delta int) error {
+	_, err := p.resources.UpsertAtomic(ctx, account, region, "sns_topics", topicARN,
+		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
+			if !exists {
+				return store.ResourceEntry{}, errTopicMissing
+			}
+			var td topicData
+			if err := json.Unmarshal(current.Data, &td); err != nil {
+				return store.ResourceEntry{}, err
+			}
+			normalizeTopic(&td, topicARN, account)
+			n, _ := strconv.Atoi(td.Attributes[field])
+			n += delta
+			if n < 0 {
+				n = 0
+			}
+			td.Attributes[field] = strconv.Itoa(n)
+			raw, err := json.Marshal(td)
+			if err != nil {
+				return store.ResourceEntry{}, err
+			}
+			return store.ResourceEntry{Type: "sns_topics", ID: topicARN, Data: json.RawMessage(raw)}, nil
+		})
+	if errors.Is(err, errTopicMissing) {
+		return nil
+	}
+	return err
 }
 
 func (p *SNSProvider) ListSubscriptions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

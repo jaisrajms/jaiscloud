@@ -12,6 +12,19 @@ import (
 func (p *SNSProvider) AddPermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "TopicArn")
 	label := strParam(nr.Params, "Label")
+	accounts := extractSNSMemberList(nr.Params, "AWSAccountId")
+	actions := extractSNSMemberList(nr.Params, "ActionName")
+
+	switch {
+	case arn == "":
+		return nil, model.NewProviderError("InvalidParameter", "TopicArn is required", 400)
+	case label == "":
+		return nil, model.NewProviderError("InvalidParameter", "Invalid parameter: Label", 400)
+	case len(accounts) == 0:
+		return nil, model.NewProviderError("InvalidParameter", "Invalid parameter: AWSAccountId", 400)
+	case len(actions) == 0:
+		return nil, model.NewProviderError("InvalidParameter", "Invalid parameter: ActionName", 400)
+	}
 
 	var td topicData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
@@ -24,7 +37,7 @@ func (p *SNSProvider) AddPermission(ctx context.Context, nr *model.NormalizedReq
 		json.Unmarshal([]byte(pol), &doc)
 	}
 	if doc == nil {
-		doc = map[string]any{"Version": "2012-10-17", "Statement": []any{}}
+		doc = map[string]any{"Version": "2008-10-17", "Statement": []any{}}
 	}
 	stmts, _ := doc["Statement"].([]any)
 	filtered := stmts[:0]
@@ -35,7 +48,6 @@ func (p *SNSProvider) AddPermission(ctx context.Context, nr *model.NormalizedReq
 		filtered = append(filtered, s)
 	}
 	// Real SNS emits fully qualified SNS actions and an IAM principal object.
-	actions := extractSNSMemberList(nr.Params, "ActionName")
 	for i, action := range actions {
 		if !strings.HasPrefix(strings.ToUpper(action), "SNS:") {
 			actions[i] = "SNS:" + action
@@ -45,7 +57,7 @@ func (p *SNSProvider) AddPermission(ctx context.Context, nr *model.NormalizedReq
 		"Sid":       label,
 		"Effect":    "Allow",
 		"Action":    actions,
-		"Principal": map[string]any{"AWS": extractSNSMemberList(nr.Params, "AWSAccountId")},
+		"Principal": map[string]any{"AWS": accounts},
 		"Resource":  arn,
 	})
 	doc["Statement"] = stmts
@@ -58,6 +70,9 @@ func (p *SNSProvider) AddPermission(ctx context.Context, nr *model.NormalizedReq
 func (p *SNSProvider) RemovePermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "TopicArn")
 	label := strParam(nr.Params, "Label")
+	if arn == "" || label == "" {
+		return nil, model.NewProviderError("InvalidParameter", "TopicArn and Label are required", 400)
+	}
 
 	var td topicData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
