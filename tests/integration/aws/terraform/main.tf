@@ -15,6 +15,15 @@ variable "run_id" {
   default     = "local"
 }
 
+# ── Regions ──────────────────────────────────────────────────────────────────
+# DescribeRegions must identify regular and opt-in regions so the provider can
+# resolve the configured region and callers can enumerate all regions.
+data "aws_region" "current" {}
+
+data "aws_regions" "all" {
+  all_regions = true
+}
+
 # ── KMS ──────────────────────────────────────────────────────────────────────
 # Read after apply must return customer_master_key_spec alongside key_spec:
 # the attribute is ForceNew in the provider, so an absent alias planned a key

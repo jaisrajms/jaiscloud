@@ -234,6 +234,8 @@ func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
 		"Compute.ImportKeyPair":    p.ImportKeyPair,
 		// Availability Zones
 		"Compute.DescribeAvailabilityZones": p.DescribeAvailabilityZones,
+		// Regions
+		"Compute.DescribeRegions": p.DescribeRegions,
 		// VPC
 		"Compute.CreateVpc":          p.CreateVpc,
 		"Compute.DescribeVpcs":       p.DescribeVpcs,
@@ -1335,6 +1337,70 @@ func (p *ComputeProvider) DescribeAvailabilityZones(ctx context.Context, nr *mod
 		})
 	}
 	return provider.OK(map[string]any{"AvailabilityZones": zones}), nil
+}
+
+// ─── Regions ──────────────────────────────────────────────────────────────────
+
+// optInRegions are the commercial regions AWS gates behind an opt-in. The
+// emulator has no per-account opt-in state, so DescribeRegions reports these
+// consistently as not-opted-in; AllRegions controls whether they are listed.
+var optInRegions = map[string]bool{
+	"af-south-1":     true,
+	"ap-east-1":      true,
+	"ap-south-2":     true,
+	"ap-southeast-3": true,
+	"ap-southeast-4": true,
+	"ca-west-1":      true,
+	"eu-south-1":     true,
+	"eu-south-2":     true,
+	"il-central-1":   true,
+	"me-central-1":   true,
+	"me-south-1":     true,
+}
+
+func (p *ComputeProvider) DescribeRegions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	filters := parseEC2Filters(nr.Params)
+	if err := validateFilterNames(filters, "opt-in-status", "region-name"); err != nil {
+		return nil, err
+	}
+	requested := extractIndexedParam(nr.Params, "RegionName")
+	requestedSet := make(map[string]bool, len(requested))
+	for _, name := range requested {
+		requestedSet[name] = true
+	}
+	allRegions := strings.EqualFold(strParam(nr.Params, "AllRegions"), "true")
+
+	var regions []map[string]any
+	for _, name := range identity.RegionNames() {
+		status := "opt-in-not-required"
+		if optInRegions[name] {
+			status = "not-opted-in"
+		}
+		// Explicit RegionName values are returned even when the region needs an
+		// opt-in; AllRegions only widens the unfiltered list (AWS semantics).
+		if len(requestedSet) > 0 {
+			if !requestedSet[name] {
+				continue
+			}
+		} else if !allRegions && status == "not-opted-in" {
+			continue
+		}
+		if vals, ok := filters["region-name"]; ok && !containsStr(vals, name) {
+			continue
+		}
+		if vals, ok := filters["opt-in-status"]; ok && !containsStr(vals, status) {
+			continue
+		}
+		regions = append(regions, map[string]any{
+			"RegionName":  name,
+			"Endpoint":    "ec2." + name + ".amazonaws.com",
+			"OptInStatus": status,
+		})
+	}
+	if regions == nil {
+		regions = []map[string]any{}
+	}
+	return provider.OK(map[string]any{"Regions": regions}), nil
 }
 
 // ─── VPC operations ───────────────────────────────────────────────────────────

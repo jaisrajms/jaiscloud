@@ -14,6 +14,62 @@ import (
 
 // ─── Security Groups ──────────────────────────────────────────────────────────
 
+func TestEC2DescribeRegions(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	client := newEC2Client(t)
+
+	// Default: regular regions only, with a regional endpoint.
+	out, err := client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{})
+	require.NoError(t, err)
+	byName := map[string]types.Region{}
+	for _, r := range out.Regions {
+		byName[aws.ToString(r.RegionName)] = r
+	}
+	require.Contains(t, byName, "us-east-1")
+	assert.Equal(t, "opt-in-not-required", aws.ToString(byName["us-east-1"].OptInStatus))
+	assert.Equal(t, "ec2.us-east-1.amazonaws.com", aws.ToString(byName["us-east-1"].Endpoint))
+	assert.NotContains(t, byName, "af-south-1", "opt-in regions are hidden without AllRegions")
+
+	// AllRegions includes opt-in regions as not-opted-in.
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{AllRegions: aws.Bool(true)})
+	require.NoError(t, err)
+	byName = map[string]types.Region{}
+	for _, r := range out.Regions {
+		byName[aws.ToString(r.RegionName)] = r
+	}
+	require.Contains(t, byName, "af-south-1")
+	assert.Equal(t, "not-opted-in", aws.ToString(byName["af-south-1"].OptInStatus))
+
+	// Explicit RegionNames wins even without AllRegions.
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{RegionNames: []string{"us-west-2"}})
+	require.NoError(t, err)
+	require.Len(t, out.Regions, 1)
+	assert.Equal(t, "us-west-2", aws.ToString(out.Regions[0].RegionName))
+
+	// Filters.
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{
+		AllRegions: aws.Bool(true),
+		Filters: []types.Filter{
+			{Name: aws.String("opt-in-status"), Values: []string{"not-opted-in"}},
+		},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, out.Regions)
+	for _, r := range out.Regions {
+		assert.Equal(t, "not-opted-in", aws.ToString(r.OptInStatus))
+	}
+
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{
+		Filters: []types.Filter{
+			{Name: aws.String("region-name"), Values: []string{"eu-west-1"}},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, out.Regions, 1)
+	assert.Equal(t, "eu-west-1", aws.ToString(out.Regions[0].RegionName))
+}
+
 func TestEC2_CreateDescribeDeleteSecurityGroup(t *testing.T) {
 	resetState(t)
 	ctx := context.Background()

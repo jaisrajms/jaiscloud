@@ -111,6 +111,11 @@ fi
 
 # Direct read-back evidence, independent of plan diffing.
 echo "== $TF: state assertions"
+check_state "DescribeRegions resolves the current region" data.aws_region.current \
+  'name *= *"us-east-1"' \
+  'endpoint *= *"ec2.us-east-1.amazonaws.com"'
+check_state "DescribeRegions enumerates opt-in regions" data.aws_regions.all \
+  'af-south-1'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'
