@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+#
+# run.sh — opt-in Terraform compatibility suite for jaiscloud-aws.
+#
+# Drives the hashicorp/aws provider against a running jaiscloud-aws and asserts
+# that everything the apply wrote is read back unchanged. The primary assertion
+# is the refresh plan: `terraform plan -refresh=true -detailed-exitcode` must
+# report no changes. A fixture that reads back less than it wrote (a missing
+# CustomerMasterKeySpec, a dropped lifecycle rule element) fails here as a
+# permadiff.
+#
+# Usage:
+#   tests/integration/aws/terraform/run.sh [ENDPOINT]
+#
+#     ENDPOINT  base URL of jaiscloud-aws (default: http://localhost:4566)
+#
+# Env:
+#   TF_BIN    terraform binary to use (default: terraform)
+#
+# Prefer the Makefile target, which starts/stops the emulator for you:
+#   make test-aws-terraform
+
+set -euo pipefail
+
+ENDPOINT="${1:-http://localhost:4566}"
+TF="${TF_BIN:-terraform}"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if ! command -v "$TF" >/dev/null 2>&1; then
+  echo "SKIP: '$TF' not installed"
+  exit 0
+fi
+
+# The emulator ignores auth, but the provider needs credentials present.
+export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-test}"
+export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-test}"
+export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-east-1}"
+export AWS_EC2_METADATA_DISABLED=true
+
+# One unique suffix per invocation: S3 bucket names and SQS queue names must
+# not collide with a previous (or crashed) run, and SQS refuses a reused name
+# for 60s after deletion. The value is stable for every command in this run.
+RUN_ID="$(date +%s)-$$"
+TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID")
+PASS=0
+FAIL=0
+DESTROYED=0
+
+tf() { "$TF" -chdir="$DIR" "$@"; }
+
+destroy() {
+  [[ "$DESTROYED" == "1" ]] && return 0
+  DESTROYED=1
+  tf destroy -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null 2>&1 || true
+}
+trap 'destroy' EXIT INT TERM
+
+# check_state NAME RESOURCE REGEX... — require every regex in `terraform state
+# show RESOURCE`. Records a failure (does not abort) so one run reports every
+# divergence.
+check_state() {
+  local name="$1" resource="$2"
+  shift 2
+  local state want
+  state="$(tf state show -no-color "$resource" 2>/dev/null || true)"
+  for want in "$@"; do
+    if ! grep -Eq "$want" <<<"$state"; then
+      printf '  [FAIL] %s (missing: %s)\n' "$name" "$want"
+      FAIL=$((FAIL + 1))
+      return 0
+    fi
+  done
+  printf '  [PASS] %s\n' "$name"
+  PASS=$((PASS + 1))
+}
+
+echo "== $TF: init / validate / plan / apply (endpoint=$ENDPOINT)"
+tf init -input=false -no-color >/dev/null
+tf validate -no-color >/dev/null
+tf plan -input=false -no-color "${TF_VARS[@]}" >/dev/null
+tf apply -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null
+
+# A second plan with refresh must report no changes. This is the permadiff
+# assertion: KMS key metadata, the S3 lifecycle document and the transition
+# default minimum object size all have to agree with what apply stored.
+echo "== $TF: second plan with refresh (permadiff check)"
+if tf plan -input=false -no-color -refresh=true -detailed-exitcode "${TF_VARS[@]}" >/tmp/jaiscloud-aws-tf-second-plan.log 2>&1; then
+  printf '  [PASS] refresh re-plan reports no changes\n'
+  PASS=$((PASS + 1))
+else
+  printf '  [FAIL] refresh re-plan reports changes (a permadiff):\n'
+  sed 's/^/        /' /tmp/jaiscloud-aws-tf-second-plan.log
+  FAIL=$((FAIL + 1))
+fi
+
+# Direct read-back evidence, independent of plan diffing.
+echo "== $TF: state assertions"
+check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
+  'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
+  'key_spec *= *"SYMMETRIC_DEFAULT"'
+check_state "SQS keeps the customer managed key" aws_sqs_queue.compat \
+  'kms_master_key_id *= *"arn:aws:kms:'
+check_state "lifecycle filter + expiration days" aws_s3_bucket_lifecycle_configuration.compat \
+  'prefix *= *"tmp/"' \
+  'abort_incomplete_multipart_upload \{' \
+  'days_after_initiation *= *7'
+check_state "lifecycle expired object delete marker" aws_s3_bucket_lifecycle_configuration.compat \
+  'expired_object_delete_marker *= *true'
+check_state "lifecycle tag filter + expiration date" aws_s3_bucket_lifecycle_configuration.compat \
+  'key *= *"tier"' \
+  'value *= *"cold"' \
+  'date *= *"2030-01-01T00:00:00Z"'
+check_state "lifecycle And filter + transition" aws_s3_bucket_lifecycle_configuration.compat \
+  'object_size_greater_than *= *1024' \
+  'storage_class *= *"STANDARD_IA"' \
+  'status *= *"Disabled"'
+check_state "lifecycle noncurrent rules + size bounds" aws_s3_bucket_lifecycle_configuration.compat \
+  'noncurrent_version_expiration \{' \
+  'newer_noncurrent_versions *= *3' \
+  'noncurrent_version_transition \{' \
+  'object_size_less_than *= *1048576' \
+  'storage_class *= *"GLACIER"'
+check_state "lifecycle transition default minimum object size" aws_s3_bucket_lifecycle_configuration.compat \
+  'transition_default_minimum_object_size *= *"all_storage_classes_128K"'
+
+echo
+if [[ "$FAIL" -eq 0 ]]; then
+  echo "== OK: $PASS checks passed, refresh re-plan is clean"
+  exit 0
+fi
+echo "== FAILED: $FAIL checks failed, $PASS passed"
+exit 1

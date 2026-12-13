@@ -317,6 +317,38 @@ func TestKMS_CreateKey_ReturnsKeySpec(t *testing.T) {
 	assert.Equal(t, types.KeyUsageTypeEncryptDecrypt, out.KeyMetadata.KeyUsage)
 }
 
+// TestKMS_CustomerMasterKeySpecAlias pins the deprecated alias. Real KMS returns
+// CustomerMasterKeySpec next to KeySpec with the same value; Terraform reads only
+// the alias on a ForceNew attribute, so its absence planned a key replacement
+// (and a changed kms_master_key_id on dependent queues).
+func TestKMS_CustomerMasterKeySpecAlias(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newKMSClient(t)
+
+	cases := map[string]types.KeySpec{
+		"default": types.KeySpecSymmetricDefault,
+		"rsa":     types.KeySpecRsa2048,
+		"ecc":     types.KeySpecEccNistP256,
+		"hmac":    types.KeySpecHmac256,
+	}
+	for name, spec := range cases {
+		t.Run(name, func(t *testing.T) {
+			created, err := c.CreateKey(ctx, &awskms.CreateKeyInput{KeySpec: spec})
+			require.NoError(t, err)
+			assert.Equal(t, spec, created.KeyMetadata.KeySpec)
+			assert.Equal(t, types.CustomerMasterKeySpec(spec), created.KeyMetadata.CustomerMasterKeySpec,
+				"CreateKey must return CustomerMasterKeySpec alongside KeySpec")
+
+			desc, err := c.DescribeKey(ctx, &awskms.DescribeKeyInput{KeyId: created.KeyMetadata.KeyId})
+			require.NoError(t, err)
+			assert.Equal(t, spec, desc.KeyMetadata.KeySpec)
+			assert.Equal(t, types.CustomerMasterKeySpec(spec), desc.KeyMetadata.CustomerMasterKeySpec,
+				"DescribeKey must return CustomerMasterKeySpec alongside KeySpec")
+		})
+	}
+}
+
 // ─── P1.5: ScheduleKeyDeletion validation ─────────────────────────────────────
 
 func TestKMS_ScheduleKeyDeletion_InvalidWindow(t *testing.T) {

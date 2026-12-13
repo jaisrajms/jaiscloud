@@ -1,0 +1,52 @@
+# JaisCloud AWS Terraform compatibility fixture.
+#
+# Drives the hashicorp/aws provider against jaiscloud-aws through per-service
+# custom endpoints. It exists to catch read-after-write fidelity gaps: the
+# emulator must return everything the apply wrote, or the next refresh plan
+# reports a spurious change (a "permadiff"). See README.md for the exact gaps
+# this fixture pins and `run.sh` for the assertions.
+#
+# Credentials: the emulator ignores auth, but the provider needs *some*
+# credentials, so run.sh exports AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY and
+# the validation calls that would reach the real AWS control plane are skipped.
+
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.100"
+    }
+  }
+}
+
+variable "endpoint" {
+  type        = string
+  description = "Base URL of the running jaiscloud-aws endpoint."
+  default     = "http://localhost:4566"
+}
+
+variable "region" {
+  type        = string
+  description = "Region the fixture deploys into."
+  default     = "us-east-1"
+}
+
+provider "aws" {
+  access_key = "test"
+  secret_key = "test"
+  region     = var.region
+
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = true
+  skip_region_validation      = true
+
+  # The emulator serves path-style S3 (bucket in the path, not the host).
+  s3_use_path_style = true
+
+  endpoints {
+    kms = var.endpoint
+    s3  = var.endpoint
+    sqs = var.endpoint
+  }
+}

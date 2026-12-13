@@ -11,8 +11,8 @@ import (
 
 	objectstore "jaiscloud/internal/aws/store/object"
 	s3impl "jaiscloud/internal/aws/store/s3"
+	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
-		"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/model"
 )
 
@@ -1038,9 +1038,8 @@ func TestLifecycle_PutGetDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get lifecycle: %v", err)
 	}
-	rules, _ := resp.Data["LifecycleRules"].([]any)
-	if len(rules) != 1 {
-		t.Fatalf("want 1 rule, got %d", len(rules))
+	if got, _ := resp.Data["_raw_xml"].(string); got != string(body) {
+		t.Fatalf("get lifecycle document mismatch:\n got %q\nwant %q", got, body)
 	}
 	// Delete and verify gone.
 	if _, err := p.DeleteBucketLifecycle(ctx, makeNR("b", "")); err != nil {

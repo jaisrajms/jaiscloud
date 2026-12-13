@@ -1,0 +1,57 @@
+name: AWS Terraform Compatibility
+
+# Drives the hashicorp/aws provider against jaiscloud-aws and fails on
+# read-after-write drift: after apply, a refresh plan must report no changes.
+# Runs on a pull request that can change what Terraform sees — the fixture, the
+# emulator's AWS provider surface, or this workflow — and can always be
+# dispatched manually.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tests/integration/aws/terraform/**'
+      - 'internal/aws/**'
+      - 'cmd/jaiscloud-aws/**'
+      - '.github/workflows/aws-terraform.yml'
+
+jobs:
+  terraform:
+    name: Terraform (hashicorp/aws) vs jaiscloud-aws
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.27'
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.16.3'
+          terraform_wrapper: false
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Run AWS Terraform compatibility suite
+        run: make test-aws-terraform
+
+      - name: Upload emulator log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jaiscloud-aws-terraform-log
+          path: /tmp/jaiscloud-aws-terraform-*.log
+          if-no-files-found: ignore

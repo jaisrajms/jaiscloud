@@ -474,3 +474,77 @@ func TestS3Decode_NotificationEventBridgeMarker(t *testing.T) {
 	_, has = cfg["EventBridgeConfiguration"]
 	assert.False(t, has, "absent element must not enable it")
 }
+
+// ─── Empty response documents ─────────────────────────────────────────────────
+
+// TestS3Encode_DataLessResponseHasEmptyBody pins the wire shape of operations
+// with no response document. Emitting the bare XML declaration (as the builder
+// used to) is not a document: botocore parses a 200 body to detect S3 error
+// envelopes for operations with an output shape and turns the parse failure
+// into a 500 (PutBucketLifecycleConfiguration was the reported case).
+func TestS3Encode_DataLessResponseHasEmptyBody(t *testing.T) {
+	c := &S3Codec{}
+	for _, action := range []string{
+		"PutBucketLifecycleConfiguration",
+		"PutBucketEncryption",
+		"PutBucketPolicy",
+		"PutBucketAcl",
+	} {
+		t.Run(action, func(t *testing.T) {
+			nr := &model.NormalizedRequest{Action: action}
+			status, h, body := c.Encode(nr, &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}})
+			assert.Equal(t, 200, status)
+			assert.Empty(t, body, "a 200 with no document must have an empty body")
+			assert.Empty(t, h.Get("Content-Type"))
+		})
+	}
+}
+
+// TestS3BuildXML_UnhandledActionIsEmpty covers the fallback path for an action
+// the builder has no case for: no data, no document.
+func TestS3BuildXML_UnhandledActionIsEmpty(t *testing.T) {
+	assert.Nil(t, s3BuildXML("SomethingUnhandled", map[string]any{}))
+	assert.Nil(t, s3BuildXML("SomethingUnhandled", map[string]any{"Ignored": "x"}))
+}
+
+// TestS3Encode_PutLifecycleTransitionMinSize checks that the Put output shape's
+// header is emitted while the body stays empty.
+func TestS3Encode_PutLifecycleTransitionMinSize(t *testing.T) {
+	c := &S3Codec{}
+	nr := &model.NormalizedRequest{Action: "PutBucketLifecycleConfiguration"}
+	status, h, body := c.Encode(nr, &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{
+		"_transition_default_minimum_object_size": "all_storage_classes_128K",
+	}})
+	assert.Equal(t, 200, status)
+	assert.Empty(t, body)
+	assert.Equal(t, "all_storage_classes_128K", h.Get("x-amz-transition-default-minimum-object-size"))
+}
+
+// TestS3Encode_GetLifecyclePassthrough checks the stored document and the
+// transition size header on the read path.
+func TestS3Encode_GetLifecyclePassthrough(t *testing.T) {
+	c := &S3Codec{}
+	doc := `<LifecycleConfiguration><Rule><ID>r</ID><Status>Enabled</Status></Rule></LifecycleConfiguration>`
+	nr := &model.NormalizedRequest{Action: "GetBucketLifecycleConfiguration"}
+	status, h, body := c.Encode(nr, &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{
+		"_raw_xml": doc,
+		"_transition_default_minimum_object_size": "varies_by_storage_class",
+	}})
+	assert.Equal(t, 200, status)
+	assert.Equal(t, doc, string(body))
+	assert.Equal(t, "application/xml", h.Get("Content-Type"))
+	assert.Equal(t, "varies_by_storage_class", h.Get("x-amz-transition-default-minimum-object-size"))
+}
+
+// TestS3Decode_TransitionMinSizeHeader checks the Put request header is carried
+// into the provider parameters.
+func TestS3Decode_TransitionMinSizeHeader(t *testing.T) {
+	c := &S3Codec{}
+	req := newS3Req(http.MethodPut, "http://localhost:4566/bucket?lifecycle", "localhost:4566")
+	req.Header.Set("x-amz-transition-default-minimum-object-size", "all_storage_classes_128K")
+
+	nr, err := c.Decode(req, []byte(`<LifecycleConfiguration></LifecycleConfiguration>`))
+	require.NoError(t, err)
+	require.Equal(t, "PutBucketLifecycleConfiguration", nr.Action)
+	assert.Equal(t, "all_storage_classes_128K", nr.Params["_transition_default_minimum_object_size"])
+}

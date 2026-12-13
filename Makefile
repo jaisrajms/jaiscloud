@@ -216,6 +216,7 @@ JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
         demo-sdk-tour-streaming \
         test-gcp-differential record-gcp-differential record-gcp-differential-grpc \
         test-gcp-differential-bigquery record-gcp-differential-bigquery \
+        test-aws-terraform \
         test-gcp-terraform test-gcp-terraform-all test-gcp-terraform-lifecycle test-gcp-terraform-patterns test-gcp-terraform-pattern test-gcp-opentofu test-gcp-terraform-pubsub test-gcp-terraform-pubsub-topic test-gcp-terraform-storage test-gcp-terraform-memorystore test-gcp-terraform-functions test-gcp-terraform-clouddns test-gcp-terraform-cloud-operations test-gcp-terraform-kms test-gcp-terraform-firestore test-gcp-terraform-cloudrun test-gcp-terraform-bigquery test-gcp-terraform-secret-manager test-gcp-terraform-workflows test-gcp-terraform-scheduler test-gcp-terraform-tasks test-gcp-terraform-dataproc test-gcp-terraform-service-accounts test-gcp-terraform-iam test-gcp-terraform-sql-db test-gcp-terraform-gke test-gcp-terraform-datastore test-gcp-terraform-plan-only \
         gen-gcp-fidelity-matrix check-gcp-fidelity-matrix ga-check \
         gen-gcp-field-coverage gen-gcp-reference-coverage check-gcp-field-coverage \
@@ -1323,6 +1324,26 @@ test-gcp-differential-bigquery: ## Offline BigQuery SQL corpus replay vs an ephe
 	    n=$$((n+1)); if [ $$n -ge 30 ]; then echo "ERROR: jaiscloud-gcp not healthy"; cat /tmp/jaiscloud-gcp-differential-bigquery.log; exit 1; fi; sleep 1; \
 	  done; echo "  ready (REST :8080)"; \
 	  go test -tags gcp_differential -count=1 -v -run 'TestReplayBQSQL|TestBQSQLGoldensAreClean|TestBQSQLGoldenManifest|TestBQSQLScenariosValid' ./tests/gcpdifferential/
+
+# Opt-in Terraform compatibility suite for AWS — drives the real hashicorp/aws
+# provider against the emulator (tests/integration/aws/terraform/) and fails on
+# read-after-write drift (a refresh plan that reports changes). Skipped when
+# terraform is absent, so it is safe to invoke unconditionally.
+AWS_TF_PORT ?= 4566
+test-aws-terraform: ## Opt-in AWS Terraform compat suite (requires terraform; skips if absent)
+	@set -e; \
+	  command -v terraform >/dev/null 2>&1 || { echo "SKIP: terraform not installed"; exit 0; }; \
+	  echo "Building jaiscloud-aws..."; \
+	  go build -o ./jaiscloud-aws ./cmd/jaiscloud-aws/; \
+	  echo "Starting jaiscloud-aws (ephemeral)..."; \
+	  ./jaiscloud-aws start --port $(AWS_TF_PORT) --ephemeral > /tmp/jaiscloud-aws-terraform-$(AWS_TF_PORT).log 2>&1 & \
+	  pid=$$!; \
+	  cleanup() { echo "Stopping jaiscloud-aws..."; kill "$$pid" 2>/dev/null || true; p=$$(lsof -ti tcp:$(AWS_TF_PORT) 2>/dev/null || true); if [ -n "$$p" ]; then kill $$p 2>/dev/null || true; fi; }; \
+	  trap cleanup EXIT INT TERM; \
+	  n=0; until curl -sf http://localhost:$(AWS_TF_PORT)/_jaiscloud/health >/dev/null 2>&1; do \
+	    n=$$((n+1)); if [ $$n -ge 30 ]; then echo "ERROR: jaiscloud-aws not healthy"; cat /tmp/jaiscloud-aws-terraform-$(AWS_TF_PORT).log; exit 1; fi; sleep 1; \
+	  done; echo "  ready (REST :$(AWS_TF_PORT))"; \
+	  TF_BIN=terraform tests/integration/aws/terraform/run.sh http://localhost:$(AWS_TF_PORT)
 
 # Opt-in Terraform / OpenTofu compatibility suites — drive the real
 # hashicorp/google provider against the emulator (tests/integration/gcp/terraform/).

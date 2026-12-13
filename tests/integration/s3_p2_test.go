@@ -657,6 +657,152 @@ func TestS3_Lifecycle_PutGetDelete(t *testing.T) {
 	require.Error(t, err, "GetBucketLifecycleConfiguration must error after deletion")
 }
 
+// lifecycleFullRules is the full rule schema the emulator must round-trip. It is
+// shared with TestS3_Lifecycle_MixedRoundTrip; keep every rule self-contained.
+func lifecycleFullRules(date time.Time, sizeMin, sizeMax int64) []types.LifecycleRule {
+	return []types.LifecycleRule{
+		{
+			ID:     aws.String("empty-filter"),
+			Status: types.ExpirationStatusEnabled,
+			Filter: &types.LifecycleRuleFilter{},
+			Expiration: &types.LifecycleExpiration{
+				ExpiredObjectDeleteMarker: aws.Bool(true),
+			},
+		},
+		{
+			ID:     aws.String("prefix"),
+			Status: types.ExpirationStatusEnabled,
+			Filter: &types.LifecycleRuleFilter{Prefix: aws.String("logs/")},
+			Expiration: &types.LifecycleExpiration{
+				Days: aws.Int32(30),
+			},
+			AbortIncompleteMultipartUpload: &types.AbortIncompleteMultipartUpload{
+				DaysAfterInitiation: aws.Int32(7),
+			},
+		},
+		{
+			ID:     aws.String("tag"),
+			Status: types.ExpirationStatusEnabled,
+			Filter: &types.LifecycleRuleFilter{
+				Tag: &types.Tag{Key: aws.String("tier"), Value: aws.String("cold")},
+			},
+			Expiration: &types.LifecycleExpiration{Date: &date},
+		},
+		{
+			ID:     aws.String("and"),
+			Status: types.ExpirationStatusDisabled,
+			Filter: &types.LifecycleRuleFilter{
+				And: &types.LifecycleRuleAndOperator{
+					Prefix:                aws.String("archive/"),
+					Tags:                  []types.Tag{{Key: aws.String("tier"), Value: aws.String("cold")}},
+					ObjectSizeGreaterThan: aws.Int64(sizeMin),
+				},
+			},
+			Transitions: []types.Transition{{
+				Days:         aws.Int32(30),
+				StorageClass: types.TransitionStorageClassStandardIa,
+			}},
+		},
+		{
+			ID:     aws.String("size-noncurrent"),
+			Status: types.ExpirationStatusEnabled,
+			Filter: &types.LifecycleRuleFilter{
+				ObjectSizeGreaterThan: aws.Int64(sizeMin),
+				ObjectSizeLessThan:    aws.Int64(sizeMax),
+			},
+			NoncurrentVersionExpiration: &types.NoncurrentVersionExpiration{
+				NoncurrentDays:          aws.Int32(7),
+				NewerNoncurrentVersions: aws.Int32(3),
+			},
+			NoncurrentVersionTransitions: []types.NoncurrentVersionTransition{{
+				NoncurrentDays:          aws.Int32(14),
+				NewerNoncurrentVersions: aws.Int32(2),
+				StorageClass:            types.TransitionStorageClassGlacier,
+			}},
+		},
+	}
+}
+
+// TestS3_Lifecycle_EachRuleTypeRoundTrip puts each rule independently and
+// requires the read-back document to match the written one. The Put response
+// status (200 with an empty body) is pinned by the codec unit test; the SDK
+// hides the raw status.
+func TestS3_Lifecycle_EachRuleTypeRoundTrip(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newS3Client(t)
+	_, err := c.CreateBucket(ctx, &awss3.CreateBucketInput{Bucket: aws.String("lc-types")})
+	require.NoError(t, err)
+
+	date := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	all := lifecycleFullRules(date, 1024, 1048576)
+	for _, rule := range all {
+		rule := rule
+		t.Run(aws.ToString(rule.ID), func(t *testing.T) {
+			_, err := c.PutBucketLifecycleConfiguration(ctx, &awss3.PutBucketLifecycleConfigurationInput{
+				Bucket: aws.String("lc-types"),
+				LifecycleConfiguration: &types.BucketLifecycleConfiguration{
+					Rules: []types.LifecycleRule{rule},
+				},
+			})
+			require.NoError(t, err)
+
+			out, err := c.GetBucketLifecycleConfiguration(ctx, &awss3.GetBucketLifecycleConfigurationInput{
+				Bucket: aws.String("lc-types"),
+			})
+			require.NoError(t, err)
+			require.Len(t, out.Rules, 1)
+			assert.Equal(t, rule, out.Rules[0], "rule %q changed on read-back", aws.ToString(rule.ID))
+		})
+	}
+}
+
+// TestS3_Lifecycle_MixedRoundTrip stores every rule type in one configuration,
+// the shape Terraform sends, and requires an identical document back.
+func TestS3_Lifecycle_MixedRoundTrip(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newS3Client(t)
+
+	bucket := "lc-mixed"
+	_, err := c.CreateBucket(ctx, &awss3.CreateBucketInput{Bucket: aws.String(bucket)})
+	require.NoError(t, err)
+	_, err = c.PutBucketVersioning(ctx, &awss3.PutBucketVersioningInput{
+		Bucket:                  aws.String(bucket),
+		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
+	})
+	require.NoError(t, err)
+
+	rules := lifecycleFullRules(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC), 1024, 1048576)
+	_, err = c.PutBucketLifecycleConfiguration(ctx, &awss3.PutBucketLifecycleConfigurationInput{
+		Bucket:                 aws.String(bucket),
+		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: rules},
+	})
+	require.NoError(t, err)
+
+	out, err := c.GetBucketLifecycleConfiguration(ctx, &awss3.GetBucketLifecycleConfigurationInput{
+		Bucket: aws.String(bucket),
+	})
+	require.NoError(t, err)
+	require.Equal(t, rules, out.Rules)
+
+	// The transition default minimum object size is part of the read path the
+	// Terraform provider compares; it defaults and round-trips.
+	assert.Equal(t, types.TransitionDefaultMinimumObjectSizeAllStorageClasses128k, out.TransitionDefaultMinimumObjectSize)
+
+	_, err = c.PutBucketLifecycleConfiguration(ctx, &awss3.PutBucketLifecycleConfigurationInput{
+		Bucket:                             aws.String(bucket),
+		TransitionDefaultMinimumObjectSize: types.TransitionDefaultMinimumObjectSizeVariesByStorageClass,
+		LifecycleConfiguration:             &types.BucketLifecycleConfiguration{Rules: rules},
+	})
+	require.NoError(t, err)
+	out, err = c.GetBucketLifecycleConfiguration(ctx, &awss3.GetBucketLifecycleConfigurationInput{
+		Bucket: aws.String(bucket),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, types.TransitionDefaultMinimumObjectSizeVariesByStorageClass, out.TransitionDefaultMinimumObjectSize)
+}
+
 // ─── P2-6: CORS ───────────────────────────────────────────────────────────────
 
 func TestS3_CORS_PutGetDelete(t *testing.T) {

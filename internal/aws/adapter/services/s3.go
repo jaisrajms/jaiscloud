@@ -276,6 +276,11 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	if v := r.Header.Get("x-amz-account-id"); v != "" {
 		params["_account_id"] = v
 	}
+	// PutBucketLifecycleConfiguration: the provider waits for the read-back to
+	// echo this value, so it must be stored and returned on Get as well.
+	if v := r.Header.Get("x-amz-transition-default-minimum-object-size"); v != "" {
+		params["_transition_default_minimum_object_size"] = v
+	}
 	// Capture inbound flexible checksum to echo back in response.
 	for _, algo := range []string{"crc32", "crc32c", "sha256", "sha1"} {
 		if v := r.Header.Get("x-amz-checksum-" + algo); v != "" {
@@ -891,16 +896,19 @@ func (c *S3Codec) Encode(nr *model.NormalizedRequest, resp *model.ProviderRespon
 		return resp.HTTPStatus, h, []byte(raw)
 	}
 
-	// Raw XML passthrough (GetBucketWebsite, GetBucketLogging, GetBucketReplication)
+	// Raw XML passthrough (GetBucketWebsite, GetBucketLogging, GetBucketReplication,
+	// GetBucketLifecycleConfiguration)
 	if raw, ok := resp.Data["_raw_xml"].(string); ok {
 		h := http.Header{}
 		h.Set("Content-Type", "application/xml")
+		s3EmitTransitionMinSizeHeader(h, resp.Data)
 		return resp.HTTPStatus, h, []byte(raw)
 	}
 
 	// XML body for all other operations
 	body := s3BuildXML(nr.Action, resp.Data)
 	h := http.Header{}
+	s3EmitTransitionMinSizeHeader(h, resp.Data)
 	if len(body) > 0 {
 		h.Set("Content-Type", "application/xml")
 	}
@@ -1000,9 +1008,22 @@ func (c *S3Codec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderEr
 
 // ─── XML builder ──────────────────────────────────────────────────────────────
 
+// s3XMLDeclaration starts every S3 response document.
+const s3XMLDeclaration = `<?xml version="1.0" encoding="UTF-8"?>`
+
+// s3EmitTransitionMinSizeHeader emits the transition default minimum object
+// size the lifecycle handlers report. Put echoes it in its output shape and
+// Get returns it on the read path; Terraform's provider compares the read-back
+// value to the one it sent and waits for them to agree.
+func s3EmitTransitionMinSizeHeader(h http.Header, data map[string]any) {
+	if v, ok := data["_transition_default_minimum_object_size"].(string); ok && v != "" {
+		h.Set("x-amz-transition-default-minimum-object-size", v)
+	}
+}
+
 func s3BuildXML(action string, data map[string]any) []byte {
 	var sb strings.Builder
-	sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
+	sb.WriteString(s3XMLDeclaration)
 
 	switch action {
 	case "ListBuckets":
@@ -1457,6 +1478,14 @@ func s3BuildXML(action string, data map[string]any) []byte {
 		sb.WriteString("</GetAccessPointPolicyStatusResult>")
 	}
 
+	// Operations with no response document (PutBucketLifecycleConfiguration,
+	// PutBucketEncryption, ...) return an empty body on AWS. A bare XML
+	// declaration is not a document: SDKs that parse a 200 response body to
+	// detect S3 error envelopes (botocore's _handle_200_error for operations
+	// with an output shape) fail the XML parse and surface a 500.
+	if sb.Len() == len(s3XMLDeclaration) {
+		return nil
+	}
 	return []byte(sb.String())
 }
 
