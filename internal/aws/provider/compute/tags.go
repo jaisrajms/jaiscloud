@@ -27,6 +27,29 @@ func extractTags(params map[string]any) map[string]string {
 	return tags
 }
 
+// extractTagSpecifications parses the TagSpecification.N.Tag.M.Key/Value
+// pairs that Create* calls carry. Terraform's EC2 provider sends tags this way
+// instead of a follow-up CreateTags, so they must be persisted at create time.
+func extractTagSpecifications(params map[string]any) map[string]string {
+	tags := map[string]string{}
+	for ts := 1; ; ts++ {
+		prefix := fmt.Sprintf("TagSpecification.%d.Tag.", ts)
+		found := false
+		for t := 1; ; t++ {
+			key := strParam(params, fmt.Sprintf("%s%d.Key", prefix, t))
+			if key == "" {
+				break
+			}
+			found = true
+			tags[key] = strParam(params, fmt.Sprintf("%s%d.Value", prefix, t))
+		}
+		if !found {
+			break
+		}
+	}
+	return tags
+}
+
 // extractTagKeys parses EC2 Tag.N.Key (without values) used by DeleteTags.
 func extractTagKeys(params map[string]any) []string {
 	var keys []string

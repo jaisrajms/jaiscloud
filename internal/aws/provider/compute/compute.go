@@ -63,12 +63,14 @@ func (p *ComputeProvider) seedDefaultVPC(ctx context.Context, accountID, region 
 	}
 	if vpc.VpcId == "" {
 		vpc = ec2Vpc{
-			VpcId:              vpcID,
-			State:              "available",
-			CidrBlock:          "172.31.0.0/16",
-			IsDefault:          true,
-			EnableDnsSupport:   true,
-			EnableDnsHostnames: true,
+			VpcId:                            vpcID,
+			State:                            "available",
+			CidrBlock:                        "172.31.0.0/16",
+			IsDefault:                        true,
+			InstanceTenancy:                  "default",
+			EnableDnsSupport:                 true,
+			EnableDnsHostnames:               true,
+			EnableNetworkAddressUsageMetrics: false,
 		}
 	}
 	// Repair fields older seeds left empty.
@@ -76,6 +78,9 @@ func (p *ComputeProvider) seedDefaultVPC(ctx context.Context, accountID, region 
 	vpc.State = "available"
 	vpc.CidrBlock = "172.31.0.0/16"
 	vpc.IsDefault = true
+	if vpc.InstanceTenancy == "" {
+		vpc.InstanceTenancy = "default"
+	}
 	vpc.EnableDnsSupport = true
 	vpc.EnableDnsHostnames = true
 	data, _ := json.Marshal(vpc)
@@ -237,14 +242,19 @@ func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
 		// Regions
 		"Compute.DescribeRegions": p.DescribeRegions,
 		// VPC
-		"Compute.CreateVpc":          p.CreateVpc,
-		"Compute.DescribeVpcs":       p.DescribeVpcs,
-		"Compute.DeleteVpc":          p.DeleteVpc,
-		"Compute.ModifyVpcAttribute": p.ModifyVpcAttribute,
+		"Compute.CreateVpc":            p.CreateVpc,
+		"Compute.DescribeVpcs":         p.DescribeVpcs,
+		"Compute.DeleteVpc":            p.DeleteVpc,
+		"Compute.DescribeVpcAttribute": p.DescribeVpcAttribute,
+		"Compute.ModifyVpcAttribute":   p.ModifyVpcAttribute,
 		// Subnets
-		"Compute.CreateSubnet":    p.CreateSubnet,
-		"Compute.DescribeSubnets": p.DescribeSubnets,
-		"Compute.DeleteSubnet":    p.DeleteSubnet,
+		"Compute.CreateSubnet":          p.CreateSubnet,
+		"Compute.DescribeSubnets":       p.DescribeSubnets,
+		"Compute.DeleteSubnet":          p.DeleteSubnet,
+		"Compute.ModifySubnetAttribute": p.ModifySubnetAttribute,
+		// Network interfaces (empty metadata view; Terraform drains them before
+		// deleting a subnet)
+		"Compute.DescribeNetworkInterfaces": p.DescribeNetworkInterfaces,
 		// Internet Gateways
 		"Compute.CreateInternetGateway":    p.CreateInternetGateway,
 		"Compute.DescribeInternetGateways": p.DescribeInternetGateways,
@@ -1023,12 +1033,14 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 		sgId = customId
 	}
 
+	tags := extractTagSpecifications(nr.Params)
 	sg := securityGroup{
 		GroupId:     sgId,
 		GroupName:   name,
 		Description: desc,
 		VpcId:       vpcId,
 		OwnerId:     nr.AccountID,
+		Tags:        tags,
 	}
 	data, _ := json.Marshal(sg)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtSecurityGroup, ID: sg.GroupId, Data: data}); err != nil {
@@ -1041,6 +1053,9 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 			}
 		}
 		return nil, err
+	}
+	if len(tags) > 0 {
+		saveResourceTags(ctx, p.resources, nr.AccountID, nr.Region, sg.GroupId, tags)
 	}
 	return provider.OK(map[string]any{"GroupId": sg.GroupId}), nil
 }
@@ -1060,6 +1075,7 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 	for _, e := range entries {
 		var sg securityGroup
 		json.Unmarshal(e.Data, &sg)
+		sg.Tags = loadResourceTags(ctx, p.resources, nr.AccountID, nr.Region, sg.GroupId)
 		if len(filterIds) > 0 && !containsStr(filterIds, sg.GroupId) {
 			continue
 		}
@@ -1082,6 +1098,7 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 			"OwnerId":      sg.OwnerId,
 			"IngressRules": ingress,
 			"EgressRules":  egress,
+			"Tags":         sg.Tags,
 		})
 	}
 	maxResults := 100
@@ -1105,6 +1122,7 @@ func (p *ComputeProvider) DeleteSecurityGroup(ctx context.Context, nr *model.Nor
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtSecurityGroup, id); err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "InvalidGroup.NotFound", Message: fmt.Sprintf("The security group '%s' does not exist", id), HTTPStatus: http.StatusBadRequest}
 	}
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, id)
 	return provider.OK(nil), nil
 }
 
@@ -1406,14 +1424,16 @@ func (p *ComputeProvider) DescribeRegions(ctx context.Context, nr *model.Normali
 // ─── VPC operations ───────────────────────────────────────────────────────────
 
 type ec2Vpc struct {
-	VpcId              string            `json:"VpcId"`
-	State              string            `json:"State"`
-	CidrBlock          string            `json:"CidrBlock"`
-	IsDefault          bool              `json:"IsDefault"`
-	OwnerId            string            `json:"OwnerId"`
-	Tags               map[string]string `json:"Tags"`
-	EnableDnsSupport   bool              `json:"EnableDnsSupport"`
-	EnableDnsHostnames bool              `json:"EnableDnsHostnames"`
+	VpcId                            string            `json:"VpcId"`
+	State                            string            `json:"State"`
+	CidrBlock                        string            `json:"CidrBlock"`
+	IsDefault                        bool              `json:"IsDefault"`
+	OwnerId                          string            `json:"OwnerId"`
+	InstanceTenancy                  string            `json:"InstanceTenancy"`
+	Tags                             map[string]string `json:"Tags"`
+	EnableDnsSupport                 bool              `json:"EnableDnsSupport"`
+	EnableDnsHostnames               bool              `json:"EnableDnsHostnames"`
+	EnableNetworkAddressUsageMetrics bool              `json:"EnableNetworkAddressUsageMetrics"`
 }
 
 func (p *ComputeProvider) CreateVpc(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -1425,12 +1445,21 @@ func (p *ComputeProvider) CreateVpc(ctx context.Context, nr *model.NormalizedReq
 	if customId := extractCustomID(nr.Params); customId != "" {
 		vpcId = customId
 	}
+	tags := extractTagSpecifications(nr.Params)
+	tenancy := strParam(nr.Params, "InstanceTenancy")
+	if tenancy == "" {
+		tenancy = "default"
+	}
 	vpc := ec2Vpc{
-		VpcId:     vpcId,
-		State:     "available",
-		CidrBlock: cidr,
-		IsDefault: false,
-		OwnerId:   nr.AccountID,
+		VpcId:                            vpcId,
+		State:                            "available",
+		CidrBlock:                        cidr,
+		IsDefault:                        false,
+		OwnerId:                          nr.AccountID,
+		InstanceTenancy:                  tenancy,
+		Tags:                             tags,
+		EnableDnsSupport:                 true,
+		EnableNetworkAddressUsageMetrics: false,
 	}
 	data, _ := json.Marshal(vpc)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtVpc, ID: vpc.VpcId, Data: data}); err != nil {
@@ -1442,6 +1471,9 @@ func (p *ComputeProvider) CreateVpc(ctx context.Context, nr *model.NormalizedReq
 			}
 		}
 		return nil, err
+	}
+	if len(tags) > 0 {
+		saveResourceTags(ctx, p.resources, nr.AccountID, nr.Region, vpc.VpcId, tags)
 	}
 	return provider.OK(map[string]any{"Vpc": vpcToWire(vpc)}), nil
 }
@@ -1461,6 +1493,7 @@ func (p *ComputeProvider) DescribeVpcs(ctx context.Context, nr *model.Normalized
 	for _, e := range entries {
 		var vpc ec2Vpc
 		json.Unmarshal(e.Data, &vpc)
+		vpc.Tags = loadResourceTags(ctx, p.resources, nr.AccountID, nr.Region, vpc.VpcId)
 		if len(filterIds) > 0 && !containsStr(filterIds, vpc.VpcId) {
 			continue
 		}
@@ -1490,7 +1523,41 @@ func (p *ComputeProvider) DeleteVpc(ctx context.Context, nr *model.NormalizedReq
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtVpc, id); err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "InvalidVpcID.NotFound", Message: fmt.Sprintf("The vpc ID '%s' does not exist", id), HTTPStatus: http.StatusBadRequest}
 	}
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, id)
 	return provider.OK(nil), nil
+}
+
+func (p *ComputeProvider) DescribeVpcAttribute(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "VpcId")
+	attribute := strParam(nr.Params, "Attribute")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtVpc, id)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "InvalidVpcID.NotFound", Message: fmt.Sprintf("The vpc ID '%s' does not exist", id), HTTPStatus: http.StatusBadRequest}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var vpc ec2Vpc
+	if err := json.Unmarshal(e.Data, &vpc); err != nil {
+		return nil, err
+	}
+	var value bool
+	switch attribute {
+	case "enableDnsSupport":
+		value = vpc.EnableDnsSupport
+	case "enableDnsHostnames":
+		value = vpc.EnableDnsHostnames
+	case "enableNetworkAddressUsageMetrics":
+		value = vpc.EnableNetworkAddressUsageMetrics
+	default:
+		return nil, &model.ProviderError{Code: "InvalidParameterValue",
+			Message: fmt.Sprintf("The attribute '%s' is not supported", attribute), HTTPStatus: http.StatusBadRequest}
+	}
+	return provider.OK(map[string]any{
+		"VpcId":     id,
+		"Attribute": attribute,
+		"Value":     strconv.FormatBool(value),
+	}), nil
 }
 
 func (p *ComputeProvider) ModifyVpcAttribute(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -1499,16 +1566,34 @@ func (p *ComputeProvider) ModifyVpcAttribute(ctx context.Context, nr *model.Norm
 	if err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "InvalidVpcID.NotFound", Message: fmt.Sprintf("The vpc ID '%s' does not exist", id), HTTPStatus: http.StatusBadRequest}
 	}
+	if err != nil {
+		return nil, err
+	}
 	var vpc ec2Vpc
-	json.Unmarshal(e.Data, &vpc)
+	if err := json.Unmarshal(e.Data, &vpc); err != nil {
+		return nil, err
+	}
+	changed := false
 	if v, ok := nr.Params["EnableDnsSupport.Value"].(string); ok {
-		vpc.EnableDnsSupport = v == "true"
+		vpc.EnableDnsSupport = strings.EqualFold(v, "true")
+		changed = true
 	}
 	if v, ok := nr.Params["EnableDnsHostnames.Value"].(string); ok {
-		vpc.EnableDnsHostnames = v == "true"
+		vpc.EnableDnsHostnames = strings.EqualFold(v, "true")
+		changed = true
+	}
+	if v, ok := nr.Params["EnableNetworkAddressUsageMetrics.Value"].(string); ok {
+		vpc.EnableNetworkAddressUsageMetrics = strings.EqualFold(v, "true")
+		changed = true
+	}
+	if !changed {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue",
+			Message: "No supported VPC attribute was supplied", HTTPStatus: http.StatusBadRequest}
 	}
 	data, _ := json.Marshal(vpc)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtVpc, ID: id, Data: data})
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtVpc, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
 	return provider.OK(nil), nil
 }
 
@@ -1518,11 +1603,13 @@ func vpcToWire(vpc ec2Vpc) map[string]any {
 		isDefault = "true"
 	}
 	return map[string]any{
-		"VpcId":     vpc.VpcId,
-		"State":     vpc.State,
-		"CidrBlock": vpc.CidrBlock,
-		"IsDefault": isDefault,
-		"OwnerId":   vpc.OwnerId,
+		"VpcId":           vpc.VpcId,
+		"State":           vpc.State,
+		"CidrBlock":       vpc.CidrBlock,
+		"IsDefault":       isDefault,
+		"OwnerId":         vpc.OwnerId,
+		"InstanceTenancy": vpc.InstanceTenancy,
+		"Tags":            vpc.Tags,
 	}
 }
 
@@ -1604,6 +1691,7 @@ func (p *ComputeProvider) CreateSubnet(ctx context.Context, nr *model.Normalized
 		subnetId = customId
 	}
 
+	tags := extractTagSpecifications(nr.Params)
 	sn := ec2Subnet{
 		SubnetId:                subnetId,
 		State:                   "available",
@@ -1612,6 +1700,8 @@ func (p *ComputeProvider) CreateSubnet(ctx context.Context, nr *model.Normalized
 		CidrBlock:               subnetNet.String(),
 		AvailabilityZone:        az,
 		AvailableIpAddressCount: (1 << (32 - ones)) - 5,
+		MapPublicIpOnLaunch:     boolParam(nr.Params, "MapPublicIpOnLaunch"),
+		Tags:                    tags,
 	}
 	data, _ := json.Marshal(sn)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtSubnet, ID: sn.SubnetId, Data: data}); err != nil {
@@ -1624,6 +1714,9 @@ func (p *ComputeProvider) CreateSubnet(ctx context.Context, nr *model.Normalized
 			}
 		}
 		return nil, err
+	}
+	if len(tags) > 0 {
+		saveResourceTags(ctx, p.resources, nr.AccountID, nr.Region, sn.SubnetId, tags)
 	}
 	return provider.OK(map[string]any{"Subnet": subnetToWire(sn)}), nil
 }
@@ -1660,6 +1753,7 @@ func (p *ComputeProvider) DescribeSubnets(ctx context.Context, nr *model.Normali
 	for _, e := range entries {
 		var sn ec2Subnet
 		json.Unmarshal(e.Data, &sn)
+		sn.Tags = loadResourceTags(ctx, p.resources, nr.AccountID, nr.Region, sn.SubnetId)
 		if len(filterIds) > 0 && !containsStr(filterIds, sn.SubnetId) {
 			continue
 		}
@@ -1687,7 +1781,45 @@ func (p *ComputeProvider) DescribeSubnets(ctx context.Context, nr *model.Normali
 func (p *ComputeProvider) DeleteSubnet(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "SubnetId")
 	p.resources.Delete(ctx, nr.AccountID, nr.Region, rtSubnet, id)
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, id)
 	return provider.OK(nil), nil
+}
+
+func (p *ComputeProvider) ModifySubnetAttribute(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "SubnetId")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtSubnet, id)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "InvalidSubnetID.NotFound",
+			Message: fmt.Sprintf("The subnet ID '%s' does not exist", id), HTTPStatus: http.StatusBadRequest}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var sn ec2Subnet
+	if err := json.Unmarshal(e.Data, &sn); err != nil {
+		return nil, err
+	}
+	changed := false
+	if v, ok := nr.Params["MapPublicIpOnLaunch.Value"].(string); ok {
+		sn.MapPublicIpOnLaunch = strings.EqualFold(v, "true")
+		changed = true
+	}
+	if !changed {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue",
+			Message: "No supported subnet attribute was supplied", HTTPStatus: http.StatusBadRequest}
+	}
+	data, _ := json.Marshal(sn)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtSubnet, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(nil), nil
+}
+
+// DescribeNetworkInterfaces reports the emulated ENI view. JaisCloud does not
+// model ENIs, so the list is empty; Terraform still calls this before deleting
+// a subnet and expects a well-formed response.
+func (p *ComputeProvider) DescribeNetworkInterfaces(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return provider.OK(map[string]any{"NetworkInterfaces": []map[string]any{}}), nil
 }
 
 func subnetToWire(sn ec2Subnet) map[string]any {
@@ -1701,6 +1833,7 @@ func subnetToWire(sn ec2Subnet) map[string]any {
 		"AvailableIpAddressCount": strconv.Itoa(sn.AvailableIpAddressCount),
 		"DefaultForAz":            sn.IsDefault,
 		"MapPublicIpOnLaunch":     sn.MapPublicIpOnLaunch,
+		"Tags":                    sn.Tags,
 	}
 }
 
@@ -1803,6 +1936,7 @@ type ec2RouteTable struct {
 
 func (p *ComputeProvider) CreateRouteTable(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	vpcId := strParam(nr.Params, "VpcId")
+	tags := extractTagSpecifications(nr.Params)
 	rt := ec2RouteTable{
 		RouteTableId: newID("rtb"),
 		VpcId:        vpcId,
@@ -1810,9 +1944,13 @@ func (p *ComputeProvider) CreateRouteTable(ctx context.Context, nr *model.Normal
 		Routes: []map[string]any{
 			{"DestinationCidrBlock": "local", "GatewayId": "local", "State": "active"},
 		},
+		Tags: tags,
 	}
 	data, _ := json.Marshal(rt)
 	p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtRouteTable, ID: rt.RouteTableId, Data: data})
+	if len(tags) > 0 {
+		saveResourceTags(ctx, p.resources, nr.AccountID, nr.Region, rt.RouteTableId, tags)
+	}
 	return provider.OK(map[string]any{"RouteTable": rtToWire(rt)}), nil
 }
 
@@ -1824,6 +1962,7 @@ func (p *ComputeProvider) DescribeRouteTables(ctx context.Context, nr *model.Nor
 	for _, e := range entries {
 		var rt ec2RouteTable
 		json.Unmarshal(e.Data, &rt)
+		rt.Tags = loadResourceTags(ctx, p.resources, nr.AccountID, nr.Region, rt.RouteTableId)
 		if len(filterIds) > 0 && !containsStr(filterIds, rt.RouteTableId) {
 			continue
 		}
@@ -1835,6 +1974,7 @@ func (p *ComputeProvider) DescribeRouteTables(ctx context.Context, nr *model.Nor
 func (p *ComputeProvider) DeleteRouteTable(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "RouteTableId")
 	p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRouteTable, id)
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, id)
 	return provider.OK(nil), nil
 }
 
@@ -1889,6 +2029,7 @@ func rtToWire(rt ec2RouteTable) map[string]any {
 		"VpcId":        rt.VpcId,
 		"OwnerId":      rt.OwnerId,
 		"Routes":       rt.Routes,
+		"Tags":         rt.Tags,
 	}
 }
 
@@ -1976,6 +2117,18 @@ func strParam(params map[string]any, key string) string {
 		}
 	}
 	return ""
+}
+
+func boolParam(params map[string]any, key string) bool {
+	if v, ok := params[key]; ok {
+		switch b := v.(type) {
+		case string:
+			return strings.EqualFold(b, "true")
+		case bool:
+			return b
+		}
+	}
+	return false
 }
 
 func intParam(params map[string]any, key string, def int) int {

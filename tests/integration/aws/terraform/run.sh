@@ -41,7 +41,7 @@ export AWS_EC2_METADATA_DISABLED=true
 # not collide with a previous (or crashed) run, and SQS refuses a reused name
 # for 60s after deletion. The value is stable for every command in this run.
 RUN_ID="$(date +%s)-$$"
-TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID")
+TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID" -var="rev=1")
 PASS=0
 FAIL=0
 DESTROYED=0
@@ -54,6 +54,19 @@ destroy() {
   tf destroy -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null 2>&1 || true
 }
 trap 'destroy' EXIT INT TERM
+
+# check_plan LABEL LOG — a refresh plan must report no changes.
+check_plan() {
+  local label="$1" log="$2"
+  if tf plan -input=false -no-color -refresh=true -detailed-exitcode "${TF_VARS[@]}" >"$log" 2>&1; then
+    printf '  [PASS] %s\n' "$label"
+    PASS=$((PASS + 1))
+  else
+    printf '  [FAIL] %s (changes planned):\n' "$label"
+    sed 's/^/        /' "$log"
+    FAIL=$((FAIL + 1))
+  fi
+}
 
 # check_state NAME RESOURCE REGEX... — require every regex in `terraform state
 # show RESOURCE`. Records a failure (does not abort) so one run reports every
@@ -100,14 +113,14 @@ tf apply -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null
 # assertion: KMS key metadata, the S3 lifecycle document and the transition
 # default minimum object size all have to agree with what apply stored.
 echo "== $TF: second plan with refresh (permadiff check)"
-if tf plan -input=false -no-color -refresh=true -detailed-exitcode "${TF_VARS[@]}" >/tmp/jaiscloud-aws-tf-second-plan.log 2>&1; then
-  printf '  [PASS] refresh re-plan reports no changes\n'
-  PASS=$((PASS + 1))
-else
-  printf '  [FAIL] refresh re-plan reports changes (a permadiff):\n'
-  sed 's/^/        /' /tmp/jaiscloud-aws-tf-second-plan.log
-  FAIL=$((FAIL + 1))
-fi
+check_plan "refresh re-plan reports no changes" /tmp/jaiscloud-aws-tf-second-plan.log
+
+# Change a tag on every tagged resource. The apply must be an in-place update
+# and the next refresh plan must be clean (the idempotency loop's modify step).
+echo "== $TF: modify (tag revision 1 -> 2)"
+TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID" -var="rev=2")
+tf apply -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null
+check_plan "post-modify refresh re-plan reports no changes" /tmp/jaiscloud-aws-tf-modify-plan.log
 
 # Direct read-back evidence, independent of plan diffing.
 echo "== $TF: state assertions"
@@ -116,6 +129,18 @@ check_state "DescribeRegions resolves the current region" data.aws_region.curren
   'endpoint *= *"ec2.us-east-1.amazonaws.com"'
 check_state "DescribeRegions enumerates opt-in regions" data.aws_regions.all \
   'af-south-1'
+check_state "VPC attributes and tags round-trip" aws_vpc.compat \
+  'enable_dns_support *= *true' \
+  'enable_dns_hostnames *= *true' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "subnet public-IP flag and tags round-trip" aws_subnet.compat \
+  'map_public_ip_on_launch *= *true' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "route table tags round-trip" aws_route_table.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'

@@ -15,6 +15,12 @@ variable "run_id" {
   default     = "local"
 }
 
+variable "rev" {
+  type        = string
+  description = "Tag revision; run.sh changes it to prove an in-place tag modify round-trips."
+  default     = "1"
+}
+
 # ── Regions ──────────────────────────────────────────────────────────────────
 # DescribeRegions must identify regular and opt-in regions so the provider can
 # resolve the configured region and callers can enumerate all regions.
@@ -22,6 +28,42 @@ data "aws_region" "current" {}
 
 data "aws_regions" "all" {
   all_regions = true
+}
+
+# ── VPC ──────────────────────────────────────────────────────────────────────
+# DescribeVpcAttribute must return the three attributes, ModifyVpcAttribute
+# must persist them, and DescribeVpcs/DescribeSubnets/DescribeRouteTables must
+# echo create-time tags (TagSpecifications) or every refresh permadiffs.
+resource "aws_vpc" "compat" {
+  cidr_block           = "10.100.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_subnet" "compat" {
+  vpc_id                  = aws_vpc.compat.id
+  cidr_block              = "10.100.1.0/24"
+  availability_zone       = "us-east-1a"
+  map_public_ip_on_launch = true
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_route_table" "compat" {
+  vpc_id = aws_vpc.compat.id
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
 }
 
 # ── KMS ──────────────────────────────────────────────────────────────────────
