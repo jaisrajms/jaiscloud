@@ -14,6 +14,182 @@ import (
 
 // ─── Security Groups ──────────────────────────────────────────────────────────
 
+func TestEC2DescribeRegions(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	client := newEC2Client(t)
+
+	// Default: regular regions only, with a regional endpoint.
+	out, err := client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{})
+	require.NoError(t, err)
+	byName := map[string]types.Region{}
+	for _, r := range out.Regions {
+		byName[aws.ToString(r.RegionName)] = r
+	}
+	require.Contains(t, byName, "us-east-1")
+	assert.Equal(t, "opt-in-not-required", aws.ToString(byName["us-east-1"].OptInStatus))
+	assert.Equal(t, "ec2.us-east-1.amazonaws.com", aws.ToString(byName["us-east-1"].Endpoint))
+	assert.NotContains(t, byName, "af-south-1", "opt-in regions are hidden without AllRegions")
+
+	// AllRegions includes opt-in regions as not-opted-in.
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{AllRegions: aws.Bool(true)})
+	require.NoError(t, err)
+	byName = map[string]types.Region{}
+	for _, r := range out.Regions {
+		byName[aws.ToString(r.RegionName)] = r
+	}
+	require.Contains(t, byName, "af-south-1")
+	assert.Equal(t, "not-opted-in", aws.ToString(byName["af-south-1"].OptInStatus))
+
+	// Explicit RegionNames wins even without AllRegions.
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{RegionNames: []string{"us-west-2"}})
+	require.NoError(t, err)
+	require.Len(t, out.Regions, 1)
+	assert.Equal(t, "us-west-2", aws.ToString(out.Regions[0].RegionName))
+
+	// Filters.
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{
+		AllRegions: aws.Bool(true),
+		Filters: []types.Filter{
+			{Name: aws.String("opt-in-status"), Values: []string{"not-opted-in"}},
+		},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, out.Regions)
+	for _, r := range out.Regions {
+		assert.Equal(t, "not-opted-in", aws.ToString(r.OptInStatus))
+	}
+
+	out, err = client.DescribeRegions(ctx, &awsec2.DescribeRegionsInput{
+		Filters: []types.Filter{
+			{Name: aws.String("region-name"), Values: []string{"eu-west-1"}},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, out.Regions, 1)
+	assert.Equal(t, "eu-west-1", aws.ToString(out.Regions[0].RegionName))
+}
+
+func TestEC2VpcAttributesAndTags(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	client := newEC2Client(t)
+
+	vpcOut, err := client.CreateVpc(ctx, &awsec2.CreateVpcInput{
+		CidrBlock: aws.String("10.99.0.0/16"),
+		TagSpecifications: []types.TagSpecification{{
+			ResourceType: types.ResourceTypeVpc,
+			Tags:         []types.Tag{{Key: aws.String("env"), Value: aws.String("dev")}},
+		}},
+	})
+	require.NoError(t, err)
+	vpcID := aws.ToString(vpcOut.Vpc.VpcId)
+
+	// DescribeVpcs echoes the create-time tags and supports tag filters.
+	out, err := client.DescribeVpcs(ctx, &awsec2.DescribeVpcsInput{
+		VpcIds: []string{vpcID},
+	})
+	require.NoError(t, err)
+	require.Len(t, out.Vpcs, 1)
+	require.Len(t, out.Vpcs[0].Tags, 1)
+	assert.Equal(t, "env", aws.ToString(out.Vpcs[0].Tags[0].Key))
+	assert.Equal(t, "dev", aws.ToString(out.Vpcs[0].Tags[0].Value))
+
+	out, err = client.DescribeVpcs(ctx, &awsec2.DescribeVpcsInput{
+		Filters: []types.Filter{{Name: aws.String("tag:env"), Values: []string{"dev"}}},
+	})
+	require.NoError(t, err)
+	require.Len(t, out.Vpcs, 1)
+	assert.Equal(t, vpcID, aws.ToString(out.Vpcs[0].VpcId))
+
+	// Defaults: DNS support true, hostnames false, address metrics false.
+	cases := []struct {
+		attribute types.VpcAttributeName
+		want      bool
+	}{
+		{types.VpcAttributeNameEnableDnsSupport, true},
+		{types.VpcAttributeNameEnableDnsHostnames, false},
+		{types.VpcAttributeNameEnableNetworkAddressUsageMetrics, false},
+	}
+	for _, tc := range cases {
+		attr, err := client.DescribeVpcAttribute(ctx, &awsec2.DescribeVpcAttributeInput{
+			Attribute: tc.attribute,
+			VpcId:     aws.String(vpcID),
+		})
+		require.NoError(t, err)
+		var got *types.AttributeBooleanValue
+		switch tc.attribute {
+		case types.VpcAttributeNameEnableDnsSupport:
+			got = attr.EnableDnsSupport
+		case types.VpcAttributeNameEnableDnsHostnames:
+			got = attr.EnableDnsHostnames
+		case types.VpcAttributeNameEnableNetworkAddressUsageMetrics:
+			got = attr.EnableNetworkAddressUsageMetrics
+		}
+		require.NotNil(t, got)
+		assert.Equal(t, tc.want, aws.ToBool(got.Value), "attribute %s", tc.attribute)
+	}
+
+	// Modify persists each attribute.
+	_, err = client.ModifyVpcAttribute(ctx, &awsec2.ModifyVpcAttributeInput{
+		VpcId: aws.String(vpcID),
+		EnableDnsHostnames: &types.AttributeBooleanValue{
+			Value: aws.Bool(true),
+		},
+		EnableNetworkAddressUsageMetrics: &types.AttributeBooleanValue{
+			Value: aws.Bool(true),
+		},
+	})
+	require.NoError(t, err)
+	attr, err := client.DescribeVpcAttribute(ctx, &awsec2.DescribeVpcAttributeInput{
+		Attribute: types.VpcAttributeNameEnableDnsHostnames,
+		VpcId:     aws.String(vpcID),
+	})
+	require.NoError(t, err)
+	assert.True(t, aws.ToBool(attr.EnableDnsHostnames.Value))
+	attr, err = client.DescribeVpcAttribute(ctx, &awsec2.DescribeVpcAttributeInput{
+		Attribute: types.VpcAttributeNameEnableNetworkAddressUsageMetrics,
+		VpcId:     aws.String(vpcID),
+	})
+	require.NoError(t, err)
+	assert.True(t, aws.ToBool(attr.EnableNetworkAddressUsageMetrics.Value))
+
+	// Subnet create-time tags and map-public-IP round-trip.
+	subnetOut, err := client.CreateSubnet(ctx, &awsec2.CreateSubnetInput{
+		VpcId:            aws.String(vpcID),
+		CidrBlock:        aws.String("10.99.1.0/24"),
+		AvailabilityZone: aws.String("us-east-1a"),
+		TagSpecifications: []types.TagSpecification{{
+			ResourceType: types.ResourceTypeSubnet,
+			Tags:         []types.Tag{{Key: aws.String("tier"), Value: aws.String("web")}},
+		}},
+	})
+	require.NoError(t, err)
+	subnetID := aws.ToString(subnetOut.Subnet.SubnetId)
+	_, err = client.ModifySubnetAttribute(ctx, &awsec2.ModifySubnetAttributeInput{
+		SubnetId: aws.String(subnetID),
+		MapPublicIpOnLaunch: &types.AttributeBooleanValue{
+			Value: aws.Bool(true),
+		},
+	})
+	require.NoError(t, err)
+	subnets, err := client.DescribeSubnets(ctx, &awsec2.DescribeSubnetsInput{SubnetIds: []string{subnetID}})
+	require.NoError(t, err)
+	require.Len(t, subnets.Subnets, 1)
+	assert.True(t, aws.ToBool(subnets.Subnets[0].MapPublicIpOnLaunch))
+	require.Len(t, subnets.Subnets[0].Tags, 1)
+	assert.Equal(t, "tier", aws.ToString(subnets.Subnets[0].Tags[0].Key))
+
+	// Destroy leaves no VPC or tags behind.
+	_, err = client.DeleteSubnet(ctx, &awsec2.DeleteSubnetInput{SubnetId: aws.String(subnetID)})
+	require.NoError(t, err)
+	_, err = client.DeleteVpc(ctx, &awsec2.DeleteVpcInput{VpcId: aws.String(vpcID)})
+	require.NoError(t, err)
+	out, err = client.DescribeVpcs(ctx, &awsec2.DescribeVpcsInput{VpcIds: []string{vpcID}})
+	require.NoError(t, err)
+	assert.Empty(t, out.Vpcs)
+}
+
 func TestEC2_CreateDescribeDeleteSecurityGroup(t *testing.T) {
 	resetState(t)
 	ctx := context.Background()

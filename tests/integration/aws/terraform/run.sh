@@ -26,6 +26,10 @@ ENDPOINT="${1:-http://localhost:4566}"
 TF="${TF_BIN:-terraform}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Each run starts against a fresh ephemeral emulator; a state file left by an
+# interrupted run would make Terraform refresh resources that no longer exist.
+rm -f "$DIR/terraform.tfstate" "$DIR/terraform.tfstate.backup"
+
 if ! command -v "$TF" >/dev/null 2>&1; then
   echo "SKIP: '$TF' not installed"
   exit 0
@@ -41,7 +45,7 @@ export AWS_EC2_METADATA_DISABLED=true
 # not collide with a previous (or crashed) run, and SQS refuses a reused name
 # for 60s after deletion. The value is stable for every command in this run.
 RUN_ID="$(date +%s)-$$"
-TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID")
+TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID" -var="rev=1")
 PASS=0
 FAIL=0
 DESTROYED=0
@@ -54,6 +58,19 @@ destroy() {
   tf destroy -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null 2>&1 || true
 }
 trap 'destroy' EXIT INT TERM
+
+# check_plan LABEL LOG — a refresh plan must report no changes.
+check_plan() {
+  local label="$1" log="$2"
+  if tf plan -input=false -no-color -refresh=true -detailed-exitcode "${TF_VARS[@]}" >"$log" 2>&1; then
+    printf '  [PASS] %s\n' "$label"
+    PASS=$((PASS + 1))
+  else
+    printf '  [FAIL] %s (changes planned):\n' "$label"
+    sed 's/^/        /' "$log"
+    FAIL=$((FAIL + 1))
+  fi
+}
 
 # check_state NAME RESOURCE REGEX... — require every regex in `terraform state
 # show RESOURCE`. Records a failure (does not abort) so one run reports every
@@ -100,17 +117,81 @@ tf apply -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null
 # assertion: KMS key metadata, the S3 lifecycle document and the transition
 # default minimum object size all have to agree with what apply stored.
 echo "== $TF: second plan with refresh (permadiff check)"
-if tf plan -input=false -no-color -refresh=true -detailed-exitcode "${TF_VARS[@]}" >/tmp/jaiscloud-aws-tf-second-plan.log 2>&1; then
-  printf '  [PASS] refresh re-plan reports no changes\n'
-  PASS=$((PASS + 1))
-else
-  printf '  [FAIL] refresh re-plan reports changes (a permadiff):\n'
-  sed 's/^/        /' /tmp/jaiscloud-aws-tf-second-plan.log
-  FAIL=$((FAIL + 1))
-fi
+check_plan "refresh re-plan reports no changes" /tmp/jaiscloud-aws-tf-second-plan.log
+
+# Change a tag on every tagged resource. The apply must be an in-place update
+# and the next refresh plan must be clean (the idempotency loop's modify step).
+echo "== $TF: modify (tag revision 1 -> 2)"
+TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID" -var="rev=2")
+tf apply -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null
+check_plan "post-modify refresh re-plan reports no changes" /tmp/jaiscloud-aws-tf-modify-plan.log
 
 # Direct read-back evidence, independent of plan diffing.
 echo "== $TF: state assertions"
+check_state "DescribeRegions resolves the current region" data.aws_region.current \
+  'name *= *"us-east-1"' \
+  'endpoint *= *"ec2.us-east-1.amazonaws.com"'
+check_state "DescribeRegions enumerates opt-in regions" data.aws_regions.all \
+  'af-south-1'
+check_state "VPC attributes and tags round-trip" aws_vpc.compat \
+  'enable_dns_support *= *true' \
+  'enable_dns_hostnames *= *true' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "subnet public-IP flag and tags round-trip" aws_subnet.compat \
+  'map_public_ip_on_launch *= *true' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "route table tags round-trip" aws_route_table.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "IAM role delete path and tags round-trip" aws_iam_role.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "DB parameter group parameters round-trip" aws_db_parameter_group.compat \
+  'max_connections' \
+  '100' \
+  'work_mem' \
+  '4MB' \
+  '"env" *= *"compat-test"'
+check_state "cluster parameter group parameters round-trip" aws_rds_cluster_parameter_group.compat \
+  'statement_timeout' \
+  '5000' \
+  '"env" *= *"compat-test"'
+check_state "DB instance attributes round-trip" aws_db_instance.compat \
+  'storage_encrypted *= *true' \
+  'kms_key_id *= *"arn:aws:kms:' \
+  'ca_cert_identifier *= *"rds-ca-2019"' \
+  'monitoring_interval *= *60' \
+  'performance_insights_enabled *= *true' \
+  'iam_database_authentication_enabled *= *true' \
+  'auto_minor_version_upgrade *= *false' \
+  'enabled_cloudwatch_logs_exports' \
+  '"postgresql"' \
+  'parameter_group_name *= *"jaiscloud-tf-pg-' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "RDS cluster attributes round-trip" aws_rds_cluster.compat \
+  'storage_encrypted *= *true' \
+  'kms_key_id *= *"arn:aws:kms:' \
+  'db_cluster_parameter_group_name *= *"jaiscloud-tf-cluster-pg-' \
+  'db_subnet_group_name *= *"jaiscloud-tf-subnets-' \
+  'iam_database_authentication_enabled *= *true' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "Backup vault KMS key and tags round-trip" aws_backup_vault.compat \
+  'kms_key_arn *= *"arn:aws:kms:' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "Backup plan rule round-trips" aws_backup_plan.compat \
+  'rule_name *= *"daily"' \
+  'schedule *= *"cron\(0 12' \
+  'delete_after *= *30' \
+  '"env" *= *"compat-test"'
+check_state "Backup selection round-trips" aws_backup_selection.compat \
+  'plan_id *= *"' \
+  'resources' \
+  'arn:aws:s3:::'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'

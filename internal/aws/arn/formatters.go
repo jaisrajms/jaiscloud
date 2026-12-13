@@ -118,12 +118,16 @@ var formatters = map[string]func(region, accountID, name string) string{
 	"ecs-container-instance": func(r, a, n string) string { return fmt.Sprintf("arn:aws:ecs:%s:%s:container-instance/%s", r, a, n) },
 	"ecs-task-set":           func(r, a, n string) string { return fmt.Sprintf("arn:aws:ecs:%s:%s:task-set/%s", r, a, n) },
 	"ecs-capacity-provider":  func(r, a, n string) string { return fmt.Sprintf("arn:aws:ecs:%s:%s:capacity-provider/%s", r, a, n) },
+	// AWS Backup
+	"backup-vault": func(r, a, n string) string { return fmt.Sprintf("arn:aws:backup:%s:%s:backup-vault:%s", r, a, n) },
+	"backup-plan":  func(r, a, n string) string { return fmt.Sprintf("arn:aws:backup:%s:%s:plan:%s", r, a, n) },
 	// RDS
 	"rds-cluster":     func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:cluster:%s", r, a, n) },
 	"rds-instance":    func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:db:%s", r, a, n) },
 	"rds-subnetgroup": func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:subgrp:%s", r, a, n) },
 	"rds-snapshot":    func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:snapshot:%s", r, a, n) },
 	"rds-pg":          func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:pg:%s", r, a, n) },
+	"rds-cluster-pg":  func(r, a, n string) string { return fmt.Sprintf("arn:aws:rds:%s:%s:cluster-pg:%s", r, a, n) },
 	// STS / IAM additional types
 	"sts-assumed-role":     func(_, a, n string) string { return fmt.Sprintf("arn:aws:sts::%s:assumed-role/%s", a, n) },
 	"sts-federated-user":   func(_, a, n string) string { return fmt.Sprintf("arn:aws:sts::%s:federated-user/%s", a, n) },

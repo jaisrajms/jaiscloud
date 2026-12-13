@@ -67,6 +67,9 @@ var awsServices = []ServiceDescriptor{
 			"CreateUser", "GetUser", "DeleteUser", "ListUsers",
 			"CreateAccessKey", "DeleteAccessKey", "ListAccessKeys",
 			"TagRole", "UntagRole", "ListRoleTags",
+			"CreateInstanceProfile", "DeleteInstanceProfile", "GetInstanceProfile",
+			"AddRoleToInstanceProfile", "RemoveRoleFromInstanceProfile",
+			"ListInstanceProfiles", "ListInstanceProfilesForRole",
 		},
 	},
 	{
@@ -238,6 +241,11 @@ var awsServices = []ServiceDescriptor{
 		Codec: func() adapter.Codec {
 			return &services.GenericJSONTargetCodec{Service: "athena", TargetPrefix: "AmazonAthena."}
 		},
+	},
+	{
+		SigV4Name:      "backup",
+		ProviderPrefix: "Backup",
+		Codec:          func() adapter.Codec { return &services.BackupCodec{} },
 	},
 	{
 		SigV4Name:      "redshift",

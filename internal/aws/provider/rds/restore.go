@@ -27,13 +27,16 @@ func (p *RelationalProvider) RestoreDBInstanceFromDBSnapshot(ctx context.Context
 
 	// Create new DB instance from snapshot data
 	inst := dbInstance{
-		DBInstanceIdentifier: newID,
-		DBInstanceClass:      strParam(nr.Params, "DBInstanceClass"),
-		Engine:               snap.Engine,
-		DBInstanceStatus:     "available",
-		EngineVersion:        snap.EngineVersion,
-		AllocatedStorage:     snap.AllocatedStorage,
-		DBInstanceArn:        nr.ResourceID("rds-instance", newID),
+		DBInstanceIdentifier:    newID,
+		DBInstanceClass:         strParam(nr.Params, "DBInstanceClass"),
+		Engine:                  snap.Engine,
+		DBInstanceStatus:        "available",
+		EngineVersion:           snap.EngineVersion,
+		AllocatedStorage:        snap.AllocatedStorage,
+		DBInstanceArn:           nr.ResourceID("rds-instance", newID),
+		DbiResourceId:           newDbiResourceID(),
+		AvailabilityZone:        nr.Region + "a",
+		AutoMinorVersionUpgrade: true,
 	}
 	if inst.DBInstanceClass == "" {
 		inst.DBInstanceClass = "db.t3.micro"

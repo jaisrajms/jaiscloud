@@ -15,7 +15,7 @@ JaisCloud emulates real cloud APIs so you can test cloud applications locally wi
 
 | Cloud | Binary | Status |
 |---|---|---|
-| AWS | `jaiscloud-aws` | Released — 18 full, 16 metadata-only and 2 limited services (see [Supported AWS Services](#supported-aws-services)) |
+| AWS | `jaiscloud-aws` | Released — 18 full, 17 metadata-only and 2 limited services (see [Supported AWS Services](#supported-aws-services)) |
 | Azure | `jaiscloud-azure` | In pipeline |
 | GCP | `jaiscloud-gcp` | Released from `v0.1.1` — 28 services over REST and gRPC, see the [GCP guide](README-GCP.md#supported-gcp-services) |
 
@@ -162,9 +162,11 @@ These services implement real business logic and pass the AWS SDK integration te
 
 These services implement the full wire protocol and resource CRUD but have no execution engine.
 
-EC2 · Route 53 · RDS · ElastiCache · ECS · EKS · ELBv2 · ECR · ACM · Kinesis Firehose · AWS Config · Resource Groups · Resource Groups Tagging API · CloudFront · Redshift · Athena
+EC2 · Route 53 · RDS · ElastiCache · ECS · EKS · ELBv2 · ECR · ACM · Kinesis Firehose · AWS Config · Resource Groups · Resource Groups Tagging API · CloudFront · Redshift · Athena · AWS Backup
 
 ECR has one exception: with `--dsn` and `JAISCLOUD_EXECUTOR_MODE=k8s` it starts a real `registry:2` in the cluster and proxies image push and pull to it (`internal/aws/provider/ecr/registry_proxy.go`); otherwise it is metadata-only.
+
+AWS Backup is control-plane only: vaults, plans, selections, access policies, notifications, lock configuration and tags are stored and returned, but no recovery points are created and no backup jobs run.
 
 ### Limited
 

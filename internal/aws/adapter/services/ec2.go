@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"jaiscloud/internal/adapter"
@@ -160,6 +161,7 @@ func encodeEC2Result(action string, data map[string]any) string {
 				sb.WriteString(xmlTag("ownerId", str(g["OwnerId"])))
 				sb.WriteString(encodeSGIPPermissions("ipPermissions", g["IngressRules"]))
 				sb.WriteString(encodeSGIPPermissions("ipPermissionsEgress", g["EgressRules"]))
+				sb.WriteString(encodeTagSet(g["Tags"]))
 				sb.WriteString("</item>")
 			}
 		}
@@ -215,6 +217,19 @@ func encodeEC2Result(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</availabilityZoneInfo>")
+	// ── Regions ───────────────────────────────────────────────────────────────
+	case "DescribeRegions":
+		sb.WriteString("<regionInfo>")
+		if regions, ok := data["Regions"].([]map[string]any); ok {
+			for _, region := range regions {
+				sb.WriteString("<item>")
+				sb.WriteString(xmlTag("regionName", str(region["RegionName"])))
+				sb.WriteString(xmlTag("regionEndpoint", str(region["Endpoint"])))
+				sb.WriteString(xmlTag("optInStatus", str(region["OptInStatus"])))
+				sb.WriteString("</item>")
+			}
+		}
+		sb.WriteString("</regionInfo>")
 	// ── VPC ───────────────────────────────────────────────────────────────────
 	case "CreateVpc":
 		if vpc, ok := data["Vpc"].(map[string]any); ok {
@@ -232,6 +247,15 @@ func encodeEC2Result(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</vpcSet>")
+	case "DescribeVpcAttribute":
+		sb.WriteString(xmlTag("vpcId", str(data["VpcId"])))
+		attribute := str(data["Attribute"])
+		switch attribute {
+		case "enableDnsSupport", "enableDnsHostnames", "enableNetworkAddressUsageMetrics":
+			sb.WriteString("<" + attribute + ">")
+			sb.WriteString(xmlTag("value", str(data["Value"])))
+			sb.WriteString("</" + attribute + ">")
+		}
 	// ── Subnets ───────────────────────────────────────────────────────────────
 	case "CreateSubnet":
 		if sn, ok := data["Subnet"].(map[string]any); ok {
@@ -249,6 +273,19 @@ func encodeEC2Result(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</subnetSet>")
+	case "DescribeNetworkInterfaces":
+		sb.WriteString("<networkInterfaceSet>")
+		if enis, ok := data["NetworkInterfaces"].([]map[string]any); ok {
+			for _, eni := range enis {
+				sb.WriteString("<item>")
+				sb.WriteString(xmlTag("networkInterfaceId", str(eni["NetworkInterfaceId"])))
+				sb.WriteString(xmlTag("vpcId", str(eni["VpcId"])))
+				sb.WriteString(xmlTag("subnetId", str(eni["SubnetId"])))
+				sb.WriteString(xmlTag("status", str(eni["Status"])))
+				sb.WriteString("</item>")
+			}
+		}
+		sb.WriteString("</networkInterfaceSet>")
 	// ── Internet Gateways ─────────────────────────────────────────────────────
 	case "CreateInternetGateway":
 		if igw, ok := data["InternetGateway"].(map[string]any); ok {
@@ -449,6 +486,28 @@ func encodeInstance(inst map[string]any) string {
 	return sb.String()
 }
 
+func encodeTagSet(v any) string {
+	tags, ok := v.(map[string]string)
+	if !ok || len(tags) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var sb strings.Builder
+	sb.WriteString("<tagSet>")
+	for _, k := range keys {
+		sb.WriteString("<item>")
+		sb.WriteString(xmlTag("key", k))
+		sb.WriteString(xmlTag("value", tags[k]))
+		sb.WriteString("</item>")
+	}
+	sb.WriteString("</tagSet>")
+	return sb.String()
+}
+
 func encodeVpc(vpc map[string]any) string {
 	var sb strings.Builder
 	sb.WriteString(xmlTag("vpcId", str(vpc["VpcId"])))
@@ -456,6 +515,8 @@ func encodeVpc(vpc map[string]any) string {
 	sb.WriteString(xmlTag("cidrBlock", str(vpc["CidrBlock"])))
 	sb.WriteString(xmlTag("isDefault", str(vpc["IsDefault"])))
 	sb.WriteString(xmlTag("ownerId", str(vpc["OwnerId"])))
+	sb.WriteString(xmlTag("instanceTenancy", str(vpc["InstanceTenancy"])))
+	sb.WriteString(encodeTagSet(vpc["Tags"]))
 	return sb.String()
 }
 
@@ -472,6 +533,7 @@ func encodeSubnet(sn map[string]any) string {
 	sb.WriteString(xmlTag("availabilityZone", str(sn["AvailabilityZone"])))
 	sb.WriteString(xmlTag("defaultForAz", str(sn["DefaultForAz"])))
 	sb.WriteString(xmlTag("mapPublicIpOnLaunch", str(sn["MapPublicIpOnLaunch"])))
+	sb.WriteString(encodeTagSet(sn["Tags"]))
 	return sb.String()
 }
 
@@ -492,6 +554,7 @@ func encodeRouteTable(rt map[string]any) string {
 	}
 	sb.WriteString("</routeSet>")
 	sb.WriteString("<associationSet/>")
+	sb.WriteString(encodeTagSet(rt["Tags"]))
 	return sb.String()
 }
 

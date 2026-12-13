@@ -15,6 +15,68 @@ import (
 
 const advTrustPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}`
 
+func TestIAMAdvanced_ListInstanceProfilesForRole(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	client := newIAMClient(t)
+
+	_, err := client.CreateRole(ctx, &awsiam.CreateRoleInput{
+		RoleName:                 aws.String("profile-role"),
+		AssumeRolePolicyDocument: aws.String(advTrustPolicy),
+	})
+	require.NoError(t, err)
+
+	empty, err := client.ListInstanceProfilesForRole(ctx, &awsiam.ListInstanceProfilesForRoleInput{
+		RoleName: aws.String("profile-role"),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, empty.InstanceProfiles)
+	assert.False(t, empty.IsTruncated)
+
+	_, err = client.CreateInstanceProfile(ctx, &awsiam.CreateInstanceProfileInput{
+		InstanceProfileName: aws.String("profile-role-profile"),
+	})
+	require.NoError(t, err)
+	_, err = client.AddRoleToInstanceProfile(ctx, &awsiam.AddRoleToInstanceProfileInput{
+		InstanceProfileName: aws.String("profile-role-profile"),
+		RoleName:            aws.String("profile-role"),
+	})
+	require.NoError(t, err)
+
+	out, err := client.ListInstanceProfilesForRole(ctx, &awsiam.ListInstanceProfilesForRoleInput{
+		RoleName: aws.String("profile-role"),
+	})
+	require.NoError(t, err)
+	require.Len(t, out.InstanceProfiles, 1)
+	assert.Equal(t, "profile-role-profile", aws.ToString(out.InstanceProfiles[0].InstanceProfileName))
+	require.Len(t, out.InstanceProfiles[0].Roles, 1)
+	assert.Equal(t, "profile-role", aws.ToString(out.InstanceProfiles[0].Roles[0].RoleName))
+
+	// Unknown roles fail like AWS, rather than returning an empty list.
+	_, err = client.ListInstanceProfilesForRole(ctx, &awsiam.ListInstanceProfilesForRoleInput{
+		RoleName: aws.String("missing-role"),
+	})
+	assertAWSError(t, err, "NoSuchEntity")
+
+	// Detach and remove both resources.
+	_, err = client.RemoveRoleFromInstanceProfile(ctx, &awsiam.RemoveRoleFromInstanceProfileInput{
+		InstanceProfileName: aws.String("profile-role-profile"),
+		RoleName:            aws.String("profile-role"),
+	})
+	require.NoError(t, err)
+	out, err = client.ListInstanceProfilesForRole(ctx, &awsiam.ListInstanceProfilesForRoleInput{
+		RoleName: aws.String("profile-role"),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, out.InstanceProfiles)
+	_, err = client.DeleteInstanceProfile(ctx, &awsiam.DeleteInstanceProfileInput{
+		InstanceProfileName: aws.String("profile-role-profile"),
+	})
+	require.NoError(t, err)
+	_, err = client.DeleteRole(ctx, &awsiam.DeleteRoleInput{RoleName: aws.String("profile-role")})
+	require.NoError(t, err)
+}
+
 func TestIAMAdvanced_GetFederationToken(t *testing.T) {
 	resetState(t)
 	ctx := context.Background()
