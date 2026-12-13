@@ -1329,19 +1329,25 @@ test-gcp-differential-bigquery: ## Offline BigQuery SQL corpus replay vs an ephe
 # provider against the emulator (tests/integration/aws/terraform/) and fails on
 # read-after-write drift (a refresh plan that reports changes). Skipped when
 # terraform is absent, so it is safe to invoke unconditionally.
-AWS_TF_PORT ?= 4566
+AWS_TF_PORT ?= 4599
 test-aws-terraform: ## Opt-in AWS Terraform compat suite (requires terraform; skips if absent)
 	@set -e; \
 	  command -v terraform >/dev/null 2>&1 || { echo "SKIP: terraform not installed"; exit 0; }; \
-	  echo "Building jaiscloud-aws..."; \
-	  go build -o ./jaiscloud-aws ./cmd/jaiscloud-aws/; \
-	  echo "Starting jaiscloud-aws (ephemeral)..."; \
-	  ./jaiscloud-aws start --port $(AWS_TF_PORT) --ephemeral > /tmp/jaiscloud-aws-terraform-$(AWS_TF_PORT).log 2>&1 & \
-	  pid=$$!; \
-	  cleanup() { echo "Stopping jaiscloud-aws..."; kill "$$pid" 2>/dev/null || true; p=$$(lsof -ti tcp:$(AWS_TF_PORT) 2>/dev/null || true); if [ -n "$$p" ]; then kill $$p 2>/dev/null || true; fi; }; \
+	  if command -v lsof >/dev/null 2>&1 && lsof -ti tcp:$(AWS_TF_PORT) >/dev/null 2>&1; then \
+	    echo "ERROR: port $(AWS_TF_PORT) is already in use; set AWS_TF_PORT to a free port"; exit 1; \
+	  fi; \
+	  tmpdir=$$(mktemp -d); \
+	  bin="$$tmpdir/jaiscloud-aws"; \
+	  log="/tmp/jaiscloud-aws-terraform-$(AWS_TF_PORT).log"; \
+	  cleanup() { echo "Stopping jaiscloud-aws..."; kill "$$pid" 2>/dev/null || true; wait "$$pid" 2>/dev/null || true; rm -rf "$$tmpdir"; }; \
 	  trap cleanup EXIT INT TERM; \
+	  echo "Building jaiscloud-aws..."; \
+	  go build -o "$$bin" ./cmd/jaiscloud-aws/; \
+	  echo "Starting jaiscloud-aws (ephemeral)..."; \
+	  "$$bin" start --port $(AWS_TF_PORT) --ephemeral > "$$log" 2>&1 & \
+	  pid=$$!; \
 	  n=0; until curl -sf http://localhost:$(AWS_TF_PORT)/_jaiscloud/health >/dev/null 2>&1; do \
-	    n=$$((n+1)); if [ $$n -ge 30 ]; then echo "ERROR: jaiscloud-aws not healthy"; cat /tmp/jaiscloud-aws-terraform-$(AWS_TF_PORT).log; exit 1; fi; sleep 1; \
+	    n=$$((n+1)); if [ $$n -ge 30 ]; then echo "ERROR: jaiscloud-aws not healthy"; cat "$$log"; exit 1; fi; sleep 1; \
 	  done; echo "  ready (REST :$(AWS_TF_PORT))"; \
 	  TF_BIN=terraform tests/integration/aws/terraform/run.sh http://localhost:$(AWS_TF_PORT)
 
