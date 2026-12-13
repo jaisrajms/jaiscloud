@@ -46,6 +46,13 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 		"Athena.UpdateWorkGroup": p.UpdateWorkGroup,
 		"Athena.DeleteWorkGroup": p.DeleteWorkGroup,
 		"Athena.ListWorkGroups":  p.ListWorkGroups,
+		// Catalog / metadata
+		"Athena.GetDatabase":       p.GetDatabase,
+		"Athena.ListDatabases":     p.ListDatabases,
+		"Athena.GetTableMetadata":  p.GetTableMetadata,
+		"Athena.ListTableMetadata": p.ListTableMetadata,
+		"Athena.GetDataCatalog":    p.GetDataCatalog,
+		"Athena.ListDataCatalogs":  p.ListDataCatalogs,
 		// Tagging
 		"Athena.TagResource":         p.TagResource,
 		"Athena.UntagResource":       p.UntagResource,
@@ -54,12 +61,13 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 }
 
 type queryExecution struct {
-	QueryExecutionID string    `json:"QueryExecutionId"`
-	Query            string    `json:"Query"`
-	WorkGroup        string    `json:"WorkGroup"`
-	State            string    `json:"State"`
-	SubmissionTime   time.Time `json:"SubmissionDateTime"`
-	CompletionTime   time.Time `json:"CompletionDateTime"`
+	QueryExecutionID  string    `json:"QueryExecutionId"`
+	Query             string    `json:"Query"`
+	WorkGroup         string    `json:"WorkGroup"`
+	State             string    `json:"State"`
+	StateChangeReason string    `json:"StateChangeReason,omitempty"`
+	SubmissionTime    time.Time `json:"SubmissionDateTime"`
+	CompletionTime    time.Time `json:"CompletionDateTime"`
 }
 
 type workGroup struct {
@@ -96,11 +104,17 @@ func execToWire(q queryExecution) map[string]any {
 		"QueryExecutionId": q.QueryExecutionID,
 		"Query":            q.Query,
 		"WorkGroup":        q.WorkGroup,
-		"Status": map[string]any{
-			"State":              q.State,
-			"SubmissionDateTime": q.SubmissionTime.Unix(),
-			"CompletionDateTime": q.CompletionTime.Unix(),
-		},
+		"Status": func() map[string]any {
+			status := map[string]any{
+				"State":              q.State,
+				"SubmissionDateTime": q.SubmissionTime.Unix(),
+				"CompletionDateTime": q.CompletionTime.Unix(),
+			}
+			if q.StateChangeReason != "" {
+				status["StateChangeReason"] = q.StateChangeReason
+			}
+			return status
+		}(),
 		"Statistics": map[string]any{
 			"EngineExecutionTimeInMillis": 42,
 			"DataScannedInBytes":          0,
@@ -134,13 +148,22 @@ func (p *Provider) StartQueryExecution(ctx context.Context, nr *model.Normalized
 	}
 	now := clock.Now()
 	qid := newQueryID()
+	state := "SUCCEEDED"
+	reason := ""
+	if ddl, ok := parseDDL(query); ok {
+		if err := p.applyDDL(ctx, nr, ddl); err != nil {
+			state = "FAILED"
+			reason = err.Error()
+		}
+	}
 	q := queryExecution{
-		QueryExecutionID: qid,
-		Query:            query,
-		WorkGroup:        wg,
-		State:            "SUCCEEDED",
-		SubmissionTime:   now,
-		CompletionTime:   now,
+		QueryExecutionID:  qid,
+		Query:             query,
+		WorkGroup:         wg,
+		State:             state,
+		StateChangeReason: reason,
+		SubmissionTime:    now,
+		CompletionTime:    now,
 	}
 	data, _ := json.Marshal(q)
 	_ = p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtQueryExec, ID: qid, Data: data})

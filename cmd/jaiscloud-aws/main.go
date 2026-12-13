@@ -59,6 +59,7 @@ import (
 	cognitoidentityprovider "jaiscloud/internal/aws/provider/cognitoidentity"
 	firehoseprovider "jaiscloud/internal/aws/provider/firehose"
 	redshiftprovider "jaiscloud/internal/aws/provider/redshift"
+	redshiftdataprovider "jaiscloud/internal/aws/provider/redshiftdata"
 	redshiftserverlessprovider "jaiscloud/internal/aws/provider/redshiftserverless"
 	sesprovider "jaiscloud/internal/aws/provider/ses"
 
@@ -1127,6 +1128,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 	reg.Register(athenaprovider.New(res))
 	reg.Register(redshiftprovider.New(res))
 	reg.Register(redshiftserverlessprovider.New(res))
+	reg.Register(redshiftdataprovider.New(res))
 	reg.Register(backupprovider.New(res))
 	reg.Register(elbv2P)
 	reg.Register(awsconfigprovider.New(res))
@@ -1231,6 +1233,7 @@ func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 		"backup":              &services.BackupCodec{},
 		"athena":              &services.GenericJSONTargetCodec{Service: "athena", TargetPrefix: "AmazonAthena."},
 		"redshift-serverless": &services.GenericJSONTargetCodec{Service: "redshift-serverless", TargetPrefix: "RedshiftServerless."},
+		"redshift-data":       &services.GenericJSONTargetCodec{Service: "redshift-data", TargetPrefix: "RedshiftData."},
 		// G-PENDING new codecs
 		"elasticloadbalancing": &services.ELBv2Codec{},
 		"config":               &services.GenericJSONTargetCodec{Service: "config", TargetPrefix: "StarlingDoveService."},
@@ -1401,6 +1404,7 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 	h.RegisterServiceResetter("athena", func(ctx context.Context) error { return purge(ctx, "athena_") })
 	h.RegisterServiceResetter("redshift", func(ctx context.Context) error { return purge(ctx, "redshift_") })
 	h.RegisterServiceResetter("redshift-serverless", func(ctx context.Context) error { return purge(ctx, "redshift_serverless_") })
+	h.RegisterServiceResetter("redshift-data", func(ctx context.Context) error { return purge(ctx, "redshift_data_") })
 	h.RegisterServiceResetter("backup", func(ctx context.Context) error { return purge(ctx, "backup_") })
 	h.RegisterServiceResetter("config", func(ctx context.Context) error { return purge(ctx, "config_") })
 	h.RegisterServiceResetter("cognito-idp", func(ctx context.Context) error { return purge(ctx, "cognito_") })

@@ -251,6 +251,14 @@ var awsServices = []ServiceDescriptor{
 		},
 	},
 	{
+		SigV4Name:      "redshift-data",
+		TargetPrefix:   "RedshiftData.",
+		ProviderPrefix: "RedshiftData",
+		Codec: func() adapter.Codec {
+			return &services.GenericJSONTargetCodec{Service: "redshift-data", TargetPrefix: "RedshiftData."}
+		},
+	},
+	{
 		SigV4Name:      "backup",
 		ProviderPrefix: "Backup",
 		Codec:          func() adapter.Codec { return &services.BackupCodec{} },
