@@ -26,6 +26,10 @@ ENDPOINT="${1:-http://localhost:4566}"
 TF="${TF_BIN:-terraform}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Each run starts against a fresh ephemeral emulator; a state file left by an
+# interrupted run would make Terraform refresh resources that no longer exist.
+rm -f "$DIR/terraform.tfstate" "$DIR/terraform.tfstate.backup"
+
 if ! command -v "$TF" >/dev/null 2>&1; then
   echo "SKIP: '$TF' not installed"
   exit 0
@@ -154,6 +158,27 @@ check_state "cluster parameter group parameters round-trip" aws_rds_cluster_para
   'statement_timeout' \
   '5000' \
   '"env" *= *"compat-test"'
+check_state "DB instance attributes round-trip" aws_db_instance.compat \
+  'storage_encrypted *= *true' \
+  'kms_key_id *= *"arn:aws:kms:' \
+  'ca_cert_identifier *= *"rds-ca-2019"' \
+  'monitoring_interval *= *60' \
+  'performance_insights_enabled *= *true' \
+  'iam_database_authentication_enabled *= *true' \
+  'auto_minor_version_upgrade *= *false' \
+  'enabled_cloudwatch_logs_exports' \
+  '"postgresql"' \
+  'parameter_group_name *= *"jaiscloud-tf-pg-' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "RDS cluster attributes round-trip" aws_rds_cluster.compat \
+  'storage_encrypted *= *true' \
+  'kms_key_id *= *"arn:aws:kms:' \
+  'db_cluster_parameter_group_name *= *"jaiscloud-tf-cluster-pg-' \
+  'db_subnet_group_name *= *"jaiscloud-tf-subnets-' \
+  'iam_database_authentication_enabled *= *true' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'

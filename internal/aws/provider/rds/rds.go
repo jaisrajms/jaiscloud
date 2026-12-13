@@ -24,6 +24,13 @@ func New(resources store.ResourceStore) *RelationalProvider {
 	return &RelationalProvider{resources: resources}
 }
 
+// DescribeGlobalClusters is a metadata-only view. JaisCloud does not model
+// cross-region global clusters; Terraform probes it after reading an Aurora
+// cluster and treats an empty list as "not a global cluster".
+func (p *RelationalProvider) DescribeGlobalClusters(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return provider.OK(map[string]any{"GlobalClusters": []map[string]any{}}), nil
+}
+
 func (p *RelationalProvider) Routes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		"RDS.CreateDBInstance":       p.CreateDBInstance,
@@ -53,6 +60,7 @@ func (p *RelationalProvider) Routes() map[string]provider.HandlerFunc {
 		"RDS.DescribeDBParameters":             p.DescribeDBParameters,
 		"RDS.ResetDBParameterGroup":            p.ResetDBParameterGroup,
 		"RDS.DeleteDBParameterGroup":           p.DeleteDBParameterGroup,
+		"RDS.DescribeGlobalClusters":           p.DescribeGlobalClusters,
 		"RDS.CreateDBClusterParameterGroup":    p.CreateDBClusterParameterGroup,
 		"RDS.DescribeDBClusterParameterGroups": p.DescribeDBClusterParameterGroups,
 		"RDS.ModifyDBClusterParameterGroup":    p.ModifyDBClusterParameterGroup,
@@ -84,6 +92,79 @@ func newID() string {
 	return fmt.Sprintf("%X", b)
 }
 
+func newDbiResourceID() string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	b := make([]byte, 26)
+	rand.Read(b)
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return "db-" + string(b)
+}
+
+func defaultBackupWindow() string      { return "03:00-03:30" }
+func defaultMaintenanceWindow() string { return "sun:04:00-sun:04:30" }
+func defaultCACertificateIdentifier() string {
+	return "rds-ca-rsa2048-g1"
+}
+
+func defaultLicenseModel(engine string) string {
+	switch strings.ToLower(engine) {
+	case "postgres", "aurora-postgresql":
+		return "postgresql-license"
+	case "oracle-ee", "oracle-se2":
+		return "bring-your-own-license"
+	case "sqlserver-se", "sqlserver-ee", "sqlserver-ex", "sqlserver-web":
+		return "license-included"
+	default:
+		return "general-public-license"
+	}
+}
+
+func defaultStorageType(engine string) string {
+	switch strings.ToLower(engine) {
+	case "aurora", "aurora-mysql", "aurora-postgresql":
+		return "aurora"
+	default:
+		return "gp2"
+	}
+}
+
+// stringListParam reads a Query-protocol string list, accepting both the SDK
+// v2 member name and the generic "member" shape.
+func stringListParam(params map[string]any, prefixes ...string) []string {
+	for _, prefix := range prefixes {
+		var out []string
+		for i := 1; ; i++ {
+			v := strParam(params, fmt.Sprintf("%s.%d", prefix, i))
+			if v == "" {
+				break
+			}
+			out = append(out, v)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+// boolParamWithDefault distinguishes an omitted bool from an explicit false.
+func boolParamWithDefault(params map[string]any, key string, def bool) bool {
+	if _, ok := params[key]; ok {
+		return boolParam(params, key)
+	}
+	return def
+}
+
+func tagsToList(tags map[string]string) []map[string]any {
+	list := make([]map[string]any, 0, len(tags))
+	for k, v := range tags {
+		list = append(list, map[string]any{"Key": k, "Value": v})
+	}
+	return list
+}
+
 // ─── DB Instances ─────────────────────────────────────────────────────────────
 
 type dbInstance struct {
@@ -100,10 +181,44 @@ type dbInstance struct {
 	PubliclyAccessible                    bool     `json:"PubliclyAccessible"`
 	Port                                  int      `json:"Port"`
 	DBInstanceArn                         string   `json:"DBInstanceArn"`
+	DbiResourceId                         string   `json:"DbiResourceId"`
+	AvailabilityZone                      string   `json:"AvailabilityZone"`
 	BackupRetentionPeriod                 int      `json:"BackupRetentionPeriod"`
+	PreferredBackupWindow                 string   `json:"PreferredBackupWindow"`
+	PreferredMaintenanceWindow            string   `json:"PreferredMaintenanceWindow"`
+	LicenseModel                          string   `json:"LicenseModel"`
+	CharacterSetName                      string   `json:"CharacterSetName"`
+	NcharCharacterSetName                 string   `json:"NcharCharacterSetName"`
+	Timezone                              string   `json:"Timezone"`
+	StorageType                           string   `json:"StorageType"`
+	Iops                                  int      `json:"Iops"`
+	StorageThroughput                     int      `json:"StorageThroughput"`
+	MaxAllocatedStorage                   int      `json:"MaxAllocatedStorage"`
+	StorageEncrypted                      bool     `json:"StorageEncrypted"`
+	KmsKeyId                              string   `json:"KmsKeyId"`
+	CACertificateIdentifier               string   `json:"CACertificateIdentifier"`
+	MonitoringInterval                    int      `json:"MonitoringInterval"`
+	MonitoringRoleArn                     string   `json:"MonitoringRoleArn"`
+	PerformanceInsightsEnabled            bool     `json:"PerformanceInsightsEnabled"`
+	PerformanceInsightsKMSKeyId           string   `json:"PerformanceInsightsKMSKeyId"`
+	PerformanceInsightsRetentionPeriod    int      `json:"PerformanceInsightsRetentionPeriod"`
+	IAMDatabaseAuthenticationEnabled      bool     `json:"IAMDatabaseAuthenticationEnabled"`
+	AutoMinorVersionUpgrade               bool     `json:"AutoMinorVersionUpgrade"`
+	EnabledCloudwatchLogsExports          []string `json:"EnabledCloudwatchLogsExports,omitempty"`
+	CopyTagsToSnapshot                    bool     `json:"CopyTagsToSnapshot"`
+	DeletionProtection                    bool     `json:"DeletionProtection"`
+	OptionGroupName                       string   `json:"OptionGroupName"`
 	DBSubnetGroupName                     string   `json:"DBSubnetGroupName"`
 	DBParameterGroupName                  string   `json:"DBParameterGroupName"`
+	DBClusterIdentifier                   string   `json:"DBClusterIdentifier,omitempty"`
 	VpcSecurityGroupIds                   []string `json:"VpcSecurityGroupIds,omitempty"`
+	NetworkType                           string   `json:"NetworkType"`
+	CustomerOwnedIpEnabled                bool     `json:"CustomerOwnedIpEnabled"`
+	DedicatedLogVolume                    bool     `json:"DedicatedLogVolume"`
+	EngineLifecycleSupport                string   `json:"EngineLifecycleSupport"`
+	DatabaseInsightsMode                  string   `json:"DatabaseInsightsMode"`
+	CustomIamInstanceProfile              string   `json:"CustomIamInstanceProfile"`
+	BackupTarget                          string   `json:"BackupTarget"`
 	ReadReplicaSourceDBInstanceIdentifier string   `json:"ReadReplicaSourceDBInstanceIdentifier,omitempty"`
 }
 
@@ -112,21 +227,81 @@ func (d dbInstance) toWire() map[string]any {
 	if port == 0 {
 		port = defaultPort(d.Engine)
 	}
+	dbParameterGroups := []map[string]any{}
+	if d.DBParameterGroupName != "" {
+		dbParameterGroups = append(dbParameterGroups, map[string]any{
+			"DBParameterGroupName": d.DBParameterGroupName,
+			"ParameterApplyStatus": "in-sync",
+		})
+	}
+	vpcSecurityGroups := make([]map[string]any, 0, len(d.VpcSecurityGroupIds))
+	for _, id := range d.VpcSecurityGroupIds {
+		vpcSecurityGroups = append(vpcSecurityGroups, map[string]any{
+			"VpcSecurityGroupId": id,
+			"Status":             "active",
+		})
+	}
+	optionGroups := []map[string]any{}
+	if d.OptionGroupName != "" {
+		optionGroups = append(optionGroups, map[string]any{
+			"OptionGroupName": d.OptionGroupName,
+			"Status":          "in-sync",
+		})
+	}
+	logs := d.EnabledCloudwatchLogsExports
+	if logs == nil {
+		logs = []string{}
+	}
 	w := map[string]any{
-		"DBInstanceIdentifier":  d.DBInstanceIdentifier,
-		"DBInstanceClass":       d.DBInstanceClass,
-		"Engine":                d.Engine,
-		"DBInstanceStatus":      d.DBInstanceStatus,
-		"MasterUsername":        d.MasterUsername,
-		"DBName":                d.DBName,
-		"AllocatedStorage":      fmt.Sprintf("%d", d.AllocatedStorage),
-		"MultiAZ":               fmt.Sprintf("%v", d.MultiAZ),
-		"EngineVersion":         d.EngineVersion,
-		"PubliclyAccessible":    fmt.Sprintf("%v", d.PubliclyAccessible),
-		"DBInstanceArn":         d.DBInstanceArn,
-		"DBSubnetGroupName":     d.DBSubnetGroupName,
-		"DBParameterGroupName":  d.DBParameterGroupName,
-		"BackupRetentionPeriod": fmt.Sprintf("%d", d.BackupRetentionPeriod),
+		"DBInstanceIdentifier":               d.DBInstanceIdentifier,
+		"DBInstanceClass":                    d.DBInstanceClass,
+		"Engine":                             d.Engine,
+		"DBInstanceStatus":                   d.DBInstanceStatus,
+		"MasterUsername":                     d.MasterUsername,
+		"DBName":                             d.DBName,
+		"AllocatedStorage":                   fmt.Sprintf("%d", d.AllocatedStorage),
+		"MultiAZ":                            fmt.Sprintf("%v", d.MultiAZ),
+		"EngineVersion":                      d.EngineVersion,
+		"PubliclyAccessible":                 fmt.Sprintf("%v", d.PubliclyAccessible),
+		"DBInstanceArn":                      d.DBInstanceArn,
+		"DbiResourceId":                      d.DbiResourceId,
+		"AvailabilityZone":                   d.AvailabilityZone,
+		"DBSubnetGroupName":                  d.DBSubnetGroupName,
+		"DBParameterGroups":                  dbParameterGroups,
+		"VpcSecurityGroups":                  vpcSecurityGroups,
+		"OptionGroupMemberships":             optionGroups,
+		"BackupRetentionPeriod":              fmt.Sprintf("%d", d.BackupRetentionPeriod),
+		"PreferredBackupWindow":              d.PreferredBackupWindow,
+		"PreferredMaintenanceWindow":         d.PreferredMaintenanceWindow,
+		"LicenseModel":                       d.LicenseModel,
+		"CharacterSetName":                   d.CharacterSetName,
+		"NcharCharacterSetName":              d.NcharCharacterSetName,
+		"Timezone":                           d.Timezone,
+		"StorageType":                        d.StorageType,
+		"Iops":                               fmt.Sprintf("%d", d.Iops),
+		"StorageThroughput":                  fmt.Sprintf("%d", d.StorageThroughput),
+		"MaxAllocatedStorage":                fmt.Sprintf("%d", d.MaxAllocatedStorage),
+		"StorageEncrypted":                   fmt.Sprintf("%v", d.StorageEncrypted),
+		"KmsKeyId":                           d.KmsKeyId,
+		"CACertificateIdentifier":            d.CACertificateIdentifier,
+		"MonitoringInterval":                 fmt.Sprintf("%d", d.MonitoringInterval),
+		"MonitoringRoleArn":                  d.MonitoringRoleArn,
+		"PerformanceInsightsEnabled":         fmt.Sprintf("%v", d.PerformanceInsightsEnabled),
+		"PerformanceInsightsKMSKeyId":        d.PerformanceInsightsKMSKeyId,
+		"PerformanceInsightsRetentionPeriod": fmt.Sprintf("%d", d.PerformanceInsightsRetentionPeriod),
+		"IAMDatabaseAuthenticationEnabled":   fmt.Sprintf("%v", d.IAMDatabaseAuthenticationEnabled),
+		"AutoMinorVersionUpgrade":            fmt.Sprintf("%v", d.AutoMinorVersionUpgrade),
+		"EnabledCloudwatchLogsExports":       logs,
+		"CopyTagsToSnapshot":                 fmt.Sprintf("%v", d.CopyTagsToSnapshot),
+		"DeletionProtection":                 fmt.Sprintf("%v", d.DeletionProtection),
+		"NetworkType":                        d.NetworkType,
+		"CustomerOwnedIpEnabled":             fmt.Sprintf("%v", d.CustomerOwnedIpEnabled),
+		"DedicatedLogVolume":                 fmt.Sprintf("%v", d.DedicatedLogVolume),
+		"EngineLifecycleSupport":             d.EngineLifecycleSupport,
+		"DatabaseInsightsMode":               d.DatabaseInsightsMode,
+		"CustomIamInstanceProfile":           d.CustomIamInstanceProfile,
+		"BackupTarget":                       d.BackupTarget,
+		"Port":                               fmt.Sprintf("%d", port),
 		"Endpoint": map[string]any{
 			"Address": d.endpointAddress(),
 			"Port":    fmt.Sprintf("%d", port),
@@ -137,6 +312,9 @@ func (d dbInstance) toWire() map[string]any {
 			"DBSubnetGroupName":        d.DBSubnetGroupName,
 			"DBSubnetGroupDescription": "",
 		}
+	}
+	if d.DBClusterIdentifier != "" {
+		w["DBClusterIdentifier"] = d.DBClusterIdentifier
 	}
 	if d.ReadReplicaSourceDBInstanceIdentifier != "" {
 		w["ReadReplicaSourceDBInstanceIdentifier"] = d.ReadReplicaSourceDBInstanceIdentifier
@@ -206,24 +384,98 @@ func (p *RelationalProvider) CreateDBInstance(ctx context.Context, nr *model.Nor
 	if port == 0 {
 		port = defaultPort(engine)
 	}
-	inst := dbInstance{
-		DBInstanceIdentifier:  id,
-		DBInstanceClass:       strParam(nr.Params, "DBInstanceClass"),
-		Engine:                engine,
-		DBInstanceStatus:      "available",
-		MasterUsername:        strParam(nr.Params, "MasterUsername"),
-		MasterUserPassword:    strParam(nr.Params, "MasterUserPassword"),
-		DBName:                strParam(nr.Params, "DBName"),
-		AllocatedStorage:      allocStorage,
-		EngineVersion:         ev,
-		Port:                  port,
-		DBInstanceArn:         nr.ResourceID("rds-instance", id),
-		DBSubnetGroupName:     strParam(nr.Params, "DBSubnetGroupName"),
-		DBParameterGroupName:  strParam(nr.Params, "DBParameterGroupName"),
-		BackupRetentionPeriod: intParam(nr.Params, "BackupRetentionPeriod", 1),
-		MultiAZ:               boolParam(nr.Params, "MultiAZ"),
-		VpcSecurityGroupIds:   parseVpcSecurityGroupIds(nr.Params),
+	az := strParam(nr.Params, "AvailabilityZone")
+	if az == "" {
+		az = nr.Region + "a"
 	}
+	storageType := strParam(nr.Params, "StorageType")
+	if storageType == "" {
+		storageType = defaultStorageType(engine)
+	}
+	licenseModel := strParam(nr.Params, "LicenseModel")
+	if licenseModel == "" {
+		licenseModel = defaultLicenseModel(engine)
+	}
+	backupWindow := strParam(nr.Params, "PreferredBackupWindow")
+	if backupWindow == "" {
+		backupWindow = defaultBackupWindow()
+	}
+	maintenanceWindow := strParam(nr.Params, "PreferredMaintenanceWindow")
+	if maintenanceWindow == "" {
+		maintenanceWindow = defaultMaintenanceWindow()
+	}
+	caCert := strParam(nr.Params, "CACertificateIdentifier")
+	if caCert == "" {
+		caCert = defaultCACertificateIdentifier()
+	}
+	optionGroup := strParam(nr.Params, "OptionGroupName")
+	if optionGroup == "" {
+		optionGroup = "default:" + engine
+	}
+	storageEncrypted := boolParamWithDefault(nr.Params, "StorageEncrypted", false)
+	performanceInsights := boolParamWithDefault(nr.Params, "EnablePerformanceInsights", false)
+	piRetention := intParam(nr.Params, "PerformanceInsightsRetentionPeriod", 0)
+	if performanceInsights && piRetention == 0 {
+		piRetention = 7
+	}
+	networkType := strParam(nr.Params, "NetworkType")
+	if networkType == "" {
+		networkType = "IPV4"
+	}
+	inst := dbInstance{
+		DBInstanceIdentifier:               id,
+		DBInstanceClass:                    strParam(nr.Params, "DBInstanceClass"),
+		Engine:                             engine,
+		DBInstanceStatus:                   "available",
+		MasterUsername:                     strParam(nr.Params, "MasterUsername"),
+		MasterUserPassword:                 strParam(nr.Params, "MasterUserPassword"),
+		DBName:                             strParam(nr.Params, "DBName"),
+		AllocatedStorage:                   allocStorage,
+		MultiAZ:                            boolParam(nr.Params, "MultiAZ"),
+		EngineVersion:                      ev,
+		PubliclyAccessible:                 boolParam(nr.Params, "PubliclyAccessible"),
+		Port:                               port,
+		DBInstanceArn:                      nr.ResourceID("rds-instance", id),
+		DbiResourceId:                      newDbiResourceID(),
+		AvailabilityZone:                   az,
+		BackupRetentionPeriod:              intParam(nr.Params, "BackupRetentionPeriod", 1),
+		PreferredBackupWindow:              backupWindow,
+		PreferredMaintenanceWindow:         maintenanceWindow,
+		LicenseModel:                       licenseModel,
+		CharacterSetName:                   strParam(nr.Params, "CharacterSetName"),
+		NcharCharacterSetName:              strParam(nr.Params, "NcharCharacterSetName"),
+		Timezone:                           strParam(nr.Params, "Timezone"),
+		StorageType:                        storageType,
+		Iops:                               intParam(nr.Params, "Iops", 0),
+		StorageThroughput:                  intParam(nr.Params, "StorageThroughput", 0),
+		MaxAllocatedStorage:                intParam(nr.Params, "MaxAllocatedStorage", 0),
+		StorageEncrypted:                   storageEncrypted,
+		KmsKeyId:                           strParam(nr.Params, "KmsKeyId"),
+		CACertificateIdentifier:            caCert,
+		MonitoringInterval:                 intParam(nr.Params, "MonitoringInterval", 0),
+		MonitoringRoleArn:                  strParam(nr.Params, "MonitoringRoleArn"),
+		PerformanceInsightsEnabled:         performanceInsights,
+		PerformanceInsightsKMSKeyId:        strParam(nr.Params, "PerformanceInsightsKMSKeyId"),
+		PerformanceInsightsRetentionPeriod: piRetention,
+		IAMDatabaseAuthenticationEnabled:   boolParam(nr.Params, "EnableIAMDatabaseAuthentication"),
+		AutoMinorVersionUpgrade:            boolParamWithDefault(nr.Params, "AutoMinorVersionUpgrade", true),
+		EnabledCloudwatchLogsExports:       stringListParam(nr.Params, "EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"),
+		CopyTagsToSnapshot:                 boolParam(nr.Params, "CopyTagsToSnapshot"),
+		DeletionProtection:                 boolParam(nr.Params, "DeletionProtection"),
+		OptionGroupName:                    optionGroup,
+		DBSubnetGroupName:                  strParam(nr.Params, "DBSubnetGroupName"),
+		DBParameterGroupName:               strParam(nr.Params, "DBParameterGroupName"),
+		DBClusterIdentifier:                strParam(nr.Params, "DBClusterIdentifier"),
+		VpcSecurityGroupIds:                parseVpcSecurityGroupIds(nr.Params),
+		NetworkType:                        networkType,
+		CustomerOwnedIpEnabled:             boolParam(nr.Params, "CustomerOwnedIpEnabled"),
+		DedicatedLogVolume:                 boolParam(nr.Params, "DedicatedLogVolume"),
+		EngineLifecycleSupport:             strParam(nr.Params, "EngineLifecycleSupport"),
+		DatabaseInsightsMode:               strParam(nr.Params, "DatabaseInsightsMode"),
+		CustomIamInstanceProfile:           strParam(nr.Params, "CustomIamInstanceProfile"),
+		BackupTarget:                       strParam(nr.Params, "BackupTarget"),
+	}
+	tags := extractRDSTags(nr.Params)
 	data, _ := json.Marshal(inst)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data}); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -231,9 +483,14 @@ func (p *RelationalProvider) CreateDBInstance(ctx context.Context, nr *model.Nor
 		}
 		return nil, err
 	}
+	if len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn, tags)
+	}
+	wire := inst.toWire()
+	wire["TagList"] = tagsToList(tags)
 	return &model.ProviderResponse{
 		HTTPStatus: http.StatusOK,
-		Data:       map[string]any{"DBInstance": inst.toWire()},
+		Data:       map[string]any{"DBInstance": wire},
 	}, nil
 }
 
@@ -297,7 +554,9 @@ func (p *RelationalProvider) DescribeDBInstances(ctx context.Context, nr *model.
 		}
 		var inst dbInstance
 		json.Unmarshal(e.Data, &inst)
-		return provider.OK(map[string]any{"DBInstances": []map[string]any{inst.toWire()}}), nil
+		wire := inst.toWire()
+		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn))
+		return provider.OK(map[string]any{"DBInstances": []map[string]any{wire}}), nil
 	}
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtDBInstance, "")
 	if err != nil {
@@ -315,8 +574,26 @@ func (p *RelationalProvider) DescribeDBInstances(ctx context.Context, nr *model.
 		if vals, ok := filters["engine"]; ok && !matchesAny(inst.Engine, vals) {
 			continue
 		}
-		if vals, ok := filters["db-cluster-id"]; ok && !matchesAny(inst.DBInstanceIdentifier, vals) {
+		if vals, ok := filters["dbi-resource-id"]; ok && !matchesAny(inst.DbiResourceId, vals) {
 			continue
+		}
+		if vals, ok := filters["db-cluster-id"]; ok && !matchesAny(inst.DBClusterIdentifier, vals) {
+			continue
+		}
+		if vals, ok := filters["db-parameter-group-name"]; ok && !matchesAny(inst.DBParameterGroupName, vals) {
+			continue
+		}
+		if vals, ok := filters["vpc-security-group-id"]; ok {
+			found := false
+			for _, id := range inst.VpcSecurityGroupIds {
+				if matchesAny(id, vals) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
 		}
 		all = append(all, inst)
 	}
@@ -330,7 +607,9 @@ func (p *RelationalProvider) DescribeDBInstances(ctx context.Context, nr *model.
 
 	list := make([]map[string]any, 0, len(page))
 	for _, inst := range page {
-		list = append(list, inst.toWire())
+		wire := inst.toWire()
+		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn))
+		list = append(list, wire)
 	}
 	resp := map[string]any{"DBInstances": list}
 	if nextMarker != "" {
@@ -351,62 +630,108 @@ func (p *RelationalProvider) ModifyDBInstance(ctx context.Context, nr *model.Nor
 	var inst dbInstance
 	json.Unmarshal(e.Data, &inst)
 
-	applyImmediately := boolParam(nr.Params, "ApplyImmediately")
-	// Default ApplyImmediately to true if not explicitly set to "false"
-	if _, ok := nr.Params["ApplyImmediately"]; !ok {
-		applyImmediately = true
+	applyImmediately := true
+	if _, ok := nr.Params["ApplyImmediately"]; ok {
+		applyImmediately = boolParam(nr.Params, "ApplyImmediately")
+	}
+	pending := map[string]any{}
+	setString := func(key string, dst *string) {
+		if v := strParam(nr.Params, key); v != "" {
+			pending[key] = v
+			if applyImmediately {
+				*dst = v
+			}
+		}
+	}
+	setInt := func(key string, dst *int) {
+		if _, ok := nr.Params[key]; ok {
+			if v := intParam(nr.Params, key, -1); v >= 0 {
+				pending[key] = v
+				if applyImmediately {
+					*dst = v
+				}
+			}
+		}
+	}
+	setBool := func(key string, dst *bool) {
+		if _, ok := nr.Params[key]; ok {
+			v := boolParam(nr.Params, key)
+			pending[key] = v
+			if applyImmediately {
+				*dst = v
+			}
+		}
+	}
+	setStringList := func(key string, prefixes []string, dst *[]string) {
+		for _, prefix := range prefixes {
+			if _, ok := nr.Params[prefix+".1"]; !ok {
+				continue
+			}
+			v := stringListParam(nr.Params, prefixes...)
+			pending[key] = v
+			if applyImmediately {
+				*dst = v
+			}
+			return
+		}
 	}
 
-	// Collect the requested changes
-	pending := map[string]any{}
-	if cls := strParam(nr.Params, "DBInstanceClass"); cls != "" {
-		pending["DBInstanceClass"] = cls
+	setString("DBInstanceClass", &inst.DBInstanceClass)
+	setString("EngineVersion", &inst.EngineVersion)
+	setInt("AllocatedStorage", &inst.AllocatedStorage)
+	setBool("MultiAZ", &inst.MultiAZ)
+	setInt("BackupRetentionPeriod", &inst.BackupRetentionPeriod)
+	setString("DBParameterGroupName", &inst.DBParameterGroupName)
+	setString("MasterUserPassword", &inst.MasterUserPassword)
+	setString("StorageType", &inst.StorageType)
+	setInt("Iops", &inst.Iops)
+	setInt("StorageThroughput", &inst.StorageThroughput)
+	setInt("MaxAllocatedStorage", &inst.MaxAllocatedStorage)
+	setString("CACertificateIdentifier", &inst.CACertificateIdentifier)
+	setInt("MonitoringInterval", &inst.MonitoringInterval)
+	setString("MonitoringRoleArn", &inst.MonitoringRoleArn)
+	setBool("EnablePerformanceInsights", &inst.PerformanceInsightsEnabled)
+	setString("PerformanceInsightsKMSKeyId", &inst.PerformanceInsightsKMSKeyId)
+	setInt("PerformanceInsightsRetentionPeriod", &inst.PerformanceInsightsRetentionPeriod)
+	setBool("EnableIAMDatabaseAuthentication", &inst.IAMDatabaseAuthenticationEnabled)
+	setBool("AutoMinorVersionUpgrade", &inst.AutoMinorVersionUpgrade)
+	setStringList("EnableCloudwatchLogsExports", []string{"EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"}, &inst.EnabledCloudwatchLogsExports)
+	if enabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.EnableLogTypes.member"); len(enabled) > 0 {
+		inst.EnabledCloudwatchLogsExports = enabled
 	}
-	if ev := strParam(nr.Params, "EngineVersion"); ev != "" {
-		pending["EngineVersion"] = ev
+	if disabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.DisableLogTypes.member"); len(disabled) > 0 {
+		keep := inst.EnabledCloudwatchLogsExports[:0]
+		for _, existing := range inst.EnabledCloudwatchLogsExports {
+			remove := false
+			for _, d := range disabled {
+				if existing == d {
+					remove = true
+					break
+				}
+			}
+			if !remove {
+				keep = append(keep, existing)
+			}
+		}
+		inst.EnabledCloudwatchLogsExports = keep
 	}
-	if s := intParam(nr.Params, "AllocatedStorage", 0); s > 0 {
-		pending["AllocatedStorage"] = s
-	}
-	if _, ok := nr.Params["MultiAZ"]; ok {
-		pending["MultiAZ"] = boolParam(nr.Params, "MultiAZ")
-	}
-	if v := intParam(nr.Params, "BackupRetentionPeriod", -1); v >= 0 {
-		pending["BackupRetentionPeriod"] = v
-	}
-	if pg := strParam(nr.Params, "DBParameterGroupName"); pg != "" {
-		pending["DBParameterGroupName"] = pg
-	}
-	if pw := strParam(nr.Params, "MasterUserPassword"); pw != "" {
-		pending["MasterUserPassword"] = pw
-	}
+	setBool("CopyTagsToSnapshot", &inst.CopyTagsToSnapshot)
+	setBool("DeletionProtection", &inst.DeletionProtection)
+	setString("OptionGroupName", &inst.OptionGroupName)
+	setBool("PubliclyAccessible", &inst.PubliclyAccessible)
+	setString("PreferredBackupWindow", &inst.PreferredBackupWindow)
+	setString("PreferredMaintenanceWindow", &inst.PreferredMaintenanceWindow)
+	setString("LicenseModel", &inst.LicenseModel)
+	setString("NetworkType", &inst.NetworkType)
+	setBool("CustomerOwnedIpEnabled", &inst.CustomerOwnedIpEnabled)
+	setBool("DedicatedLogVolume", &inst.DedicatedLogVolume)
+	setString("EngineLifecycleSupport", &inst.EngineLifecycleSupport)
+	setString("DatabaseInsightsMode", &inst.DatabaseInsightsMode)
+	setString("CustomIamInstanceProfile", &inst.CustomIamInstanceProfile)
+	setStringList("VpcSecurityGroupIds", []string{"VpcSecurityGroupIds.VpcSecurityGroupId", "VpcSecurityGroupIds.member"}, &inst.VpcSecurityGroupIds)
 
 	var pendingWire map[string]any
-	if applyImmediately {
-		// Apply all changes immediately
-		if v, ok := pending["DBInstanceClass"]; ok {
-			inst.DBInstanceClass = v.(string)
-		}
-		if v, ok := pending["EngineVersion"]; ok {
-			inst.EngineVersion = v.(string)
-		}
-		if v, ok := pending["AllocatedStorage"]; ok {
-			inst.AllocatedStorage = v.(int)
-		}
-		if v, ok := pending["MultiAZ"]; ok {
-			inst.MultiAZ = v.(bool)
-		}
-		if v, ok := pending["BackupRetentionPeriod"]; ok {
-			inst.BackupRetentionPeriod = v.(int)
-		}
-		if v, ok := pending["DBParameterGroupName"]; ok {
-			inst.DBParameterGroupName = v.(string)
-		}
-		if v, ok := pending["MasterUserPassword"]; ok {
-			inst.MasterUserPassword = v.(string)
-		}
-	} else {
-		// Defer changes — build PendingModifiedValues wire map
+	if !applyImmediately {
 		pendingWire = make(map[string]any, len(pending))
 		for k, v := range pending {
 			pendingWire[k] = fmt.Sprintf("%v", v)
@@ -414,9 +739,12 @@ func (p *RelationalProvider) ModifyDBInstance(ctx context.Context, nr *model.Nor
 	}
 
 	data, _ := json.Marshal(inst)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data})
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
 
 	wireInst := inst.toWire()
+	wireInst["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn))
 	if pendingWire != nil {
 		wireInst["PendingModifiedValues"] = pendingWire
 	}
@@ -436,6 +764,7 @@ func (p *RelationalProvider) DeleteDBInstance(ctx context.Context, nr *model.Nor
 	json.Unmarshal(e.Data, &inst)
 	inst.DBInstanceStatus = "deleting"
 	p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, inst.DBInstanceArn)
 	return provider.OK(map[string]any{"DBInstanceDeleted": inst.toWire()}), nil
 }
 
@@ -532,6 +861,17 @@ func (p *RelationalProvider) CreateDBInstanceReadReplica(ctx context.Context, nr
 		AllocatedStorage:                      src.AllocatedStorage,
 		EngineVersion:                         src.EngineVersion,
 		DBInstanceArn:                         nr.ResourceID("rds-instance", id),
+		DbiResourceId:                         newDbiResourceID(),
+		AvailabilityZone:                      nr.Region + "a",
+		StorageType:                           src.StorageType,
+		StorageEncrypted:                      src.StorageEncrypted,
+		KmsKeyId:                              src.KmsKeyId,
+		CACertificateIdentifier:               src.CACertificateIdentifier,
+		AutoMinorVersionUpgrade:               true,
+		DBSubnetGroupName:                     src.DBSubnetGroupName,
+		DBParameterGroupName:                  src.DBParameterGroupName,
+		OptionGroupName:                       src.OptionGroupName,
+		VpcSecurityGroupIds:                   src.VpcSecurityGroupIds,
 		ReadReplicaSourceDBInstanceIdentifier: sourceId,
 	}
 	data, _ := json.Marshal(replica)
@@ -556,31 +896,120 @@ func firstNonEmpty(vals ...string) string {
 // ─── DB Clusters ──────────────────────────────────────────────────────────────
 
 type dbCluster struct {
-	DBClusterIdentifier         string `json:"DBClusterIdentifier"`
-	DBClusterArn                string `json:"DBClusterArn"`
-	Status                      string `json:"Status"`
-	Engine                      string `json:"Engine"`
-	EngineVersion               string `json:"EngineVersion"`
-	MasterUsername              string `json:"MasterUsername"`
-	DatabaseName                string `json:"DatabaseName"`
-	Port                        int    `json:"Port"`
-	DBClusterParameterGroupName string `json:"DBClusterParameterGroupName"`
+	DBClusterIdentifier                string   `json:"DBClusterIdentifier"`
+	DBClusterArn                       string   `json:"DBClusterArn"`
+	DbClusterResourceId                string   `json:"DbClusterResourceId"`
+	Status                             string   `json:"Status"`
+	Engine                             string   `json:"Engine"`
+	EngineVersion                      string   `json:"EngineVersion"`
+	EngineMode                         string   `json:"EngineMode"`
+	MasterUsername                     string   `json:"MasterUsername"`
+	MasterUserPassword                 string   `json:"MasterUserPassword,omitempty"`
+	DatabaseName                       string   `json:"DatabaseName"`
+	Port                               int      `json:"Port"`
+	DBClusterParameterGroupName        string   `json:"DBClusterParameterGroupName"`
+	DBSubnetGroupName                  string   `json:"DBSubnetGroupName"`
+	VpcSecurityGroupIds                []string `json:"VpcSecurityGroupIds,omitempty"`
+	AvailabilityZones                  []string `json:"AvailabilityZones,omitempty"`
+	BackupRetentionPeriod              int      `json:"BackupRetentionPeriod"`
+	PreferredBackupWindow              string   `json:"PreferredBackupWindow"`
+	PreferredMaintenanceWindow         string   `json:"PreferredMaintenanceWindow"`
+	StorageEncrypted                   bool     `json:"StorageEncrypted"`
+	KmsKeyId                           string   `json:"KmsKeyId"`
+	DeletionProtection                 bool     `json:"DeletionProtection"`
+	CopyTagsToSnapshot                 bool     `json:"CopyTagsToSnapshot"`
+	EnabledCloudwatchLogsExports       []string `json:"EnabledCloudwatchLogsExports,omitempty"`
+	MultiAZ                            bool     `json:"MultiAZ"`
+	StorageType                        string   `json:"StorageType"`
+	Iops                               int      `json:"Iops"`
+	AllocatedStorage                   int      `json:"AllocatedStorage"`
+	PerformanceInsightsEnabled         bool     `json:"PerformanceInsightsEnabled"`
+	PerformanceInsightsKMSKeyId        string   `json:"PerformanceInsightsKMSKeyId"`
+	PerformanceInsightsRetentionPeriod int      `json:"PerformanceInsightsRetentionPeriod"`
+	IAMDatabaseAuthenticationEnabled   bool     `json:"IAMDatabaseAuthenticationEnabled"`
+	AutoMinorVersionUpgrade            bool     `json:"AutoMinorVersionUpgrade"`
+	MonitoringInterval                 int      `json:"MonitoringInterval"`
+	MonitoringRoleArn                  string   `json:"MonitoringRoleArn"`
+}
+
+func (c dbCluster) endpointAddress() string {
+	if c.DBClusterArn != "" {
+		parts := strings.Split(c.DBClusterArn, ":")
+		if len(parts) >= 4 {
+			return c.DBClusterIdentifier + "." + parts[3] + ".rds.localhost"
+		}
+	}
+	return c.DBClusterIdentifier + ".rds.localhost"
+}
+
+func (c dbCluster) readerEndpointAddress() string {
+	if c.DBClusterArn != "" {
+		parts := strings.Split(c.DBClusterArn, ":")
+		if len(parts) >= 4 {
+			return c.DBClusterIdentifier + ".cluster-ro." + parts[3] + ".rds.localhost"
+		}
+	}
+	return c.DBClusterIdentifier + ".cluster-ro.rds.localhost"
 }
 
 func (c dbCluster) toWire() map[string]any {
-	return map[string]any{
-		"DBClusterIdentifier":         c.DBClusterIdentifier,
-		"DBClusterArn":                c.DBClusterArn,
-		"Status":                      c.Status,
-		"Engine":                      c.Engine,
-		"EngineVersion":               c.EngineVersion,
-		"MasterUsername":              c.MasterUsername,
-		"DatabaseName":                c.DatabaseName,
-		"Endpoint":                    c.DBClusterIdentifier + ".cluster.jaiscloud.local",
-		"ReaderEndpoint":              c.DBClusterIdentifier + ".cluster-ro.jaiscloud.local",
-		"Port":                        fmt.Sprintf("%d", c.Port),
-		"DBClusterParameterGroupName": c.DBClusterParameterGroupName,
+	vpcGroups := make([]map[string]any, 0, len(c.VpcSecurityGroupIds))
+	for _, id := range c.VpcSecurityGroupIds {
+		vpcGroups = append(vpcGroups, map[string]any{
+			"VpcSecurityGroupId": id,
+			"Status":             "active",
+		})
 	}
+	logs := c.EnabledCloudwatchLogsExports
+	if logs == nil {
+		logs = []string{}
+	}
+	azs := c.AvailabilityZones
+	if azs == nil {
+		azs = []string{}
+	}
+	w := map[string]any{
+		"DBClusterIdentifier":                c.DBClusterIdentifier,
+		"DBClusterArn":                       c.DBClusterArn,
+		"DbClusterResourceId":                c.DbClusterResourceId,
+		"Status":                             c.Status,
+		"Engine":                             c.Engine,
+		"EngineVersion":                      c.EngineVersion,
+		"EngineMode":                         c.EngineMode,
+		"MasterUsername":                     c.MasterUsername,
+		"DatabaseName":                       c.DatabaseName,
+		"Port":                               fmt.Sprintf("%d", c.Port),
+		"DBClusterParameterGroup":            c.DBClusterParameterGroupName,
+		"VpcSecurityGroups":                  vpcGroups,
+		"AvailabilityZones":                  azs,
+		"BackupRetentionPeriod":              fmt.Sprintf("%d", c.BackupRetentionPeriod),
+		"PreferredBackupWindow":              c.PreferredBackupWindow,
+		"PreferredMaintenanceWindow":         c.PreferredMaintenanceWindow,
+		"StorageEncrypted":                   fmt.Sprintf("%v", c.StorageEncrypted),
+		"KmsKeyId":                           c.KmsKeyId,
+		"DeletionProtection":                 fmt.Sprintf("%v", c.DeletionProtection),
+		"CopyTagsToSnapshot":                 fmt.Sprintf("%v", c.CopyTagsToSnapshot),
+		"EnabledCloudwatchLogsExports":       logs,
+		"MultiAZ":                            fmt.Sprintf("%v", c.MultiAZ),
+		"StorageType":                        c.StorageType,
+		"Iops":                               fmt.Sprintf("%d", c.Iops),
+		"AllocatedStorage":                   fmt.Sprintf("%d", c.AllocatedStorage),
+		"PerformanceInsightsEnabled":         fmt.Sprintf("%v", c.PerformanceInsightsEnabled),
+		"PerformanceInsightsKMSKeyId":        c.PerformanceInsightsKMSKeyId,
+		"PerformanceInsightsRetentionPeriod": fmt.Sprintf("%d", c.PerformanceInsightsRetentionPeriod),
+		"IAMDatabaseAuthenticationEnabled":   fmt.Sprintf("%v", c.IAMDatabaseAuthenticationEnabled),
+		"AutoMinorVersionUpgrade":            fmt.Sprintf("%v", c.AutoMinorVersionUpgrade),
+		"MonitoringInterval":                 fmt.Sprintf("%d", c.MonitoringInterval),
+		"MonitoringRoleArn":                  c.MonitoringRoleArn,
+		"Endpoint":                           c.endpointAddress(),
+		"ReaderEndpoint":                     c.readerEndpointAddress(),
+		"DBClusterMembers":                   []map[string]any{},
+		"DBClusterOptionGroupMemberships":    []map[string]any{},
+	}
+	if c.DBSubnetGroupName != "" {
+		w["DBSubnetGroup"] = c.DBSubnetGroupName
+	}
+	return w
 }
 
 func (p *RelationalProvider) CreateDBCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -589,20 +1018,70 @@ func (p *RelationalProvider) CreateDBCluster(ctx context.Context, nr *model.Norm
 		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: "DBClusterIdentifier is required", HTTPStatus: http.StatusBadRequest}
 	}
 	engine := strParam(nr.Params, "Engine")
+	engineVersion := strParam(nr.Params, "EngineVersion")
+	if engineVersion == "" {
+		engineVersion = defaultEngineVersion(engine)
+	}
+	port := intParam(nr.Params, "Port", 0)
+	if port == 0 {
+		port = defaultPort(engine)
+	}
+	storageType := strParam(nr.Params, "StorageType")
+	if storageType == "" {
+		storageType = defaultStorageType(engine)
+	}
+	backupWindow := strParam(nr.Params, "PreferredBackupWindow")
+	if backupWindow == "" {
+		backupWindow = defaultBackupWindow()
+	}
+	maintenanceWindow := strParam(nr.Params, "PreferredMaintenanceWindow")
+	if maintenanceWindow == "" {
+		maintenanceWindow = defaultMaintenanceWindow()
+	}
+	engineMode := strParam(nr.Params, "EngineMode")
+	if engineMode == "" {
+		engineMode = "provisioned"
+	}
 	c := dbCluster{
-		DBClusterIdentifier:         id,
-		DBClusterArn:                nr.ResourceID("rds-cluster", id),
-		Status:                      "available",
-		Engine:                      engine,
-		EngineVersion:               strParam(nr.Params, "EngineVersion"),
-		MasterUsername:              strParam(nr.Params, "MasterUsername"),
-		DatabaseName:                strParam(nr.Params, "DatabaseName"),
-		Port:                        defaultPort(engine),
-		DBClusterParameterGroupName: strParam(nr.Params, "DBClusterParameterGroupName"),
+		DBClusterIdentifier:                id,
+		DBClusterArn:                       nr.ResourceID("rds-cluster", id),
+		DbClusterResourceId:                "cluster-" + newID(),
+		Status:                             "available",
+		Engine:                             engine,
+		EngineVersion:                      engineVersion,
+		EngineMode:                         engineMode,
+		MasterUsername:                     strParam(nr.Params, "MasterUsername"),
+		MasterUserPassword:                 strParam(nr.Params, "MasterUserPassword"),
+		DatabaseName:                       strParam(nr.Params, "DatabaseName"),
+		Port:                               port,
+		DBClusterParameterGroupName:        strParam(nr.Params, "DBClusterParameterGroupName"),
+		DBSubnetGroupName:                  strParam(nr.Params, "DBSubnetGroupName"),
+		VpcSecurityGroupIds:                parseVpcSecurityGroupIds(nr.Params),
+		AvailabilityZones:                  stringListParam(nr.Params, "AvailabilityZones.AvailabilityZone", "AvailabilityZones.member"),
+		BackupRetentionPeriod:              intParam(nr.Params, "BackupRetentionPeriod", 1),
+		PreferredBackupWindow:              backupWindow,
+		PreferredMaintenanceWindow:         maintenanceWindow,
+		StorageEncrypted:                   boolParam(nr.Params, "StorageEncrypted"),
+		KmsKeyId:                           strParam(nr.Params, "KmsKeyId"),
+		DeletionProtection:                 boolParam(nr.Params, "DeletionProtection"),
+		CopyTagsToSnapshot:                 boolParam(nr.Params, "CopyTagsToSnapshot"),
+		EnabledCloudwatchLogsExports:       stringListParam(nr.Params, "EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"),
+		MultiAZ:                            boolParam(nr.Params, "MultiAZ"),
+		StorageType:                        storageType,
+		Iops:                               intParam(nr.Params, "Iops", 0),
+		AllocatedStorage:                   intParam(nr.Params, "AllocatedStorage", 0),
+		PerformanceInsightsEnabled:         boolParam(nr.Params, "EnablePerformanceInsights"),
+		PerformanceInsightsKMSKeyId:        strParam(nr.Params, "PerformanceInsightsKMSKeyId"),
+		PerformanceInsightsRetentionPeriod: intParam(nr.Params, "PerformanceInsightsRetentionPeriod", 0),
+		IAMDatabaseAuthenticationEnabled:   boolParam(nr.Params, "EnableIAMDatabaseAuthentication"),
+		AutoMinorVersionUpgrade:            boolParamWithDefault(nr.Params, "AutoMinorVersionUpgrade", true),
+		MonitoringInterval:                 intParam(nr.Params, "MonitoringInterval", 0),
+		MonitoringRoleArn:                  strParam(nr.Params, "MonitoringRoleArn"),
 	}
-	if c.EngineVersion == "" {
-		c.EngineVersion = "8.0"
+	if c.PerformanceInsightsEnabled && c.PerformanceInsightsRetentionPeriod == 0 {
+		c.PerformanceInsightsRetentionPeriod = 7
 	}
+	tags := extractRDSTags(nr.Params)
 	data, _ := json.Marshal(c)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data}); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -610,9 +1089,14 @@ func (p *RelationalProvider) CreateDBCluster(ctx context.Context, nr *model.Norm
 		}
 		return nil, err
 	}
+	if len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn, tags)
+	}
+	wire := c.toWire()
+	wire["TagList"] = tagsToList(tags)
 	return &model.ProviderResponse{
 		HTTPStatus: http.StatusOK,
-		Data:       map[string]any{"DBCluster": c.toWire()},
+		Data:       map[string]any{"DBCluster": wire},
 	}, nil
 }
 
@@ -628,7 +1112,9 @@ func (p *RelationalProvider) DescribeDBClusters(ctx context.Context, nr *model.N
 		}
 		var c dbCluster
 		json.Unmarshal(e.Data, &c)
-		return provider.OK(map[string]any{"DBClusters": []map[string]any{c.toWire()}}), nil
+		wire := c.toWire()
+		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn))
+		return provider.OK(map[string]any{"DBClusters": []map[string]any{wire}}), nil
 	}
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtDBCluster, "")
 	if err != nil {
@@ -646,6 +1132,9 @@ func (p *RelationalProvider) DescribeDBClusters(ctx context.Context, nr *model.N
 		if vals, ok := filters["engine"]; ok && !matchesAny(c.Engine, vals) {
 			continue
 		}
+		if vals, ok := filters["dbi-resource-id"]; ok && !matchesAny(c.DbClusterResourceId, vals) {
+			continue
+		}
 		all = append(all, c)
 	}
 
@@ -658,7 +1147,9 @@ func (p *RelationalProvider) DescribeDBClusters(ctx context.Context, nr *model.N
 
 	list := make([]map[string]any, 0, len(page))
 	for _, c := range page {
-		list = append(list, c.toWire())
+		wire := c.toWire()
+		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn))
+		list = append(list, wire)
 	}
 	resp := map[string]any{"DBClusters": list}
 	if nextMarker != "" {
@@ -678,12 +1169,67 @@ func (p *RelationalProvider) ModifyDBCluster(ctx context.Context, nr *model.Norm
 	}
 	var c dbCluster
 	json.Unmarshal(e.Data, &c)
-	if v := strParam(nr.Params, "MasterUserPassword"); v != "" {
-		// accepted but not stored
+
+	setString := func(key string, dst *string) {
+		if v := strParam(nr.Params, key); v != "" {
+			*dst = v
+		}
 	}
+	setInt := func(key string, dst *int) {
+		if _, ok := nr.Params[key]; ok {
+			*dst = intParam(nr.Params, key, *dst)
+		}
+	}
+	setBool := func(key string, dst *bool) {
+		if _, ok := nr.Params[key]; ok {
+			*dst = boolParam(nr.Params, key)
+		}
+	}
+	setStringList := func(key string, prefixes []string, dst *[]string) {
+		for _, prefix := range prefixes {
+			if _, ok := nr.Params[prefix+".1"]; !ok {
+				continue
+			}
+			*dst = stringListParam(nr.Params, prefixes...)
+			return
+		}
+	}
+
+	setString("EngineVersion", &c.EngineVersion)
+	setString("EngineMode", &c.EngineMode)
+	setInt("Port", &c.Port)
+	setString("MasterUserPassword", &c.MasterUserPassword)
+	setString("DBClusterParameterGroupName", &c.DBClusterParameterGroupName)
+	setString("DBSubnetGroupName", &c.DBSubnetGroupName)
+	setStringList("VpcSecurityGroupIds", []string{"VpcSecurityGroupIds.VpcSecurityGroupId", "VpcSecurityGroupIds.member"}, &c.VpcSecurityGroupIds)
+	setInt("BackupRetentionPeriod", &c.BackupRetentionPeriod)
+	setString("PreferredBackupWindow", &c.PreferredBackupWindow)
+	setString("PreferredMaintenanceWindow", &c.PreferredMaintenanceWindow)
+	setBool("DeletionProtection", &c.DeletionProtection)
+	setBool("CopyTagsToSnapshot", &c.CopyTagsToSnapshot)
+	setStringList("EnableCloudwatchLogsExports", []string{"EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"}, &c.EnabledCloudwatchLogsExports)
+	if enabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.EnableLogTypes.member"); len(enabled) > 0 {
+		c.EnabledCloudwatchLogsExports = enabled
+	}
+	setBool("MultiAZ", &c.MultiAZ)
+	setString("StorageType", &c.StorageType)
+	setInt("Iops", &c.Iops)
+	setInt("AllocatedStorage", &c.AllocatedStorage)
+	setBool("EnablePerformanceInsights", &c.PerformanceInsightsEnabled)
+	setString("PerformanceInsightsKMSKeyId", &c.PerformanceInsightsKMSKeyId)
+	setInt("PerformanceInsightsRetentionPeriod", &c.PerformanceInsightsRetentionPeriod)
+	setBool("EnableIAMDatabaseAuthentication", &c.IAMDatabaseAuthenticationEnabled)
+	setBool("AutoMinorVersionUpgrade", &c.AutoMinorVersionUpgrade)
+	setInt("MonitoringInterval", &c.MonitoringInterval)
+	setString("MonitoringRoleArn", &c.MonitoringRoleArn)
+
 	data, _ := json.Marshal(c)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data})
-	return provider.OK(map[string]any{"DBClusterModified": c.toWire()}), nil
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
+	wire := c.toWire()
+	wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn))
+	return provider.OK(map[string]any{"DBClusterModified": wire}), nil
 }
 
 func (p *RelationalProvider) DeleteDBCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -699,6 +1245,7 @@ func (p *RelationalProvider) DeleteDBCluster(ctx context.Context, nr *model.Norm
 	json.Unmarshal(e.Data, &c)
 	c.Status = "deleting"
 	p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBCluster, id)
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, c.DBClusterArn)
 	return provider.OK(map[string]any{"DBClusterDeleted": c.toWire()}), nil
 }
 

@@ -57,6 +57,17 @@ resource "aws_subnet" "compat" {
   }
 }
 
+resource "aws_subnet" "compat_b" {
+  vpc_id            = aws_vpc.compat.id
+  cidr_block        = "10.100.2.0/24"
+  availability_zone = "us-east-1b"
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
 resource "aws_route_table" "compat" {
   vpc_id = aws_vpc.compat.id
 
@@ -64,6 +75,15 @@ resource "aws_route_table" "compat" {
     env = "compat-test"
     rev = var.rev
   }
+}
+
+resource "aws_db_subnet_group" "compat" {
+  name       = "jaiscloud-tf-subnets-${var.run_id}"
+  subnet_ids = [aws_subnet.compat.id, aws_subnet.compat_b.id]
+}
+
+data "aws_security_group" "default" {
+  name = "default"
 }
 
 # ── IAM ──────────────────────────────────────────────────────────────────────
@@ -118,6 +138,106 @@ resource "aws_rds_cluster_parameter_group" "compat" {
     name  = "statement_timeout"
     value = "5000"
   }
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+# ── RDS instance and cluster ─────────────────────────────────────────────────
+# Every Create/Modify input the provider reads must come back unchanged.
+resource "aws_db_instance" "compat" {
+  identifier     = "jaiscloud-tf-db-${var.run_id}"
+  engine         = "postgres"
+  engine_version = "15.4"
+  instance_class = "db.t3.medium"
+
+  allocated_storage = 100
+  storage_type      = "gp3"
+  iops              = 3000
+  storage_encrypted = true
+  kms_key_id        = aws_kms_key.compat.arn
+
+  ca_cert_identifier = "rds-ca-2019"
+
+  db_name  = "appdb"
+  username = "admin"
+  password = "password123"
+  port     = 5432
+
+  availability_zone    = "us-east-1b"
+  multi_az             = false
+  publicly_accessible  = true
+  db_subnet_group_name = aws_db_subnet_group.compat.name
+  vpc_security_group_ids = [
+    data.aws_security_group.default.id,
+  ]
+  parameter_group_name = aws_db_parameter_group.compat.name
+
+  backup_retention_period = 7
+  backup_window           = "04:00-04:30"
+  maintenance_window      = "sun:05:00-sun:05:30"
+
+  monitoring_interval = 60
+  monitoring_role_arn = aws_iam_role.compat.arn
+
+  performance_insights_enabled          = true
+  performance_insights_kms_key_id       = aws_kms_key.compat.arn
+  performance_insights_retention_period = 465
+
+  iam_database_authentication_enabled = true
+  auto_minor_version_upgrade          = false
+  enabled_cloudwatch_logs_exports     = ["postgresql"]
+  copy_tags_to_snapshot               = true
+  deletion_protection                 = false
+  skip_final_snapshot                 = true
+
+  tags = {
+    env = "compat-test"
+    rev = var.rev
+  }
+}
+
+resource "aws_rds_cluster" "compat" {
+  cluster_identifier = "jaiscloud-tf-cluster-${var.run_id}"
+  engine             = "aurora-postgresql"
+  engine_version     = "15.4"
+  engine_mode        = "provisioned"
+
+  master_username = "admin"
+  master_password = "password123"
+  database_name   = "appdb"
+  port            = 5432
+
+  backup_retention_period      = 7
+  preferred_backup_window      = "04:00-04:30"
+  preferred_maintenance_window = "sun:05:00-sun:05:30"
+
+  storage_encrypted = true
+  kms_key_id        = aws_kms_key.compat.arn
+
+  db_cluster_parameter_group_name = aws_rds_cluster_parameter_group.compat.name
+  db_subnet_group_name            = aws_db_subnet_group.compat.name
+  vpc_security_group_ids = [
+    data.aws_security_group.default.id,
+  ]
+
+  allocated_storage = 100
+  storage_type      = "aurora"
+
+  performance_insights_enabled          = true
+  performance_insights_kms_key_id       = aws_kms_key.compat.arn
+  performance_insights_retention_period = 465
+
+  iam_database_authentication_enabled = true
+  enabled_cloudwatch_logs_exports     = ["postgresql"]
+  copy_tags_to_snapshot               = true
+  deletion_protection                 = false
+  skip_final_snapshot                 = true
+
+  monitoring_interval = 60
+  monitoring_role_arn = aws_iam_role.compat.arn
 
   tags = {
     env = "compat-test"
