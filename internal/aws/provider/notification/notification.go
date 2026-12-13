@@ -823,7 +823,7 @@ func (p *SNSProvider) GetSubscriptionAttributes(ctx context.Context, nr *model.N
 		"PendingConfirmation":          pending,
 		"ConfirmationWasAuthenticated": "true",
 		"RawMessageDelivery":           "false",
-		"EffectiveDeliveryPolicy":      defaultEffectiveDeliveryPolicy,
+		"EffectiveDeliveryPolicy":      defaultSubscriptionEffectiveDeliveryPolicy,
 	}
 	for k, v := range sd.Attributes {
 		if v == "" {
@@ -848,7 +848,7 @@ func (p *SNSProvider) GetSubscriptionAttributes(ctx context.Context, nr *model.N
 	return provider.OK(map[string]any{"Attributes": attrs}), nil
 }
 
-const defaultEffectiveDeliveryPolicy = `{"healthyRetryPolicy":{"minDelayTarget":20,"maxDelayTarget":20,"numRetries":3,"numMaxDelayRetries":0,"numNoDelayRetries":0,"numMinDelayRetries":0,"backoffFunction":"linear"},"sicklyRetryPolicy":null,"throttlePolicy":null,"guaranteed":false}`
+const defaultSubscriptionEffectiveDeliveryPolicy = `{"healthyRetryPolicy":{"minDelayTarget":20,"maxDelayTarget":20,"numRetries":3,"numMaxDelayRetries":0,"numNoDelayRetries":0,"numMinDelayRetries":0,"backoffFunction":"linear"},"sicklyRetryPolicy":null,"throttlePolicy":null,"guaranteed":false}`
 
 func (p *SNSProvider) SetSubscriptionAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	sArn := strParam(nr.Params, "SubscriptionArn")
