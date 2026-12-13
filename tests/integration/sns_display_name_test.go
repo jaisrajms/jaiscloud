@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -170,6 +171,66 @@ func TestSNS_CreateTopic_FifoTopicFalseIsNotAConflict(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, aws.ToString(first.TopicArn), aws.ToString(again.TopicArn))
+}
+
+// A re-create that supplies an AWS default value is not a conflict with a
+// topic that never stored it.
+func TestSNS_CreateTopic_AWSDefaultValuesAreNotAConflict(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	client := newSNSClient(t)
+
+	first, err := client.CreateTopic(ctx, &awssns.CreateTopicInput{Name: aws.String("dn-defaults-topic")})
+	require.NoError(t, err)
+
+	again, err := client.CreateTopic(ctx, &awssns.CreateTopicInput{
+		Name: aws.String("dn-defaults-topic"),
+		Attributes: map[string]string{
+			"TracingConfig":      "PassThrough",
+			"SignatureVersion":   "1",
+			"MaximumMessageSize": "262144",
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, aws.ToString(first.TopicArn), aws.ToString(again.TopicArn))
+}
+
+func TestSNS_AddPermission_EmitsIAMPolicy(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	client := newSNSClient(t)
+
+	out, err := client.CreateTopic(ctx, &awssns.CreateTopicInput{Name: aws.String("dn-policy-topic")})
+	require.NoError(t, err)
+
+	_, err = client.AddPermission(ctx, &awssns.AddPermissionInput{
+		TopicArn:     out.TopicArn,
+		Label:        aws.String("publish"),
+		AWSAccountId: []string{"111122223333"},
+		ActionName:   []string{"Publish"},
+	})
+	require.NoError(t, err)
+
+	attrs, err := client.GetTopicAttributes(ctx, &awssns.GetTopicAttributesInput{TopicArn: out.TopicArn})
+	require.NoError(t, err)
+
+	var doc struct {
+		Statement []struct {
+			Sid       string `json:"Sid"`
+			Principal struct {
+				AWS any `json:"AWS"`
+			} `json:"Principal"`
+			Action   []string `json:"Action"`
+			Resource string   `json:"Resource"`
+		} `json:"Statement"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(attrs.Attributes["Policy"]), &doc))
+	require.Len(t, doc.Statement, 2)
+	stmt := doc.Statement[1]
+	assert.Equal(t, "publish", stmt.Sid)
+	assert.Equal(t, []any{"111122223333"}, stmt.Principal.AWS)
+	assert.Equal(t, []string{"SNS:Publish"}, stmt.Action)
+	assert.Equal(t, aws.ToString(out.TopicArn), stmt.Resource)
 }
 
 // A re-create must not wipe the FIFO deduplication cache, or a duplicate

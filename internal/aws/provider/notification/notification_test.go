@@ -66,10 +66,6 @@ func TestCreateTopic_AppliesAttributesAndTags(t *testing.T) {
 
 const testAccount = "000000000000"
 
-func testTopicARN(name string) string {
-	return "arn:aws:sns:us-east-1:" + testAccount + ":" + name
-}
-
 func createTopic(t *testing.T, routes map[string]provider.HandlerFunc, params map[string]any) string {
 	t.Helper()
 	data := callSNS(t, routes, "CreateTopic", params)
@@ -211,15 +207,143 @@ func TestCreateTopic_DefaultPolicyAndOwner(t *testing.T) {
 
 	assert.Equal(t, testAccount, attrs["Owner"])
 	var policy struct {
+		Version   string `json:"Version"`
+		Id        string `json:"Id"`
 		Statement []struct {
+			Sid       string `json:"Sid"`
+			Effect    string `json:"Effect"`
 			Principal struct {
 				AWS string `json:"AWS"`
 			} `json:"Principal"`
-			Resource string `json:"Resource"`
+			Action    []string                     `json:"Action"`
+			Resource  string                       `json:"Resource"`
+			Condition map[string]map[string]string `json:"Condition"`
 		} `json:"Statement"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(attrs["Policy"]), &policy))
+	assert.Equal(t, "2012-10-17", policy.Version)
+	assert.Equal(t, "__default_policy_ID", policy.Id)
 	require.Len(t, policy.Statement, 1)
-	assert.Equal(t, "*", policy.Statement[0].Principal.AWS)
-	assert.Equal(t, arn, policy.Statement[0].Resource)
+	stmt := policy.Statement[0]
+	assert.Equal(t, "__default_statement_ID", stmt.Sid)
+	assert.Equal(t, "Allow", stmt.Effect)
+	assert.Equal(t, "*", stmt.Principal.AWS)
+	assert.Equal(t, arn, stmt.Resource)
+	assert.ElementsMatch(t, []string{
+		"SNS:GetTopicAttributes", "SNS:SetTopicAttributes",
+		"SNS:AddPermission", "SNS:RemovePermission",
+		"SNS:DeleteTopic", "SNS:Subscribe",
+		"SNS:ListSubscriptionsByTopic", "SNS:Publish",
+	}, stmt.Action)
+	assert.Equal(t, testAccount, stmt.Condition["StringEquals"]["AWS:SourceOwner"])
+}
+
+// Topics persisted before DisplayNameSet existed carry the seeded topic name.
+// A read must repair that value without touching an explicitly different name.
+func TestGetTopicAttributes_NormalizesLegacyEntry(t *testing.T) {
+	ctx := context.Background()
+	rs := store.NewMemoryResourceStore()
+	p := notification.New(rs, sqsstore.NewMemoryMessageStore(), events.NewEventBus())
+	const arn = "arn:aws:sns:us-east-1:000000000000:legacy-topic"
+	raw := json.RawMessage(`{"TopicArn":"` + arn + `","Attributes":{"TopicArn":"` + arn + `","DisplayName":"legacy-topic","SubscriptionsConfirmed":"0"},"Tags":{}}`)
+	require.NoError(t, rs.Upsert(ctx, testAccount, "us-east-1", store.ResourceEntry{Type: "sns_topics", ID: arn, Data: raw}))
+
+	attrs := topicAttrs(t, p.Routes(), arn)
+	assert.Equal(t, "", attrs["DisplayName"])
+	assert.Equal(t, testAccount, attrs["Owner"])
+	assert.NotEmpty(t, attrs["Policy"])
+	var doc map[string]any
+	assert.NoError(t, json.Unmarshal([]byte(attrs["Policy"]), &doc))
+}
+
+func TestGetTopicAttributes_PreservesExplicitLegacyDisplayName(t *testing.T) {
+	ctx := context.Background()
+	rs := store.NewMemoryResourceStore()
+	p := notification.New(rs, sqsstore.NewMemoryMessageStore(), events.NewEventBus())
+	const arn = "arn:aws:sns:us-east-1:000000000000:legacy-custom"
+	raw := json.RawMessage(`{"TopicArn":"` + arn + `","Attributes":{"TopicArn":"` + arn + `","DisplayName":"custom-name"},"Tags":{}}`)
+	require.NoError(t, rs.Upsert(ctx, testAccount, "us-east-1", store.ResourceEntry{Type: "sns_topics", ID: arn, Data: raw}))
+
+	assert.Equal(t, "custom-name", topicAttrs(t, p.Routes(), arn)["DisplayName"])
+}
+
+// An explicit DisplayName equal to the topic name is intentional and must not
+// be mistaken for the old seeded default.
+func TestCreateTopic_ExplicitDisplayNameEqualToTopicIsPreserved(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+
+	arn := createTopic(t, routes, map[string]any{
+		"Name":       "same-name-topic",
+		"Attributes": map[string]string{"DisplayName": "same-name-topic"},
+	})
+	assert.Equal(t, "same-name-topic", topicAttrs(t, routes, arn)["DisplayName"])
+}
+
+func TestCreateTopic_AWSDefaultValuesAreNotAConflict(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+
+	arn := createTopic(t, routes, map[string]any{"Name": "defaults-topic"})
+	again := createTopic(t, routes, map[string]any{
+		"Name": "defaults-topic",
+		"Attributes": map[string]string{
+			"TracingConfig":      "PassThrough",
+			"SignatureVersion":   "1",
+			"MaximumMessageSize": "262144",
+		},
+	})
+	assert.Equal(t, arn, again)
+
+	_, err := routes["Notification.CreateTopic"](context.Background(), snsNR(map[string]any{
+		"Name":       "defaults-topic",
+		"Attributes": map[string]string{"SignatureVersion": "2"},
+	}))
+	require.Error(t, err)
+	var perr *model.ProviderError
+	require.ErrorAs(t, err, &perr)
+	assert.Equal(t, "InvalidParameter", perr.Code)
+}
+
+func TestCreateTopic_TagsFromConsoleMap(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+
+	arn := createTopic(t, routes, map[string]any{
+		"Name": "console-tags-topic",
+		"Tags": map[string]string{"env": "prod"},
+	})
+	tags := callSNS(t, routes, "ListTagsForResource", map[string]any{"ResourceArn": arn})
+	assert.Equal(t, []map[string]any{{"Key": "env", "Value": "prod"}}, tags["Tags"])
+}
+
+func TestAddPermission_PolicyShape(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+
+	arn := createTopic(t, routes, map[string]any{"Name": "perm-topic"})
+	callSNS(t, routes, "AddPermission", map[string]any{
+		"TopicArn":     arn,
+		"Label":        "publish",
+		"AWSAccountId": []string{"111122223333"},
+		"ActionName":   []string{"Publish"},
+	})
+
+	var doc struct {
+		Statement []struct {
+			Sid       string `json:"Sid"`
+			Principal struct {
+				AWS any `json:"AWS"`
+			} `json:"Principal"`
+			Action   []string `json:"Action"`
+			Resource string   `json:"Resource"`
+		} `json:"Statement"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(topicAttrs(t, routes, arn)["Policy"]), &doc))
+	require.Len(t, doc.Statement, 2) // default statement + the added one
+	stmt := doc.Statement[1]
+	assert.Equal(t, "publish", stmt.Sid)
+	assert.Equal(t, []any{"111122223333"}, stmt.Principal.AWS)
+	assert.Equal(t, []string{"SNS:Publish"}, stmt.Action)
+	assert.Equal(t, arn, stmt.Resource)
 }

@@ -145,24 +145,37 @@ func stringMapParam(v any) map[string]string {
 	}
 }
 
-// applyTagParam merges a []any of {Key,Value} tag objects into dst.
+// applyTagParam merges tag input into dst. The Query codec supplies a []any of
+// {Key,Value} objects; the console supplies a map[string]string. Accept both so
+// neither transport silently drops tags.
 func applyTagParam(dst map[string]string, raw any) {
 	if dst == nil {
 		return
 	}
-	tags, ok := raw.([]any)
-	if !ok {
-		return
-	}
-	for _, t := range tags {
-		tm, ok := t.(map[string]any)
-		if !ok {
-			continue
+	switch tags := raw.(type) {
+	case []any:
+		for _, t := range tags {
+			tm, ok := t.(map[string]any)
+			if !ok {
+				continue
+			}
+			k, _ := tm["Key"].(string)
+			v, _ := tm["Value"].(string)
+			if k != "" {
+				dst[k] = v
+			}
 		}
-		k, _ := tm["Key"].(string)
-		v, _ := tm["Value"].(string)
-		if k != "" {
-			dst[k] = v
+	case map[string]string:
+		for k, v := range tags {
+			if k != "" {
+				dst[k] = v
+			}
+		}
+	case map[string]any:
+		for k, v := range tags {
+			if k != "" {
+				dst[k] = fmt.Sprint(v)
+			}
 		}
 	}
 }
@@ -212,6 +225,10 @@ type topicData struct {
 	Attributes map[string]string `json:"Attributes"`
 	Tags       map[string]string `json:"Tags"`
 	CreatedAt  time.Time         `json:"CreatedAt"`
+	// DisplayNameSet records whether the caller chose the DisplayName. Entries
+	// written before this field existed have it false; normalizeTopic uses that
+	// to repair the topic-name value older versions seeded.
+	DisplayNameSet bool `json:"DisplayNameSet,omitempty"`
 	// DedupCache maps deduplication ID → unix expiry (FIFO topics only).
 	DedupCache map[string]int64 `json:"DedupCache,omitempty"`
 }
@@ -253,22 +270,64 @@ func defaultTopicPolicy(arn, account string) string {
 	return string(raw)
 }
 
+// topicAttrDefaults are the documented defaults for attributes that
+// GetTopicAttributes may omit. A re-create that supplies the default value is
+// not a conflict with a topic that never stored it; this mirrors the effective
+// value comparison CreateQueue uses (see provider/queue).
+var topicAttrDefaults = map[string]string{
+	"FifoTopic":                 "false",
+	"ContentBasedDeduplication": "false",
+	"TracingConfig":             "PassThrough",
+	"SignatureVersion":          "1",
+	"MaximumMessageSize":        "262144",
+}
+
 // topicAttrsConflict reports whether caller-supplied attributes disagree with
 // the stored topic. Only attributes present in the request are constraints: an
-// omitted attribute is not a conflict, as on AWS. AWS does not store explicit
-// boolean false (e.g. FifoTopic=false on a standard topic), so a supplied false
-// matches an absent attribute.
+// omitted attribute is not a conflict, as on AWS.
 func topicAttrsConflict(stored, supplied map[string]string) bool {
 	for k, v := range supplied {
 		have := stored[k]
-		if v == "false" && have == "" && (k == "FifoTopic" || k == "ContentBasedDeduplication") {
-			continue
+		if have == "" {
+			if def, ok := topicAttrDefaults[k]; ok && def == v {
+				continue
+			}
 		}
 		if have != v {
 			return true
 		}
 	}
 	return false
+}
+
+func topicNameFromARN(arn string) string {
+	if i := strings.LastIndex(arn, ":"); i >= 0 {
+		return arn[i+1:]
+	}
+	return arn
+}
+
+// normalizeTopic fills in the attributes real SNS always returns and repairs
+// the DisplayName value older emulator versions seeded with the topic name.
+// Entries written before DisplayNameSet existed are treated as not explicit, so
+// a value equal to the topic name is cleared while any other value is kept.
+func normalizeTopic(td *topicData, arn, account string) {
+	if td.TopicArn == "" {
+		td.TopicArn = arn
+	}
+	if td.Attributes == nil {
+		td.Attributes = map[string]string{}
+	}
+	if _, ok := td.Attributes["DisplayName"]; !ok ||
+		(!td.DisplayNameSet && td.Attributes["DisplayName"] == topicNameFromARN(arn)) {
+		td.Attributes["DisplayName"] = ""
+	}
+	if td.Attributes["Policy"] == "" {
+		td.Attributes["Policy"] = defaultTopicPolicy(arn, account)
+	}
+	if td.Attributes["Owner"] == "" {
+		td.Attributes["Owner"] = account
+	}
 }
 
 func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -281,6 +340,7 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 	// Snapshot the caller's attributes before adding defaults: only these
 	// constrain an existing topic on an idempotent re-create.
 	callerAttrs := stringMapParam(nr.Params["Attributes"])
+	displayNameSet := callerAttrs["DisplayName"] != ""
 	isFIFO := strings.HasSuffix(name, ".fifo")
 
 	// CreateTopic is idempotent. The atomic read-mutate-write keeps two
@@ -294,6 +354,7 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 				if err := json.Unmarshal(current.Data, &td); err != nil {
 					return store.ResourceEntry{}, err
 				}
+				normalizeTopic(&td, arn, nr.AccountID)
 				if topicAttrsConflict(td.Attributes, callerAttrs) {
 					return store.ResourceEntry{}, model.NewProviderError("InvalidParameter", errTopicExistsDifferentAttrs, 400)
 				}
@@ -322,10 +383,11 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 			}
 
 			td := topicData{
-				TopicArn:   arn,
-				Attributes: attrs,
-				Tags:       map[string]string{},
-				CreatedAt:  clock.Now(),
+				TopicArn:       arn,
+				Attributes:     attrs,
+				Tags:           map[string]string{},
+				CreatedAt:      clock.Now(),
+				DisplayNameSet: displayNameSet,
 			}
 			applyTagParam(td.Tags, nr.Params["Tags"])
 			raw, err := json.Marshal(td)
@@ -365,6 +427,9 @@ func (p *SNSProvider) GetTopicAttributes(ctx context.Context, nr *model.Normaliz
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Topic not found")
 	}
+	// Reads fill in attributes real SNS always returns, including for topics
+	// persisted by an older emulator.
+	normalizeTopic(&td, arn, nr.AccountID)
 	return provider.OK(map[string]any{"Attributes": td.Attributes}), nil
 }
 
@@ -376,7 +441,11 @@ func (p *SNSProvider) SetTopicAttributes(ctx context.Context, nr *model.Normaliz
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Topic not found")
 	}
+	normalizeTopic(&td, arn, nr.AccountID)
 	td.Attributes[attr] = val
+	if attr == "DisplayName" {
+		td.DisplayNameSet = true
+	}
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, td)
 }
 
@@ -860,6 +929,7 @@ func (p *SNSProvider) TagResource(ctx context.Context, nr *model.NormalizedReque
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Resource not found")
 	}
+	normalizeTopic(&td, arn, nr.AccountID)
 	if td.Tags == nil {
 		td.Tags = map[string]string{}
 	}
@@ -873,6 +943,7 @@ func (p *SNSProvider) UntagResource(ctx context.Context, nr *model.NormalizedReq
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Resource not found")
 	}
+	normalizeTopic(&td, arn, nr.AccountID)
 	if keys, ok := nr.Params["TagKeys"].([]any); ok {
 		for _, k := range keys {
 			delete(td.Tags, fmt.Sprintf("%v", k))

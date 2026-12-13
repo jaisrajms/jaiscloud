@@ -3,6 +3,7 @@ package notification
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -16,9 +17,7 @@ func (p *SNSProvider) AddPermission(ctx context.Context, nr *model.NormalizedReq
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Topic not found")
 	}
-	if td.Attributes == nil {
-		td.Attributes = map[string]string{}
-	}
+	normalizeTopic(&td, arn, nr.AccountID)
 
 	var doc map[string]any
 	if pol := td.Attributes["Policy"]; pol != "" {
@@ -35,11 +34,19 @@ func (p *SNSProvider) AddPermission(ctx context.Context, nr *model.NormalizedReq
 		}
 		filtered = append(filtered, s)
 	}
+	// Real SNS emits fully qualified SNS actions and an IAM principal object.
+	actions := extractSNSMemberList(nr.Params, "ActionName")
+	for i, action := range actions {
+		if !strings.HasPrefix(strings.ToUpper(action), "SNS:") {
+			actions[i] = "SNS:" + action
+		}
+	}
 	stmts = append(filtered, map[string]any{
 		"Sid":       label,
 		"Effect":    "Allow",
-		"Action":    extractSNSMemberList(nr.Params, "ActionName"),
-		"Principal": extractSNSMemberList(nr.Params, "AWSAccountId"),
+		"Action":    actions,
+		"Principal": map[string]any{"AWS": extractSNSMemberList(nr.Params, "AWSAccountId")},
+		"Resource":  arn,
 	})
 	doc["Statement"] = stmts
 	raw, _ := json.Marshal(doc)
@@ -56,6 +63,7 @@ func (p *SNSProvider) RemovePermission(ctx context.Context, nr *model.Normalized
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, "sns_topics", arn, &td); err != nil {
 		return nil, provider.StoreNotFoundError(err, "NotFound", "Topic not found")
 	}
+	normalizeTopic(&td, arn, nr.AccountID)
 	if td.Attributes != nil {
 		var doc map[string]any
 		if pol := td.Attributes["Policy"]; pol != "" {

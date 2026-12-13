@@ -14,8 +14,8 @@ func NewSNSTopicHandler(call Invoker) stackprovider.ResourceHandler {
 			name := propStr(props, "TopicName", logicalID)
 			params := map[string]any{"Name": name}
 			// DisplayName is an optional, no-interruption property, so it must
-			// be applied at create. Check presence directly: propStr collapses
-			// an explicit empty string into "absent".
+			// be applied at create. An explicit empty string is equivalent to
+			// unset, so only pass a non-empty value.
 			if v, ok := props["DisplayName"].(string); ok && v != "" {
 				params["Attributes"] = map[string]string{"DisplayName": v}
 			}
