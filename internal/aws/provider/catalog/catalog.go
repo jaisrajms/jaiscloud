@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"jaiscloud/internal/aws/catalogstore"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -173,51 +174,23 @@ func partitionID(db, table string, values []string) string {
 
 // ─── Database metadata ────────────────────────────────────────────────────────
 
-type glueDatabase struct {
-	Name         string            `json:"Name"`
-	OriginalName string            `json:"OriginalName,omitempty"` // preserves caller's casing
-	Description  string            `json:"Description"`
-	LocationUri  string            `json:"LocationUri,omitempty"`
-	Parameters   map[string]string `json:"Parameters,omitempty"`
-	CreateTime   time.Time         `json:"CreateTime"`
-}
+type glueDatabase = catalogstore.Database
 
 func (p *GlueProvider) saveDB(ctx context.Context, account, region string, db glueDatabase) error {
-	data, _ := json.Marshal(db)
-	entry := store.ResourceEntry{Type: rtDatabase, ID: dbID(db.Name), Data: data}
-	return p.resources.Upsert(ctx, account, region, entry)
+	return catalogstore.SaveDatabase(ctx, p.resources, account, region, db)
 }
 
 func (p *GlueProvider) loadDB(ctx context.Context, account, region, name string) (glueDatabase, error) {
-	e, err := p.resources.Get(ctx, account, region, rtDatabase, dbID(name))
-	if err == store.ErrNotFound {
+	db, ok := catalogstore.LoadDatabase(ctx, p.resources, account, region, name)
+	if !ok {
 		return glueDatabase{}, &model.ProviderError{Code: "NotFound", Message: fmt.Sprintf("Database %s not found", name), HTTPStatus: http.StatusBadRequest}
 	}
-	if err != nil {
-		return glueDatabase{}, err
-	}
-	var db glueDatabase
-	json.Unmarshal(e.Data, &db)
 	return db, nil
 }
 
 // ─── Table metadata ───────────────────────────────────────────────────────────
 
-type glueTable struct {
-	DatabaseName                  string            `json:"DatabaseName"`
-	OriginalDatabaseName          string            `json:"OriginalDatabaseName,omitempty"` // preserves caller's casing
-	Name                          string            `json:"Name"`
-	OriginalName                  string            `json:"OriginalName,omitempty"` // preserves caller's casing
-	Description                   string            `json:"Description,omitempty"`
-	Owner                         string            `json:"Owner,omitempty"`
-	TableType                     string            `json:"TableType,omitempty"`
-	Parameters                    map[string]string `json:"Parameters,omitempty"`
-	StorageDescriptor             map[string]any    `json:"StorageDescriptor,omitempty"`
-	PartitionKeys                 []map[string]any  `json:"PartitionKeys,omitempty"`
-	CreateTime                    time.Time         `json:"CreateTime"`
-	UpdateTime                    time.Time         `json:"UpdateTime"`
-	IsRegisteredWithLakeFormation bool              `json:"IsRegisteredWithLakeFormation,omitempty"`
-}
+type glueTable = catalogstore.Table
 
 func (p *GlueProvider) saveTable(ctx context.Context, account, region string, t glueTable) error {
 	data, _ := json.Marshal(t)
@@ -375,27 +348,7 @@ func (p *GlueProvider) DeleteDatabase(ctx context.Context, nr *model.NormalizedR
 	if _, err := p.loadDB(ctx, nr.AccountID, nr.Region, name); err != nil {
 		return nil, err
 	}
-	// Cascade: delete all partitions then tables belonging to this database
-	// Partitions use MD5 IDs — must full-scan and filter by DatabaseName
-	partEntries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtPartition, "")
-	for _, pe := range partEntries {
-		var part gluePartition
-		if json.Unmarshal(pe.Data, &part) == nil && strings.EqualFold(part.DatabaseName, name) {
-			_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtPartition, pe.ID)
-		}
-	}
-	tablePrefix := tableID(name, "")
-	tableEntries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtTable, tablePrefix)
-	for _, te := range tableEntries {
-		var t glueTable
-		if json.Unmarshal(te.Data, &t) == nil && strings.EqualFold(t.DatabaseName, name) {
-			_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtTable, te.ID)
-		}
-	}
-	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDatabase, dbID(name)); err != nil {
-		return nil, err
-	}
-	return provider.OK(map[string]any{}), nil
+	return provider.OK(map[string]any{}), catalogstore.DeleteDatabase(ctx, p.resources, nr.AccountID, nr.Region, name)
 }
 
 // ─── Table operations ─────────────────────────────────────────────────────────
