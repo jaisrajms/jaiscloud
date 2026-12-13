@@ -199,6 +199,20 @@ func backupActionFromRequest(r *http.Request) (string, map[string]string) {
 		}
 	case len(parts) == 2 && parts[0] == "untag" && m == http.MethodPost:
 		return "UntagResource", map[string]string{"ResourceArn": parts[1]}
+	case len(parts) == 1 && parts[0] == "account-settings":
+		switch m {
+		case http.MethodPut:
+			return "UpdateRegionSettings", nil
+		case http.MethodGet:
+			return "DescribeRegionSettings", nil
+		}
+	case len(parts) == 1 && parts[0] == "global-settings":
+		switch m {
+		case http.MethodPut:
+			return "UpdateGlobalSettings", nil
+		case http.MethodGet:
+			return "DescribeGlobalSettings", nil
+		}
 	}
 	return "", nil
 }

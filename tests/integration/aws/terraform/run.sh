@@ -148,6 +148,39 @@ check_state "route table tags round-trip" aws_route_table.compat \
 check_state "IAM role delete path and tags round-trip" aws_iam_role.compat \
   '"env" *= *"compat-test"' \
   '"rev" *= *"2"'
+check_state "IAM role permissions boundary round-trips" aws_iam_role.compat \
+  'permissions_boundary *= *"arn:aws:iam::'
+check_state "IAM user permissions boundary round-trips" aws_iam_user.compat \
+  'permissions_boundary *= *"arn:aws:iam::'
+check_state "security group rule description and tags round-trip" aws_vpc_security_group_ingress_rule.compat \
+  'description *= *"https"' \
+  '"env" *= *"compat-test"'
+check_state "security group egress rule round-trips" aws_vpc_security_group_egress_rule.compat \
+  'cidr_ipv4 *= *"10.0.0.0/8"'
+check_state "VPC endpoint service lookup resolves Kinesis" data.aws_vpc_endpoint_service.kinesis \
+  'service_name *= *"com.amazonaws.us-east-1.kinesis-streams"' \
+  'service_type *= *"Interface"'
+check_state "VPC endpoint service lookup resolves S3 Gateway" data.aws_vpc_endpoint_service.s3 \
+  'service_type *= *"Gateway"'
+check_state "interface VPC endpoint attributes round-trip" aws_vpc_endpoint.kinesis \
+  'service_name *= *"com.amazonaws.us-east-1.kinesis-streams"' \
+  'private_dns_enabled *= *true' \
+  'vpc_endpoint_type *= *"Interface"' \
+  'dns_entry' \
+  'network_interface_ids' \
+  '"env" *= *"compat-test"'
+check_state "gateway VPC endpoint route table round-trips" aws_vpc_endpoint.s3 \
+  'vpc_endpoint_type *= *"Gateway"' \
+  'route_table_ids'
+check_state "DB subnet group tags round-trip" aws_db_subnet_group.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "DB snapshot tags round-trip" aws_db_snapshot.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "DB option group tags round-trip" aws_db_option_group.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
 check_state "DB parameter group parameters round-trip" aws_db_parameter_group.compat \
   'max_connections' \
   '100' \
@@ -192,6 +225,23 @@ check_state "Backup selection round-trips" aws_backup_selection.compat \
   'plan_id *= *"' \
   'resources' \
   'arn:aws:s3:::'
+check_state "EBS default KMS key round-trips" aws_ebs_default_kms_key.compat \
+  'key_arn *= *"arn:aws:kms:'
+check_state "EBS encryption-by-default round-trips" aws_ebs_encryption_by_default.compat \
+  'enabled *= *true'
+check_state "CloudWatch log group tags round-trip" aws_cloudwatch_log_group.compat \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+check_state "SNS subscription attributes round-trip" aws_sns_topic_subscription.compat \
+  'raw_message_delivery *= *true' \
+  'filter_policy'
+check_state "Athena workgroup configuration round-trips" aws_athena_workgroup.compat \
+  'enforce_workgroup_configuration *= *true' \
+  'bytes_scanned_cutoff_per_query *= *10485760' \
+  'output_location *= *"s3://' \
+  '"env" *= *"compat-test"'
+check_state "Backup region settings round-trip" aws_backup_region_settings.compat \
+  'S3.*false'
 check_state "KMS returns CustomerMasterKeySpec" aws_kms_key.compat \
   'customer_master_key_spec *= *"SYMMETRIC_DEFAULT"' \
   'key_spec *= *"SYMMETRIC_DEFAULT"'

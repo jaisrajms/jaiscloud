@@ -65,6 +65,10 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 		"Backup.TagResource":                        p.TagResource,
 		"Backup.UntagResource":                      p.UntagResource,
 		"Backup.ListTags":                           p.ListTags,
+		"Backup.DescribeRegionSettings":             p.DescribeRegionSettings,
+		"Backup.UpdateRegionSettings":               p.UpdateRegionSettings,
+		"Backup.DescribeGlobalSettings":             p.DescribeGlobalSettings,
+		"Backup.UpdateGlobalSettings":               p.UpdateGlobalSettings,
 	}
 }
 

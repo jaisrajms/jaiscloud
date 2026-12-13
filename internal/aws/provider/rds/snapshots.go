@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"jaiscloud/internal/clock"
@@ -45,6 +46,12 @@ func (s dbSnapshot) toWire() map[string]any {
 	}
 }
 
+func (p *RelationalProvider) snapshotWire(ctx context.Context, account, region string, s dbSnapshot) map[string]any {
+	w := s.toWire()
+	w["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, account, region, s.ARN))
+	return w
+}
+
 func (p *RelationalProvider) CreateDBSnapshot(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	snapID := strParam(nr.Params, "DBSnapshotIdentifier")
 	instanceID := strParam(nr.Params, "DBInstanceIdentifier")
@@ -77,7 +84,10 @@ func (p *RelationalProvider) CreateDBSnapshot(ctx context.Context, nr *model.Nor
 		}
 		return nil, err
 	}
-	return provider.OK(map[string]any{"DBSnapshot": snap.toWire()}), nil
+	if tags := extractRDSTags(nr.Params); len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, snap.ARN, tags)
+	}
+	return provider.OK(map[string]any{"DBSnapshot": p.snapshotWire(ctx, nr.AccountID, nr.Region, snap)}), nil
 }
 
 func (p *RelationalProvider) DescribeDBSnapshots(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -96,7 +106,7 @@ func (p *RelationalProvider) DescribeDBSnapshots(ctx context.Context, nr *model.
 		if instanceID != "" && s.DBInstanceIdentifier != instanceID {
 			continue
 		}
-		snaps = append(snaps, s.toWire())
+		snaps = append(snaps, p.snapshotWire(ctx, nr.AccountID, nr.Region, s))
 	}
 	if snaps == nil {
 		snaps = []map[string]any{}
@@ -113,6 +123,7 @@ func (p *RelationalProvider) DeleteDBSnapshot(ctx context.Context, nr *model.Nor
 	var s dbSnapshot
 	_ = json.Unmarshal(e.Data, &s)
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBSnapshot, snapID)
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, s.ARN)
 	return provider.OK(map[string]any{"DBSnapshot": s.toWire()}), nil
 }
 
@@ -144,7 +155,19 @@ func (p *RelationalProvider) CopyDBSnapshot(ctx context.Context, nr *model.Norma
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBSnapshot, ID: tgtID, Data: data}); err == store.ErrAlreadyExists {
 		return nil, &model.ProviderError{Code: "DBSnapshotAlreadyExists", Message: "snapshot " + tgtID + " already exists", HTTPStatus: http.StatusBadRequest}
 	}
-	return provider.OK(map[string]any{"DBSnapshot": snap.toWire()}), nil
+	tags := map[string]string{}
+	if boolParam(nr.Params, "CopyTags") || len(extractRDSTags(nr.Params)) > 0 {
+		for k, v := range loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, src.ARN) {
+			tags[k] = v
+		}
+	}
+	for k, v := range extractRDSTags(nr.Params) {
+		tags[k] = v
+	}
+	if len(tags) > 0 {
+		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, snap.ARN, tags)
+	}
+	return provider.OK(map[string]any{"DBSnapshot": p.snapshotWire(ctx, nr.AccountID, nr.Region, snap)}), nil
 }
 
 // ─── Tagging ──────────────────────────────────────────────────────────────────
@@ -192,6 +215,9 @@ func saveRDSTags(ctx context.Context, res store.ResourceStore, account, region, 
 
 func (p *RelationalProvider) AddTagsToResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "ResourceName")
+	if !p.rdsResourceExists(ctx, nr.AccountID, nr.Region, arn) {
+		return nil, rdsResourceNotFound(arn)
+	}
 	newTags := extractRDSTags(nr.Params)
 	existing := loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, arn)
 	for k, v := range newTags {
@@ -203,6 +229,9 @@ func (p *RelationalProvider) AddTagsToResource(ctx context.Context, nr *model.No
 
 func (p *RelationalProvider) RemoveTagsFromResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "ResourceName")
+	if !p.rdsResourceExists(ctx, nr.AccountID, nr.Region, arn) {
+		return nil, rdsResourceNotFound(arn)
+	}
 	keys := extractRDSTagKeys(nr.Params)
 	existing := loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, arn)
 	for _, k := range keys {
@@ -214,12 +243,52 @@ func (p *RelationalProvider) RemoveTagsFromResource(ctx context.Context, nr *mod
 
 func (p *RelationalProvider) ListTagsForResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "ResourceName")
+	if !p.rdsResourceExists(ctx, nr.AccountID, nr.Region, arn) {
+		return nil, rdsResourceNotFound(arn)
+	}
 	tags := loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, arn)
 	list := make([]map[string]any, 0, len(tags))
 	for k, v := range tags {
 		list = append(list, map[string]any{"Key": k, "Value": v})
 	}
 	return provider.OK(map[string]any{"TagList": list}), nil
+}
+
+func rdsResourceNotFound(arn string) *model.ProviderError {
+	return &model.ProviderError{Code: "ResourceNotFoundFault", Message: "The resource " + arn + " could not be found", HTTPStatus: http.StatusNotFound}
+}
+
+// rdsResourceExists checks the ARN against the modeled RDS stores. ARNs for
+// resource types JaisCloud does not model are accepted (and simply have no
+// tags), so clients that tag another RDS surface are not rejected.
+func (p *RelationalProvider) rdsResourceExists(ctx context.Context, account, region, arn string) bool {
+	parts := strings.Split(arn, ":")
+	if len(parts) < 6 || parts[2] != "rds" {
+		return false
+	}
+	resource := strings.Join(parts[5:], ":")
+	exists := func(resType, id string) bool {
+		_, err := p.resources.Get(ctx, account, region, resType, id)
+		return err == nil
+	}
+	switch {
+	case strings.HasPrefix(resource, "db:"):
+		return exists(rtDBInstance, strings.TrimPrefix(resource, "db:"))
+	case strings.HasPrefix(resource, "cluster:"):
+		return exists(rtDBCluster, strings.TrimPrefix(resource, "cluster:"))
+	case strings.HasPrefix(resource, "subgrp:"):
+		return exists(rtDBSubnetGroup, strings.TrimPrefix(resource, "subgrp:"))
+	case strings.HasPrefix(resource, "pg:"):
+		return exists(rtDBParameterGroup, strings.TrimPrefix(resource, "pg:"))
+	case strings.HasPrefix(resource, "cluster-pg:"):
+		return exists(rtDBClusterParameterGroup, strings.TrimPrefix(resource, "cluster-pg:"))
+	case strings.HasPrefix(resource, "snapshot:"):
+		return exists(rtDBSnapshot, strings.TrimPrefix(resource, "snapshot:"))
+	case strings.HasPrefix(resource, "og:"):
+		return exists(rtDBOptionGroup, strings.TrimPrefix(resource, "og:"))
+	default:
+		return true
+	}
 }
 
 // ─── DB Parameter Groups ──────────────────────────────────────────────────────
@@ -270,15 +339,11 @@ func parameterFromParams(params map[string]any, base string) (dbParameter, bool)
 		return dbParameter{}, false
 	}
 	applyMethod := strParam(params, base+".ApplyMethod")
-	if applyMethod == "" {
-		applyMethod = "immediate"
-	}
 	return dbParameter{
 		ParameterName:  name,
 		ParameterValue: strParam(params, base+".ParameterValue"),
 		ApplyMethod:    applyMethod,
 		Source:         "user",
-		ApplyType:      "dynamic",
 		DataType:       "string",
 		IsModifiable:   true,
 	}, true
@@ -321,17 +386,21 @@ func extractRDSClusterParameterNames(params map[string]any) []string {
 	return out
 }
 
-func upsertDBParameters(existing, incoming []dbParameter) []dbParameter {
+func upsertDBParameters(existing, incoming []dbParameter, family string) []dbParameter {
 	index := make(map[string]int, len(existing))
 	for i, p := range existing {
 		index[p.ParameterName] = i
 	}
 	for _, p := range incoming {
 		p.Source = "user"
+		p.ApplyType = applyTypeFor(family, p.ParameterName)
 		if p.ApplyMethod == "" {
-			p.ApplyMethod = "immediate"
+			if p.ApplyType == "static" {
+				p.ApplyMethod = "pending-reboot"
+			} else {
+				p.ApplyMethod = "immediate"
+			}
 		}
-		p.ApplyType = "dynamic"
 		p.DataType = "string"
 		p.IsModifiable = true
 		if i, ok := index[p.ParameterName]; ok {
@@ -440,7 +509,7 @@ func (p *RelationalProvider) ModifyDBParameterGroup(ctx context.Context, nr *mod
 	if err := json.Unmarshal(e.Data, &grp); err != nil {
 		return nil, err
 	}
-	grp.Parameters = upsertDBParameters(grp.Parameters, extractRDSParameters(nr.Params))
+	grp.Parameters = upsertDBParameters(grp.Parameters, extractRDSParameters(nr.Params), grp.DBParameterGroupFamily)
 	data, _ := json.Marshal(grp)
 	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBParameterGroup, ID: name, Data: data}); err != nil {
 		return nil, err
@@ -640,7 +709,7 @@ func (p *RelationalProvider) ModifyDBClusterParameterGroup(ctx context.Context, 
 	if err := json.Unmarshal(e.Data, &grp); err != nil {
 		return nil, err
 	}
-	grp.Parameters = upsertDBParameters(grp.Parameters, extractRDSParameters(nr.Params))
+	grp.Parameters = upsertDBParameters(grp.Parameters, extractRDSParameters(nr.Params), grp.DBParameterGroupFamily)
 	data, _ := json.Marshal(grp)
 	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBClusterParameterGroup, ID: name, Data: data}); err != nil {
 		return nil, err
@@ -730,4 +799,48 @@ func (p *RelationalProvider) DeleteDBClusterParameterGroup(ctx context.Context, 
 	}
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, nr.ResourceID("rds-cluster-pg", name))
 	return provider.OK(map[string]any{}), nil
+}
+
+// DescribeDBSnapshotAttributes reports the default restore attribute. The
+// Terraform aws_db_snapshot read path calls this after DescribeDBSnapshots.
+func (p *RelationalProvider) DescribeDBSnapshotAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "DBSnapshotIdentifier")
+	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBSnapshot, id); err != nil {
+		if err == store.ErrNotFound {
+			return nil, &model.ProviderError{Code: "DBSnapshotNotFound", Message: "snapshot " + id + " not found", HTTPStatus: http.StatusNotFound}
+		}
+		return nil, err
+	}
+	return provider.OK(map[string]any{"DBSnapshotAttributesResult": map[string]any{
+		"DBSnapshotIdentifier": id,
+		"DBSnapshotAttributes": []map[string]any{{
+			"AttributeName":   "restore",
+			"AttributeValues": []string{},
+		}},
+	}}), nil
+}
+
+func (p *RelationalProvider) ModifyDBSnapshotAttribute(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "DBSnapshotIdentifier")
+	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBSnapshot, id); err != nil {
+		if err == store.ErrNotFound {
+			return nil, &model.ProviderError{Code: "DBSnapshotNotFound", Message: "snapshot " + id + " not found", HTTPStatus: http.StatusNotFound}
+		}
+		return nil, err
+	}
+	values := []string{}
+	for i := 1; ; i++ {
+		v := strParam(nr.Params, fmt.Sprintf("ValuesToAdd.member.%d", i))
+		if v == "" {
+			break
+		}
+		values = append(values, v)
+	}
+	return provider.OK(map[string]any{"DBSnapshotAttributesResult": map[string]any{
+		"DBSnapshotIdentifier": id,
+		"DBSnapshotAttributes": []map[string]any{{
+			"AttributeName":   "restore",
+			"AttributeValues": values,
+		}},
+	}}), nil
 }

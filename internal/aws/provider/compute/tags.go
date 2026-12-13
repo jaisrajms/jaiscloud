@@ -92,6 +92,10 @@ func resourceTypeFromID(id string) string {
 		return "subnet"
 	case strings.HasPrefix(id, "sg-"):
 		return "security-group"
+	case strings.HasPrefix(id, "sgr-"):
+		return "security-group-rule"
+	case strings.HasPrefix(id, "vpce-"):
+		return "vpc-endpoint"
 	case strings.HasPrefix(id, "igw-"):
 		return "internet-gateway"
 	case strings.HasPrefix(id, "rtb-"):

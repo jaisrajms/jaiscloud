@@ -545,6 +545,12 @@ func roleInline(r map[string]any, detailed bool) string {
 		sb.WriteString(xmlTag("MaxSessionDuration", str(v)))
 	}
 	sb.WriteString(xmlTag("CreateDate", str(r["CreateDate"])))
+	if b, ok := r["PermissionsBoundary"].(map[string]any); ok {
+		sb.WriteString("<PermissionsBoundary>")
+		sb.WriteString(xmlTag("PermissionsBoundaryType", str(b["PermissionsBoundaryType"])))
+		sb.WriteString(xmlTag("PermissionsBoundaryArn", str(b["PermissionsBoundaryArn"])))
+		sb.WriteString("</PermissionsBoundary>")
+	}
 	if detailed {
 		sb.WriteString(tagsInline(r["Tags"]))
 	}
@@ -580,6 +586,12 @@ func userInline(u map[string]any, detailed bool) string {
 	sb.WriteString(xmlTag("Arn", str(u["Arn"])))
 	sb.WriteString(xmlTag("Path", str(u["Path"])))
 	sb.WriteString(xmlTag("CreateDate", str(u["CreateDate"])))
+	if b, ok := u["PermissionsBoundary"].(map[string]any); ok {
+		sb.WriteString("<PermissionsBoundary>")
+		sb.WriteString(xmlTag("PermissionsBoundaryType", str(b["PermissionsBoundaryType"])))
+		sb.WriteString(xmlTag("PermissionsBoundaryArn", str(b["PermissionsBoundaryArn"])))
+		sb.WriteString("</PermissionsBoundary>")
+	}
 	if detailed {
 		sb.WriteString(tagsInline(u["Tags"]))
 	}

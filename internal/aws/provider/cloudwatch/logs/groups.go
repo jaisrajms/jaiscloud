@@ -52,7 +52,7 @@ func (p *Provider) CreateLogGroup(ctx context.Context, nr *model.NormalizedReque
 				}
 			}
 			if len(tags) > 0 {
-				p.store.tags[arn] = tags
+				p.store.tags[normalizeLogGroupARN(arn)] = tags
 			}
 		}
 	}
@@ -76,7 +76,7 @@ func (p *Provider) DeleteLogGroup(_ context.Context, nr *model.NormalizedRequest
 	delete(p.store.streams, name)
 	delete(p.store.events, name)
 	delete(p.store.seqToken, name)
-	delete(p.store.tags, g.Arn)
+	delete(p.store.tags, normalizeLogGroupARN(g.Arn))
 	delete(p.store.groups, name)
 
 	return provider.OK(map[string]any{}), nil
@@ -213,10 +213,10 @@ func (p *Provider) TagLogGroup(_ context.Context, nr *model.NormalizedRequest) (
 
 	if tagsRaw, ok := nr.Params["tags"]; ok {
 		if tagsMap, ok := tagsRaw.(map[string]any); ok {
-			existing := p.store.tags[g.Arn]
+			existing := p.store.tags[normalizeLogGroupARN(g.Arn)]
 			if existing == nil {
 				existing = make(map[string]string)
-				p.store.tags[g.Arn] = existing
+				p.store.tags[normalizeLogGroupARN(g.Arn)] = existing
 			}
 			for k, v := range tagsMap {
 				if s, ok := v.(string); ok {
@@ -242,7 +242,7 @@ func (p *Provider) UntagLogGroup(_ context.Context, nr *model.NormalizedRequest)
 
 	if keysRaw, ok := nr.Params["tags"]; ok {
 		if keys, ok := keysRaw.([]any); ok {
-			existing := p.store.tags[g.Arn]
+			existing := p.store.tags[normalizeLogGroupARN(g.Arn)]
 			if existing != nil {
 				for _, k := range keys {
 					if ks, ok := k.(string); ok {
@@ -267,7 +267,7 @@ func (p *Provider) ListTagsLogGroup(_ context.Context, nr *model.NormalizedReque
 		return nil, err
 	}
 
-	tags := p.store.tags[g.Arn]
+	tags := p.store.tags[normalizeLogGroupARN(g.Arn)]
 	if tags == nil {
 		tags = map[string]string{}
 	}
@@ -282,19 +282,26 @@ func (p *Provider) ListTagsLogGroup(_ context.Context, nr *model.NormalizedReque
 
 // ─── ARN-based tagging (4.11) ─────────────────────────────────────────────────
 
-// groupByARN scans for a log group whose ARN matches. Must be called with at least a read lock.
+// groupByARN scans for a log group whose ARN matches. The trailing ":*" form
+// AWS returns from log-group discovery is accepted for tag operations. Must be
+// called with at least a read lock.
 func (s *memStore) groupByARN(arn string) *LogGroup {
+	base := normalizeLogGroupARN(arn)
 	for _, g := range s.groups {
-		if g.Arn == arn {
+		if normalizeLogGroupARN(g.Arn) == base {
 			return g
 		}
 	}
 	return nil
 }
 
+func normalizeLogGroupARN(arn string) string {
+	return strings.TrimSuffix(arn, ":*")
+}
+
 // TagResource adds tags to a log group identified by its ARN.
 func (p *Provider) TagResource(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	arn := paramStr(nr.Params, "resourceArn")
+	arn := normalizeLogGroupARN(paramStr(nr.Params, "resourceArn"))
 
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
@@ -316,7 +323,7 @@ func (p *Provider) TagResource(_ context.Context, nr *model.NormalizedRequest) (
 
 // UntagResource removes tags from a log group identified by its ARN.
 func (p *Provider) UntagResource(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	arn := paramStr(nr.Params, "resourceArn")
+	arn := normalizeLogGroupARN(paramStr(nr.Params, "resourceArn"))
 
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
@@ -333,16 +340,17 @@ func (p *Provider) UntagResource(_ context.Context, nr *model.NormalizedRequest)
 }
 
 // ListTagsForResource returns the tags for a log group identified by its ARN.
+// The response is a map, not a list: the SDK decodes `tags` as
+// map[string]*string.
 func (p *Provider) ListTagsForResource(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	arn := paramStr(nr.Params, "resourceArn")
+	arn := normalizeLogGroupARN(paramStr(nr.Params, "resourceArn"))
 
 	p.store.mu.RLock()
 	defer p.store.mu.RUnlock()
 
-	tags := p.store.tags[arn]
-	out := make([]map[string]any, 0, len(tags))
-	for k, v := range tags {
-		out = append(out, map[string]any{"Key": k, "Value": v})
+	out := make(map[string]string, len(p.store.tags[arn]))
+	for k, v := range p.store.tags[arn] {
+		out[k] = v
 	}
 	return provider.OK(map[string]any{"tags": out}), nil
 }

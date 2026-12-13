@@ -182,6 +182,56 @@ func buildRDSXML(action string, data map[string]any) string {
 		sb.WriteString(`</DBClusterParameterGroups>`)
 		return wrap("DescribeDBClusterParameterGroups", sb.String())
 	}
+	if v, ok := data["DBSnapshot"]; ok {
+		a := action
+		if a == "" {
+			a = "CreateDBSnapshot"
+		}
+		return wrap(a, encodeDBSnapshot(v))
+	}
+	if v, ok := data["DBSnapshotAttributesResult"]; ok {
+		a := action
+		if a == "" {
+			a = "DescribeDBSnapshotAttributes"
+		}
+		return wrap(a, encodeDBSnapshotAttributes(v))
+	}
+	if list, ok := data["DBSnapshots"]; ok {
+		var sb strings.Builder
+		sb.WriteString(`<DBSnapshots>`)
+		if items, ok := list.([]map[string]any); ok {
+			for _, item := range items {
+				sb.WriteString(encodeDBSnapshot(item))
+			}
+		}
+		sb.WriteString(`</DBSnapshots>`)
+		return wrap("DescribeDBSnapshots", sb.String())
+	}
+	if v, ok := data["OptionGroup"]; ok {
+		a := action
+		if a == "" {
+			a = "CreateOptionGroup"
+		}
+		return wrap(a, encodeDBOptionGroup(v))
+	}
+	if list, ok := data["OptionGroupsList"]; ok {
+		var sb strings.Builder
+		sb.WriteString(`<OptionGroupsList>`)
+		if items, ok := list.([]map[string]any); ok {
+			for _, item := range items {
+				sb.WriteString(encodeDBOptionGroup(item))
+			}
+		}
+		sb.WriteString(`</OptionGroupsList>`)
+		a := action
+		if a == "" {
+			a = "DescribeOptionGroups"
+		}
+		if marker := str(data["Marker"]); marker != "" {
+			sb.WriteString(xmlTag("Marker", marker))
+		}
+		return wrap(a, sb.String())
+	}
 	if list, ok := data["Parameters"]; ok {
 		var sb strings.Builder
 		sb.WriteString(`<Parameters>`)
@@ -596,6 +646,139 @@ func encodeDBSubnetGroup(v any) string {
 	sb.WriteString(`</Subnets>`)
 	sb.WriteString(`</DBSubnetGroup>`)
 	return sb.String()
+}
+
+func encodeDBSnapshot(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	fields := []string{
+		"DBSnapshotIdentifier", "DBInstanceIdentifier", "SnapshotCreateTime",
+		"Engine", "AllocatedStorage", "Status", "Port", "AvailabilityZone",
+		"VpcId", "InstanceCreateTime", "MasterUsername", "EngineVersion",
+		"LicenseModel", "SnapshotType", "Iops", "OptionGroupName",
+		"PercentProgress", "SourceRegion", "SourceDBSnapshotIdentifier",
+		"StorageType", "TdeCredentialArn", "Encrypted", "KmsKeyId",
+		"DBSnapshotArn", "Timezone", "IAMDatabaseAuthenticationEnabled",
+		"DbiResourceId",
+	}
+	var sb strings.Builder
+	sb.WriteString(`<DBSnapshot>`)
+	for _, field := range fields {
+		if value := str(m[field]); value != "" {
+			sb.WriteString(xmlTag(field, value))
+		}
+	}
+	if tags, ok := m["TagList"]; ok {
+		sb.WriteString(encodeRDSTagList(tags))
+	}
+	sb.WriteString(`</DBSnapshot>`)
+	return sb.String()
+}
+
+func encodeDBSnapshotAttributes(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(`<DBSnapshotAttributesResult>`)
+	sb.WriteString(xmlTag("DBSnapshotIdentifier", str(m["DBSnapshotIdentifier"])))
+	sb.WriteString(`<DBSnapshotAttributes>`)
+	for _, attr := range mapSlice(m["DBSnapshotAttributes"]) {
+		sb.WriteString(`<DBSnapshotAttribute>`)
+		sb.WriteString(xmlTag("AttributeName", str(attr["AttributeName"])))
+		sb.WriteString(`<AttributeValues>`)
+		for _, value := range stringSlice(attr["AttributeValues"]) {
+			sb.WriteString(xmlTag("AttributeValue", value))
+		}
+		sb.WriteString(`</AttributeValues>`)
+		sb.WriteString(`</DBSnapshotAttribute>`)
+	}
+	sb.WriteString(`</DBSnapshotAttributes>`)
+	sb.WriteString(`</DBSnapshotAttributesResult>`)
+	return sb.String()
+}
+
+func encodeDBOptionGroup(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(`<OptionGroup>`)
+	sb.WriteString(xmlTag("OptionGroupName", str(m["OptionGroupName"])))
+	sb.WriteString(xmlTag("OptionGroupDescription", str(m["OptionGroupDescription"])))
+	sb.WriteString(xmlTag("EngineName", str(m["EngineName"])))
+	sb.WriteString(xmlTag("MajorEngineVersion", str(m["MajorEngineVersion"])))
+	sb.WriteString(xmlTag("OptionGroupArn", str(m["OptionGroupArn"])))
+	sb.WriteString(xmlTag("AllowsVpcAndNonVpcInstanceMemberships", boolStr(m["AllowsVpcAndNonVpcInstanceMemberships"])))
+	sb.WriteString(`<Options>`)
+	for _, opt := range mapSlice(m["Options"]) {
+		sb.WriteString(encodeDBOption(opt))
+	}
+	sb.WriteString(`</Options>`)
+	sb.WriteString(`</OptionGroup>`)
+	return sb.String()
+}
+
+func encodeDBOption(m map[string]any) string {
+	var sb strings.Builder
+	sb.WriteString(`<Option>`)
+	sb.WriteString(xmlTag("OptionName", str(m["OptionName"])))
+	if desc := str(m["OptionDescription"]); desc != "" {
+		sb.WriteString(xmlTag("OptionDescription", desc))
+	}
+	sb.WriteString(xmlTag("Persistent", boolStrDefault(m["Persistent"], true)))
+	sb.WriteString(xmlTag("Permanent", boolStrDefault(m["Permanent"], false)))
+	if port := str(m["Port"]); port != "" {
+		sb.WriteString(xmlTag("Port", port))
+	}
+	if version := str(m["OptionVersion"]); version != "" {
+		sb.WriteString(xmlTag("OptionVersion", version))
+	}
+	if memberships := mapSlice(m["VpcSecurityGroupMemberships"]); len(memberships) > 0 {
+		sb.WriteString(`<VpcSecurityGroupMemberships>`)
+		for _, membership := range memberships {
+			sb.WriteString(`<VpcSecurityGroupMembership>`)
+			sb.WriteString(xmlTag("VpcSecurityGroupId", str(membership["VpcSecurityGroupId"])))
+			if status := str(membership["Status"]); status != "" {
+				sb.WriteString(xmlTag("Status", status))
+			}
+			sb.WriteString(`</VpcSecurityGroupMembership>`)
+		}
+		sb.WriteString(`</VpcSecurityGroupMemberships>`)
+	}
+	if settings := mapSlice(m["OptionSettings"]); len(settings) > 0 {
+		sb.WriteString(`<OptionSettings>`)
+		for _, setting := range settings {
+			sb.WriteString(`<OptionSetting>`)
+			sb.WriteString(xmlTag("Name", str(setting["Name"])))
+			sb.WriteString(xmlTag("Value", str(setting["Value"])))
+			if applyType := str(setting["ApplyType"]); applyType != "" {
+				sb.WriteString(xmlTag("ApplyType", applyType))
+			}
+			sb.WriteString(xmlTag("IsModifiable", boolStrDefault(setting["IsModifiable"], true)))
+			sb.WriteString(xmlTag("IsCollection", boolStrDefault(setting["IsCollection"], false)))
+			sb.WriteString(`</OptionSetting>`)
+		}
+		sb.WriteString(`</OptionSettings>`)
+	}
+	sb.WriteString(`</Option>`)
+	return sb.String()
+}
+
+func boolStrDefault(v any, def bool) string {
+	switch b := v.(type) {
+	case bool:
+		return boolStr(b)
+	case string:
+		if b != "" {
+			return b
+		}
+	}
+	return boolStr(def)
 }
 
 // flattenQueryValues converts url.Values to a flat map[string]any.

@@ -226,12 +226,17 @@ func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
 		// AMIs
 		"Compute.DescribeImages": p.DescribeImages,
 		// Security Groups
-		"Compute.CreateSecurityGroup":           p.CreateSecurityGroup,
-		"Compute.DescribeSecurityGroups":        p.DescribeSecurityGroups,
-		"Compute.DeleteSecurityGroup":           p.DeleteSecurityGroup,
-		"Compute.AuthorizeSecurityGroupIngress": p.AuthorizeSecurityGroupIngress,
-		"Compute.AuthorizeSecurityGroupEgress":  p.AuthorizeSecurityGroupEgress,
-		"Compute.RevokeSecurityGroupIngress":    p.RevokeSecurityGroupIngress,
+		"Compute.CreateSecurityGroup":                        p.CreateSecurityGroup,
+		"Compute.DescribeSecurityGroups":                     p.DescribeSecurityGroups,
+		"Compute.DeleteSecurityGroup":                        p.DeleteSecurityGroup,
+		"Compute.AuthorizeSecurityGroupIngress":              p.AuthorizeSecurityGroupIngress,
+		"Compute.AuthorizeSecurityGroupEgress":               p.AuthorizeSecurityGroupEgress,
+		"Compute.RevokeSecurityGroupIngress":                 p.RevokeSecurityGroupIngress,
+		"Compute.RevokeSecurityGroupEgress":                  p.RevokeSecurityGroupEgress,
+		"Compute.DescribeSecurityGroupRules":                 p.DescribeSecurityGroupRules,
+		"Compute.ModifySecurityGroupRules":                   p.ModifySecurityGroupRules,
+		"Compute.UpdateSecurityGroupRuleDescriptionsIngress": p.UpdateSecurityGroupRuleDescriptionsIngress,
+		"Compute.UpdateSecurityGroupRuleDescriptionsEgress":  p.UpdateSecurityGroupRuleDescriptionsEgress,
 		// Key Pairs
 		"Compute.CreateKeyPair":    p.CreateKeyPair,
 		"Compute.DescribeKeyPairs": p.DescribeKeyPairs,
@@ -276,6 +281,20 @@ func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
 		"Compute.CreateTags":   p.CreateTags,
 		"Compute.DeleteTags":   p.DeleteTags,
 		"Compute.DescribeTags": p.DescribeTags,
+		// VPC endpoints
+		"Compute.DescribeVpcEndpointServices": p.DescribeVpcEndpointServices,
+		"Compute.CreateVpcEndpoint":           p.CreateVpcEndpoint,
+		"Compute.DescribeVpcEndpoints":        p.DescribeVpcEndpoints,
+		"Compute.ModifyVpcEndpoint":           p.ModifyVpcEndpoint,
+		"Compute.DeleteVpcEndpoints":          p.DeleteVpcEndpoints,
+		"Compute.DescribePrefixLists":         p.DescribePrefixLists,
+		// EBS account defaults
+		"Compute.GetEbsDefaultKmsKeyId":         p.GetEbsDefaultKmsKeyId,
+		"Compute.ModifyEbsDefaultKmsKeyId":      p.ModifyEbsDefaultKmsKeyId,
+		"Compute.ResetEbsDefaultKmsKeyId":       p.ResetEbsDefaultKmsKeyId,
+		"Compute.GetEbsEncryptionByDefault":     p.GetEbsEncryptionByDefault,
+		"Compute.EnableEbsEncryptionByDefault":  p.EnableEbsEncryptionByDefault,
+		"Compute.DisableEbsEncryptionByDefault": p.DisableEbsEncryptionByDefault,
 	}
 }
 
@@ -1011,13 +1030,17 @@ func (p *ComputeProvider) DescribeImages(ctx context.Context, nr *model.Normaliz
 // ─── Security Group operations ────────────────────────────────────────────────
 
 type securityGroup struct {
-	GroupId      string            `json:"GroupId"`
-	GroupName    string            `json:"GroupName"`
-	Description  string            `json:"Description"`
-	VpcId        string            `json:"VpcId"`
-	OwnerId      string            `json:"OwnerId"`
-	IngressRules []map[string]any  `json:"IngressRules"`
-	EgressRules  []map[string]any  `json:"EgressRules"`
+	GroupId     string   `json:"GroupId"`
+	GroupName   string   `json:"GroupName"`
+	Description string   `json:"Description"`
+	VpcId       string   `json:"VpcId"`
+	OwnerId     string   `json:"OwnerId"`
+	Rules       []sgRule `json:"Rules,omitempty"`
+	// IngressRules/EgressRules are the pre-rule-ID representation. They are read
+	// only to migrate state written by an older version and are never persisted
+	// again.
+	IngressRules []map[string]any  `json:"IngressRules,omitempty"`
+	EgressRules  []map[string]any  `json:"EgressRules,omitempty"`
 	Tags         map[string]string `json:"Tags"`
 }
 
@@ -1027,6 +1050,9 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 	vpcId := strParam(nr.Params, "VpcId")
 	if name == "" {
 		return nil, &model.ProviderError{Code: "MissingParameter", Message: "GroupName is required", HTTPStatus: http.StatusBadRequest}
+	}
+	if vpcId == "" {
+		vpcId = p.defaultVPCID(ctx, nr.AccountID, nr.Region)
 	}
 	sgId := newID("sg")
 	if customId := extractCustomID(nr.Params); customId != "" {
@@ -1040,12 +1066,20 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 		Description: desc,
 		VpcId:       vpcId,
 		OwnerId:     nr.AccountID,
-		Tags:        tags,
+		Rules: []sgRule{{
+			SecurityGroupRuleId: newID("sgr"),
+			IsEgress:            true,
+			IpProtocol:          "-1",
+			FromPort:            "-1",
+			ToPort:              "-1",
+			CidrIpv4:            "0.0.0.0/0",
+		}},
+		Tags: tags,
 	}
 	data, _ := json.Marshal(sg)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtSecurityGroup, ID: sg.GroupId, Data: data}); err != nil {
 		if err == store.ErrAlreadyExists {
-			// Idempotent: return the existing subnet if same ID already exists.
+			// Idempotent: return the existing security group if the same ID exists.
 			if entry, getErr := p.resources.Get(ctx, nr.AccountID, nr.Region, rtSecurityGroup, sgId); getErr == nil {
 				var existing securityGroup
 				json.Unmarshal(entry.Data, &existing)
@@ -1075,6 +1109,7 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 	for _, e := range entries {
 		var sg securityGroup
 		json.Unmarshal(e.Data, &sg)
+		normalizeSGRules(&sg)
 		sg.Tags = loadResourceTags(ctx, p.resources, nr.AccountID, nr.Region, sg.GroupId)
 		if len(filterIds) > 0 && !containsStr(filterIds, sg.GroupId) {
 			continue
@@ -1082,22 +1117,14 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 		if !matchSecurityGroup(sg, filters) {
 			continue
 		}
-		ingress := sg.IngressRules
-		if ingress == nil {
-			ingress = []map[string]any{}
-		}
-		egress := sg.EgressRules
-		if egress == nil {
-			egress = []map[string]any{}
-		}
 		groups = append(groups, map[string]any{
 			"GroupId":      sg.GroupId,
 			"GroupName":    sg.GroupName,
 			"Description":  sg.Description,
 			"VpcId":        sg.VpcId,
 			"OwnerId":      sg.OwnerId,
-			"IngressRules": ingress,
-			"EgressRules":  egress,
+			"IngressRules": permissionsFromRules(sg.Rules, false),
+			"EgressRules":  permissionsFromRules(sg.Rules, true),
 			"Tags":         sg.Tags,
 		})
 	}
@@ -1119,126 +1146,37 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 
 func (p *ComputeProvider) DeleteSecurityGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "GroupId")
-	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtSecurityGroup, id); err == store.ErrNotFound {
+	sg, err := p.loadSecurityGroup(ctx, nr.AccountID, nr.Region, id)
+	if err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "InvalidGroup.NotFound", Message: fmt.Sprintf("The security group '%s' does not exist", id), HTTPStatus: http.StatusBadRequest}
 	}
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range sg.Rules {
+		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, r.SecurityGroupRuleId)
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, id)
+	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtSecurityGroup, id); err != nil && err != store.ErrNotFound {
+		return nil, err
+	}
 	return provider.OK(nil), nil
 }
 
 func (p *ComputeProvider) AuthorizeSecurityGroupIngress(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	return p.addSGRule(ctx, nr, true)
+	return p.addSGRules(ctx, nr, false)
 }
 
 func (p *ComputeProvider) AuthorizeSecurityGroupEgress(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	return p.addSGRule(ctx, nr, false)
+	return p.addSGRules(ctx, nr, true)
 }
 
 func (p *ComputeProvider) RevokeSecurityGroupIngress(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	id := strParam(nr.Params, "GroupId")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtSecurityGroup, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "InvalidGroup.NotFound", Message: "security group not found", HTTPStatus: http.StatusBadRequest}
-	}
-	var sg securityGroup
-	json.Unmarshal(e.Data, &sg)
-	toRevoke := parseSGRules(nr.Params)
-	sg.IngressRules = removeSGRules(sg.IngressRules, toRevoke)
-	data, _ := json.Marshal(sg)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtSecurityGroup, ID: id, Data: data})
-	return provider.OK(nil), nil
+	return p.revokeSGRules(ctx, nr, false)
 }
 
-func (p *ComputeProvider) addSGRule(ctx context.Context, nr *model.NormalizedRequest, ingress bool) (*model.ProviderResponse, error) {
-	id := strParam(nr.Params, "GroupId")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtSecurityGroup, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "InvalidGroup.NotFound", Message: "security group not found", HTTPStatus: http.StatusBadRequest}
-	}
-	var sg securityGroup
-	json.Unmarshal(e.Data, &sg)
-	rules := parseSGRules(nr.Params)
-	if ingress {
-		sg.IngressRules = append(sg.IngressRules, rules...)
-	} else {
-		sg.EgressRules = append(sg.EgressRules, rules...)
-	}
-	data, _ := json.Marshal(sg)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtSecurityGroup, ID: id, Data: data})
-	return provider.OK(nil), nil
-}
-
-// parseSGRules reads IpPermissions.N.{IpProtocol,FromPort,ToPort} and nested
-// IpPermissions.N.IpRanges.M.CidrIp from params into a slice of rule maps.
-func parseSGRules(params map[string]any) []map[string]any {
-	var rules []map[string]any
-	for i := 1; ; i++ {
-		proto, ok := params[fmt.Sprintf("IpPermissions.%d.IpProtocol", i)].(string)
-		if !ok || proto == "" {
-			break
-		}
-		rule := map[string]any{
-			"IpProtocol": proto,
-			"FromPort":   strParam(params, fmt.Sprintf("IpPermissions.%d.FromPort", i)),
-			"ToPort":     strParam(params, fmt.Sprintf("IpPermissions.%d.ToPort", i)),
-		}
-		var ipRanges []map[string]any
-		for j := 1; ; j++ {
-			cidr, ok := params[fmt.Sprintf("IpPermissions.%d.IpRanges.%d.CidrIp", i, j)].(string)
-			if !ok || cidr == "" {
-				break
-			}
-			ipRanges = append(ipRanges, map[string]any{"CidrIp": cidr})
-		}
-		if len(ipRanges) > 0 {
-			rule["IpRanges"] = ipRanges
-		}
-		var groupPairs []map[string]any
-		for j := 1; ; j++ {
-			groupID := strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.GroupId", i, j))
-			userID := strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.UserId", i, j))
-			if groupID == "" && userID == "" {
-				break
-			}
-			groupPairs = append(groupPairs, map[string]any{"GroupId": groupID, "UserId": userID})
-		}
-		if len(groupPairs) > 0 {
-			rule["UserIdGroupPairs"] = groupPairs
-		}
-		rules = append(rules, rule)
-	}
-	// Fallback: legacy single-rule without index (IpPermissions.1.*).
-	if len(rules) == 0 {
-		proto := strParam(params, "IpPermissions.1.IpProtocol")
-		if proto != "" {
-			rules = append(rules, map[string]any{
-				"IpProtocol": proto,
-				"FromPort":   strParam(params, "IpPermissions.1.FromPort"),
-				"ToPort":     strParam(params, "IpPermissions.1.ToPort"),
-			})
-		}
-	}
-	return rules
-}
-
-// removeSGRules removes from existing any rule whose (IpProtocol,FromPort,ToPort) matches a revoke entry.
-func removeSGRules(existing, toRevoke []map[string]any) []map[string]any {
-	result := existing[:0:0]
-	for _, e := range existing {
-		matched := false
-		for _, r := range toRevoke {
-			if strParam(e, "IpProtocol") == strParam(r, "IpProtocol") &&
-				strParam(e, "FromPort") == strParam(r, "FromPort") &&
-				strParam(e, "ToPort") == strParam(r, "ToPort") {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			result = append(result, e)
-		}
-	}
-	return result
+func (p *ComputeProvider) RevokeSecurityGroupEgress(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.revokeSGRules(ctx, nr, true)
 }
 
 // ─── Key Pair operations ──────────────────────────────────────────────────────
@@ -1815,11 +1753,34 @@ func (p *ComputeProvider) ModifySubnetAttribute(ctx context.Context, nr *model.N
 	return provider.OK(nil), nil
 }
 
-// DescribeNetworkInterfaces reports the emulated ENI view. JaisCloud does not
-// model ENIs, so the list is empty; Terraform still calls this before deleting
-// a subnet and expects a well-formed response.
+// DescribeNetworkInterfaces reports the emulated ENI view. Interface VPC
+// endpoints create one synthetic ENI per subnet; Terraform resolves those ENIs
+// to build the endpoint's subnet_configuration.
 func (p *ComputeProvider) DescribeNetworkInterfaces(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	return provider.OK(map[string]any{"NetworkInterfaces": []map[string]any{}}), nil
+	filterIDs := extractIndexedParam(nr.Params, "NetworkInterfaceId")
+	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtVpcEndpoint, "")
+	out := []map[string]any{}
+	for _, e := range entries {
+		var ep vpcEndpoint
+		if json.Unmarshal(e.Data, &ep) != nil {
+			continue
+		}
+		for _, subnetID := range ep.SubnetIds {
+			eniID := eniIDFor(ep.VpcEndpointId, subnetID)
+			if len(filterIDs) > 0 && !containsStr(filterIDs, eniID) {
+				continue
+			}
+			out = append(out, map[string]any{
+				"NetworkInterfaceId": eniID,
+				"VpcId":              ep.VpcId,
+				"SubnetId":           subnetID,
+				"Status":             "in-use",
+				"PrivateIpAddress":   "10.0.0.10",
+				"OwnerId":            nr.AccountID,
+			})
+		}
+	}
+	return provider.OK(map[string]any{"NetworkInterfaces": out}), nil
 }
 
 func subnetToWire(sn ec2Subnet) map[string]any {

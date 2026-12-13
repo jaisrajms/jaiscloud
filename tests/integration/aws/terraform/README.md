@@ -13,6 +13,10 @@ provider against the emulator:
 | `aws_sqs_queue` | dependent resource holding `kms_master_key_id`; it showed the changed key on plans. |
 | `aws_sns_topic` | `display_name` is optional and not computed; when the emulator echoed the topic name it planned a removal on every refresh. The unnamed topic and the refresh plan are the regression guard; the named topic pins the explicit read/update round-trip. |
 | `aws_s3_bucket_lifecycle_configuration` | the full rule document must round-trip (Filter empty/prefix/tag/And/size bounds, Expiration days/date/expired delete marker, NoncurrentVersionExpiration, AbortIncompleteMultipartUpload, Transitions, NoncurrentVersionTransitions) plus the `transition_default_minimum_object_size` header the provider waits on. |
+| `aws_security_group` + `aws_vpc_security_group_*_rule` | CreateSecurityGroup must seed the default egress rule; revoking it by properties must match; the rule resources pin the authorize-response rule ID, `DescribeSecurityGroupRules`, description updates and revoke-by-ID. |
+| `aws_iam_role` / `aws_iam_user` | `permissions_boundary` must round-trip through Create/Get/List and the Put/Delete boundary operations. |
+| `aws_db_subnet_group` / `aws_db_snapshot` / `aws_db_option_group` | tags must be readable via `ListTagsForResource`; snapshots must also return `DBSnapshotArn` and the restore attribute. |
+| `aws_vpc_endpoint` / `aws_vpc_endpoint_service` | `DescribeVpcEndpointServices` must resolve Interface and Gateway services; endpoint Create/Describe/Modify/Delete must round-trip service name, private DNS, subnets, security groups, route tables and policy. |
 
 ## Run
 
