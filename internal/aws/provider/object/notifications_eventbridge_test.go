@@ -30,6 +30,8 @@ func (c *captureEB) got() []map[string]any {
 
 func putNotifConfig(t *testing.T, p *ObjectProvider, bucket string, cfg map[string]any) {
 	t.Helper()
+	// PutBucketNotificationConfiguration, like AWS, requires the bucket to exist.
+	_ = p.meta.CreateBucket(context.Background(), bucket, nil)
 	nr := &model.NormalizedRequest{Params: map[string]any{"_bucket": bucket, "_notification_config": cfg}}
 	if _, err := p.PutBucketNotificationConfiguration(context.Background(), nr); err != nil {
 		t.Fatalf("PutBucketNotificationConfiguration: %v", err)
@@ -38,7 +40,7 @@ func putNotifConfig(t *testing.T, p *ObjectProvider, bucket string, cfg map[stri
 
 func waitForEntries(c *captureEB, want int) []map[string]any {
 	deadline := time.Now().Add(2 * time.Second) //nolint:clock test deadline is real elapsed time
-	for time.Now().Before(deadline) {            //nolint:clock
+	for time.Now().Before(deadline) {           //nolint:clock
 		if got := c.got(); len(got) >= want {
 			return got
 		}

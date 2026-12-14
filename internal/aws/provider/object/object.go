@@ -19,7 +19,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"jaiscloud/internal/aws/store/object"
@@ -32,12 +31,11 @@ import (
 
 // ObjectProvider handles all S3 operations.
 type ObjectProvider struct {
-	meta       objectstore.ObjectMetaStore
-	blobs      blobfs.BlobStore
-	resources  store.ResourceStore
-	notifStore sync.Map
-	bus        *events.EventBus
-	fanout     S3FanoutConfig
+	meta      objectstore.ObjectMetaStore
+	blobs     blobfs.BlobStore
+	resources store.ResourceStore
+	bus       *events.EventBus
+	fanout    S3FanoutConfig
 }
 
 func New(meta objectstore.ObjectMetaStore, blobs blobfs.BlobStore) *ObjectProvider {

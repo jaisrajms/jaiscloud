@@ -119,8 +119,8 @@ func TestLastUpdateStatusAndConflict(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Successful", got.Data["LastUpdateStatus"])
 	assert.Equal(t, "Active", got.Data["State"])
-	_, hasReason := got.Data["LastUpdateStatusReason"]
-	assert.False(t, hasReason)
+	assert.Equal(t, "", got.Data["LastUpdateStatusReason"])
+	assert.Equal(t, "", got.Data["LastUpdateStatusReasonCode"])
 
 	upd, err := p.UpdateFunctionConfiguration(context.Background(), newRequest(map[string]any{
 		"_function_name": "update-fn",
@@ -140,13 +140,13 @@ func TestLastUpdateStatusAndConflict(t *testing.T) {
 	assert.Equal(t, "ResourceConflictException", perr.Code)
 
 	// Once the window elapses the read settles to Successful and the reason
-	// fields disappear.
+	// fields become empty strings.
 	clock.SetGlobalClock(clock.FixedClock{T: base.Add(2 * time.Second)})
 	got, err = p.GetFunctionConfiguration(context.Background(), newRequest(map[string]any{"_function_name": "update-fn"}))
 	require.NoError(t, err)
 	assert.Equal(t, "Successful", got.Data["LastUpdateStatus"])
-	_, hasReason = got.Data["LastUpdateStatusReason"]
-	assert.False(t, hasReason)
+	assert.Equal(t, "", got.Data["LastUpdateStatusReason"])
+	assert.Equal(t, "", got.Data["LastUpdateStatusReasonCode"])
 
 	// And the next update is accepted again.
 	_, err = p.UpdateFunctionCode(context.Background(), newRequest(map[string]any{

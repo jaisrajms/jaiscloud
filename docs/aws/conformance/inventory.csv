@@ -768,66 +768,66 @@ kms,Key,UpdateAlias,full,no,yes,no,handler=internal/aws/key/provider.go:451; rou
 kms,Key,UpdateKeyDescription,full,no,no,yes,handler=internal/aws/key/provider.go:1982; route=internal/aws/key/provider.go:97; tf=aws_kms_key
 kms,Key,Verify,full,yes,yes,no,handler=internal/aws/key/provider.go:1238; route=internal/aws/key/provider.go:84
 kms,Key,VerifyMac,full,no,yes,no,handler=internal/aws/key/provider.go:1444; route=internal/aws/key/provider.go:90
-lambda,Function,AddPermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1579; route=internal/aws/provider/lambda/function.go:129
-lambda,Function,CreateAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1203; route=internal/aws/provider/lambda/function.go:113
+lambda,Function,AddPermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1581; route=internal/aws/provider/lambda/function.go:129
+lambda,Function,CreateAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1205; route=internal/aws/provider/lambda/function.go:113
 lambda,Function,CreateCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:36; route=internal/aws/provider/lambda/function.go:147
-lambda,Function,CreateEventSourceMapping,full,yes,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:151; route=internal/aws/provider/lambda/esm/esm.go:85
-lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:581; route=internal/aws/provider/lambda/function.go:101
-lambda,Function,CreateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1693; route=internal/aws/provider/lambda/function.go:133
-lambda,Function,DeleteAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1265; route=internal/aws/provider/lambda/function.go:116
+lambda,Function,CreateEventSourceMapping,full,yes,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:152; route=internal/aws/provider/lambda/esm/esm.go:86
+lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:583; route=internal/aws/provider/lambda/function.go:101
+lambda,Function,CreateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1695; route=internal/aws/provider/lambda/function.go:133
+lambda,Function,DeleteAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1267; route=internal/aws/provider/lambda/function.go:116
 lambda,Function,DeleteCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:88; route=internal/aws/provider/lambda/function.go:150
-lambda,Function,DeleteEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:394; route=internal/aws/provider/lambda/esm/esm.go:89
-lambda,Function,DeleteFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:747; route=internal/aws/provider/lambda/function.go:104
+lambda,Function,DeleteEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:395; route=internal/aws/provider/lambda/esm/esm.go:90
+lambda,Function,DeleteFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:749; route=internal/aws/provider/lambda/function.go:104
 lambda,Function,DeleteFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:126; route=internal/aws/provider/lambda/function.go:154
-lambda,Function,DeleteFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1796; route=internal/aws/provider/lambda/function.go:140
+lambda,Function,DeleteFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1798; route=internal/aws/provider/lambda/function.go:140
 lambda,Function,DeleteFunctionEventInvokeConfig,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:78; route=internal/aws/provider/lambda/function.go:165
-lambda,Function,DeleteFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1744; route=internal/aws/provider/lambda/function.go:136
-lambda,Function,DeleteLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1400; route=internal/aws/provider/lambda/function.go:123
+lambda,Function,DeleteFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1746; route=internal/aws/provider/lambda/function.go:136
+lambda,Function,DeleteLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1402; route=internal/aws/provider/lambda/function.go:123
 lambda,Function,DeleteProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:124; route=internal/aws/provider/lambda/function.go:159
-lambda,Function,GetAccountSettings,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1811; route=internal/aws/provider/lambda/function.go:142
-lambda,Function,GetAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1236; route=internal/aws/provider/lambda/function.go:114
+lambda,Function,GetAccountSettings,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1813; route=internal/aws/provider/lambda/function.go:142
+lambda,Function,GetAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1238; route=internal/aws/provider/lambda/function.go:114
 lambda,Function,GetCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:58; route=internal/aws/provider/lambda/function.go:148
-lambda,Function,GetEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:250; route=internal/aws/provider/lambda/esm/esm.go:86
-lambda,Function,GetFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:709; route=internal/aws/provider/lambda/function.go:102
+lambda,Function,GetEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:251; route=internal/aws/provider/lambda/esm/esm.go:87
+lambda,Function,GetFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:711; route=internal/aws/provider/lambda/function.go:102
 lambda,Function,GetFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:115; route=internal/aws/provider/lambda/function.go:153
 lambda,Function,GetFunctionCodeZip,full,no,no,no,handler=internal/aws/provider/lambda/code.go:79; route=internal/aws/provider/lambda/function.go:144
-lambda,Function,GetFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1784; route=internal/aws/provider/lambda/function.go:139
-lambda,Function,GetFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:732; route=internal/aws/provider/lambda/function.go:103
+lambda,Function,GetFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1786; route=internal/aws/provider/lambda/function.go:139
+lambda,Function,GetFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:734; route=internal/aws/provider/lambda/function.go:103
 lambda,Function,GetFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:61; route=internal/aws/provider/lambda/function.go:163
-lambda,Function,GetFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1719; route=internal/aws/provider/lambda/function.go:134
+lambda,Function,GetFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1721; route=internal/aws/provider/lambda/function.go:134
 lambda,Function,GetLayerCodeZip,full,no,no,no,handler=internal/aws/provider/lambda/code.go:90; route=internal/aws/provider/lambda/function.go:145
-lambda,Function,GetLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1384; route=internal/aws/provider/lambda/function.go:121
-lambda,Function,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1655; route=internal/aws/provider/lambda/function.go:131
+lambda,Function,GetLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1386; route=internal/aws/provider/lambda/function.go:121
+lambda,Function,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1657; route=internal/aws/provider/lambda/function.go:131
 lambda,Function,GetProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:103; route=internal/aws/provider/lambda/function.go:158
 lambda,Function,InvokeAsync,full,no,no,no,handler=internal/aws/provider/lambda/asyncwrap.go:12; route=internal/aws/provider/lambda/function.go:168
-lambda,Function,InvokeFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:935; route=internal/aws/provider/lambda/function.go:108
-lambda,Function,ListAliases,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1274; route=internal/aws/provider/lambda/function.go:117
+lambda,Function,InvokeFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:937; route=internal/aws/provider/lambda/function.go:108
+lambda,Function,ListAliases,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1276; route=internal/aws/provider/lambda/function.go:117
 lambda,Function,ListCodeSigningConfigs,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:94; route=internal/aws/provider/lambda/function.go:151
-lambda,Function,ListEventSourceMappings,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:262; route=internal/aws/provider/lambda/esm/esm.go:87
+lambda,Function,ListEventSourceMappings,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:263; route=internal/aws/provider/lambda/esm/esm.go:88
 lambda,Function,ListFunctionEventInvokeConfigs,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:85; route=internal/aws/provider/lambda/function.go:166
-lambda,Function,ListFunctions,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:760; route=internal/aws/provider/lambda/function.go:105
+lambda,Function,ListFunctions,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:762; route=internal/aws/provider/lambda/function.go:105
 lambda,Function,ListFunctionsByCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:132; route=internal/aws/provider/lambda/function.go:155
-lambda,Function,ListLayerVersions,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1411; route=internal/aws/provider/lambda/function.go:122
-lambda,Function,ListLayers,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1432; route=internal/aws/provider/lambda/function.go:119
+lambda,Function,ListLayerVersions,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1413; route=internal/aws/provider/lambda/function.go:122
+lambda,Function,ListLayers,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1434; route=internal/aws/provider/lambda/function.go:119
 lambda,Function,ListProvisionedConcurrencyConfigs,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:143; route=internal/aws/provider/lambda/function.go:160
-lambda,Function,ListTags,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1528; route=internal/aws/provider/lambda/function.go:127
-lambda,Function,ListVersionsByFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1135; route=internal/aws/provider/lambda/function.go:111
-lambda,Function,PublishLayerVersion,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1339; route=internal/aws/provider/lambda/function.go:120
-lambda,Function,PublishVersion,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1103; route=internal/aws/provider/lambda/function.go:110
+lambda,Function,ListTags,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1530; route=internal/aws/provider/lambda/function.go:127
+lambda,Function,ListVersionsByFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1137; route=internal/aws/provider/lambda/function.go:111
+lambda,Function,PublishLayerVersion,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1341; route=internal/aws/provider/lambda/function.go:120
+lambda,Function,PublishVersion,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1105; route=internal/aws/provider/lambda/function.go:110
 lambda,Function,PutFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:106; route=internal/aws/provider/lambda/function.go:152
-lambda,Function,PutFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1764; route=internal/aws/provider/lambda/function.go:138
+lambda,Function,PutFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1766; route=internal/aws/provider/lambda/function.go:138
 lambda,Function,PutFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:38; route=internal/aws/provider/lambda/function.go:162
 lambda,Function,PutProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:65; route=internal/aws/provider/lambda/function.go:157
-lambda,Function,RemovePermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1632; route=internal/aws/provider/lambda/function.go:130
-lambda,Function,TagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1485; route=internal/aws/provider/lambda/function.go:125
-lambda,Function,UntagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1506; route=internal/aws/provider/lambda/function.go:126
-lambda,Function,UpdateAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1246; route=internal/aws/provider/lambda/function.go:115
+lambda,Function,RemovePermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1634; route=internal/aws/provider/lambda/function.go:130
+lambda,Function,TagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1487; route=internal/aws/provider/lambda/function.go:125
+lambda,Function,UntagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1508; route=internal/aws/provider/lambda/function.go:126
+lambda,Function,UpdateAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1248; route=internal/aws/provider/lambda/function.go:115
 lambda,Function,UpdateCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:67; route=internal/aws/provider/lambda/function.go:149
-lambda,Function,UpdateEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:306; route=internal/aws/provider/lambda/esm/esm.go:88
-lambda,Function,UpdateFunctionCode,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:834; route=internal/aws/provider/lambda/function.go:107
-lambda,Function,UpdateFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:789; route=internal/aws/provider/lambda/function.go:106
+lambda,Function,UpdateEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:307; route=internal/aws/provider/lambda/esm/esm.go:89
+lambda,Function,UpdateFunctionCode,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:836; route=internal/aws/provider/lambda/function.go:107
+lambda,Function,UpdateFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:791; route=internal/aws/provider/lambda/function.go:106
 lambda,Function,UpdateFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:73; route=internal/aws/provider/lambda/function.go:164
-lambda,Function,UpdateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1728; route=internal/aws/provider/lambda/function.go:135
+lambda,Function,UpdateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1730; route=internal/aws/provider/lambda/function.go:135
 logs,CloudWatchLogs,AssociateKmsKey,full,yes,yes,no,handler=internal/aws/provider/cloudwatch/logs/kms_policies.go:31; route=internal/aws/provider/cloudwatch/logs/logs.go:110
 logs,CloudWatchLogs,CancelExportTask,full,no,no,no,handler=internal/aws/provider/cloudwatch/logs/queries.go:242; route=internal/aws/provider/cloudwatch/logs/logs.go:134
 logs,CloudWatchLogs,CreateExportTask,full,no,yes,no,handler=internal/aws/provider/cloudwatch/logs/queries.go:175; route=internal/aws/provider/cloudwatch/logs/logs.go:132
@@ -1003,112 +1003,112 @@ route53,DNS,ListTagsForResource,metadata,yes,yes,yes,handler=internal/aws/provid
 route53,DNS,ListTagsForResources,metadata,no,no,yes,handler=internal/aws/provider/dns/dns.go:602; route=internal/aws/provider/dns/dns.go:48; tf=aws_route53_zone
 route53,DNS,UpdateHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:111; route=internal/aws/provider/dns/dns.go:52
 route53,DNS,UpdateHostedZoneComment,metadata,no,yes,yes,handler=internal/aws/provider/dns/extras.go:268; route=internal/aws/provider/dns/dns.go:59; tf=aws_route53_zone
-s3,Object,AbortMultipartUpload,full,no,yes,no,handler=internal/aws/provider/object/multipart.go:207; route=internal/aws/provider/object/object.go:81
-s3,Object,CompleteMultipartUpload,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:119; route=internal/aws/provider/object/object.go:80
-s3,Object,CopyObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:588; route=internal/aws/provider/object/object.go:71
-s3,Object,CreateAccessPoint,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:68; route=internal/aws/provider/object/object.go:131
-s3,Object,CreateBucket,full,yes,yes,yes,handler=internal/aws/provider/object/buckets.go:13; route=internal/aws/provider/object/object.go:61; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,CreateJob,full,no,yes,no,handler=internal/aws/provider/object/object.go:182; route=internal/aws/provider/object/object.go:182; stub=notImplemented
-s3,Object,CreateMultipartUpload,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:19; route=internal/aws/provider/object/object.go:77
-s3,Object,DeleteAccessPoint,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:166; route=internal/aws/provider/object/object.go:134
-s3,Object,DeleteAccessPointPolicy,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:208; route=internal/aws/provider/object/object.go:137
-s3,Object,DeleteBucket,full,no,yes,yes,handler=internal/aws/provider/object/buckets.go:58; route=internal/aws/provider/object/object.go:62; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketAnalyticsConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:216; route=internal/aws/provider/object/object.go:166; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketCors,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:332; route=internal/aws/provider/object/object.go:124; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketEncryption,full,no,yes,yes,handler=internal/aws/provider/object/versioning.go:334; route=internal/aws/provider/object/object.go:94; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketIntelligentTieringConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:255; route=internal/aws/provider/object/object.go:178; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketInventoryConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:229; route=internal/aws/provider/object/object.go:170; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketLifecycle,full,yes,yes,yes,handler=internal/aws/provider/object/lifecycle.go:138; route=internal/aws/provider/object/object.go:120; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketLogging,full,no,yes,yes,handler=internal/aws/provider/object/object.go:148; route=internal/aws/provider/object/object.go:148; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning; stub=notImplemented
-s3,Object,DeleteBucketMetricsConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:242; route=internal/aws/provider/object/object.go:174; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketOwnershipControls,full,no,no,yes,handler=internal/aws/provider/object/acl.go:272; route=internal/aws/provider/object/object.go:114; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketPolicy,full,no,yes,yes,handler=internal/aws/provider/object/acl.go:457; route=internal/aws/provider/object/object.go:142; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketReplication,full,no,yes,yes,handler=internal/aws/provider/object/acl.go:549; route=internal/aws/provider/object/object.go:151; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketTagging,full,no,yes,yes,handler=internal/aws/provider/object/versioning.go:172; route=internal/aws/provider/object/object.go:90; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteBucketWebsite,full,no,yes,yes,handler=internal/aws/provider/object/acl.go:491; route=internal/aws/provider/object/object.go:145; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:512; route=internal/aws/provider/object/object.go:70
-s3,Object,DeleteObjectTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:127; route=internal/aws/provider/object/object.go:87; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,DeleteObjects,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:791; route=internal/aws/provider/object/object.go:75
-s3,Object,DeletePublicAccessBlock,full,no,yes,no,handler=internal/aws/provider/object/bucket_config.go:107; route=internal/aws/provider/object/object.go:159
-s3,Object,DescribeJob,full,no,no,no,handler=internal/aws/provider/object/object.go:184; route=internal/aws/provider/object/object.go:184; stub=notImplemented
-s3,Object,GetAccessPoint,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:116; route=internal/aws/provider/object/object.go:132
-s3,Object,GetAccessPointPolicy,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:192; route=internal/aws/provider/object/object.go:136
-s3,Object,GetAccessPointPolicyStatus,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:223; route=internal/aws/provider/object/object.go:138
-s3,Object,GetBucketAccelerateConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:17; route=internal/aws/provider/object/object.go:153; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketAcl,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:118; route=internal/aws/provider/object/object.go:107; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketAnalyticsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:207; route=internal/aws/provider/object/object.go:163; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketCors,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:318; route=internal/aws/provider/object/object.go:123; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketEncryption,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:321; route=internal/aws/provider/object/object.go:93; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketIntelligentTieringConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:246; route=internal/aws/provider/object/object.go:175; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketInventoryConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:220; route=internal/aws/provider/object/object.go:167; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketLifecycleConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/lifecycle.go:112; route=internal/aws/provider/object/object.go:119; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketLocation,full,yes,yes,yes,handler=internal/aws/provider/object/buckets.go:86; route=internal/aws/provider/object/object.go:64; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketLogging,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:512; route=internal/aws/provider/object/object.go:147; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketMetricsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:233; route=internal/aws/provider/object/object.go:171; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketNotificationConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/notifications.go:182; route=internal/aws/provider/object/object.go:127; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketOwnershipControls,full,yes,no,yes,handler=internal/aws/provider/object/acl.go:258; route=internal/aws/provider/object/object.go:113; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketPolicy,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:444; route=internal/aws/provider/object/object.go:141; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketPolicyStatus,full,no,yes,yes,handler=internal/aws/provider/object/object.go:162; route=internal/aws/provider/object/object.go:162; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning; stub=notImplemented
-s3,Object,GetBucketReplication,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:536; route=internal/aws/provider/object/object.go:150; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketRequestPayment,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:48; route=internal/aws/provider/object/object.go:155; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:162; route=internal/aws/provider/object/object.go:89; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketVersioning,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:365; route=internal/aws/provider/object/object.go:97; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetBucketWebsite,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:478; route=internal/aws/provider/object/object.go:144; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:241; route=internal/aws/provider/object/object.go:68
-s3,Object,GetObjectAcl,full,yes,yes,no,handler=internal/aws/provider/object/acl.go:195; route=internal/aws/provider/object/object.go:109
-s3,Object,GetObjectAttributes,full,no,yes,no,handler=internal/aws/provider/object/acl.go:365; route=internal/aws/provider/object/object.go:116
-s3,Object,GetObjectLegalHold,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:570; route=internal/aws/provider/object/object.go:105
-s3,Object,GetObjectLockConfiguration,full,yes,no,no,handler=internal/aws/provider/object/versioning.go:455; route=internal/aws/provider/object/object.go:101
-s3,Object,GetObjectRetention,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:529; route=internal/aws/provider/object/object.go:103
-s3,Object,GetObjectTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:113; route=internal/aws/provider/object/object.go:86; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,GetObjectTorrent,full,no,no,no,handler=internal/aws/provider/object/object.go:179; route=internal/aws/provider/object/object.go:179; stub=notImplemented
-s3,Object,GetPublicAccessBlock,full,yes,yes,no,handler=internal/aws/provider/object/bucket_config.go:79; route=internal/aws/provider/object/object.go:157
-s3,Object,HeadBucket,full,no,yes,no,handler=internal/aws/provider/object/buckets.go:94; route=internal/aws/provider/object/object.go:65
-s3,Object,HeadObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:439; route=internal/aws/provider/object/object.go:69
-s3,Object,ListAccessPoints,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:138; route=internal/aws/provider/object/object.go:133
-s3,Object,ListBucketAnalyticsConfigurations,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:210; route=internal/aws/provider/object/object.go:164; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,ListBucketIntelligentTieringConfigurations,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:249; route=internal/aws/provider/object/object.go:176; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,ListBucketInventoryConfigurations,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:223; route=internal/aws/provider/object/object.go:168; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,ListBucketMetricsConfigurations,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:236; route=internal/aws/provider/object/object.go:172; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,ListBuckets,full,no,yes,yes,handler=internal/aws/provider/object/buckets.go:72; route=internal/aws/provider/object/object.go:63; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,ListJobs,full,no,no,no,handler=internal/aws/provider/object/object.go:183; route=internal/aws/provider/object/object.go:183; stub=notImplemented
-s3,Object,ListMultipartUploads,full,no,yes,no,handler=internal/aws/provider/object/multipart.go:213; route=internal/aws/provider/object/object.go:82
-s3,Object,ListObjectVersions,full,yes,yes,no,handler=internal/aws/provider/object/versioning.go:374; route=internal/aws/provider/object/object.go:98
-s3,Object,ListObjectsV1,full,no,no,no,handler=internal/aws/provider/object/crud.go:710; route=internal/aws/provider/object/object.go:73
-s3,Object,ListObjectsV2,full,no,yes,no,handler=internal/aws/provider/object/crud.go:714; route=internal/aws/provider/object/object.go:74
-s3,Object,ListParts,full,no,yes,no,handler=internal/aws/provider/object/multipart.go:237; route=internal/aws/provider/object/object.go:83
-s3,Object,PutAccessPointPolicy,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:175; route=internal/aws/provider/object/object.go:135
-s3,Object,PutBucketAccelerateConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:31; route=internal/aws/provider/object/object.go:154; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketAcl,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:128; route=internal/aws/provider/object/object.go:108; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketAnalyticsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:213; route=internal/aws/provider/object/object.go:165; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketCors,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:284; route=internal/aws/provider/object/object.go:122; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketEncryption,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:290; route=internal/aws/provider/object/object.go:92; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketIntelligentTieringConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:252; route=internal/aws/provider/object/object.go:177; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketInventoryConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:226; route=internal/aws/provider/object/object.go:169; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketLifecycleConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/lifecycle.go:62; route=internal/aws/provider/object/object.go:118; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketLogging,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:501; route=internal/aws/provider/object/object.go:146; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketMetricsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:239; route=internal/aws/provider/object/object.go:173; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketNotificationConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/notifications.go:168; route=internal/aws/provider/object/object.go:126; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketOwnershipControls,full,yes,no,yes,handler=internal/aws/provider/object/acl.go:234; route=internal/aws/provider/object/object.go:112; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketPolicy,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:433; route=internal/aws/provider/object/object.go:140; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketReplication,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:525; route=internal/aws/provider/object/object.go:149; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketRequestPayment,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:62; route=internal/aws/provider/object/object.go:156; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:141; route=internal/aws/provider/object/object.go:88; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketVersioning,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:346; route=internal/aws/provider/object/object.go:96; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutBucketWebsite,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:467; route=internal/aws/provider/object/object.go:143; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:18; route=internal/aws/provider/object/object.go:67
-s3,Object,PutObjectAcl,full,yes,no,no,handler=internal/aws/provider/object/acl.go:205; route=internal/aws/provider/object/object.go:110
-s3,Object,PutObjectLegalHold,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:543; route=internal/aws/provider/object/object.go:104
-s3,Object,PutObjectLockConfiguration,full,yes,no,no,handler=internal/aws/provider/object/versioning.go:421; route=internal/aws/provider/object/object.go:100
-s3,Object,PutObjectRetention,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:468; route=internal/aws/provider/object/object.go:102
-s3,Object,PutObjectTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:91; route=internal/aws/provider/object/object.go:85; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_versioning
-s3,Object,PutPublicAccessBlock,full,yes,yes,no,handler=internal/aws/provider/object/bucket_config.go:93; route=internal/aws/provider/object/object.go:158
-s3,Object,RestoreObject,full,no,yes,no,handler=internal/aws/provider/object/bucket_config.go:263; route=internal/aws/provider/object/object.go:180
-s3,Object,SelectObjectContent,full,no,yes,no,handler=internal/aws/provider/object/acl.go:588; route=internal/aws/provider/object/object.go:129
-s3,Object,UpdateJobPriority,full,no,no,no,handler=internal/aws/provider/object/object.go:185; route=internal/aws/provider/object/object.go:185; stub=notImplemented
-s3,Object,UpdateJobStatus,full,no,no,no,handler=internal/aws/provider/object/object.go:186; route=internal/aws/provider/object/object.go:186; stub=notImplemented
-s3,Object,UploadPart,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:72; route=internal/aws/provider/object/object.go:78
-s3,Object,UploadPartCopy,full,yes,no,no,handler=internal/aws/provider/object/multipart.go:254; route=internal/aws/provider/object/object.go:79
+s3,Object,AbortMultipartUpload,full,no,yes,no,handler=internal/aws/provider/object/multipart.go:207; route=internal/aws/provider/object/object.go:79
+s3,Object,CompleteMultipartUpload,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:119; route=internal/aws/provider/object/object.go:78
+s3,Object,CopyObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:619; route=internal/aws/provider/object/object.go:69
+s3,Object,CreateAccessPoint,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:68; route=internal/aws/provider/object/object.go:129
+s3,Object,CreateBucket,full,yes,yes,yes,handler=internal/aws/provider/object/buckets.go:13; route=internal/aws/provider/object/object.go:59; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,CreateJob,full,no,yes,no,handler=internal/aws/provider/object/object.go:180; route=internal/aws/provider/object/object.go:180; stub=notImplemented
+s3,Object,CreateMultipartUpload,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:19; route=internal/aws/provider/object/object.go:75
+s3,Object,DeleteAccessPoint,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:166; route=internal/aws/provider/object/object.go:132
+s3,Object,DeleteAccessPointPolicy,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:208; route=internal/aws/provider/object/object.go:135
+s3,Object,DeleteBucket,full,yes,yes,yes,handler=internal/aws/provider/object/buckets.go:58; route=internal/aws/provider/object/object.go:60; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketAnalyticsConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:216; route=internal/aws/provider/object/object.go:164; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketCors,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:332; route=internal/aws/provider/object/object.go:122; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketEncryption,full,no,yes,yes,handler=internal/aws/provider/object/versioning.go:334; route=internal/aws/provider/object/object.go:92; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketIntelligentTieringConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:255; route=internal/aws/provider/object/object.go:176; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketInventoryConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:229; route=internal/aws/provider/object/object.go:168; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketLifecycle,full,yes,yes,yes,handler=internal/aws/provider/object/lifecycle.go:138; route=internal/aws/provider/object/object.go:118; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketLogging,full,no,yes,yes,handler=internal/aws/provider/object/object.go:146; route=internal/aws/provider/object/object.go:146; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object; stub=notImplemented
+s3,Object,DeleteBucketMetricsConfiguration,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:242; route=internal/aws/provider/object/object.go:172; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketOwnershipControls,full,no,no,yes,handler=internal/aws/provider/object/acl.go:272; route=internal/aws/provider/object/object.go:112; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketPolicy,full,no,yes,yes,handler=internal/aws/provider/object/acl.go:457; route=internal/aws/provider/object/object.go:140; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketReplication,full,no,yes,yes,handler=internal/aws/provider/object/acl.go:549; route=internal/aws/provider/object/object.go:149; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketTagging,full,no,yes,yes,handler=internal/aws/provider/object/versioning.go:172; route=internal/aws/provider/object/object.go:88; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteBucketWebsite,full,no,yes,yes,handler=internal/aws/provider/object/acl.go:491; route=internal/aws/provider/object/object.go:143; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:532; route=internal/aws/provider/object/object.go:68
+s3,Object,DeleteObjectTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:127; route=internal/aws/provider/object/object.go:85; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,DeleteObjects,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:822; route=internal/aws/provider/object/object.go:73
+s3,Object,DeletePublicAccessBlock,full,no,yes,no,handler=internal/aws/provider/object/bucket_config.go:107; route=internal/aws/provider/object/object.go:157
+s3,Object,DescribeJob,full,no,no,no,handler=internal/aws/provider/object/object.go:182; route=internal/aws/provider/object/object.go:182; stub=notImplemented
+s3,Object,GetAccessPoint,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:116; route=internal/aws/provider/object/object.go:130
+s3,Object,GetAccessPointPolicy,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:192; route=internal/aws/provider/object/object.go:134
+s3,Object,GetAccessPointPolicyStatus,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:223; route=internal/aws/provider/object/object.go:136
+s3,Object,GetBucketAccelerateConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:17; route=internal/aws/provider/object/object.go:151; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketAcl,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:118; route=internal/aws/provider/object/object.go:105; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketAnalyticsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:207; route=internal/aws/provider/object/object.go:161; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketCors,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:318; route=internal/aws/provider/object/object.go:121; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketEncryption,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:321; route=internal/aws/provider/object/object.go:91; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketIntelligentTieringConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:246; route=internal/aws/provider/object/object.go:173; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketInventoryConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:220; route=internal/aws/provider/object/object.go:165; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketLifecycleConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/lifecycle.go:112; route=internal/aws/provider/object/object.go:117; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketLocation,full,yes,yes,yes,handler=internal/aws/provider/object/buckets.go:86; route=internal/aws/provider/object/object.go:62; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketLogging,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:512; route=internal/aws/provider/object/object.go:145; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketMetricsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:233; route=internal/aws/provider/object/object.go:169; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketNotificationConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/notifications.go:331; route=internal/aws/provider/object/object.go:125; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketOwnershipControls,full,yes,no,yes,handler=internal/aws/provider/object/acl.go:258; route=internal/aws/provider/object/object.go:111; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketPolicy,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:444; route=internal/aws/provider/object/object.go:139; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketPolicyStatus,full,no,yes,yes,handler=internal/aws/provider/object/object.go:160; route=internal/aws/provider/object/object.go:160; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object; stub=notImplemented
+s3,Object,GetBucketReplication,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:536; route=internal/aws/provider/object/object.go:148; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketRequestPayment,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:48; route=internal/aws/provider/object/object.go:153; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:162; route=internal/aws/provider/object/object.go:87; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketVersioning,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:365; route=internal/aws/provider/object/object.go:95; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetBucketWebsite,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:478; route=internal/aws/provider/object/object.go:142; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:283; route=internal/aws/provider/object/object.go:66
+s3,Object,GetObjectAcl,full,yes,yes,no,handler=internal/aws/provider/object/acl.go:195; route=internal/aws/provider/object/object.go:107
+s3,Object,GetObjectAttributes,full,no,yes,no,handler=internal/aws/provider/object/acl.go:365; route=internal/aws/provider/object/object.go:114
+s3,Object,GetObjectLegalHold,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:570; route=internal/aws/provider/object/object.go:103
+s3,Object,GetObjectLockConfiguration,full,yes,no,no,handler=internal/aws/provider/object/versioning.go:455; route=internal/aws/provider/object/object.go:99
+s3,Object,GetObjectRetention,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:529; route=internal/aws/provider/object/object.go:101
+s3,Object,GetObjectTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:113; route=internal/aws/provider/object/object.go:84; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,GetObjectTorrent,full,no,no,no,handler=internal/aws/provider/object/object.go:177; route=internal/aws/provider/object/object.go:177; stub=notImplemented
+s3,Object,GetPublicAccessBlock,full,yes,yes,no,handler=internal/aws/provider/object/bucket_config.go:79; route=internal/aws/provider/object/object.go:155
+s3,Object,HeadBucket,full,no,yes,no,handler=internal/aws/provider/object/buckets.go:94; route=internal/aws/provider/object/object.go:63
+s3,Object,HeadObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:465; route=internal/aws/provider/object/object.go:67
+s3,Object,ListAccessPoints,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:138; route=internal/aws/provider/object/object.go:131
+s3,Object,ListBucketAnalyticsConfigurations,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:210; route=internal/aws/provider/object/object.go:162; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,ListBucketIntelligentTieringConfigurations,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:249; route=internal/aws/provider/object/object.go:174; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,ListBucketInventoryConfigurations,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:223; route=internal/aws/provider/object/object.go:166; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,ListBucketMetricsConfigurations,full,no,no,yes,handler=internal/aws/provider/object/bucket_config.go:236; route=internal/aws/provider/object/object.go:170; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,ListBuckets,full,no,yes,yes,handler=internal/aws/provider/object/buckets.go:72; route=internal/aws/provider/object/object.go:61; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,ListJobs,full,no,no,no,handler=internal/aws/provider/object/object.go:181; route=internal/aws/provider/object/object.go:181; stub=notImplemented
+s3,Object,ListMultipartUploads,full,no,yes,no,handler=internal/aws/provider/object/multipart.go:213; route=internal/aws/provider/object/object.go:80
+s3,Object,ListObjectVersions,full,yes,yes,no,handler=internal/aws/provider/object/versioning.go:374; route=internal/aws/provider/object/object.go:96
+s3,Object,ListObjectsV1,full,yes,no,no,handler=internal/aws/provider/object/crud.go:741; route=internal/aws/provider/object/object.go:71
+s3,Object,ListObjectsV2,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:745; route=internal/aws/provider/object/object.go:72
+s3,Object,ListParts,full,no,yes,no,handler=internal/aws/provider/object/multipart.go:237; route=internal/aws/provider/object/object.go:81
+s3,Object,PutAccessPointPolicy,full,no,yes,no,handler=internal/aws/provider/object/accesspoints.go:175; route=internal/aws/provider/object/object.go:133
+s3,Object,PutBucketAccelerateConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:31; route=internal/aws/provider/object/object.go:152; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketAcl,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:128; route=internal/aws/provider/object/object.go:106; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketAnalyticsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:213; route=internal/aws/provider/object/object.go:163; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketCors,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:284; route=internal/aws/provider/object/object.go:120; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketEncryption,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:290; route=internal/aws/provider/object/object.go:90; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketIntelligentTieringConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:252; route=internal/aws/provider/object/object.go:175; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketInventoryConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:226; route=internal/aws/provider/object/object.go:167; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketLifecycleConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/lifecycle.go:62; route=internal/aws/provider/object/object.go:116; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketLogging,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:501; route=internal/aws/provider/object/object.go:144; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketMetricsConfiguration,full,no,yes,yes,handler=internal/aws/provider/object/bucket_config.go:239; route=internal/aws/provider/object/object.go:171; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketNotificationConfiguration,full,yes,yes,yes,handler=internal/aws/provider/object/notifications.go:309; route=internal/aws/provider/object/object.go:124; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketOwnershipControls,full,yes,no,yes,handler=internal/aws/provider/object/acl.go:234; route=internal/aws/provider/object/object.go:110; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketPolicy,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:433; route=internal/aws/provider/object/object.go:138; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketReplication,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:525; route=internal/aws/provider/object/object.go:147; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketRequestPayment,full,yes,yes,yes,handler=internal/aws/provider/object/bucket_config.go:62; route=internal/aws/provider/object/object.go:154; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:141; route=internal/aws/provider/object/object.go:86; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketVersioning,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:346; route=internal/aws/provider/object/object.go:94; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutBucketWebsite,full,yes,yes,yes,handler=internal/aws/provider/object/acl.go:467; route=internal/aws/provider/object/object.go:141; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:60; route=internal/aws/provider/object/object.go:65
+s3,Object,PutObjectAcl,full,yes,no,no,handler=internal/aws/provider/object/acl.go:205; route=internal/aws/provider/object/object.go:108
+s3,Object,PutObjectLegalHold,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:543; route=internal/aws/provider/object/object.go:102
+s3,Object,PutObjectLockConfiguration,full,yes,no,no,handler=internal/aws/provider/object/versioning.go:421; route=internal/aws/provider/object/object.go:98
+s3,Object,PutObjectRetention,full,no,yes,no,handler=internal/aws/provider/object/versioning.go:468; route=internal/aws/provider/object/object.go:100
+s3,Object,PutObjectTagging,full,yes,yes,yes,handler=internal/aws/provider/object/versioning.go:91; route=internal/aws/provider/object/object.go:83; tf=aws_s3_bucket|aws_s3_bucket_lifecycle_configuration|aws_s3_bucket_notification|aws_s3_bucket_versioning|aws_s3_object
+s3,Object,PutPublicAccessBlock,full,yes,yes,no,handler=internal/aws/provider/object/bucket_config.go:93; route=internal/aws/provider/object/object.go:156
+s3,Object,RestoreObject,full,no,yes,no,handler=internal/aws/provider/object/bucket_config.go:263; route=internal/aws/provider/object/object.go:178
+s3,Object,SelectObjectContent,full,no,yes,no,handler=internal/aws/provider/object/acl.go:588; route=internal/aws/provider/object/object.go:127
+s3,Object,UpdateJobPriority,full,no,no,no,handler=internal/aws/provider/object/object.go:183; route=internal/aws/provider/object/object.go:183; stub=notImplemented
+s3,Object,UpdateJobStatus,full,no,no,no,handler=internal/aws/provider/object/object.go:184; route=internal/aws/provider/object/object.go:184; stub=notImplemented
+s3,Object,UploadPart,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:72; route=internal/aws/provider/object/object.go:76
+s3,Object,UploadPartCopy,full,yes,no,no,handler=internal/aws/provider/object/multipart.go:254; route=internal/aws/provider/object/object.go:77
 secretsmanager,Secret,BatchGetSecretValue,full,no,yes,no,handler=internal/aws/secret/provider.go:941; route=internal/aws/secret/provider.go:73
 secretsmanager,Secret,CancelRotateSecret,full,no,yes,no,handler=internal/aws/secret/provider.go:525; route=internal/aws/secret/provider.go:67
 secretsmanager,Secret,CreateSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:80; route=internal/aws/secret/provider.go:55

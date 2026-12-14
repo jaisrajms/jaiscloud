@@ -432,8 +432,10 @@ func cfgToWire(cfg functionConfig) map[string]any {
 		m["LastUpdateStatus"] = "Successful"
 	}
 	if m["LastUpdateStatus"] == "Successful" {
-		delete(m, "LastUpdateStatusReason")
-		delete(m, "LastUpdateStatusReasonCode")
+		// AWS reports both reason fields as empty strings once the update
+		// completes, so clients that read them do not see a missing member.
+		m["LastUpdateStatusReason"] = ""
+		m["LastUpdateStatusReasonCode"] = ""
 	}
 	if cfg.Environment != nil {
 		m["Environment"] = map[string]any{"Variables": cfg.Environment}

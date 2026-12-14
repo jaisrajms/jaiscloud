@@ -317,13 +317,18 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	if action == "DeleteObjects" && len(body) > 0 {
 		var deleteReq struct {
 			Objects []struct {
-				Key string `xml:"Key"`
+				Key       string `xml:"Key"`
+				VersionId string `xml:"VersionId"`
 			} `xml:"Object"`
 		}
 		if xml.Unmarshal(body, &deleteReq) == nil {
 			objs := make([]any, 0, len(deleteReq.Objects))
 			for _, o := range deleteReq.Objects {
-				objs = append(objs, map[string]any{"Key": o.Key})
+				entry := map[string]any{"Key": o.Key}
+				if o.VersionId != "" {
+					entry["VersionId"] = o.VersionId
+				}
+				objs = append(objs, entry)
 			}
 			params["Delete"] = map[string]any{"Object": objs}
 		}
@@ -1112,6 +1117,49 @@ func s3BuildXML(action string, data map[string]any) []byte {
 		}
 		sb.WriteString("</ListBucketResult>")
 
+	case "GetBucketNotificationConfiguration":
+		sb.WriteString(`<NotificationConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+		if qcs, ok := data["QueueConfigurations"].([]map[string]any); ok {
+			for _, q := range qcs {
+				sb.WriteString("<QueueConfiguration>")
+				if id := str(q["Id"]); id != "" {
+					sb.WriteString(xmlTag("Id", id))
+				}
+				sb.WriteString(xmlTag("Queue", str(q["QueueArn"])))
+				s3WriteNotificationEvents(&sb, q["Events"])
+				s3WriteNotificationFilter(&sb, q["Filter"])
+				sb.WriteString("</QueueConfiguration>")
+			}
+		}
+		if tcs, ok := data["TopicConfigurations"].([]map[string]any); ok {
+			for _, t := range tcs {
+				sb.WriteString("<TopicConfiguration>")
+				if id := str(t["Id"]); id != "" {
+					sb.WriteString(xmlTag("Id", id))
+				}
+				sb.WriteString(xmlTag("Topic", str(t["TopicArn"])))
+				s3WriteNotificationEvents(&sb, t["Events"])
+				s3WriteNotificationFilter(&sb, t["Filter"])
+				sb.WriteString("</TopicConfiguration>")
+			}
+		}
+		if lcs, ok := data["LambdaConfigurations"].([]map[string]any); ok {
+			for _, l := range lcs {
+				sb.WriteString("<CloudFunctionConfiguration>")
+				if id := str(l["Id"]); id != "" {
+					sb.WriteString(xmlTag("Id", id))
+				}
+				sb.WriteString(xmlTag("CloudFunction", str(l["LambdaFunctionArn"])))
+				s3WriteNotificationEvents(&sb, l["Events"])
+				s3WriteNotificationFilter(&sb, l["Filter"])
+				sb.WriteString("</CloudFunctionConfiguration>")
+			}
+		}
+		if _, ok := data["EventBridgeConfiguration"]; ok {
+			sb.WriteString("<EventBridgeConfiguration/>")
+		}
+		sb.WriteString("</NotificationConfiguration>")
+
 	case "GetBucketLocation":
 		lc := str(data["LocationConstraint"])
 		// S3 wire protocol represents us-east-1 as an empty LocationConstraint element.
@@ -1369,7 +1417,28 @@ func s3BuildXML(action string, data map[string]any) []byte {
 			for _, d := range deleted {
 				sb.WriteString("<Deleted>")
 				sb.WriteString(xmlTag("Key", str(d["Key"])))
+				if vid := str(d["VersionId"]); vid != "" {
+					sb.WriteString(xmlTag("VersionId", vid))
+				}
+				if dm, _ := d["DeleteMarker"].(bool); dm {
+					sb.WriteString(xmlTag("DeleteMarker", "true"))
+				}
+				if dmvid := str(d["DeleteMarkerVersionId"]); dmvid != "" {
+					sb.WriteString(xmlTag("DeleteMarkerVersionId", dmvid))
+				}
 				sb.WriteString("</Deleted>")
+			}
+		}
+		if errs, ok := data["Errors"].([]map[string]any); ok {
+			for _, e := range errs {
+				sb.WriteString("<Error>")
+				sb.WriteString(xmlTag("Key", str(e["Key"])))
+				if vid := str(e["VersionId"]); vid != "" {
+					sb.WriteString(xmlTag("VersionId", vid))
+				}
+				sb.WriteString(xmlTag("Code", str(e["Code"])))
+				sb.WriteString(xmlTag("Message", str(e["Message"])))
+				sb.WriteString("</Error>")
 			}
 		}
 		sb.WriteString("</DeleteResult>")
@@ -1487,6 +1556,48 @@ func s3BuildXML(action string, data map[string]any) []byte {
 		return nil
 	}
 	return []byte(sb.String())
+}
+
+// s3WriteNotificationEvents emits the flattened <Event> elements of a bucket
+// notification configuration entry.
+func s3WriteNotificationEvents(sb *strings.Builder, raw any) {
+	for _, e := range toStringSlice(raw) {
+		sb.WriteString(xmlTag("Event", e))
+	}
+}
+
+// s3WriteNotificationFilter emits <Filter><S3Key><FilterRule>… for a
+// notification configuration entry. An absent/empty filter produces no
+// element, matching AWS.
+func s3WriteNotificationFilter(sb *strings.Builder, raw any) {
+	filter, _ := raw.(map[string]any)
+	s3key, _ := filter["S3Key"].(map[string]any)
+	rawRules, ok := s3key["FilterRules"]
+	if !ok {
+		return
+	}
+	var rules []map[string]any
+	switch rv := rawRules.(type) {
+	case []map[string]any:
+		rules = rv
+	case []any:
+		for _, r := range rv {
+			if m, ok := r.(map[string]any); ok {
+				rules = append(rules, m)
+			}
+		}
+	}
+	if len(rules) == 0 {
+		return
+	}
+	sb.WriteString("<Filter><S3Key>")
+	for _, r := range rules {
+		sb.WriteString("<FilterRule>")
+		sb.WriteString(xmlTag("Name", str(r["Name"])))
+		sb.WriteString(xmlTag("Value", str(r["Value"])))
+		sb.WriteString("</FilterRule>")
+	}
+	sb.WriteString("</S3Key></Filter>")
 }
 
 // toStringSlice converts []string or []any (CORS rules stored as JSON) to []string.

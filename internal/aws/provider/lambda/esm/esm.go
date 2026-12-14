@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -611,7 +612,7 @@ func lambdaFunctionARN(nr *model.NormalizedRequest, name, qualifier string) stri
 	if nr.ResourceID != nil {
 		arn = nr.ResourceID(model.RTLambdaFunction, name)
 	} else {
-		arn = "arn:aws:lambda:" + nr.Region + ":" + nr.AccountID + ":function:" + name
+		arn = awsarn.ResourceID(nr.Region, nr.AccountID)(model.RTLambdaFunction, name)
 	}
 	if qualifier != "" {
 		arn += ":" + qualifier
