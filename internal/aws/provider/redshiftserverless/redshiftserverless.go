@@ -5,6 +5,7 @@ package redshiftserverless
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -191,7 +192,7 @@ func (p *Provider) CreateNamespace(ctx context.Context, nr *model.NormalizedRequ
 	}
 	data, _ := json.Marshal(ns)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtNamespace, ID: name, Data: data}); err != nil {
-		if err == store.ErrAlreadyExists {
+		if errors.Is(err, store.ErrAlreadyExists) {
 			return nil, model.NewProviderError("ConflictException", "Namespace already exists", http.StatusConflict)
 		}
 		return nil, err
@@ -269,6 +270,17 @@ func (p *Provider) CreateWorkgroup(ctx context.Context, nr *model.NormalizedRequ
 	if name == "" {
 		return nil, model.NewProviderError("ValidationException", "workgroupName is required", http.StatusBadRequest)
 	}
+	nsName := str(nr.Params, "namespaceName")
+	if nsName == "" {
+		return nil, model.NewProviderError("ValidationException", "namespaceName is required", http.StatusBadRequest)
+	}
+	var ns namespace
+	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtNamespace, nsName, &ns); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, model.NewProviderError("ResourceNotFoundException", "Namespace not found: "+nsName, http.StatusNotFound)
+		}
+		return nil, err
+	}
 	var params []map[string]any
 	if raw, ok := nr.Params["configParameters"].([]any); ok {
 		for _, item := range raw {
@@ -279,7 +291,7 @@ func (p *Provider) CreateWorkgroup(ctx context.Context, nr *model.NormalizedRequ
 	}
 	wg := workgroup{
 		WorkgroupName:      name,
-		NamespaceName:      str(nr.Params, "namespaceName"),
+		NamespaceName:      nsName,
 		WorkgroupArn:       nr.ResourceID("redshift-serverless-workgroup", name),
 		BaseCapacity:       intValue(nr.Params, "baseCapacity"),
 		ConfigParameters:   params,
@@ -287,7 +299,14 @@ func (p *Provider) CreateWorkgroup(ctx context.Context, nr *model.NormalizedRequ
 		Status:             "AVAILABLE",
 		CreationDate:       clock.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	}
-	if err := saveEntry(ctx, p.resources, nr.AccountID, nr.Region, rtWorkgroup, name, wg); err != nil {
+	data, _ := json.Marshal(wg)
+	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtWorkgroup, ID: name, Data: data}); err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			// AWS refuses a second workgroup with the same name; the held record
+			// is left untouched.
+			return nil, model.NewProviderError("ConflictException",
+				"The workgroup with name "+name+" already exists.", http.StatusConflict)
+		}
 		return nil, err
 	}
 	if tags := tagMap(nr.Params["tags"]); len(tags) > 0 {

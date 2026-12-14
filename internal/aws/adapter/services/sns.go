@@ -95,6 +95,8 @@ func flattenSNSParams(values url.Values) map[string]any {
 		"TopicArn", "Name", "SubscriptionArn", "Protocol", "Endpoint",
 		"Message", "Subject", "MessageStructure", "PhoneNumber",
 		"AttributeName", "AttributeValue", "ResourceArn",
+		// Platform applications and endpoints (mobile push)
+		"Platform", "PlatformApplicationArn", "EndpointArn", "CustomUserData",
 		// FIFO publish fields
 		"MessageGroupId", "MessageDeduplicationId",
 		// ConfirmSubscription
@@ -320,6 +322,51 @@ func buildSNSResult(action string, data map[string]any) string {
 			}
 		}
 		sb.WriteString("</Tags>")
+	case "CreatePlatformApplication":
+		sb.WriteString(xmlTag("PlatformApplicationArn", str(data["PlatformApplicationArn"])))
+	case "GetPlatformApplicationAttributes", "GetEndpointAttributes":
+		writeSNSAttributeMap(&sb, data["Attributes"])
+	case "ListPlatformApplications":
+		sb.WriteString("<PlatformApplications>")
+		if apps, ok := data["PlatformApplications"].([]map[string]any); ok {
+			for _, app := range apps {
+				sb.WriteString("<member>")
+				sb.WriteString(xmlTag("PlatformApplicationArn", str(app["PlatformApplicationArn"])))
+				writeSNSAttributeMap(&sb, app["Attributes"])
+				sb.WriteString("</member>")
+			}
+		}
+		sb.WriteString("</PlatformApplications>")
+	case "CreatePlatformEndpoint":
+		sb.WriteString(xmlTag("EndpointArn", str(data["EndpointArn"])))
+	case "ListEndpointsByPlatformApplication":
+		sb.WriteString("<Endpoints>")
+		if eps, ok := data["Endpoints"].([]map[string]any); ok {
+			for _, ep := range eps {
+				sb.WriteString("<member>")
+				sb.WriteString(xmlTag("EndpointArn", str(ep["EndpointArn"])))
+				writeSNSAttributeMap(&sb, ep["Attributes"])
+				sb.WriteString("</member>")
+			}
+		}
+		sb.WriteString("</Endpoints>")
 	}
 	return sb.String()
+}
+
+// writeSNSAttributeMap renders the <Attributes><entry><key/><value/></entry>…
+// map shape shared by the topic and mobile-push attribute reads.
+func writeSNSAttributeMap(sb *strings.Builder, raw any) {
+	attrs, ok := raw.(map[string]string)
+	if !ok {
+		return
+	}
+	sb.WriteString("<Attributes>")
+	for k, v := range attrs {
+		sb.WriteString("<entry>")
+		sb.WriteString(xmlTag("key", k))
+		sb.WriteString(xmlTag("value", v))
+		sb.WriteString("</entry>")
+	}
+	sb.WriteString("</Attributes>")
 }

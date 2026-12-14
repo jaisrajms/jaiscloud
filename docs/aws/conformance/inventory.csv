@@ -765,69 +765,69 @@ kms,Key,Sign,full,no,yes,no,handler=internal/aws/key/provider.go:1189; route=int
 kms,Key,TagResource,full,no,yes,yes,handler=internal/aws/key/provider.go:325; route=internal/aws/key/provider.go:59; tf=aws_kms_key
 kms,Key,UntagResource,full,no,yes,no,handler=internal/aws/key/provider.go:350; route=internal/aws/key/provider.go:60
 kms,Key,UpdateAlias,full,no,yes,no,handler=internal/aws/key/provider.go:451; route=internal/aws/key/provider.go:65
-kms,Key,UpdateKeyDescription,full,no,no,yes,handler=internal/aws/key/provider.go:1982; route=internal/aws/key/provider.go:97; tf=aws_kms_key
+kms,Key,UpdateKeyDescription,full,no,yes,yes,handler=internal/aws/key/provider.go:1982; route=internal/aws/key/provider.go:97; tf=aws_kms_key
 kms,Key,Verify,full,yes,yes,no,handler=internal/aws/key/provider.go:1238; route=internal/aws/key/provider.go:84
 kms,Key,VerifyMac,full,no,yes,no,handler=internal/aws/key/provider.go:1444; route=internal/aws/key/provider.go:90
-lambda,Function,AddPermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1579; route=internal/aws/provider/lambda/function.go:129
-lambda,Function,CreateAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1203; route=internal/aws/provider/lambda/function.go:113
+lambda,Function,AddPermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1597; route=internal/aws/provider/lambda/function.go:129
+lambda,Function,CreateAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1221; route=internal/aws/provider/lambda/function.go:113
 lambda,Function,CreateCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:36; route=internal/aws/provider/lambda/function.go:147
 lambda,Function,CreateEventSourceMapping,full,yes,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:151; route=internal/aws/provider/lambda/esm/esm.go:85
-lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:581; route=internal/aws/provider/lambda/function.go:101
-lambda,Function,CreateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1693; route=internal/aws/provider/lambda/function.go:133
-lambda,Function,DeleteAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1265; route=internal/aws/provider/lambda/function.go:116
+lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:593; route=internal/aws/provider/lambda/function.go:101
+lambda,Function,CreateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1711; route=internal/aws/provider/lambda/function.go:133
+lambda,Function,DeleteAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1283; route=internal/aws/provider/lambda/function.go:116
 lambda,Function,DeleteCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:88; route=internal/aws/provider/lambda/function.go:150
 lambda,Function,DeleteEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:394; route=internal/aws/provider/lambda/esm/esm.go:89
-lambda,Function,DeleteFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:747; route=internal/aws/provider/lambda/function.go:104
+lambda,Function,DeleteFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:765; route=internal/aws/provider/lambda/function.go:104
 lambda,Function,DeleteFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:126; route=internal/aws/provider/lambda/function.go:154
-lambda,Function,DeleteFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1796; route=internal/aws/provider/lambda/function.go:140
+lambda,Function,DeleteFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1814; route=internal/aws/provider/lambda/function.go:140
 lambda,Function,DeleteFunctionEventInvokeConfig,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:78; route=internal/aws/provider/lambda/function.go:165
-lambda,Function,DeleteFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1744; route=internal/aws/provider/lambda/function.go:136
-lambda,Function,DeleteLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1400; route=internal/aws/provider/lambda/function.go:123
+lambda,Function,DeleteFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1762; route=internal/aws/provider/lambda/function.go:136
+lambda,Function,DeleteLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1418; route=internal/aws/provider/lambda/function.go:123
 lambda,Function,DeleteProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:124; route=internal/aws/provider/lambda/function.go:159
-lambda,Function,GetAccountSettings,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1811; route=internal/aws/provider/lambda/function.go:142
-lambda,Function,GetAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1236; route=internal/aws/provider/lambda/function.go:114
+lambda,Function,GetAccountSettings,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1829; route=internal/aws/provider/lambda/function.go:142
+lambda,Function,GetAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1254; route=internal/aws/provider/lambda/function.go:114
 lambda,Function,GetCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:58; route=internal/aws/provider/lambda/function.go:148
 lambda,Function,GetEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:250; route=internal/aws/provider/lambda/esm/esm.go:86
-lambda,Function,GetFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:709; route=internal/aws/provider/lambda/function.go:102
+lambda,Function,GetFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:727; route=internal/aws/provider/lambda/function.go:102
 lambda,Function,GetFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:115; route=internal/aws/provider/lambda/function.go:153
 lambda,Function,GetFunctionCodeZip,full,no,no,no,handler=internal/aws/provider/lambda/code.go:79; route=internal/aws/provider/lambda/function.go:144
-lambda,Function,GetFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1784; route=internal/aws/provider/lambda/function.go:139
-lambda,Function,GetFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:732; route=internal/aws/provider/lambda/function.go:103
+lambda,Function,GetFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1802; route=internal/aws/provider/lambda/function.go:139
+lambda,Function,GetFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:750; route=internal/aws/provider/lambda/function.go:103
 lambda,Function,GetFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:61; route=internal/aws/provider/lambda/function.go:163
-lambda,Function,GetFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1719; route=internal/aws/provider/lambda/function.go:134
+lambda,Function,GetFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1737; route=internal/aws/provider/lambda/function.go:134
 lambda,Function,GetLayerCodeZip,full,no,no,no,handler=internal/aws/provider/lambda/code.go:90; route=internal/aws/provider/lambda/function.go:145
-lambda,Function,GetLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1384; route=internal/aws/provider/lambda/function.go:121
-lambda,Function,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1655; route=internal/aws/provider/lambda/function.go:131
+lambda,Function,GetLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1402; route=internal/aws/provider/lambda/function.go:121
+lambda,Function,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1673; route=internal/aws/provider/lambda/function.go:131
 lambda,Function,GetProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:103; route=internal/aws/provider/lambda/function.go:158
 lambda,Function,InvokeAsync,full,no,no,no,handler=internal/aws/provider/lambda/asyncwrap.go:12; route=internal/aws/provider/lambda/function.go:168
-lambda,Function,InvokeFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:935; route=internal/aws/provider/lambda/function.go:108
-lambda,Function,ListAliases,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1274; route=internal/aws/provider/lambda/function.go:117
+lambda,Function,InvokeFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:953; route=internal/aws/provider/lambda/function.go:108
+lambda,Function,ListAliases,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1292; route=internal/aws/provider/lambda/function.go:117
 lambda,Function,ListCodeSigningConfigs,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:94; route=internal/aws/provider/lambda/function.go:151
 lambda,Function,ListEventSourceMappings,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:262; route=internal/aws/provider/lambda/esm/esm.go:87
 lambda,Function,ListFunctionEventInvokeConfigs,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:85; route=internal/aws/provider/lambda/function.go:166
-lambda,Function,ListFunctions,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:760; route=internal/aws/provider/lambda/function.go:105
+lambda,Function,ListFunctions,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:778; route=internal/aws/provider/lambda/function.go:105
 lambda,Function,ListFunctionsByCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:132; route=internal/aws/provider/lambda/function.go:155
-lambda,Function,ListLayerVersions,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1411; route=internal/aws/provider/lambda/function.go:122
-lambda,Function,ListLayers,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1432; route=internal/aws/provider/lambda/function.go:119
+lambda,Function,ListLayerVersions,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1429; route=internal/aws/provider/lambda/function.go:122
+lambda,Function,ListLayers,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1450; route=internal/aws/provider/lambda/function.go:119
 lambda,Function,ListProvisionedConcurrencyConfigs,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:143; route=internal/aws/provider/lambda/function.go:160
-lambda,Function,ListTags,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1528; route=internal/aws/provider/lambda/function.go:127
-lambda,Function,ListVersionsByFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1135; route=internal/aws/provider/lambda/function.go:111
-lambda,Function,PublishLayerVersion,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1339; route=internal/aws/provider/lambda/function.go:120
-lambda,Function,PublishVersion,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1103; route=internal/aws/provider/lambda/function.go:110
+lambda,Function,ListTags,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1546; route=internal/aws/provider/lambda/function.go:127
+lambda,Function,ListVersionsByFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1153; route=internal/aws/provider/lambda/function.go:111
+lambda,Function,PublishLayerVersion,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1357; route=internal/aws/provider/lambda/function.go:120
+lambda,Function,PublishVersion,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1121; route=internal/aws/provider/lambda/function.go:110
 lambda,Function,PutFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:106; route=internal/aws/provider/lambda/function.go:152
-lambda,Function,PutFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1764; route=internal/aws/provider/lambda/function.go:138
+lambda,Function,PutFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1782; route=internal/aws/provider/lambda/function.go:138
 lambda,Function,PutFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:38; route=internal/aws/provider/lambda/function.go:162
 lambda,Function,PutProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:65; route=internal/aws/provider/lambda/function.go:157
-lambda,Function,RemovePermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1632; route=internal/aws/provider/lambda/function.go:130
-lambda,Function,TagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1485; route=internal/aws/provider/lambda/function.go:125
-lambda,Function,UntagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1506; route=internal/aws/provider/lambda/function.go:126
-lambda,Function,UpdateAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1246; route=internal/aws/provider/lambda/function.go:115
+lambda,Function,RemovePermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1650; route=internal/aws/provider/lambda/function.go:130
+lambda,Function,TagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1503; route=internal/aws/provider/lambda/function.go:125
+lambda,Function,UntagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1524; route=internal/aws/provider/lambda/function.go:126
+lambda,Function,UpdateAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1264; route=internal/aws/provider/lambda/function.go:115
 lambda,Function,UpdateCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:67; route=internal/aws/provider/lambda/function.go:149
 lambda,Function,UpdateEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:306; route=internal/aws/provider/lambda/esm/esm.go:88
-lambda,Function,UpdateFunctionCode,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:834; route=internal/aws/provider/lambda/function.go:107
-lambda,Function,UpdateFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:789; route=internal/aws/provider/lambda/function.go:106
+lambda,Function,UpdateFunctionCode,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:852; route=internal/aws/provider/lambda/function.go:107
+lambda,Function,UpdateFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:807; route=internal/aws/provider/lambda/function.go:106
 lambda,Function,UpdateFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:73; route=internal/aws/provider/lambda/function.go:164
-lambda,Function,UpdateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1728; route=internal/aws/provider/lambda/function.go:135
+lambda,Function,UpdateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1746; route=internal/aws/provider/lambda/function.go:135
 logs,CloudWatchLogs,AssociateKmsKey,full,yes,yes,no,handler=internal/aws/provider/cloudwatch/logs/kms_policies.go:31; route=internal/aws/provider/cloudwatch/logs/logs.go:110
 logs,CloudWatchLogs,CancelExportTask,full,no,no,no,handler=internal/aws/provider/cloudwatch/logs/queries.go:242; route=internal/aws/provider/cloudwatch/logs/logs.go:134
 logs,CloudWatchLogs,CreateExportTask,full,no,yes,no,handler=internal/aws/provider/cloudwatch/logs/queries.go:175; route=internal/aws/provider/cloudwatch/logs/logs.go:132
@@ -958,19 +958,19 @@ redshift-data,RedshiftData,DescribeStatement,metadata,yes,yes,no,handler=interna
 redshift-data,RedshiftData,ExecuteStatement,metadata,yes,yes,yes,handler=internal/aws/provider/redshiftdata/provider.go:188; route=internal/aws/provider/redshiftdata/provider.go:41; tf=aws_redshiftdata_statement
 redshift-data,RedshiftData,GetStatementResult,metadata,yes,yes,no,handler=internal/aws/provider/redshiftdata/provider.go:226; route=internal/aws/provider/redshiftdata/provider.go:44
 redshift-data,RedshiftData,ListStatements,metadata,yes,yes,no,handler=internal/aws/provider/redshiftdata/provider.go:237; route=internal/aws/provider/redshiftdata/provider.go:45
-redshift-serverless,RedshiftServerless,CreateNamespace,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:174; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:61
-redshift-serverless,RedshiftServerless,CreateWorkgroup,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:267; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:66
-redshift-serverless,RedshiftServerless,DeleteNamespace,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:244; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:64
-redshift-serverless,RedshiftServerless,DeleteWorkgroup,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:334; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:69
-redshift-serverless,RedshiftServerless,GetNamespace,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:205; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:62
-redshift-serverless,RedshiftServerless,GetWorkgroup,metadata,no,no,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:299; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:67
-redshift-serverless,RedshiftServerless,ListNamespaces,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:255; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:65
-redshift-serverless,RedshiftServerless,ListTagsForResource,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:377; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:73
-redshift-serverless,RedshiftServerless,ListWorkgroups,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:345; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:70
-redshift-serverless,RedshiftServerless,TagResource,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:357; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:71
-redshift-serverless,RedshiftServerless,UntagResource,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:367; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:72
-redshift-serverless,RedshiftServerless,UpdateNamespace,metadata,no,no,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:214; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:63
-redshift-serverless,RedshiftServerless,UpdateWorkgroup,metadata,no,no,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:308; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:68
+redshift-serverless,RedshiftServerless,CreateNamespace,metadata,yes,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:175; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:62
+redshift-serverless,RedshiftServerless,CreateWorkgroup,metadata,yes,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:268; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:67
+redshift-serverless,RedshiftServerless,DeleteNamespace,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:245; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:65
+redshift-serverless,RedshiftServerless,DeleteWorkgroup,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:353; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:70
+redshift-serverless,RedshiftServerless,GetNamespace,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:206; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:63
+redshift-serverless,RedshiftServerless,GetWorkgroup,metadata,yes,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:318; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:68
+redshift-serverless,RedshiftServerless,ListNamespaces,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:256; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:66
+redshift-serverless,RedshiftServerless,ListTagsForResource,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:396; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:74
+redshift-serverless,RedshiftServerless,ListWorkgroups,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:364; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:71
+redshift-serverless,RedshiftServerless,TagResource,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:376; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:72
+redshift-serverless,RedshiftServerless,UntagResource,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:386; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:73
+redshift-serverless,RedshiftServerless,UpdateNamespace,metadata,no,no,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:215; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:64
+redshift-serverless,RedshiftServerless,UpdateWorkgroup,metadata,no,yes,no,handler=internal/aws/provider/redshiftserverless/redshiftserverless.go:327; route=internal/aws/provider/redshiftserverless/redshiftserverless.go:69
 resource-groups,ResourceGroups,CreateGroup,metadata,no,yes,no,handler=internal/aws/provider/resourcegroups/provider.go:56; route=internal/aws/provider/resourcegroups/provider.go:33
 resource-groups,ResourceGroups,DeleteGroup,metadata,no,yes,no,handler=internal/aws/provider/resourcegroups/provider.go:90; route=internal/aws/provider/resourcegroups/provider.go:34
 resource-groups,ResourceGroups,GetGroup,metadata,no,yes,no,handler=internal/aws/provider/resourcegroups/provider.go:111; route=internal/aws/provider/resourcegroups/provider.go:35
@@ -1132,22 +1132,22 @@ secretsmanager,Secret,ValidateResourcePolicy,full,no,yes,no,handler=internal/aws
 sns,Notification,AddPermission,full,yes,yes,no,handler=internal/aws/provider/notification/permissions.go:12; route=internal/aws/provider/notification/notification.go:97
 sns,Notification,CheckIfPhoneNumberIsOptedOut,full,no,no,no,handler=internal/aws/provider/notification/sms.go:47; route=internal/aws/provider/notification/notification.go:114
 sns,Notification,ConfirmSubscription,full,yes,yes,no,handler=internal/aws/provider/notification/notification.go:725; route=internal/aws/provider/notification/notification.go:86
-sns,Notification,CreatePlatformApplication,full,no,no,no,handler=internal/aws/provider/notification/platform.go:31; route=internal/aws/provider/notification/notification.go:100
-sns,Notification,CreatePlatformEndpoint,full,no,no,no,handler=internal/aws/provider/notification/platform.go:96; route=internal/aws/provider/notification/notification.go:105
+sns,Notification,CreatePlatformApplication,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:114; route=internal/aws/provider/notification/notification.go:100
+sns,Notification,CreatePlatformEndpoint,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:219; route=internal/aws/provider/notification/notification.go:105
 sns,Notification,CreateTopic,full,yes,yes,yes,handler=internal/aws/provider/notification/notification.go:481; route=internal/aws/provider/notification/notification.go:79; tf=aws_sns_topic|aws_sns_topic_subscription
-sns,Notification,DeleteEndpoint,full,no,no,no,handler=internal/aws/provider/notification/platform.go:148; route=internal/aws/provider/notification/notification.go:108
-sns,Notification,DeletePlatformApplication,full,no,no,no,handler=internal/aws/provider/notification/platform.go:75; route=internal/aws/provider/notification/notification.go:103
+sns,Notification,DeleteEndpoint,full,no,no,no,handler=internal/aws/provider/notification/platform.go:348; route=internal/aws/provider/notification/notification.go:108
+sns,Notification,DeletePlatformApplication,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:186; route=internal/aws/provider/notification/notification.go:103
 sns,Notification,DeleteTopic,full,yes,yes,yes,handler=internal/aws/provider/notification/notification.go:562; route=internal/aws/provider/notification/notification.go:80; tf=aws_sns_topic|aws_sns_topic_subscription
 sns,Notification,GetDataProtectionPolicy,full,no,yes,no,handler=internal/aws/provider/notification/dataprotection.go:23; route=internal/aws/provider/notification/notification.go:119
-sns,Notification,GetEndpointAttributes,full,no,no,no,handler=internal/aws/provider/notification/platform.go:123; route=internal/aws/provider/notification/notification.go:106
-sns,Notification,GetPlatformApplicationAttributes,full,no,no,no,handler=internal/aws/provider/notification/platform.go:50; route=internal/aws/provider/notification/notification.go:101
+sns,Notification,GetEndpointAttributes,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:318; route=internal/aws/provider/notification/notification.go:106
+sns,Notification,GetPlatformApplicationAttributes,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:156; route=internal/aws/provider/notification/notification.go:101
 sns,Notification,GetSMSAttributes,full,no,no,no,handler=internal/aws/provider/notification/sms.go:33; route=internal/aws/provider/notification/notification.go:112
 sns,Notification,GetSubscriptionAttributes,full,no,yes,yes,handler=internal/aws/provider/notification/notification.go:807; route=internal/aws/provider/notification/notification.go:89; tf=aws_sns_topic|aws_sns_topic_subscription
 sns,Notification,GetTopicAttributes,full,yes,yes,yes,handler=internal/aws/provider/notification/notification.go:581; route=internal/aws/provider/notification/notification.go:81; tf=aws_sns_topic|aws_sns_topic_subscription
-sns,Notification,ListEndpointsByPlatformApplication,full,no,no,no,handler=internal/aws/provider/notification/platform.go:154; route=internal/aws/provider/notification/notification.go:109
+sns,Notification,ListEndpointsByPlatformApplication,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:357; route=internal/aws/provider/notification/notification.go:109
 sns,Notification,ListOriginationNumbers,full,no,no,no,handler=internal/aws/provider/notification/sms.go:63; route=internal/aws/provider/notification/notification.go:116
 sns,Notification,ListPhoneNumbersOptedOut,full,no,no,no,handler=internal/aws/provider/notification/sms.go:54; route=internal/aws/provider/notification/notification.go:115
-sns,Notification,ListPlatformApplications,full,no,no,no,handler=internal/aws/provider/notification/platform.go:81; route=internal/aws/provider/notification/notification.go:104
+sns,Notification,ListPlatformApplications,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:204; route=internal/aws/provider/notification/notification.go:104
 sns,Notification,ListSubscriptions,full,no,yes,yes,handler=internal/aws/provider/notification/notification.go:789; route=internal/aws/provider/notification/notification.go:87; tf=aws_sns_topic|aws_sns_topic_subscription
 sns,Notification,ListSubscriptionsByTopic,full,yes,yes,yes,handler=internal/aws/provider/notification/notification.go:794; route=internal/aws/provider/notification/notification.go:88; tf=aws_sns_topic|aws_sns_topic_subscription
 sns,Notification,ListTagsForResource,full,yes,yes,yes,handler=internal/aws/provider/notification/notification.go:1223; route=internal/aws/provider/notification/notification.go:95; tf=aws_sns_topic|aws_sns_topic_subscription
@@ -1157,8 +1157,8 @@ sns,Notification,Publish,full,yes,yes,no,handler=internal/aws/provider/notificat
 sns,Notification,PublishBatch,full,no,yes,no,handler=internal/aws/provider/notification/notification.go:1134; route=internal/aws/provider/notification/notification.go:92
 sns,Notification,PutDataProtectionPolicy,full,no,no,no,handler=internal/aws/provider/notification/dataprotection.go:14; route=internal/aws/provider/notification/notification.go:118
 sns,Notification,RemovePermission,full,yes,yes,no,handler=internal/aws/provider/notification/permissions.go:70; route=internal/aws/provider/notification/notification.go:98
-sns,Notification,SetEndpointAttributes,full,no,no,no,handler=internal/aws/provider/notification/platform.go:132; route=internal/aws/provider/notification/notification.go:107
-sns,Notification,SetPlatformApplicationAttributes,full,no,no,no,handler=internal/aws/provider/notification/platform.go:59; route=internal/aws/provider/notification/notification.go:102
+sns,Notification,SetEndpointAttributes,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:330; route=internal/aws/provider/notification/notification.go:107
+sns,Notification,SetPlatformApplicationAttributes,full,yes,yes,no,handler=internal/aws/provider/notification/platform.go:168; route=internal/aws/provider/notification/notification.go:102
 sns,Notification,SetSMSAttributes,full,no,no,no,handler=internal/aws/provider/notification/sms.go:18; route=internal/aws/provider/notification/notification.go:111
 sns,Notification,SetSubscriptionAttributes,full,no,yes,yes,handler=internal/aws/provider/notification/notification.go:853; route=internal/aws/provider/notification/notification.go:90; tf=aws_sns_topic|aws_sns_topic_subscription
 sns,Notification,SetTopicAttributes,full,yes,yes,yes,handler=internal/aws/provider/notification/notification.go:593; route=internal/aws/provider/notification/notification.go:82; tf=aws_sns_topic|aws_sns_topic_subscription
@@ -1189,19 +1189,19 @@ sqs,Queue,SetQueueAttributes,full,yes,yes,yes,handler=internal/aws/provider/queu
 sqs,Queue,StartMessageMoveTask,full,no,yes,no,handler=internal/aws/provider/queue/message_move.go:60; route=internal/aws/provider/queue/queue.go:95
 sqs,Queue,TagQueue,full,yes,yes,yes,handler=internal/aws/provider/queue/queue.go:964; route=internal/aws/provider/queue/queue.go:90; tf=aws_sqs_queue
 sqs,Queue,UntagQueue,full,yes,yes,yes,handler=internal/aws/provider/queue/queue.go:983; route=internal/aws/provider/queue/queue.go:91; tf=aws_sqs_queue
-ssm,Parameter,AddTagsToResource,full,no,yes,no,handler=internal/aws/parameter/provider.go:407; route=internal/aws/parameter/provider.go:61
-ssm,Parameter,DeleteParameter,full,yes,yes,no,handler=internal/aws/parameter/provider.go:281; route=internal/aws/parameter/provider.go:57
-ssm,Parameter,DeleteParameters,full,yes,yes,no,handler=internal/aws/parameter/provider.go:306; route=internal/aws/parameter/provider.go:58
-ssm,Parameter,DescribeParameters,full,yes,yes,no,handler=internal/aws/parameter/provider.go:334; route=internal/aws/parameter/provider.go:59
-ssm,Parameter,GetParameter,full,yes,yes,no,handler=internal/aws/parameter/provider.go:146; route=internal/aws/parameter/provider.go:54
-ssm,Parameter,GetParameterHistory,full,yes,yes,no,handler=internal/aws/parameter/provider.go:377; route=internal/aws/parameter/provider.go:60
-ssm,Parameter,GetParameters,full,yes,yes,no,handler=internal/aws/parameter/provider.go:189; route=internal/aws/parameter/provider.go:55
-ssm,Parameter,GetParametersByPath,full,yes,yes,no,handler=internal/aws/parameter/provider.go:239; route=internal/aws/parameter/provider.go:56
-ssm,Parameter,LabelParameterVersion,full,no,yes,no,handler=internal/aws/parameter/provider.go:468; route=internal/aws/parameter/provider.go:64
-ssm,Parameter,ListTagsForResource,full,no,yes,no,handler=internal/aws/parameter/provider.go:449; route=internal/aws/parameter/provider.go:63
+ssm,Parameter,AddTagsToResource,full,yes,yes,no,handler=internal/aws/parameter/provider.go:415; route=internal/aws/parameter/provider.go:61
+ssm,Parameter,DeleteParameter,full,yes,yes,no,handler=internal/aws/parameter/provider.go:289; route=internal/aws/parameter/provider.go:57
+ssm,Parameter,DeleteParameters,full,yes,yes,no,handler=internal/aws/parameter/provider.go:314; route=internal/aws/parameter/provider.go:58
+ssm,Parameter,DescribeParameters,full,yes,yes,no,handler=internal/aws/parameter/provider.go:342; route=internal/aws/parameter/provider.go:59
+ssm,Parameter,GetParameter,full,yes,yes,no,handler=internal/aws/parameter/provider.go:154; route=internal/aws/parameter/provider.go:54
+ssm,Parameter,GetParameterHistory,full,yes,yes,no,handler=internal/aws/parameter/provider.go:385; route=internal/aws/parameter/provider.go:60
+ssm,Parameter,GetParameters,full,yes,yes,no,handler=internal/aws/parameter/provider.go:197; route=internal/aws/parameter/provider.go:55
+ssm,Parameter,GetParametersByPath,full,yes,yes,no,handler=internal/aws/parameter/provider.go:247; route=internal/aws/parameter/provider.go:56
+ssm,Parameter,LabelParameterVersion,full,no,yes,no,handler=internal/aws/parameter/provider.go:476; route=internal/aws/parameter/provider.go:64
+ssm,Parameter,ListTagsForResource,full,yes,yes,no,handler=internal/aws/parameter/provider.go:457; route=internal/aws/parameter/provider.go:63
 ssm,Parameter,PutParameter,full,yes,yes,no,handler=internal/aws/parameter/provider.go:71; route=internal/aws/parameter/provider.go:53
-ssm,Parameter,RemoveTagsFromResource,full,no,yes,no,handler=internal/aws/parameter/provider.go:430; route=internal/aws/parameter/provider.go:62
-ssm,Parameter,UnlabelParameterVersion,full,no,yes,no,handler=internal/aws/parameter/provider.go:508; route=internal/aws/parameter/provider.go:65
+ssm,Parameter,RemoveTagsFromResource,full,no,yes,no,handler=internal/aws/parameter/provider.go:438; route=internal/aws/parameter/provider.go:62
+ssm,Parameter,UnlabelParameterVersion,full,no,yes,no,handler=internal/aws/parameter/provider.go:516; route=internal/aws/parameter/provider.go:65
 states,StepFunctions,CreateActivity,full,yes,yes,no,handler=internal/aws/provider/stepfunctions/provider.go:679; route=internal/aws/provider/stepfunctions/provider.go:117
 states,StepFunctions,CreateStateMachine,full,yes,yes,yes,handler=internal/aws/provider/stepfunctions/provider.go:135; route=internal/aws/provider/stepfunctions/provider.go:87; tf=aws_sfn_state_machine
 states,StepFunctions,CreateStateMachineAlias,full,yes,yes,yes,handler=internal/aws/provider/stepfunctions/provider.go:610; route=internal/aws/provider/stepfunctions/provider.go:110; tf=aws_sfn_state_machine

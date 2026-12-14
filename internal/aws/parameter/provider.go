@@ -101,8 +101,16 @@ func (p *ParameterProvider) PutParameter(ctx context.Context, nr *model.Normaliz
 	}
 
 	// Determine if this is a create or update (for event emission).
-	_, existsErr := p.store.GetParameter(ctx, nr.AccountID, name)
+	existing, existsErr := p.store.GetParameter(ctx, nr.AccountID, name)
 	isCreate := errors.Is(existsErr, ErrParameterNotFound)
+
+	// PutParameter does not touch the tags of an existing parameter: the API
+	// reference points callers at AddTagsToResource to tag an existing
+	// parameter, so request tags are ignored on an overwrite and the held tags
+	// survive. Without this an overwrite silently cleared them.
+	if !isCreate && existsErr == nil {
+		tags = existing.Tags
+	}
 
 	e := ParameterEntry{
 		AccountID:   nr.AccountID,
