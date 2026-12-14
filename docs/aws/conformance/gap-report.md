@@ -10,12 +10,12 @@ Terraform and SDK round-trip suites.
 | Metric | Value |
 |---|---|
 | Services inventoried | 46 |
-| Registered operations | 1249 |
+| Registered operations | 1250 |
 | Findings | 11 |
 | Terraform resource blocks / services | 61 / 21 |
 | Registered CloudFormation handlers | 45 |
 | Operations with a unit test | 348 (27%) |
-| Operations referenced by an integration test | 984 (78%) |
+| Operations referenced by an integration test | 985 (78%) |
 | Unclassified route prefixes | 0 |
 | Duplicate route definitions | 0 |
 | Orphan handler references | 0 |
@@ -60,7 +60,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | 4 | AC8 | medium | ec2 | Compute.CreateSubnet | AWS::EC2::Subnet maps 3 of the provider's request fields (5 missing) | missing: MapPublicIpOnLaunch, Tags | B3 |
 | 5 | AC8 | medium | ec2 | Compute.CreateVpc | AWS::EC2::VPC maps 1 of the provider's request fields (3 missing) | missing: InstanceTenancy, Tags | B3 |
 | 6 | AC8 | medium | ecs | ECS.CreateCluster | AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing) | missing: tags | B3 |
-| 7 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
+| 7 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (3 missing) | missing: Description, Tags | B3 |
 | 8 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing) | missing: Path, Tags | B3 |
 | 9 | AC8 | medium | sqs | Queue.CreateQueue | AWS::SQS::Queue maps 2 of the provider's request fields (3 missing) | missing: Tags | B3 |
 | 10 | AC8 | low | apigateway | Gateway.CreateDeployment | AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing) | missing: description | B3 |
@@ -84,7 +84,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | dynamodb | full | 45 | 4 | 32 | yes |
 | dynamodbstreams | limited | 4 | 0 | 4 | no |
 | ec2 | metadata | 68 | 25 | 54 | yes |
-| ecr | full | 32 | 9 | 21 | yes |
+| ecr | full | 33 | 9 | 22 | yes |
 | ecs | metadata | 39 | 0 | 20 | no |
 | eks | metadata | 15 | 0 | 0 | no |
 | elasticache | metadata | 19 | 0 | 16 | no |
@@ -199,8 +199,8 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 - **ECS.CreateCluster** `internal/aws/provider/stack/handlers/ecs_cluster.go:11` (medium, medium confidence) — AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing)  
   evidence: missing: tags  
   recommended wave: B3
-- **EventBridge.CreateEventBus** `internal/aws/provider/stack/handlers/events_eventbus.go:11` (medium, medium confidence) — AWS::Events::EventBus maps 1 of the provider's request fields (2 missing)  
-  evidence: missing: Tags  
+- **EventBridge.CreateEventBus** `internal/aws/provider/stack/handlers/events_eventbus.go:11` (medium, medium confidence) — AWS::Events::EventBus maps 1 of the provider's request fields (3 missing)  
+  evidence: missing: Description, Tags  
   recommended wave: B3
 - **IAM.CreateInstanceProfile** `internal/aws/provider/stack/handlers/iam_instanceprofile.go:11` (medium, medium confidence) — AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing)  
   evidence: missing: Path, Tags  

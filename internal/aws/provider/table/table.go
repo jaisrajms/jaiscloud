@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	dynamostore "jaiscloud/internal/aws/store/dynamodb"
 	streamstore "jaiscloud/internal/aws/store/stream"
 
@@ -168,24 +170,33 @@ type SSESpecification struct {
 }
 
 type tableSchema struct {
-	TableName              string              `json:"TableName"`
-	TableArn               string              `json:"TableArn"`
-	TableStatus            string              `json:"TableStatus"`
-	KeySchema              []map[string]string `json:"KeySchema"`
-	AttributeDefinitions   []map[string]string `json:"AttributeDefinitions"`
-	GlobalSecondaryIndexes []map[string]any    `json:"GlobalSecondaryIndexes,omitempty"`
-	LocalSecondaryIndexes  []map[string]any    `json:"LocalSecondaryIndexes,omitempty"`
-	BillingMode            string              `json:"BillingMode"`
-	ItemCount              int                 `json:"ItemCount"`
-	TableSizeBytes         int                 `json:"TableSizeBytes"`
-	CreationDateTime       time.Time           `json:"CreationDateTime"`
-	Tags                   map[string]string   `json:"Tags"`
-	StreamEnabled          bool                `json:"StreamEnabled"`
-	StreamViewType         string              `json:"StreamViewType"`
-	LatestStreamArn        string              `json:"LatestStreamArn"`
-	TTLSpec                *TTLSpecification   `json:"TTLSpec,omitempty"`
-	PITREnabled            bool                `json:"PITREnabled"`
-	SSE                    *SSESpecification   `json:"SSE,omitempty"`
+	TableName                 string              `json:"TableName"`
+	TableArn                  string              `json:"TableArn"`
+	TableId                   string              `json:"TableId,omitempty"`
+	TableStatus               string              `json:"TableStatus"`
+	ReadCapacityUnits         int64               `json:"ReadCapacityUnits,omitempty"`
+	WriteCapacityUnits        int64               `json:"WriteCapacityUnits,omitempty"`
+	DeletionProtectionEnabled bool                `json:"DeletionProtectionEnabled,omitempty"`
+	KeySchema                 []map[string]string `json:"KeySchema"`
+	AttributeDefinitions      []map[string]string `json:"AttributeDefinitions"`
+	GlobalSecondaryIndexes    []map[string]any    `json:"GlobalSecondaryIndexes,omitempty"`
+	LocalSecondaryIndexes     []map[string]any    `json:"LocalSecondaryIndexes,omitempty"`
+	BillingMode               string              `json:"BillingMode"`
+	ItemCount                 int                 `json:"ItemCount"`
+	TableSizeBytes            int                 `json:"TableSizeBytes"`
+	CreationDateTime          time.Time           `json:"CreationDateTime"`
+	Tags                      map[string]string   `json:"Tags"`
+	StreamEnabled             bool                `json:"StreamEnabled"`
+	StreamViewType            string              `json:"StreamViewType"`
+	LatestStreamArn           string              `json:"LatestStreamArn"`
+	TTLSpec                   *TTLSpecification   `json:"TTLSpec,omitempty"`
+	PITREnabled               bool                `json:"PITREnabled"`
+	SSE                       *SSESpecification   `json:"SSE,omitempty"`
+}
+
+// newTableID returns the unique identifier DynamoDB reports as TableId.
+func newTableID() string {
+	return uuid.NewString()
 }
 
 func tableArn(nr *model.NormalizedRequest, name string) string {
@@ -244,17 +255,23 @@ func (p *TableProvider) CreateTable(ctx context.Context, nr *model.NormalizedReq
 		return nil, model.NewProviderError("ValidationException", "Number of LocalSecondaryIndexes exceeds the limit of 5", 400)
 	}
 
+	rcu, wcu := parseProvisionedThroughput(nr.Params["ProvisionedThroughput"])
+	deletionProtection, _ := nr.Params["DeletionProtectionEnabled"].(bool)
 	ts := tableSchema{
-		TableName:              name,
-		TableArn:               arn,
-		TableStatus:            "ACTIVE",
-		KeySchema:              keySchema,
-		AttributeDefinitions:   attrDefs,
-		GlobalSecondaryIndexes: gsis,
-		LocalSecondaryIndexes:  lsis,
-		BillingMode:            billing,
-		CreationDateTime:       clock.Now(),
-		Tags:                   map[string]string{},
+		TableName:                 name,
+		TableArn:                  arn,
+		TableId:                   newTableID(),
+		TableStatus:               "ACTIVE",
+		ReadCapacityUnits:         rcu,
+		WriteCapacityUnits:        wcu,
+		DeletionProtectionEnabled: deletionProtection,
+		KeySchema:                 keySchema,
+		AttributeDefinitions:      attrDefs,
+		GlobalSecondaryIndexes:    gsis,
+		LocalSecondaryIndexes:     lsis,
+		BillingMode:               billing,
+		CreationDateTime:          clock.Now(),
+		Tags:                      map[string]string{},
 	}
 	applyTableTags(ts.Tags, nr.Params["Tags"])
 
@@ -292,7 +309,6 @@ func (p *TableProvider) CreateTable(ctx context.Context, nr *model.NormalizedReq
 	}
 
 	// Initialise per-table item storage (no-op for memory store, DDL for postgres store).
-	wcu, rcu := parseProvisionedThroughput(nr.Params["ProvisionedThroughput"])
 	storeSchema := toStoreSchema(ts, attrDefs)
 	storeSchema.BillingMode = billing
 	storeSchema.WCU = wcu
@@ -351,6 +367,18 @@ func (p *TableProvider) UpdateTable(ctx context.Context, nr *model.NormalizedReq
 	}
 	if billing := strParam(nr.Params, "BillingMode"); billing != "" {
 		ts.BillingMode = billing
+	}
+	if v, ok := nr.Params["DeletionProtectionEnabled"].(bool); ok {
+		ts.DeletionProtectionEnabled = v
+	}
+	if _, ok := nr.Params["ProvisionedThroughput"]; ok {
+		rcu, wcu := parseProvisionedThroughput(nr.Params["ProvisionedThroughput"])
+		if rcu > 0 {
+			ts.ReadCapacityUnits = rcu
+		}
+		if wcu > 0 {
+			ts.WriteCapacityUnits = wcu
+		}
 	}
 	if _, present := nr.Params["SSESpecification"]; present {
 		sse, sseErr := p.parseSSE(ctx, nr)
@@ -1291,6 +1319,17 @@ func tableDesc(ts tableSchema) map[string]any {
 		"TableSizeBytes":         ts.TableSizeBytes,
 		"CreationDateTime":       ts.CreationDateTime.Unix(),
 	}
+	if ts.TableId != "" {
+		d["TableId"] = ts.TableId
+	}
+	if ts.ReadCapacityUnits > 0 || ts.WriteCapacityUnits > 0 {
+		d["ProvisionedThroughput"] = map[string]any{
+			"ReadCapacityUnits":      ts.ReadCapacityUnits,
+			"WriteCapacityUnits":     ts.WriteCapacityUnits,
+			"NumberOfDecreasesToday": 0,
+		}
+	}
+	d["DeletionProtectionEnabled"] = ts.DeletionProtectionEnabled
 	if ts.SSE != nil && ts.SSE.Enabled {
 		desc := map[string]any{
 			"Status":          "ENABLED",

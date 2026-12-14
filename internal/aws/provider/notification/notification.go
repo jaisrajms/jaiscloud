@@ -471,6 +471,13 @@ func normalizeTopic(td *topicData, arn, account string) {
 	if td.Attributes["EffectiveDeliveryPolicy"] == "" {
 		td.Attributes["EffectiveDeliveryPolicy"] = defaultEffectiveDeliveryPolicy
 	}
+	if _, ok := td.Attributes["FifoTopic"]; !ok {
+		if strings.HasSuffix(topicNameFromARN(arn), ".fifo") {
+			td.Attributes["FifoTopic"] = "true"
+		} else {
+			td.Attributes["FifoTopic"] = "false"
+		}
+	}
 	// TracingConfig is only supported on standard topics; clearing it resets it
 	// to the default.
 	if td.Attributes["TracingConfig"] == "" && !strings.HasSuffix(topicNameFromARN(arn), ".fifo") {

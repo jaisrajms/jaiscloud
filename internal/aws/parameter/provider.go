@@ -633,6 +633,11 @@ func (p *ParameterProvider) encryptValue(ctx context.Context, paramType, kmsKeyI
 	if paramType != "SecureString" || p.kms == nil {
 		return raw, nil
 	}
+	if kmsKeyID == "" {
+		// AWS encrypts a SecureString with the account's aws/ssm key when the
+		// caller omits KeyId, including on an overwrite.
+		kmsKeyID = "alias/aws/ssm"
+	}
 	ct, err := p.kms.Encrypt(ctx, kmsKeyID, raw, map[string]string{"ParameterName": name})
 	if err != nil {
 		return nil, fmt.Errorf("ssm: encrypt parameter: %w", err)

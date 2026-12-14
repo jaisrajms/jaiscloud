@@ -495,6 +495,30 @@ aws-conformance: ## Regenerate docs/aws/conformance/{inventory.csv,gap-report.md
 test-aws-conformance: ## Run the AWS conformance scanner unit tests
 	go test -race ./tools/awsconformance/
 
+aws-roundtrip-checklist: ## Regenerate the SDK round-trip checklist from the AWS SDK types
+	go run ./tools/awsroundtripgen
+
+test-aws-roundtrip: ## SDK round-trip harness — MODE=ephemeral|postgres (default ephemeral)
+	@set -e; \
+	  mode=$$(printf '%s' "$(or $(MODE),ephemeral)" | tr '[:upper:]' '[:lower:]'); \
+	  if [ "$$mode" != "ephemeral" ] && [ "$$mode" != "postgres" ]; then \
+	    echo "ERROR: MODE must be 'ephemeral' or 'postgres'"; exit 1; \
+	  fi; \
+	  port=$$([ "$$mode" = "postgres" ] && echo $(JAISCLOUD_PORT_POSTGRES) || echo $(JAISCLOUD_PORT_EPHEMERAL)); \
+	  lsof -ti tcp:$$port | xargs -r kill 2>/dev/null || true; \
+	  go build -o jaiscloud-aws ./cmd/jaiscloud-aws/; \
+	  if [ "$$mode" = "postgres" ]; then \
+	    (docker ps -q -f name=^/$(PG_CONTAINER)$$ | grep -q . && $(MAKE) postgres-reset || $(MAKE) postgres-up); \
+	    JAISCLOUD_PORT=$$port ./jaiscloud-aws start --dsn "$(JAISCLOUD_DSN)" > /tmp/jaiscloud-roundtrip.log 2>&1 & \
+	  else \
+	    JAISCLOUD_PORT=$$port ./jaiscloud-aws start --ephemeral > /tmp/jaiscloud-roundtrip.log 2>&1 & \
+	  fi; \
+	  n=0; until curl -sf http://localhost:$$port/_jaiscloud/health > /dev/null 2>&1; do \
+	    n=$$((n+1)); if [ $$n -ge 30 ]; then echo "ERROR: jaiscloud-aws not healthy"; cat /tmp/jaiscloud-roundtrip.log; exit 1; fi; sleep 1; \
+	  done; \
+	  JAISCLOUD_HOST=http://localhost:$$port go test -tags roundtrip -v -count=1 -timeout 10m ./tests/integration/aws/roundtrip/; \
+	  rc=$$?; lsof -ti tcp:$$port 2>/dev/null | xargs -r kill 2>/dev/null || true; exit $$rc
+
 test-sdk: ## Plugin SDK (nested module sdk/): vet + race tests
 	cd sdk && go vet ./... && go test -race -count=1 ./...
 

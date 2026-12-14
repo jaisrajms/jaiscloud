@@ -369,6 +369,7 @@ func (p *EventBridgeProvider) DescribeRule(ctx context.Context, nr *model.Normal
 	return provider.OK(map[string]any{
 		"Name":               rule.Name,
 		"Arn":                rule.Arn,
+		"EventBusName":       rule.EventBusName,
 		"EventPattern":       rule.EventPattern,
 		"ScheduleExpression": rule.ScheduleExpr,
 		"State":              rule.State,
@@ -977,8 +978,10 @@ func strParam(params map[string]any, key string) string {
 // ─── Event Bus CRUD ───────────────────────────────────────────────────────────
 
 type eventBusData struct {
-	Name string `json:"Name"`
-	Arn  string `json:"Arn"`
+	Name         string    `json:"Name"`
+	Arn          string    `json:"Arn"`
+	Description  string    `json:"Description,omitempty"`
+	CreationTime time.Time `json:"CreationTime,omitempty"`
 }
 
 func (p *EventBridgeProvider) CreateEventBus(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -987,7 +990,12 @@ func (p *EventBridgeProvider) CreateEventBus(ctx context.Context, nr *model.Norm
 		return nil, &model.ProviderError{Code: "ValidationException", Message: "Name is required", HTTPStatus: http.StatusBadRequest}
 	}
 	arn := nr.ResourceID("events-bus", name)
-	bd := eventBusData{Name: name, Arn: arn}
+	bd := eventBusData{
+		Name:         name,
+		Arn:          arn,
+		Description:  strParam(nr.Params, "Description"),
+		CreationTime: clock.Now(),
+	}
 	raw, _ := json.Marshal(bd)
 	entry := store.ResourceEntry{Type: resTypeBus, ID: name, Data: raw}
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, entry); err != nil {
@@ -1048,7 +1056,14 @@ func (p *EventBridgeProvider) DescribeEventBus(ctx context.Context, nr *model.No
 	if err := json.Unmarshal(e.Data, &bd); err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"Name": bd.Name, "Arn": bd.Arn}), nil
+	resp := map[string]any{"Name": bd.Name, "Arn": bd.Arn}
+	if bd.Description != "" {
+		resp["Description"] = bd.Description
+	}
+	if !bd.CreationTime.IsZero() {
+		resp["CreationTime"] = bd.CreationTime.Unix()
+	}
+	return provider.OK(resp), nil
 }
 
 func (p *EventBridgeProvider) ListEventBuses(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

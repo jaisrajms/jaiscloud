@@ -126,9 +126,10 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 func (p *Provider) baseRoutes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		// Repository CRUD
-		"ECR.CreateRepository":     p.CreateRepository,
-		"ECR.DeleteRepository":     p.DeleteRepository,
-		"ECR.DescribeRepositories": p.DescribeRepositories,
+		"ECR.CreateRepository":      p.CreateRepository,
+		"ECR.DeleteRepository":      p.DeleteRepository,
+		"ECR.DescribeRepositories":  p.DescribeRepositories,
+		"ECR.PutImageTagMutability": p.PutImageTagMutability,
 
 		// Image operations
 		"ECR.PutImage":                    p.PutImage,
@@ -240,6 +241,25 @@ func (p *Provider) CreateRepository(ctx context.Context, nr *model.NormalizedReq
 
 	return provider.OK(map[string]any{
 		"repository": repoToMap(repo),
+	}), nil
+}
+
+// PutImageTagMutability updates whether tags may be overwritten in a repository.
+func (p *Provider) PutImageTagMutability(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name, _ := nr.Params["repositoryName"].(string)
+	mutability, _ := nr.Params["imageTagMutability"].(string)
+	if mutability != "MUTABLE" && mutability != "IMMUTABLE" {
+		return nil, &model.ProviderError{Code: "InvalidParameterException",
+			Message: "Invalid parameter at 'imageTagMutability' failed to satisfy constraint: must be MUTABLE or IMMUTABLE", HTTPStatus: 400}
+	}
+	repo, err := p.store.SetImageTagMutability(nr.AccountID, name, mutability)
+	if err != nil {
+		return nil, storeErrToProvider(err)
+	}
+	return provider.OK(map[string]any{
+		"registryId":         repo.RegistryID,
+		"repositoryName":     repo.Name,
+		"imageTagMutability": repo.ImageTagMutability,
 	}), nil
 }
 
