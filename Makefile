@@ -489,8 +489,12 @@ test: ## Run all unit tests with the race detector  (no server needed)
 test-aws: ## Run AWS + shared unit tests (excludes internal/gcp — mirrors CI test-aws)
 	go test -race $$(go list ./internal/... | grep -v '/internal/gcp/')
 
-aws-conformance: ## Regenerate docs/aws/conformance/{inventory.csv,gap-report.md} from the AWS tree
+aws-conformance: ## Regenerate docs/aws/conformance/{inventory.csv,gap-report.md,ledger.csv} from the AWS tree
 	go run ./tools/awsconformance
+
+check-aws-conformance: ## Offline AWS conformance gate: fresh scan, ledger/dispositions validation, scanner tests
+	go run ./tools/awsconformance -check
+	go test -race ./tools/awsconformance/
 
 test-aws-conformance: ## Run the AWS conformance scanner unit tests
 	go test -race ./tools/awsconformance/

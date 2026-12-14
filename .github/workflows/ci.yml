@@ -65,12 +65,24 @@ jobs:
       - name: Plugin end-to-end tests
         run: go test -race -tags plugin_e2e -count=1 -timeout 900s ./tests/plugins/
 
+      - name: AWS conformance gate (scan, ledger, dispositions)
+        run: make check-aws-conformance
+
       - name: Run integration tests
         env:
           AWS_ACCESS_KEY_ID: test
           AWS_SECRET_ACCESS_KEY: test
           AWS_REGION: us-east-1
         run: go test ./tests/integration/ -v -count=1 -timeout 300s
+
+      # The SDK round-trip harness fails when an accepted field is not echoed
+      # (a readback regression), against the server already running here.
+      - name: Run SDK round-trip harness (ephemeral)
+        env:
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_REGION: us-east-1
+        run: JAISCLOUD_HOST=http://localhost:4566 go test -tags roundtrip -v -count=1 -timeout 600s ./tests/integration/aws/roundtrip/
 
       - name: Upload server log (on failure)
         if: failure()

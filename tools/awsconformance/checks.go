@@ -100,6 +100,13 @@ func (r *Repo) checkDuplicateCreates() {
 		if op.Action == "CreateTags" || op.Action == "CreateLogStream" || op.Action == "CreateHostedZone" {
 			continue
 		}
+		// Documented AWS idempotent creates: a repeated call with the same name
+		// addresses the same resource (CreateTopic returns the same TopicArn;
+		// CreatePlatformApplication returns the same ARN and only rejects a
+		// conflicting attribute set).
+		if op.Action == "CreateTopic" || op.Action == "CreatePlatformApplication" {
+			continue
+		}
 		fn := r.handlerFunc(op)
 		fns := reachable(fn, 3)
 		if len(fns) == 0 {
@@ -220,14 +227,13 @@ func duplicateHandled(fns []*FuncInfo, calls map[string]bool) bool {
 			return true
 		}
 	}
+	// An identifier merely *named* exists/Exists is not duplicate handling: an
+	// UpsertAtomic callback boolean called exists is the suppression trap the
+	// plan calls out. Only an actual lookup call (Get/List/Exists/Find/...), a
+	// conflict error code, or an "already exists" error message counts.
 	for _, fn := range fns {
 		ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.Ident:
-				if x.Name == "exists" || x.Name == "Exists" {
-					calls["exists"] = true
-				}
-			case *ast.BasicLit:
+			if x, ok := n.(*ast.BasicLit); ok {
 				s := strings.ToLower(basicString(x))
 				if strings.Contains(s, "already exists") || strings.Contains(s, "alreadyexists") {
 					calls["already-exists-string"] = true
@@ -241,7 +247,7 @@ func duplicateHandled(fns []*FuncInfo, calls map[string]bool) bool {
 			return true
 		}
 	}
-	return calls["exists"] || calls["already-exists-string"]
+	return calls["already-exists-string"]
 }
 
 func (r *Repo) checkParamRoundTrip() {
@@ -269,6 +275,7 @@ func (r *Repo) checkParamRoundTrip() {
 			continue
 		}
 		transformed := collectTransformedParams(fns)
+		containerAliases := collectContainerAliasParams(fns)
 		_, persistedTags := collectTagUsage(fns, params)
 		pkgTokens := map[string]bool{}
 		if op.PkgDir != "" {
@@ -287,8 +294,6 @@ func (r *Repo) checkParamRoundTrip() {
 				continue
 			}
 			seen[pr.Key] = true
-			// Lowercase keys are internal normalized names (e.g. restApiId),
-			// not wire fields a client plans to read back.
 			if !looksLikeParamKey(pr.Key) {
 				continue
 			}
@@ -302,7 +307,7 @@ func (r *Repo) checkParamRoundTrip() {
 			if writes[norm] || writeHasRelated(writes, pr.Key) {
 				continue
 			}
-			if transformed[norm] || isContainerParam(pr.Key) {
+			if transformed[norm] || containerAliases[norm] || isContainerParam(pr.Key) {
 				continue
 			}
 			if !hasDistinctiveWord(pr.Key) {
@@ -325,6 +330,35 @@ func (r *Repo) checkParamRoundTrip() {
 			})
 		}
 	}
+}
+
+// collectContainerAliasParams records request keys whose local alias is used to
+// index a map or store (p.store.streams[groupName], streams[logGroupName]).
+// The value is stored under that key even though the key's literal name never
+// appears in a write, which is how lowerCamel JSON providers address containers.
+func collectContainerAliasParams(fns []*FuncInfo) map[string]bool {
+	out := map[string]bool{}
+	for _, fn := range fns {
+		aliases := paramAliases(fn)
+		if len(aliases) == 0 {
+			continue
+		}
+		ast.Inspect(fn.Decl.Body, func(n ast.Node) bool {
+			ix, ok := n.(*ast.IndexExpr)
+			if !ok {
+				return true
+			}
+			id, ok := ix.Index.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if key, ok := aliases[id.Name]; ok {
+				out[normalize(key)] = true
+			}
+			return true
+		})
+	}
+	return out
 }
 
 // collectTransformedParams records request keys handed to a parse/extract/build

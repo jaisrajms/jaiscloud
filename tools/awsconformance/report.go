@@ -236,7 +236,7 @@ var acTitles = map[string]string{
 
 // ── Gap report ────────────────────────────────────────────────────────────────
 
-func (r *Repo) writeGapReport(path string) error {
+func (r *Repo) writeGapReport(path string, d *Dispositions) error {
 	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
 		return err
 	}
@@ -468,6 +468,23 @@ func (r *Repo) writeGapReport(path string) error {
 	b.WriteString("- Terraform coverage is inferred from the resource-type noun and lifecycle verbs;\n")
 	b.WriteString("  it proves a plausible mapping, not that a specific operation executed.\n")
 	b.WriteString("- Findings are review prompts. The dynamic suites (B1–B3) decide correctness.\n")
+
+	if d != nil && len(d.Gaps) > 0 {
+		b.WriteString("\n## Known-gap dispositions\n\n")
+		b.WriteString("Hand-maintained in `docs/aws/conformance/dispositions.json`. Every entry needs an\n")
+		b.WriteString("owner and a review date; `make check-aws-conformance` fails when a finding has no\n")
+		b.WriteString("disposition, a gap has no owner, or a review is expired.\n\n")
+		b.WriteString("| ID | Service | Operation | AC | Disposition | Owner | Review by | Reason |\n")
+		b.WriteString("|---|---|---|---|---|---|---|---|\n")
+		for _, g := range d.Gaps {
+			op := g.Operation
+			if op == "" {
+				op = "(service-wide)"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+				g.ID, g.Service, md(op), g.AC, g.Disposition, md(g.Owner), g.ReviewBy, md(g.Reason))
+		}
+	}
 
 	_, err = f.WriteString(b.String())
 	return err

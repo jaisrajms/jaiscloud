@@ -908,12 +908,21 @@ func (p *SNSProvider) Publish(ctx context.Context, nr *model.NormalizedRequest) 
 		return p.publishInternal(ctx, nr)
 	}
 	tArn := strParam(nr.Params, "TopicArn")
+	targetArn := strParam(nr.Params, "TargetArn")
 	message := strParam(nr.Params, "Message")
 	subject := strParam(nr.Params, "Subject")
 	messageID := fmt.Sprintf("%x", md5.Sum([]byte(message+clock.Now().String())))
 
+	if tArn != "" && targetArn != "" {
+		return nil, model.NewProviderError("InvalidParameter",
+			"Invalid parameter: TopicArn or TargetArn Reason: only one of TopicArn or TargetArn can be specified", 400)
+	}
 	if tArn == "" {
-		return nil, model.NewProviderError("InvalidParameter", "TopicArn is required", 400)
+		if targetArn == "" {
+			return nil, model.NewProviderError("InvalidParameter",
+				"Invalid parameter: TopicArn or TargetArn Reason: no value for required parameter", 400)
+		}
+		return p.publishToTarget(ctx, nr, targetArn, messageID)
 	}
 
 	var msgAttrs map[string]any
@@ -1015,6 +1024,32 @@ func (p *SNSProvider) Publish(ctx context.Context, nr *model.NormalizedRequest) 
 		}
 	}
 
+	return provider.OK(map[string]any{"MessageId": messageID}), nil
+}
+
+// publishToTarget implements mobile-push Publish to a platform endpoint (or an
+// SMS phone number), which addresses the endpoint directly instead of a topic.
+func (p *SNSProvider) publishToTarget(ctx context.Context, nr *model.NormalizedRequest, targetArn, messageID string) (*model.ProviderResponse, error) {
+	if !isARN(targetArn) {
+		// A phone number target is SMS; delivery is a stub like the sms protocol.
+		if strings.HasPrefix(targetArn, "+") {
+			slog.Info("SNS SMS delivery (stub)", "endpoint", targetArn, "messageID", messageID)
+			return provider.OK(map[string]any{"MessageId": messageID}), nil
+		}
+		return nil, model.NewProviderError("InvalidParameter",
+			"Invalid parameter: TargetArn Reason: TargetArn is not a valid platform endpoint or phone number", 400)
+	}
+	var ep platformEndpoint
+	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformEndpoint, targetArn, &ep); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, model.NewProviderError("NotFound", "Endpoint does not exist", 404)
+		}
+		return nil, err
+	}
+	if ep.Attributes["Enabled"] == "false" {
+		return nil, model.NewProviderError("EndpointDisabled", "Endpoint is disabled", 400)
+	}
+	slog.Info("SNS application delivery (stub)", "endpoint", targetArn, "messageID", messageID)
 	return provider.OK(map[string]any{"MessageId": messageID}), nil
 }
 

@@ -511,6 +511,10 @@ func (p *GatewayProvider) CreateStage(ctx context.Context, nr *model.NormalizedR
 		}
 	}
 	stageKey := apiID + "/" + stageName
+	var existing apiStage
+	if err := p.load(ctx, nr.AccountID, nr.Region, rtStage, stageKey, &existing); err == nil {
+		return nil, model.NewProviderError("ConflictException", "Stage already exists: "+stageName, http.StatusConflict)
+	}
 	p.save(ctx, nr.AccountID, nr.Region, rtStage, stageKey, st)
 	if tags, ok := nr.Params["tags"].(map[string]any); ok && len(tags) > 0 {
 		arn := nr.ResourceID("apigateway-stage", apiID+"/stages/"+stageName)
@@ -966,6 +970,10 @@ func (p *GatewayProvider) CreateDomainName(ctx context.Context, nr *model.Normal
 		DistributionDomainName: randLower(16) + ".cloudfront.net",
 		EndpointType:           endpointType,
 	}
+	var existing domainName
+	if err := p.load(ctx, nr.AccountID, nr.Region, rtDomainName, name, &existing); err == nil {
+		return nil, model.NewProviderError("ConflictException", "Domain name already exists: "+name, http.StatusConflict)
+	}
 	if err := p.save(ctx, nr.AccountID, nr.Region, rtDomainName, name, d); err != nil {
 		return nil, fmt.Errorf("apigw: create domain: %w", err)
 	}
@@ -1287,6 +1295,10 @@ func (p *GatewayProvider) CreateUsagePlanKey(ctx context.Context, nr *model.Norm
 		KeyType: keyType,
 	}
 	key := planID + "/" + keyID
+	var existing usagePlanKey
+	if err := p.load(ctx, nr.AccountID, nr.Region, rtUsagePlanKey, key, &existing); err == nil {
+		return nil, model.NewProviderError("ConflictException", "API Key already exists: "+keyID, http.StatusConflict)
+	}
 	if err := p.save(ctx, nr.AccountID, nr.Region, rtUsagePlanKey, key, upk); err != nil {
 		return nil, fmt.Errorf("apigw: create usage plan key: %w", err)
 	}

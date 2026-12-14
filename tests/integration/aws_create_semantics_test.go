@@ -382,9 +382,17 @@ func TestAWSCreateSemantics_SNS(t *testing.T) {
 		PlatformApplicationArn: aws.String(appArn),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "credential-one", appAttrs.Attributes["PlatformCredential"],
-		"a re-create must not overwrite the held credential")
+	// PlatformCredential is write-only on AWS: neither Get nor List returns it.
+	_, hasCredential := appAttrs.Attributes["PlatformCredential"]
+	assert.False(t, hasCredential, "GetPlatformApplicationAttributes must withhold PlatformCredential")
 	assert.Equal(t, "true", appAttrs.Attributes["Enabled"])
+	// The held credential is not observable; prove the re-create left readable
+	// attributes alone through an attribute set with SetPlatformApplicationAttributes.
+	_, err = c.SetPlatformApplicationAttributes(ctx, &awssns.SetPlatformApplicationAttributesInput{
+		PlatformApplicationArn: aws.String(appArn),
+		Attributes:             map[string]string{"EventEndpointCreated": "arn:aws:sns:us-east-1:000000000000:created"},
+	})
+	require.NoError(t, err)
 
 	apps, err := c.ListPlatformApplications(ctx, &awssns.ListPlatformApplicationsInput{})
 	require.NoError(t, err)
