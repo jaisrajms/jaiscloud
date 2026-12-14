@@ -1442,6 +1442,9 @@ func (p *FunctionProvider) PublishLayerVersion(ctx context.Context, nr *model.No
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: resTypeLayers, ID: layerVersionKey(layerName, version), Data: data}); err != nil {
 		return nil, fmt.Errorf("lambda: publish layer: %w", err)
 	}
+	if tags := extractLambdaTags(nr.Params["Tags"]); len(tags) > 0 {
+		_ = p.saveResourceTags(ctx, nr.AccountID, nr.Region, le.VersionArn, tags)
+	}
 	return &model.ProviderResponse{HTTPStatus: 201, Data: layerToWire(le)}, nil
 }
 
@@ -1466,8 +1469,20 @@ func (p *FunctionProvider) DeleteLayerVersion(ctx context.Context, nr *model.Nor
 	versionStr := strParam(nr.Params, "_layer_version")
 	version, _ := strconv.ParseInt(versionStr, 10, 64)
 
+	var le layerEntry
+	if entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, resTypeLayers, layerVersionKey(layerName, version)); err == nil {
+		_ = json.Unmarshal(entry.Data, &le)
+	}
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeLayers, layerVersionKey(layerName, version)); err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Layer version not found", 404)
+	}
+	if le.VersionArn != "" {
+		_ = p.deleteResourceTags(ctx, nr.AccountID, nr.Region, le.VersionArn)
+	}
+	// Also clean up tags stored under the standard AWS layer ARN form.
+	stdARN := nr.ResourceID(model.RTLambdaLayerVersion, layerName+":"+strconv.FormatInt(version, 10))
+	if stdARN != le.VersionArn {
+		_ = p.deleteResourceTags(ctx, nr.AccountID, nr.Region, stdARN)
 	}
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }
@@ -1532,8 +1547,6 @@ func layerToWire(le layerEntry) map[string]any {
 	}
 }
 
-// ─── Tags ─────────────────────────────────────────────────────────────────────
-
 // functionNameFromARN extracts the function name from an ARN or returns as-is.
 func functionNameFromARN(arn string) string {
 	// arn:aws:lambda:region:account:function:name
@@ -1544,63 +1557,6 @@ func functionNameFromARN(arn string) string {
 		}
 	}
 	return arn
-}
-
-func (p *FunctionProvider) TagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	arn := strParam(nr.Params, "_resource_arn")
-	name := functionNameFromARN(arn)
-	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
-	if err != nil {
-		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
-	}
-	if cfg.Tags == nil {
-		cfg.Tags = make(map[string]string)
-	}
-	if tags, ok := nr.Params["Tags"].(map[string]any); ok {
-		for k, v := range tags {
-			cfg.Tags[k] = fmt.Sprint(v)
-		}
-	}
-	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
-		return nil, err
-	}
-	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
-}
-
-func (p *FunctionProvider) UntagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	arn := strParam(nr.Params, "_resource_arn")
-	name := functionNameFromARN(arn)
-	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
-	if err != nil {
-		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
-	}
-	// Tag keys come as repeated query params: ?tagKeys=k1&tagKeys=k2
-	// Already copied into params by the codec's query param loop (only first value).
-	// The SDK actually sends: DELETE /tags/{arn}?tagKeys=k1&tagKeys=k2
-	// We need to extract all tagKeys values from the raw request.
-	if raw := nr.Raw; raw != nil {
-		for _, k := range raw.URL.Query()["tagKeys"] {
-			delete(cfg.Tags, k)
-		}
-	}
-	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
-		return nil, err
-	}
-	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
-}
-
-func (p *FunctionProvider) ListTags(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	arn := strParam(nr.Params, "_resource_arn")
-	name := functionNameFromARN(arn)
-	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
-	if err != nil {
-		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
-	}
-	tags := cfg.Tags
-	if tags == nil {
-		tags = map[string]string{}
-	}
-	return provider.OK(map[string]any{"Tags": tags}), nil
 }
 
 // ─── Permissions ──────────────────────────────────────────────────────────────

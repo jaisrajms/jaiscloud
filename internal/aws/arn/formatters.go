@@ -25,6 +25,9 @@ var formatters = map[string]func(region, accountID, name string) string{
 	"lambda-event-source-mapping": func(r, a, n string) string {
 		return fmt.Sprintf("arn:aws:lambda:%s:%s:event-source-mapping:%s", r, a, n)
 	},
+	"lambda-layer-version": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:lambda:%s:%s:layer:%s", r, a, n)
+	},
 	// SNS
 	"sns-topic":        func(r, a, n string) string { return fmt.Sprintf("arn:aws:sns:%s:%s:%s", r, a, n) },
 	"sns-subscription": func(r, a, n string) string { return fmt.Sprintf("arn:aws:sns:%s:%s:%s", r, a, n) },

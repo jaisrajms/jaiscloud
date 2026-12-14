@@ -6,6 +6,7 @@ package esm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +22,29 @@ import (
 	"github.com/google/uuid"
 )
 
-const esmResourceType = "lambda_esm"
+const (
+	esmResourceType        = "lambda_esm"
+	lambdaTagsResourceType = "lambda_tags"
+)
+
+func esmResourceARN(esm EventSourceMapping) string {
+	return awsarn.ResourceID(esm.Region, esm.AccountID)(model.RTLambdaEventSourceMapping, esm.UUID)
+}
+
+func extractESMTags(params map[string]any) map[string]string {
+	tags := map[string]string{}
+	switch raw := params["Tags"].(type) {
+	case map[string]any:
+		for k, v := range raw {
+			tags[k] = fmt.Sprint(v)
+		}
+	case map[string]string:
+		for k, v := range raw {
+			tags[k] = v
+		}
+	}
+	return tags
+}
 
 // FunctionInvoker is the narrow interface ESM uses to invoke Lambda functions.
 type FunctionInvoker interface {
@@ -240,6 +263,18 @@ func (p *Provider) handleCreateESM(ctx context.Context, nr *model.NormalizedRequ
 	if err := p.persistESM(ctx, esm); err != nil {
 		return nil, model.NewProviderError("ServiceException", "failed to save ESM: "+err.Error(), 500)
 	}
+	if tags := extractESMTags(nr.Params); len(tags) > 0 {
+		tagData, _ := json.Marshal(tags)
+		entry := store.ResourceEntry{
+			Type:      lambdaTagsResourceType,
+			ID:        esmResourceARN(esm),
+			Data:      tagData,
+			UpdatedAt: clock.Now(),
+		}
+		if err := p.resources.Upsert(ctx, esm.AccountID, esm.Region, entry); err != nil {
+			return nil, model.NewProviderError("ServiceException", "failed to save ESM tags: "+err.Error(), 500)
+		}
+	}
 
 	if enabled {
 		p.startPollerForMapping(esm)
@@ -408,6 +443,7 @@ func (p *Provider) handleDeleteESM(ctx context.Context, nr *model.NormalizedRequ
 	if err := p.resources.Delete(ctx, esm.AccountID, esm.Region, esmResourceType, id); err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "event source mapping not found: "+id, 404)
 	}
+	_ = p.resources.Delete(ctx, esm.AccountID, esm.Region, lambdaTagsResourceType, esmResourceARN(esm))
 
 	esm.State = ESMStateDeleting
 	return provider.OK(p.esmToWireJSON(esm)), nil
@@ -463,9 +499,9 @@ func (p *Provider) esmDuplicateExists(ctx context.Context, functionArn, eventSou
 func (p *Provider) esmToWireJSON(esm EventSourceMapping) map[string]any {
 	m := map[string]any{
 		"UUID":                           esm.UUID,
-		"EventSourceMappingArn":          awsarn.ResourceID(esm.Region, esm.AccountID)("lambda-event-source-mapping", esm.UUID),
 		"FunctionArn":                    esm.FunctionArn,
 		"EventSourceArn":                 esm.EventSourceArn,
+		"EventSourceMappingArn":          esmResourceARN(esm),
 		"BatchSize":                      esm.BatchSize,
 		"MaximumBatchingWindowInSeconds": esm.MaximumBatchingWindowInSeconds,
 		"State":                          esm.State,
