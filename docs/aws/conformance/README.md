@@ -182,6 +182,26 @@ EventBridge. The A1 deferrals owned by A2 and the defects the audit found:
 | S3 object-lambda / Outposts access-point ARNs | **Out of scope** | The standard `arn:aws:s3:<r>:<a>:accesspoint/<name>` form is correct; the specialized partitions are a feature gap. |
 | EventBridge partner event sources | **Out of scope** | `CreatePartnerEventSource` and `aws.partner/...` bus creation are not registered; a partner name passed as `Name` still yields a correct bus ARN. |
 
+## A3 dispositions (persistence, status, update semantics)
+
+Wave A3 audited AC5/AC6/AC7. The one remaining AC7 static finding and the audit
+results:
+
+| Item | Disposition | Evidence |
+|---|---|---|
+| RDS `ModifyDBCluster` could not disable `EnabledCloudwatchLogsExports` | **Fixed** — `CloudwatchLogsExportConfiguration.DisableLogTypes` removes exactly the named types (and can empty the list); `EnableLogTypes` replaces the set, as RDS does | `ModifyDBCluster` + `removeStrings`; instance and cluster paths share the helper |
+| Redshift Serverless one-workgroup-per-namespace | **Fixed** — a second workgroup for the same namespace is `ConflictException` (409) under any name; a duplicate name keeps the AWS name-conflict wording | `CreateWorkgroup` |
+| Lambda configuration `Description` clearing | **Fixed** — an explicit empty `Description` clears it instead of being read as "not supplied" | `UpdateFunctionConfiguration`, `UpdateAlias`, `UpdateCodeSigningConfig` |
+| EventBridge archive / connection / API destination `Description` | **Fixed** — an explicit empty value clears the description | `UpdateArchive`, `UpdateConnection`, `UpdateApiDestination` |
+| Route53 hosted-zone comment clearing | **Fixed** — an explicit empty `Comment` clears it | `UpdateHostedZoneComment` |
+| Resource Groups `Description` clearing | **Fixed** | `UpdateGroup` |
+| AC5 status settling | **Verified** — Lambda `State`/`LastUpdateStatus` settle from `InProgress` to `Successful` and the reason fields become empty strings; EMR creates clusters in `WAITING` (not a permanent transition); the existing conflict test covers an update during the `InProgress` window | `settleUpdateStatus`; `TestLastUpdateStatusAndConflict`; restart test asserts `Successful` after restart |
+| AC6 persistence | **Proved** — a restart test creates Lambda/EventBridge/RDS/Route53/IAM state, asserts the values are present in `state.json`, restarts and re-reads every field; a PostgreSQL variant does the same against a scratch database in the suite's Postgres instance | `tests/integration/aws_a3_restart_test.go`, `aws_a3_persistence_postgres_test.go` |
+| AC7 concurrent update conflict | **Verified** — a second Lambda configuration update during `InProgress` is `ResourceConflictException` (409) | `TestLastUpdateStatusAndConflict` |
+| Internal bookkeeping on the wire | **Verified** — `_lastUpdateStartedAt` is stripped by `cfgToWire`, and a test asserts no `_`-prefixed key appears in a configuration response | `cfgToWire`; `TestUpdateFunctionConfigurationClearsDescription` |
+| Store snapshot/restore parity | **Verified by the scanner** — no `store-persistence` finding (every store with `Snapshot` has `Restore`); the restart tests exercise the aggregate `state.json` path | check 7, 0 findings |
+| Explicit-empty string clearing beyond the services above | **Deferred** (C1 ledger) | Every `if v := strParam(...); v != ""` guard is a potential "cannot clear" site. The audit fixed the high-traffic Description/Comment fields and the list fields the scanner flags; the remainder needs a per-operation decision against the AWS model. |
+
 ## Keeping it green
 
 1. Run `make aws-conformance` after changing a route, a handler or a CFN

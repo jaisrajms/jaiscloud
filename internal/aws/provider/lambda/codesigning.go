@@ -70,8 +70,8 @@ func (p *FunctionProvider) UpdateCodeSigningConfig(ctx context.Context, nr *mode
 	if err := p.loadCSC(ctx, nr.AccountID, nr.Region, arn, &csc); err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Code signing config not found: "+arn, 404)
 	}
-	if d := strParam(nr.Params, "Description"); d != "" {
-		csc.Description = d
+	if _, ok := nr.Params["Description"]; ok {
+		csc.Description = strParam(nr.Params, "Description")
 	}
 	if ap, ok := nr.Params["AllowedPublishers"].(map[string]any); ok {
 		csc.AllowedPublishers = ap

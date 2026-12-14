@@ -162,8 +162,8 @@ func (p *Provider) UpdateGroup(ctx context.Context, nr *model.NormalizedRequest)
 	var g resourceGroup
 	json.Unmarshal(e.Data, &g)
 
-	if desc := strParam(nr.Params, "Description"); desc != "" {
-		g.Description = desc
+	if _, ok := nr.Params["Description"]; ok {
+		g.Description = strParam(nr.Params, "Description")
 	}
 
 	data, _ := json.Marshal(g)

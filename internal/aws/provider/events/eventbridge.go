@@ -1287,8 +1287,8 @@ func (p *EventBridgeProvider) UpdateArchive(ctx context.Context, nr *model.Norma
 	}
 	var arch ebArchive
 	json.Unmarshal(e.Data, &arch)
-	if v := strParam(nr.Params, "Description"); v != "" {
-		arch.Description = v
+	if _, ok := nr.Params["Description"]; ok {
+		arch.Description = strParam(nr.Params, "Description")
 	}
 	if v := strParam(nr.Params, "EventPattern"); v != "" {
 		arch.EventPattern = v
@@ -1556,8 +1556,8 @@ func (p *EventBridgeProvider) UpdateConnection(ctx context.Context, nr *model.No
 	}
 	var conn ebConnection
 	json.Unmarshal(e.Data, &conn)
-	if v := strParam(nr.Params, "Description"); v != "" {
-		conn.Description = v
+	if _, ok := nr.Params["Description"]; ok {
+		conn.Description = strParam(nr.Params, "Description")
 	}
 	if v := strParam(nr.Params, "AuthorizationType"); v != "" {
 		conn.AuthorizationType = v
@@ -1689,8 +1689,8 @@ func (p *EventBridgeProvider) UpdateApiDestination(ctx context.Context, nr *mode
 	}
 	var dest ebApiDestination
 	json.Unmarshal(e.Data, &dest)
-	if v := strParam(nr.Params, "Description"); v != "" {
-		dest.Description = v
+	if _, ok := nr.Params["Description"]; ok {
+		dest.Description = strParam(nr.Params, "Description")
 	}
 	if v := strParam(nr.Params, "ConnectionArn"); v != "" {
 		dest.ConnectionARN = v

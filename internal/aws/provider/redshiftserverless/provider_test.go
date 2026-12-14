@@ -97,3 +97,30 @@ func TestCreateWorkgroup_RequiresNamespaceName(t *testing.T) {
 	assert.Equal(t, "ValidationException", perr.Code)
 	assert.Equal(t, 400, perr.HTTPStatus)
 }
+
+// A namespace holds at most one workgroup, so a second workgroup under a
+// different name for the same namespace is ConflictException.
+func TestCreateWorkgroup_OneWorkgroupPerNamespace(t *testing.T) {
+	p := setupRSS(t)
+	routes := p.Routes()
+
+	rssCall(t, routes, "CreateNamespace", map[string]any{"namespaceName": "ns-one", "dbName": "dev"})
+	rssCall(t, routes, "CreateWorkgroup", map[string]any{
+		"workgroupName": "wg-first", "namespaceName": "ns-one", "baseCapacity": 8,
+	})
+
+	_, err := routes["RedshiftServerless.CreateWorkgroup"](context.Background(), rssNR(map[string]any{
+		"workgroupName": "wg-second", "namespaceName": "ns-one", "baseCapacity": 8,
+	}))
+	require.Error(t, err)
+	var perr *model.ProviderError
+	require.ErrorAs(t, err, &perr)
+	assert.Equal(t, "ConflictException", perr.Code)
+	assert.Equal(t, 409, perr.HTTPStatus)
+
+	// A second namespace may still have its own workgroup.
+	rssCall(t, routes, "CreateNamespace", map[string]any{"namespaceName": "ns-two", "dbName": "dev"})
+	rssCall(t, routes, "CreateWorkgroup", map[string]any{
+		"workgroupName": "wg-second", "namespaceName": "ns-two", "baseCapacity": 8,
+	})
+}

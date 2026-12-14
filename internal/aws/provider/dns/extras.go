@@ -279,8 +279,8 @@ func (p *DNSProvider) UpdateHostedZoneComment(ctx context.Context, nr *model.Nor
 	}
 	var hz hostedZone
 	json.Unmarshal(e.Data, &hz)
-	if v := strParam(nr.Params, "Comment"); v != "" {
-		hz.Comment = v
+	if _, ok := nr.Params["Comment"]; ok {
+		hz.Comment = strParam(nr.Params, "Comment")
 	}
 	data, _ := json.Marshal(hz)
 	_ = p.resources.Update(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rtHostedZone, ID: id, Data: data})

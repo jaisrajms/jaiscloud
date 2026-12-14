@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssfn "github.com/aws/aws-sdk-go-v2/service/sfn"
@@ -173,6 +174,20 @@ func TestSFN_StopExecution_Running_Aborted(t *testing.T) {
 		Input:           aws.String(`{}`),
 	})
 	require.NoError(t, err)
+
+	// The test is about StopExecution on a *terminal* execution. Wait until the
+	// execution settles instead of assuming it finished before the stop call,
+	// which otherwise races the runner and aborts a still-running execution.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := c.DescribeExecution(ctx, &awssfn.DescribeExecutionInput{
+			ExecutionArn: startOut.ExecutionArn,
+		})
+		if err == nil && out.Status != sfntypes.ExecutionStatusRunning {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 
 	_, err = c.StopExecution(ctx, &awssfn.StopExecutionInput{
 		ExecutionArn: startOut.ExecutionArn,
