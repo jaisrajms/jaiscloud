@@ -45,6 +45,9 @@ jobs:
       - name: Download Go modules
         run: go mod download
 
+      - name: AWS conformance gate (scan, ledger, dispositions)
+        run: make check-aws-conformance
+
       - name: Run AWS Terraform compatibility suite
         run: make test-aws-terraform
 

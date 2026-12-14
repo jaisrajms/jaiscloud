@@ -1,0 +1,170 @@
+{
+  "gaps": [
+    {
+      "id": "GAP-01",
+      "service": "iam",
+      "ac": "AC3",
+      "disposition": "no fix",
+      "owner": "A2",
+      "review_by": "2027-12-31",
+      "reason": "IAM entity-name uniqueness and lookups are exact-case. AWS treats IAM entity names as case-insensitive; a case-folded account-wide index is a storage change with no observed client impact."
+    },
+    {
+      "id": "GAP-02",
+      "service": "lambda",
+      "operation": "Function.GetPolicy",
+      "ac": "AC2",
+      "disposition": "no fix",
+      "owner": "A2",
+      "review_by": "2027-12-31",
+      "reason": "GetPolicy returns a constant RevisionId and the SourceRevisionId precondition on AddPermission/RemovePermission is not enforced; no conformance scenario depends on it."
+    },
+    {
+      "id": "GAP-03",
+      "service": "route53",
+      "operation": "DNS.CreateHostedZone",
+      "ac": "AC1",
+      "disposition": "no fix",
+      "owner": "A2",
+      "review_by": "2027-12-31",
+      "reason": "A repeat CreateHostedZone with the same CallerReference creates a second zone instead of HostedZoneAlreadyExists; CallerReference is not persisted."
+    },
+    {
+      "id": "GAP-04",
+      "service": "kms",
+      "ac": "AC3",
+      "disposition": "no fix",
+      "owner": "A2",
+      "review_by": "2027-12-31",
+      "reason": "Key and alias ARN parsing does not reject an ARN from another region or service; the alias/ prefix and UpdateAlias rules are enforced."
+    },
+    {
+      "id": "GAP-05",
+      "service": "s3",
+      "ac": "AC3",
+      "disposition": "out of scope",
+      "owner": "A2",
+      "review_by": "2027-12-31",
+      "reason": "No object-lambda (arn:aws:s3-object-lambda:...) or Outposts (arn:aws:s3-outposts:...) access-point ARN forms; the standard accesspoint ARN is correct."
+    },
+    {
+      "id": "GAP-06",
+      "service": "events",
+      "ac": "AC1",
+      "disposition": "out of scope",
+      "owner": "A2",
+      "review_by": "2027-12-31",
+      "reason": "EventBridge partner event sources (CreatePartnerEventSource, aws.partner/... bus creation) are not registered; a partner name passed as Name still yields the correct bus ARN."
+    },
+    {
+      "id": "GAP-07",
+      "service": "monitoring",
+      "ac": "AC2",
+      "disposition": "no fix",
+      "owner": "B1",
+      "review_by": "2027-06-30",
+      "reason": "The aws_cloudwatch_metric_alarm fixture triggered a Terraform provider state-serialisation crash (ObjectStatus(0)); the metric alarm readback shape needs a dedicated investigation before re-adding it to the fixture."
+    },
+    {
+      "id": "GAP-08",
+      "service": "cloudformation",
+      "ac": "AC2",
+      "disposition": "fix",
+      "owner": "future terraform wave",
+      "review_by": "2027-06-30",
+      "reason": "aws_cloudformation_stack is not in the Terraform fixture yet."
+    },
+    {
+      "id": "GAP-09",
+      "service": "apigateway",
+      "operation": "Gateway.GetDeployment",
+      "ac": "AC9",
+      "disposition": "fix",
+      "owner": "future api-gateway wave",
+      "review_by": "2027-06-30",
+      "reason": "GetDeployment is not routed by the Gateway adapter, so aws_api_gateway_deployment refresh fails; route and handler need to be added."
+    },
+    {
+      "id": "GAP-10",
+      "service": "elasticloadbalancing",
+      "operation": "ELBv2.ModifyTargetGroupAttributes",
+      "ac": "AC2",
+      "disposition": "fix",
+      "owner": "future elbv2 wave",
+      "review_by": "2027-06-30",
+      "reason": "ModifyTargetGroupAttributes is not registered; the Terraform provider calls it immediately after creating a target group (deregistration delay attributes)."
+    },
+    {
+      "id": "GAP-11",
+      "service": "cognito-idp",
+      "ac": "AC2",
+      "disposition": "fix",
+      "owner": "future cognito wave",
+      "review_by": "2027-06-30",
+      "reason": "The aws_cognito_user_pool Terraform create read hung after CreateUserPool (plugin did not respond); the create/describe response shape needs investigation."
+    },
+    {
+      "id": "GAP-12",
+      "service": "emr",
+      "ac": "AC2",
+      "disposition": "out of scope",
+      "owner": "B3",
+      "review_by": "2027-06-30",
+      "reason": "aws_emr_cluster needs a live Spark executor for apply; covered by the opt-in Docker/K8s e2e suites instead of the offline fixture."
+    },
+    {
+      "id": "GAP-13",
+      "service": "emr-containers",
+      "ac": "AC2",
+      "disposition": "out of scope",
+      "owner": "B3",
+      "review_by": "2027-06-30",
+      "reason": "EMR on EKS needs a Kubernetes executor and an EKS cluster; covered by the opt-in K8s e2e suites."
+    },
+    {
+      "id": "GAP-14",
+      "service": "config",
+      "ac": "AC2",
+      "disposition": "out of scope",
+      "owner": "B3",
+      "review_by": "2027-06-30",
+      "reason": "AWS Config Terraform resources were not added to the offline fixture; metadata-surface coverage comes from the SDK round-trip harness."
+    },
+    {
+      "id": "GAP-15",
+      "service": "firehose",
+      "ac": "AC2",
+      "disposition": "out of scope",
+      "owner": "B3",
+      "review_by": "2027-06-30",
+      "reason": "A Firehose delivery stream needs a destination bucket and an IAM role with a stream delivery path beyond the offline fixture's scope."
+    },
+    {
+      "id": "GAP-16",
+      "service": "acm",
+      "ac": "AC2",
+      "disposition": "out of scope",
+      "owner": "B3",
+      "review_by": "2027-06-30",
+      "reason": "ACM certificate request/validation depends on DNS or email validation; not part of the offline Terraform fixture."
+    },
+    {
+      "id": "GAP-17",
+      "service": "eks",
+      "ac": "AC2",
+      "disposition": "out of scope",
+      "owner": "B3",
+      "review_by": "2027-06-30",
+      "reason": "EKS clusters need a Kubernetes control plane/executor; not driveable in the offline fixture."
+    },
+    {
+      "id": "GAP-18",
+      "service": "*",
+      "ac": "AC7",
+      "disposition": "fix",
+      "owner": "future update-semantics wave",
+      "review_by": "2027-06-30",
+      "reason": "Explicit-empty string clearing was fixed for the high-traffic Description/Comment fields in A3; the remaining `if v := strParam(...); v != \"\"` guards need a per-operation decision against the AWS model."
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+name: AWS conformance nightly
+
+# The scheduled aggregate of the AWS conformance suites. Not a pull_request
+# check: it runs the expanded Terraform fixture (apply, refresh, modify,
+# restart, destroy) and the SDK round-trip harness against both the in-memory
+# and PostgreSQL backends, then re-validates the ledger and dispositions.
+#
+# A red job here means either a permadiff/readback regression or a stale
+# conformance ledger; the per-PR signal is `make check-aws-conformance` in the
+# CI test-aws job and the Terraform workflow.
+on:
+  schedule:
+    - cron: '17 3 * * *' # daily 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    name: Conformance gate (scan, ledger, dispositions)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v4
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Download Go modules
+        run: go mod download
+      - name: AWS conformance gate
+        run: make check-aws-conformance
+
+  terraform:
+    name: Terraform fixture (hashicorp/aws) + restart + destroy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v4
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.16.3'
+          terraform_wrapper: false
+      - name: Download Go modules
+        run: go mod download
+      - name: Run AWS Terraform compatibility suite
+        run: make test-aws-terraform
+
+  roundtrip:
+    name: SDK round-trip harness (${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ephemeral, postgres]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v4
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Download Go modules
+        run: go mod download
+      - name: Run SDK round-trip harness
+        run: make test-aws-roundtrip MODE=${{ matrix.mode }}

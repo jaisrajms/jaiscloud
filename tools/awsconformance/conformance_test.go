@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func findRoot() (string, error) {
@@ -636,10 +637,10 @@ func TestGeneratedArtifactsAreDeterministic(t *testing.T) {
 		t.Fatal("inventory output is not deterministic")
 	}
 	g1, g2 := filepath.Join(dir, "a.md"), filepath.Join(dir, "b.md")
-	if err := r.writeGapReport(g1); err != nil {
+	if err := r.writeGapReport(g1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.writeGapReport(g2); err != nil {
+	if err := r.writeGapReport(g2, nil); err != nil {
 		t.Fatal(err)
 	}
 	c1, _ := os.ReadFile(g1)
@@ -649,5 +650,133 @@ func TestGeneratedArtifactsAreDeterministic(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(b1), "service,provider_prefix,operation,implementation_tier") {
 		t.Fatalf("unexpected inventory header: %s", strings.SplitN(string(b1), "\n", 2)[0])
+	}
+}
+
+// TestDuplicateCreateDoesNotTreatExistsIdentifierAsHandled pins the scanner
+// blind spot from A1: an UpsertAtomic create whose callback boolean is named
+// exists is still an upsert with no duplicate/conflict path.
+func TestDuplicateCreateDoesNotTreatExistsIdentifierAsHandled(t *testing.T) {
+	r := loadFixture(t, map[string]string{
+		"internal/aws/adapter/services.go": baseServices(""),
+		"internal/aws/provider/demo/provider.go": `package demo
+
+import (
+	"context"
+
+	"jaiscloud/internal/model"
+	"jaiscloud/internal/provider"
+)
+
+func (p *Provider) Routes() map[string]provider.HandlerFunc {
+	return map[string]provider.HandlerFunc{"Demo.CreateWidget": p.CreateWidget}
+}
+
+func (p *Provider) CreateWidget(ctx context.Context, nr *model.NormalizedRequest) {
+	name := strParam(nr.Params, "Name")
+	p.resources.UpsertAtomic(ctx, nr.AccountID, nr.Region, "widget", name,
+		func(current entry, exists bool) (entry, error) {
+			if exists {
+				return current, nil
+			}
+			return entry{}, nil
+		})
+}
+`,
+	})
+	if !hasFinding(r, ACCreateSemantics, "CreateWidget") {
+		t.Fatalf("expected AC1 finding when exists is only a callback boolean, got %+v", r.Findings)
+	}
+}
+
+// TestLowercaseWireParamsAreChecked pins the other blind spot from A1: JSON
+// providers with lowerCamel wire members (redshift-serverless) must be checked
+// by the duplicate-create check, while all-lowercase internal keys must not.
+func TestLowercaseWireParamsAreChecked(t *testing.T) {
+	if !looksLikeParamKey("workgroupName") {
+		t.Fatal("lowerCamel wire parameter must be recognised")
+	}
+	if looksLikeParamKey("key") || looksLikeParamKey("value") || looksLikeParamKey("status") {
+		t.Fatal("all-lowercase internal keys must not be treated as wire parameters")
+	}
+
+	r := loadFixture(t, map[string]string{
+		"internal/aws/adapter/services.go": baseServices(""),
+		"internal/aws/provider/demo/provider.go": `package demo
+
+import (
+	"context"
+
+	"jaiscloud/internal/model"
+	"jaiscloud/internal/provider"
+)
+
+func (p *Provider) Routes() map[string]provider.HandlerFunc {
+	return map[string]provider.HandlerFunc{"Demo.CreateWidget": p.CreateWidget}
+}
+
+func (p *Provider) CreateWidget(ctx context.Context, nr *model.NormalizedRequest) {
+	name := strParam(nr.Params, "widgetName")
+	p.resources.Upsert(ctx, nr.AccountID, nr.Region, entry{})
+}
+`,
+	})
+	if !hasFinding(r, ACCreateSemantics, "CreateWidget") {
+		t.Fatalf("expected AC1 finding for lowerCamel wire parameter, got %+v", r.Findings)
+	}
+}
+
+// TestDispositionsRegister pins the C1 gate semantics: an undisposed finding,
+// a gap with no owner, and an expired review all fail validation; the committed
+// register is valid and the committed artifacts match a fresh scan.
+func TestDispositionsRegister(t *testing.T) {
+	today := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+
+	root, err := findRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := loadDispositions(filepath.Join(root, "docs/aws/conformance/dispositions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problems := validateDispositions(d, nil, today); len(problems) > 0 {
+		t.Fatalf("committed dispositions are invalid: %v", problems)
+	}
+
+	// A new finding without a disposition fails.
+	finding := &Finding{AC: ACCreateSemantics, Service: "demo", Operation: "Demo.CreateWidget"}
+	if problems := validateDispositions(d, []*Finding{finding}, today); len(problems) == 0 {
+		t.Fatal("expected a finding with no disposition to fail validation")
+	}
+
+	// Missing owner and expired review fail.
+	bad := &Dispositions{Gaps: []GapEntry{
+		{ID: "GAP-X", Service: "demo", AC: "AC1", Disposition: "fix", ReviewBy: "2020-01-01", Reason: "r"},
+	}}
+	problems := validateDispositions(bad, nil, today)
+	joined := strings.Join(problems, "\n")
+	if !strings.Contains(joined, "has no owner") || !strings.Contains(joined, "review expired") {
+		t.Fatalf("expected owner and expiry problems, got: %s", joined)
+	}
+
+	// Ledger invariants: a gap reference must exist, and an unclassified
+	// operation fails.
+	rows := []ledgerRow{{Service: "(unclassified)", Operation: "X.Y", Disposition: DispNone, GapID: "GAP-MISSING"}}
+	ledgerProblems := strings.Join(validateLedger(rows, d, &Repo{}), "\n")
+	if !strings.Contains(ledgerProblems, "unclassified") || !strings.Contains(ledgerProblems, "unknown gap") {
+		t.Fatalf("expected unclassified and unknown-gap problems, got: %s", ledgerProblems)
+	}
+
+	// The committed artifacts are up to date with a fresh scan.
+	repo, err := loadRepo(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.applyCoverage()
+	repo.runChecks()
+	if problems := repo.runCheck(root, "docs/aws/conformance/inventory.csv",
+		"docs/aws/conformance/gap-report.md", "docs/aws/conformance/ledger.csv", d, today); len(problems) > 0 {
+		t.Fatalf("committed conformance artifacts/ledger are invalid: %v", problems)
 	}
 }

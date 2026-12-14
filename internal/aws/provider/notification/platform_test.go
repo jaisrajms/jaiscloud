@@ -61,7 +61,8 @@ func TestCreatePlatformApplication_IdempotentDoesNotMutate(t *testing.T) {
 	attrs := callSNS(t, routes, "GetPlatformApplicationAttributes", map[string]any{
 		"PlatformApplicationArn": arn,
 	})["Attributes"].(map[string]string)
-	assert.Equal(t, "credential-one", attrs["PlatformCredential"], "a re-create must not overwrite held attributes")
+	assert.NotContains(t, attrs, "PlatformCredential", "write-only credential must not be returned")
+	assert.NotContains(t, attrs, "PlatformPrincipal", "write-only principal must not be returned")
 	assert.Equal(t, "true", attrs["Enabled"], "a registered application carries the delivery flag")
 	assert.NotContains(t, attrs, "EventEndpointCreated")
 
@@ -266,4 +267,154 @@ func TestDeletePlatformApplication_CascadesEndpoints(t *testing.T) {
 		"PlatformApplicationArn": appArn,
 	}))
 	requireProviderError(t, err, "NotFound", 404)
+}
+
+// TestPlatformApplicationAttributesAreWriteOnly pins the AWS contract: the
+// credential and principal are stored but never returned by Get or List.
+func TestPlatformApplicationAttributesAreWriteOnly(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+
+	appArn := callSNS(t, routes, "CreatePlatformApplication", map[string]any{
+		"Platform": "APNS",
+		"Name":     "ios-app",
+		"Attributes": map[string]any{
+			"PlatformCredential": "cred",
+			"PlatformPrincipal":  "principal",
+		},
+	})["PlatformApplicationArn"].(string)
+
+	attrs := callSNS(t, routes, "GetPlatformApplicationAttributes", map[string]any{
+		"PlatformApplicationArn": appArn,
+	})["Attributes"].(map[string]string)
+	assert.NotContains(t, attrs, "PlatformCredential")
+	assert.NotContains(t, attrs, "PlatformPrincipal")
+	assert.Equal(t, "true", attrs["Enabled"])
+
+	list := callSNS(t, routes, "ListPlatformApplications", map[string]any{})
+	apps := list["PlatformApplications"].([]map[string]any)
+	require.Len(t, apps, 1)
+	listed, _ := apps[0]["Attributes"].(map[string]string)
+	assert.NotContains(t, listed, "PlatformCredential")
+	assert.NotContains(t, listed, "PlatformPrincipal")
+
+	// Setting a credential is accepted; setting a readable attribute is visible.
+	callSNS(t, routes, "SetPlatformApplicationAttributes", map[string]any{
+		"PlatformApplicationArn": appArn,
+		"Attributes": map[string]any{
+			"PlatformCredential":   "rotated",
+			"EventEndpointCreated": "arn:aws:sns:us-east-1:000000000000:created",
+		},
+	})
+	attrs = callSNS(t, routes, "GetPlatformApplicationAttributes", map[string]any{
+		"PlatformApplicationArn": appArn,
+	})["Attributes"].(map[string]string)
+	assert.NotContains(t, attrs, "PlatformCredential")
+	assert.Equal(t, "arn:aws:sns:us-east-1:000000000000:created", attrs["EventEndpointCreated"])
+}
+
+// TestPlatformEndpointTokenRules pins the documented token length and Baidu
+// registration rules for CreatePlatformEndpoint and SetEndpointAttributes.
+func TestPlatformEndpointTokenRules(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+	appArn := createTestApp(t, routes)
+
+	_, err := routes["Notification.CreatePlatformEndpoint"](context.Background(), snsNR(map[string]any{
+		"PlatformApplicationArn": appArn,
+		"Token":                  strings.Repeat("a", 8193),
+	}))
+	perr := requireProviderError(t, err, "InvalidParameter", 400)
+	assert.Contains(t, perr.Message, "Token is not of correct length")
+
+	// A token exactly at the documented ceiling is accepted.
+	ep := callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
+		"PlatformApplicationArn": appArn,
+		"Token":                  strings.Repeat("a", 8192),
+	})
+	epArn := ep["EndpointArn"].(string)
+
+	_, err = routes["Notification.SetEndpointAttributes"](context.Background(), snsNR(map[string]any{
+		"EndpointArn": epArn,
+		"Attributes":  map[string]any{"Token": strings.Repeat("b", 8193)},
+	}))
+	perr = requireProviderError(t, err, "InvalidParameter", 400)
+	assert.Contains(t, perr.Message, "Token is not of correct length")
+
+	// Baidu requires ChannelId and UserId, and the token must contain the ChannelId.
+	baiduArn := callSNS(t, routes, "CreatePlatformApplication", map[string]any{
+		"Platform":   "BAIDU",
+		"Name":       "baidu-app",
+		"Attributes": map[string]any{"PlatformCredential": "cred"},
+	})["PlatformApplicationArn"].(string)
+	_, err = routes["Notification.CreatePlatformEndpoint"](context.Background(), snsNR(map[string]any{
+		"PlatformApplicationArn": baiduArn,
+		"Token":                  "chan-1-token",
+		"Attributes":             map[string]any{"ChannelId": "chan-1"},
+	}))
+	requireProviderError(t, err, "InvalidParameter", 400)
+	_, err = routes["Notification.CreatePlatformEndpoint"](context.Background(), snsNR(map[string]any{
+		"PlatformApplicationArn": baiduArn,
+		"Token":                  "other-token",
+		"Attributes":             map[string]any{"ChannelId": "chan-1", "UserId": "user-1"},
+	}))
+	perr = requireProviderError(t, err, "InvalidParameter", 400)
+	assert.Contains(t, perr.Message, "ChannelId")
+	callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
+		"PlatformApplicationArn": baiduArn,
+		"Token":                  "chan-1-token",
+		"Attributes":             map[string]any{"ChannelId": "chan-1", "UserId": "user-1"},
+	})
+}
+
+// TestPublishToPlatformEndpoint pins mobile-push Publish to a TargetArn: the
+// endpoint must exist and be enabled, and a phone-number target is accepted.
+func TestPublishToPlatformEndpoint(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+	appArn := createTestApp(t, routes)
+	epArn := callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
+		"PlatformApplicationArn": appArn,
+		"Token":                  "device-token",
+	})["EndpointArn"].(string)
+
+	out := callSNS(t, routes, "Publish", map[string]any{
+		"TargetArn": epArn,
+		"Message":   `{"notification":"hello"}`,
+	})
+	assert.NotEmpty(t, out["MessageId"])
+
+	// A missing endpoint is NotFound.
+	_, err := routes["Notification.Publish"](context.Background(), snsNR(map[string]any{
+		"TargetArn": "arn:aws:sns:us-east-1:000000000000:endpoint/GCM/push-app/absent",
+		"Message":   "hello",
+	}))
+	requireProviderError(t, err, "NotFound", 404)
+
+	// A disabled endpoint is EndpointDisabled.
+	callSNS(t, routes, "SetEndpointAttributes", map[string]any{
+		"EndpointArn": epArn,
+		"Attributes":  map[string]any{"Enabled": "false"},
+	})
+	_, err = routes["Notification.Publish"](context.Background(), snsNR(map[string]any{
+		"TargetArn": epArn,
+		"Message":   "hello",
+	}))
+	requireProviderError(t, err, "EndpointDisabled", 400)
+
+	// Both TopicArn and TargetArn is InvalidParameter.
+	_, err = routes["Notification.Publish"](context.Background(), snsNR(map[string]any{
+		"TopicArn":  "arn:aws:sns:us-east-1:000000000000:t",
+		"TargetArn": epArn,
+		"Message":   "hello",
+	}))
+	requireProviderError(t, err, "InvalidParameter", 400)
+
+	// Neither is InvalidParameter.
+	_, err = routes["Notification.Publish"](context.Background(), snsNR(map[string]any{"Message": "hello"}))
+	requireProviderError(t, err, "InvalidParameter", 400)
+
+	// A phone-number TargetArn is an SMS publish.
+	out = callSNS(t, routes, "Publish", map[string]any{"TargetArn": "+15551234567", "Message": "sms"})
+	assert.NotEmpty(t, out["MessageId"])
 }

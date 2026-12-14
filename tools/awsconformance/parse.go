@@ -683,9 +683,23 @@ func callName(c *ast.CallExpr) string {
 	return ""
 }
 
+// looksLikeParamKey reports whether a map key looks like a request parameter
+// name. UpperCamelCase keys (the Query and most JSON APIs) qualify, as do
+// lowerCamelCase keys (JSON APIs such as redshift-serverless whose wire members
+// start lowercase): a lowercase-first key counts only when it has an internal
+// uppercase letter, so all-lowercase helper keys ("key", "value", "status") are
+// still treated as internal normalization.
 func looksLikeParamKey(s string) bool {
 	if s == "" || len(s) > 80 || strings.ContainsAny(s, " \t\n{}[]()/%") {
 		return false
+	}
+	for i, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+		if i > 0 && r >= 'A' && r <= 'Z' {
+			return true
+		}
 	}
 	c := s[0]
 	return c >= 'A' && c <= 'Z'

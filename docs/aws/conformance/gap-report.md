@@ -191,3 +191,30 @@ go run ./tools/awsconformance -fail-on high
 - Terraform coverage is inferred from the resource-type noun and lifecycle verbs;
   it proves a plausible mapping, not that a specific operation executed.
 - Findings are review prompts. The dynamic suites (B1–B3) decide correctness.
+
+## Known-gap dispositions
+
+Hand-maintained in `docs/aws/conformance/dispositions.json`. Every entry needs an
+owner and a review date; `make check-aws-conformance` fails when a finding has no
+disposition, a gap has no owner, or a review is expired.
+
+| ID | Service | Operation | AC | Disposition | Owner | Review by | Reason |
+|---|---|---|---|---|---|---|---|
+| GAP-01 | iam | (service-wide) | AC3 | no fix | A2 | 2027-12-31 | IAM entity-name uniqueness and lookups are exact-case. AWS treats IAM entity names as case-insensitive; a case-folded account-wide index is a storage change with no observed client impact. |
+| GAP-02 | lambda | Function.GetPolicy | AC2 | no fix | A2 | 2027-12-31 | GetPolicy returns a constant RevisionId and the SourceRevisionId precondition on AddPermission/RemovePermission is not enforced; no conformance scenario depends on it. |
+| GAP-03 | route53 | DNS.CreateHostedZone | AC1 | no fix | A2 | 2027-12-31 | A repeat CreateHostedZone with the same CallerReference creates a second zone instead of HostedZoneAlreadyExists; CallerReference is not persisted. |
+| GAP-04 | kms | (service-wide) | AC3 | no fix | A2 | 2027-12-31 | Key and alias ARN parsing does not reject an ARN from another region or service; the alias/ prefix and UpdateAlias rules are enforced. |
+| GAP-05 | s3 | (service-wide) | AC3 | out of scope | A2 | 2027-12-31 | No object-lambda (arn:aws:s3-object-lambda:...) or Outposts (arn:aws:s3-outposts:...) access-point ARN forms; the standard accesspoint ARN is correct. |
+| GAP-06 | events | (service-wide) | AC1 | out of scope | A2 | 2027-12-31 | EventBridge partner event sources (CreatePartnerEventSource, aws.partner/... bus creation) are not registered; a partner name passed as Name still yields the correct bus ARN. |
+| GAP-07 | monitoring | (service-wide) | AC2 | no fix | B1 | 2027-06-30 | The aws_cloudwatch_metric_alarm fixture triggered a Terraform provider state-serialisation crash (ObjectStatus(0)); the metric alarm readback shape needs a dedicated investigation before re-adding it to the fixture. |
+| GAP-08 | cloudformation | (service-wide) | AC2 | fix | future terraform wave | 2027-06-30 | aws_cloudformation_stack is not in the Terraform fixture yet. |
+| GAP-09 | apigateway | Gateway.GetDeployment | AC9 | fix | future api-gateway wave | 2027-06-30 | GetDeployment is not routed by the Gateway adapter, so aws_api_gateway_deployment refresh fails; route and handler need to be added. |
+| GAP-10 | elasticloadbalancing | ELBv2.ModifyTargetGroupAttributes | AC2 | fix | future elbv2 wave | 2027-06-30 | ModifyTargetGroupAttributes is not registered; the Terraform provider calls it immediately after creating a target group (deregistration delay attributes). |
+| GAP-11 | cognito-idp | (service-wide) | AC2 | fix | future cognito wave | 2027-06-30 | The aws_cognito_user_pool Terraform create read hung after CreateUserPool (plugin did not respond); the create/describe response shape needs investigation. |
+| GAP-12 | emr | (service-wide) | AC2 | out of scope | B3 | 2027-06-30 | aws_emr_cluster needs a live Spark executor for apply; covered by the opt-in Docker/K8s e2e suites instead of the offline fixture. |
+| GAP-13 | emr-containers | (service-wide) | AC2 | out of scope | B3 | 2027-06-30 | EMR on EKS needs a Kubernetes executor and an EKS cluster; covered by the opt-in K8s e2e suites. |
+| GAP-14 | config | (service-wide) | AC2 | out of scope | B3 | 2027-06-30 | AWS Config Terraform resources were not added to the offline fixture; metadata-surface coverage comes from the SDK round-trip harness. |
+| GAP-15 | firehose | (service-wide) | AC2 | out of scope | B3 | 2027-06-30 | A Firehose delivery stream needs a destination bucket and an IAM role with a stream delivery path beyond the offline fixture's scope. |
+| GAP-16 | acm | (service-wide) | AC2 | out of scope | B3 | 2027-06-30 | ACM certificate request/validation depends on DNS or email validation; not part of the offline Terraform fixture. |
+| GAP-17 | eks | (service-wide) | AC2 | out of scope | B3 | 2027-06-30 | EKS clusters need a Kubernetes control plane/executor; not driveable in the offline fixture. |
+| GAP-18 | * | (service-wide) | AC7 | fix | future update-semantics wave | 2027-06-30 | Explicit-empty string clearing was fixed for the high-traffic Description/Comment fields in A3; the remaining `if v := strParam(...); v != ""` guards need a per-operation decision against the AWS model. |

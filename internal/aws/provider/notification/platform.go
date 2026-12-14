@@ -24,7 +24,43 @@ const (
 
 	// maxCustomUserData is the documented CustomUserData ceiling (2048 bytes).
 	maxCustomUserData = 2048
+
+	// maxTokenLength is the documented device-token length ceiling. SNS answers
+	// InvalidParameter "Token is not of correct length" outside the range.
+	maxTokenLength = 8192
 )
+
+// writeOnlyAppAttrs are platform-application attributes AWS stores but never
+// returns: GetPlatformApplicationAttributes withholds the credential and
+// principal so a read never leaks them.
+var writeOnlyAppAttrs = map[string]bool{
+	"PlatformCredential": true,
+	"PlatformPrincipal":  true,
+}
+
+// publicAppAttributes returns the readable application attributes.
+func publicAppAttributes(attrs map[string]string) map[string]string {
+	out := make(map[string]string, len(attrs))
+	for k, v := range attrs {
+		if writeOnlyAppAttrs[k] {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// validateEndpointToken enforces the token presence and length rules shared by
+// CreatePlatformEndpoint and SetEndpointAttributes.
+func validateEndpointToken(token string) error {
+	if token == "" {
+		return invalidParam("Invalid parameter: Token")
+	}
+	if len(token) > maxTokenLength {
+		return invalidParam("Invalid parameter: Token Reason: Token is not of correct length")
+	}
+	return nil
+}
 
 // platformAppNameRe is the documented application-name rule: 1-256 characters
 // of ASCII letters, numbers, underscores, hyphens and periods. Validating it
@@ -162,7 +198,7 @@ func (p *SNSProvider) GetPlatformApplicationAttributes(ctx context.Context, nr *
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformApp, arn, &app); err != nil {
 		return nil, lookupError(err, platformNotFound())
 	}
-	return provider.OK(map[string]any{"Attributes": app.Attributes}), nil
+	return provider.OK(map[string]any{"Attributes": publicAppAttributes(app.Attributes)}), nil
 }
 
 func (p *SNSProvider) SetPlatformApplicationAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -209,7 +245,7 @@ func (p *SNSProvider) ListPlatformApplications(ctx context.Context, nr *model.No
 		if json.Unmarshal(e.Data, &app) == nil {
 			apps = append(apps, map[string]any{
 				"PlatformApplicationArn": app.PlatformApplicationArn,
-				"Attributes":             app.Attributes,
+				"Attributes":             publicAppAttributes(app.Attributes),
 			})
 		}
 	}
@@ -222,8 +258,8 @@ func (p *SNSProvider) CreatePlatformEndpoint(ctx context.Context, nr *model.Norm
 		return nil, invalidParam("Invalid parameter: PlatformApplicationArn")
 	}
 	token := strParam(nr.Params, "Token")
-	if token == "" {
-		return nil, invalidParam("Invalid parameter: Token")
+	if err := validateEndpointToken(token); err != nil {
+		return nil, err
 	}
 	customUserData, hasCustomUserData := nr.Params["CustomUserData"].(string)
 	if hasCustomUserData && len(customUserData) > maxCustomUserData {
@@ -233,6 +269,17 @@ func (p *SNSProvider) CreatePlatformEndpoint(ctx context.Context, nr *model.Norm
 	var app platformApp
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformApp, appArn, &app); err != nil {
 		return nil, lookupError(err, platformNotFound())
+	}
+	// Baidu endpoints require ChannelId and UserId, and the token must carry the
+	// ChannelId (the platform's documented registration rule).
+	if app.Platform == "BAIDU" {
+		attrs := stringAttrs(nr.Params["Attributes"])
+		if attrs["ChannelId"] == "" || attrs["UserId"] == "" {
+			return nil, invalidParam("Invalid parameter: Attributes Reason: ChannelId and UserId are required for Baidu")
+		}
+		if !strings.Contains(token, attrs["ChannelId"]) {
+			return nil, invalidParam("Invalid parameter: Token Reason: Token must contain the ChannelId for Baidu")
+		}
 	}
 
 	// Only the members the request carried constrain an existing endpoint. The
@@ -340,6 +387,11 @@ func (p *SNSProvider) SetEndpointAttributes(ctx context.Context, nr *model.Norma
 		ep.Attributes = map[string]string{}
 	}
 	for k, v := range stringAttrs(nr.Params["Attributes"]) {
+		if k == "Token" {
+			if err := validateEndpointToken(v); err != nil {
+				return nil, err
+			}
+		}
 		ep.Attributes[k] = v
 	}
 	return provider.OK(map[string]any{}), saveEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformEndpoint, arn, ep)
