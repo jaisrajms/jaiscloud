@@ -501,10 +501,25 @@ func (p *GatewayProvider) CreateStage(ctx context.Context, nr *model.NormalizedR
 
 	st := apiStage{
 		Name: stageName, APIID: apiID, DeploymentID: deploymentID,
+		Description: strParam(nr.Params, "description"),
 		CreatedDate: clock.Now(),
+	}
+	if vars, ok := nr.Params["variables"].(map[string]any); ok {
+		st.Variables = make(map[string]string, len(vars))
+		for k, v := range vars {
+			st.Variables[k] = fmt.Sprint(v)
+		}
 	}
 	stageKey := apiID + "/" + stageName
 	p.save(ctx, nr.AccountID, nr.Region, rtStage, stageKey, st)
+	if tags, ok := nr.Params["tags"].(map[string]any); ok && len(tags) > 0 {
+		arn := nr.ResourceID("apigateway-stage", apiID+"/stages/"+stageName)
+		ts := tagSet{ResourceARN: arn, Tags: map[string]string{}}
+		for k, v := range tags {
+			ts.Tags[k] = fmt.Sprint(v)
+		}
+		_ = p.save(ctx, nr.AccountID, nr.Region, rtTag, arn, ts)
+	}
 	return &model.ProviderResponse{HTTPStatus: 201, Data: stageToWire(st)}, nil
 }
 
@@ -540,7 +555,29 @@ func (p *GatewayProvider) UpdateStage(ctx context.Context, nr *model.NormalizedR
 		return nil, p.notFound(err, "Stage not found: "+stageName)
 	}
 	applyPatchOpsStage(&st, nr.Params)
+	if _, ok := nr.Params["description"]; ok {
+		st.Description = strParam(nr.Params, "description")
+	}
+	if vars, ok := nr.Params["variables"].(map[string]any); ok {
+		st.Variables = make(map[string]string, len(vars))
+		for k, v := range vars {
+			st.Variables[k] = fmt.Sprint(v)
+		}
+	}
 	p.save(ctx, nr.AccountID, nr.Region, rtStage, stageKey, st)
+	if tags, ok := nr.Params["tags"].(map[string]any); ok {
+		arn := nr.ResourceID("apigateway-stage", apiID+"/stages/"+stageName)
+		var ts tagSet
+		_ = p.load(ctx, nr.AccountID, nr.Region, rtTag, arn, &ts)
+		if ts.Tags == nil {
+			ts.Tags = map[string]string{}
+		}
+		ts.ResourceARN = arn
+		for k, v := range tags {
+			ts.Tags[k] = fmt.Sprint(v)
+		}
+		_ = p.save(ctx, nr.AccountID, nr.Region, rtTag, arn, ts)
+	}
 	return provider.OK(stageToWire(st)), nil
 }
 

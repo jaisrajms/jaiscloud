@@ -348,6 +348,9 @@ capture aws_secretsmanager_secret.wave1
 capture aws_ssm_parameter.wave1
 capture aws_ecr_repository.wave1
 capture aws_cloudwatch_event_bus.wave1
+capture aws_glue_catalog_database.wave2
+capture aws_ecs_cluster.wave2
+capture aws_ses_domain_identity.wave2
 
 echo "== $TF: destroy"
 if ! tf destroy -input=false -auto-approve -no-color "${TF_VARS[@]}" >/tmp/jaiscloud-aws-tf-destroy.log 2>&1; then

@@ -12,7 +12,11 @@ func NewSQSQueueHandler(call Invoker) stackprovider.ResourceHandler {
 	return stackprovider.ResourceHandler{
 		Create: func(ctx context.Context, logicalID string, props map[string]any, nr *model.NormalizedRequest) (string, map[string]any, error) {
 			name := propStr(props, "QueueName", logicalID)
-			resp, err := call(ctx, "Queue.CreateQueue", child(nr, map[string]any{"QueueName": name}))
+			params := map[string]any{"QueueName": name}
+			if tags := propTagMap(props); len(tags) > 0 {
+				params["Tags"] = tags
+			}
+			resp, err := call(ctx, "Queue.CreateQueue", child(nr, params))
 			if err != nil {
 				return "", nil, err
 			}
@@ -50,6 +54,9 @@ func NewSQSQueueHandler(call Invoker) stackprovider.ResourceHandler {
 					return "", nil, false, err
 				}
 			}
+			if err := syncQueueTags(ctx, call, nr, physicalID, oldProps, newProps); err != nil {
+				return "", nil, false, err
+			}
 			name := propStr(newProps, "QueueName", logicalID)
 			arn := nr.ResourceID("sqs-queue", name)
 			return physicalID, map[string]any{"QueueUrl": physicalID, "Arn": arn, "QueueName": name}, false, nil
@@ -61,7 +68,7 @@ func NewSQSQueueHandler(call Invoker) stackprovider.ResourceHandler {
 		GetAttAttrs: []string{"Arn", "QueueName", "QueueUrl"},
 		ReplacementRules: stackprovider.ReplacementRules{
 			RequireReplacement: []string{"QueueName", "FifoQueue"},
-			RequireUpdate:      []string{"VisibilityTimeout", "MessageRetentionPeriod", "ReceiveMessageWaitTimeSeconds", "RedrivePolicy"},
+			RequireUpdate:      []string{"VisibilityTimeout", "MessageRetentionPeriod", "ReceiveMessageWaitTimeSeconds", "RedrivePolicy", "Tags"},
 		},
 	}
 }

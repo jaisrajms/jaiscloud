@@ -13,10 +13,14 @@ func NewAPIGatewayDeploymentHandler(call Invoker) stackprovider.ResourceHandler 
 		Create: func(ctx context.Context, logicalID string, props map[string]any, nr *model.NormalizedRequest) (string, map[string]any, error) {
 			restAPIID := propStr(props, "RestApiId", "")
 			stageName := propStr(props, "StageName", "")
-			resp, err := call(ctx, "Gateway.CreateDeployment", child(nr, map[string]any{
+			params := map[string]any{
 				"restApiId": restAPIID,
 				"stageName": stageName,
-			}))
+			}
+			if desc := propStr(props, "Description", ""); desc != "" {
+				params["description"] = desc
+			}
+			resp, err := call(ctx, "Gateway.CreateDeployment", child(nr, params))
 			if err != nil {
 				return "", nil, err
 			}
@@ -36,7 +40,7 @@ func NewAPIGatewayDeploymentHandler(call Invoker) stackprovider.ResourceHandler 
 		},
 		GetAttAttrs: []string{},
 		ReplacementRules: stackprovider.ReplacementRules{
-			RequireUpdate: []string{"Description"},
+			RequireReplacement: []string{"Description", "RestApiId", "StageName"},
 		},
 	}
 }

@@ -10,9 +10,9 @@ Terraform and SDK round-trip suites.
 | Metric | Value |
 |---|---|
 | Services inventoried | 46 |
-| Registered operations | 1250 |
-| Findings | 11 |
-| Terraform resource blocks / services | 61 / 21 |
+| Registered operations | 1251 |
+| Findings | 0 |
+| Terraform resource blocks / services | 64 / 24 |
 | Registered CloudFormation handlers | 45 |
 | Operations with a unit test | 348 (27%) |
 | Operations referenced by an integration test | 985 (78%) |
@@ -31,7 +31,7 @@ Terraform and SDK round-trip suites.
 | AC5 | state and status | 0 | 0 |
 | AC6 | persistence | 0 | 0 |
 | AC7 | update semantics | 0 | 0 |
-| AC8 | CloudFormation parity | 11 | 0 |
+| AC8 | CloudFormation parity | 0 | 0 |
 | AC9 | errors and validation | 0 | 0 |
 | AC10 | defaults and omission | 0 | 0 |
 
@@ -41,8 +41,8 @@ Terraform and SDK round-trip suites.
 |---|---:|
 | critical | 0 |
 | high | 0 |
-| medium | 9 |
-| low | 2 |
+| medium | 0 |
+| low | 0 |
 
 Zero-finding checks: AC2, AC4, AC5, AC6, AC9. They remain enabled as regression guards and are
 exercised by the scanner's fixture tests; zero means the mechanical pattern was not
@@ -54,17 +54,6 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 
 | # | AC | Severity | Service | Operation | Finding | Evidence | Wave |
 |---:|---|---|---|---|---|---|---|
-| 1 | AC8 | medium | apigateway | Gateway.UpdateStage | AWS::ApiGateway::Stage maps 2 of the provider's request fields (4 missing) | missing: Tags, patchOperations | B3 |
-| 2 | AC8 | medium | ec2 | Compute.CreateRouteTable | AWS::EC2::RouteTable maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
-| 3 | AC8 | medium | ec2 | Compute.CreateSecurityGroup | AWS::EC2::SecurityGroup maps 3 of the provider's request fields (4 missing) | missing: Tags | B3 |
-| 4 | AC8 | medium | ec2 | Compute.CreateSubnet | AWS::EC2::Subnet maps 3 of the provider's request fields (5 missing) | missing: MapPublicIpOnLaunch, Tags | B3 |
-| 5 | AC8 | medium | ec2 | Compute.CreateVpc | AWS::EC2::VPC maps 1 of the provider's request fields (3 missing) | missing: InstanceTenancy, Tags | B3 |
-| 6 | AC8 | medium | ecs | ECS.CreateCluster | AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing) | missing: tags | B3 |
-| 7 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (3 missing) | missing: Description, Tags | B3 |
-| 8 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing) | missing: Path, Tags | B3 |
-| 9 | AC8 | medium | sqs | Queue.CreateQueue | AWS::SQS::Queue maps 2 of the provider's request fields (3 missing) | missing: Tags | B3 |
-| 10 | AC8 | low | apigateway | Gateway.CreateDeployment | AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing) | missing: description | B3 |
-| 11 | AC8 | low | s3 | Object.CreateBucket | AWS::S3::Bucket maps 0 of the provider's request fields (1 missing) | missing: LocationConstraint | B3 |
 
 ## Service coverage
 
@@ -85,17 +74,17 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | dynamodbstreams | limited | 4 | 0 | 4 | no |
 | ec2 | metadata | 68 | 25 | 54 | yes |
 | ecr | full | 33 | 9 | 22 | yes |
-| ecs | metadata | 39 | 0 | 20 | no |
+| ecs | metadata | 40 | 0 | 20 | yes |
 | eks | metadata | 15 | 0 | 0 | no |
 | elasticache | metadata | 19 | 0 | 16 | no |
 | elasticloadbalancing | metadata | 17 | 0 | 14 | no |
-| email | limited | 10 | 0 | 9 | no |
+| email | limited | 10 | 0 | 9 | yes |
 | emr | full | 31 | 0 | 27 | no |
 | emr-containers | full | 24 | 1 | 19 | no |
 | events | full | 41 | 7 | 25 | no |
 | execute-api | limited | 1 | 0 | 0 | no |
 | firehose | metadata | 12 | 0 | 10 | no |
-| glue | full | 51 | 0 | 32 | no |
+| glue | full | 51 | 0 | 32 | yes |
 | iam | full | 85 | 47 | 70 | yes |
 | kinesis | full | 32 | 14 | 27 | yes |
 | kms | full | 44 | 21 | 36 | yes |
@@ -121,29 +110,29 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 
 | Resource type | Constructor | Properties read | Params sent | Provider actions |
 |---|---|---:|---:|---|
-| AWS::ApiGateway::Deployment | NewAPIGatewayDeploymentHandler | 2 | 1 | Gateway.CreateDeployment, Gateway.DeleteDeployment |
+| AWS::ApiGateway::Deployment | NewAPIGatewayDeploymentHandler | 3 | 1 | Gateway.CreateDeployment, Gateway.DeleteDeployment |
 | AWS::ApiGateway::Integration | NewAPIGatewayIntegrationHandler | 5 | 0 | Gateway.DeleteIntegration, Gateway.PutIntegration |
 | AWS::ApiGateway::Method | NewAPIGatewayMethodHandler | 6 | 0 | Gateway.DeleteMethod, Gateway.PutMethod |
 | AWS::ApiGateway::Resource | NewAPIGatewayResourceHandler | 3 | 1 | Gateway.CreateResource, Gateway.DeleteResource |
 | AWS::ApiGateway::RestApi | NewAPIGatewayRestApiHandler | 1 | 3 | Gateway.CreateRestApi, Gateway.DeleteRestApi, Gateway.UpdateRestApi |
-| AWS::ApiGateway::Stage | NewAPIGatewayStageHandler | 3 | 2 | Gateway.CreateStage, Gateway.DeleteStage, Gateway.UpdateStage |
+| AWS::ApiGateway::Stage | NewAPIGatewayStageHandler | 7 | 2 | Gateway.CreateStage, Gateway.DeleteStage, Gateway.UpdateStage |
 | AWS::CloudFormation::Stack | NewCFNStackHandler | 1 | 2 | CloudFormation.CreateStack, CloudFormation.DeleteStack |
 | AWS::CloudWatch::Alarm | NewCloudWatchAlarmHandler | 1 | 2 | CloudWatch.DeleteAlarms, CloudWatch.PutMetricAlarm |
 | AWS::DynamoDB::GlobalTable | NewDynamoDBGlobalTableHandler | 2 | 5 | Table.CreateGlobalTable |
 | AWS::DynamoDB::Table | NewDynamoDBTableHandler | 4 | 3 | Table.CreateTable, Table.DeleteTable, Table.UpdateTable |
 | AWS::EC2::InternetGateway | NewEC2InternetGatewayHandler | 0 | 1 | Compute.CreateInternetGateway, Compute.DeleteInternetGateway |
 | AWS::EC2::Route | NewEC2RouteHandler | 3 | 3 | Compute.CreateRoute, Compute.DeleteRoute |
-| AWS::EC2::RouteTable | NewEC2RouteTableHandler | 1 | 2 | Compute.CreateRouteTable, Compute.DeleteRouteTable |
-| AWS::EC2::SecurityGroup | NewEC2SecurityGroupHandler | 3 | 4 | Compute.CreateSecurityGroup, Compute.DeleteSecurityGroup |
-| AWS::EC2::Subnet | NewEC2SubnetHandler | 3 | 4 | Compute.CreateSubnet, Compute.DeleteSubnet |
+| AWS::EC2::RouteTable | NewEC2RouteTableHandler | 2 | 2 | Compute.CreateRouteTable, Compute.CreateTags, Compute.DeleteRouteTable, Compute.DeleteTags |
+| AWS::EC2::SecurityGroup | NewEC2SecurityGroupHandler | 4 | 4 | Compute.CreateSecurityGroup, Compute.CreateTags, Compute.DeleteSecurityGroup, Compute.DeleteTags |
+| AWS::EC2::Subnet | NewEC2SubnetHandler | 5 | 4 | Compute.CreateSubnet, Compute.CreateTags, Compute.DeleteSubnet, Compute.DeleteTags, Compute.ModifySubnetAttribute |
 | AWS::EC2::SubnetRouteTableAssociation | NewEC2SubnetRouteTableAssociationHandler | 2 | 3 | Compute.AssociateRouteTable |
-| AWS::EC2::VPC | NewEC2VPCHandler | 1 | 4 | Compute.CreateVpc, Compute.DeleteVpc |
-| AWS::ECS::Cluster | NewECSClusterHandler | 1 | 1 | ECS.CreateCluster, ECS.DeleteCluster |
+| AWS::EC2::VPC | NewEC2VPCHandler | 3 | 4 | Compute.CreateTags, Compute.CreateVpc, Compute.DeleteTags, Compute.DeleteVpc |
+| AWS::ECS::Cluster | NewECSClusterHandler | 2 | 1 | ECS.CreateCluster, ECS.DeleteCluster, ECS.TagResource, ECS.UntagResource |
 | AWS::ECS::Service | NewECSServiceHandler | 4 | 2 | ECS.CreateService, ECS.DeleteService, ECS.UpdateService |
 | AWS::ECS::TaskDefinition | NewECSTaskDefinitionHandler | 0 | 1 | ECS.DeregisterTaskDefinition, ECS.RegisterTaskDefinition |
-| AWS::Events::EventBus | NewEventsEventBusHandler | 1 | 2 | EventBridge.CreateEventBus, EventBridge.DeleteEventBus |
+| AWS::Events::EventBus | NewEventsEventBusHandler | 3 | 7 | EventBridge.CreateEventBus, EventBridge.DeleteEventBus, EventBridge.TagResource, EventBridge.UntagResource |
 | AWS::Events::Rule | NewEventsRuleHandler | 2 | 3 | EventBridge.DeleteRule, EventBridge.PutRule |
-| AWS::IAM::InstanceProfile | NewIAMInstanceProfileHandler | 1 | 2 | IAM.CreateInstanceProfile, IAM.DeleteInstanceProfile |
+| AWS::IAM::InstanceProfile | NewIAMInstanceProfileHandler | 3 | 6 | IAM.CreateInstanceProfile, IAM.DeleteInstanceProfile, IAM.TagInstanceProfile, IAM.UntagInstanceProfile |
 | AWS::IAM::ManagedPolicy | NewIAMManagedPolicyHandler | 1 | 2 | IAM.CreatePolicy, IAM.DeletePolicy |
 | AWS::IAM::Policy | NewIAMPolicyHandler | 1 | 2 | IAM.CreatePolicy, IAM.DeletePolicy |
 | AWS::IAM::Role | NewIAMRoleHandler | 3 | 3 | IAM.CreateRole, IAM.DeleteRole, IAM.UpdateAssumeRolePolicy |
@@ -158,11 +147,11 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | AWS::Logs::LogGroup | NewLogsLogGroupHandler | 2 | 1 | CloudWatchLogs.CreateLogGroup, CloudWatchLogs.DeleteLogGroup, CloudWatchLogs.PutRetentionPolicy |
 | AWS::Logs::LogStream | NewLogsLogStreamHandler | 2 | 0 | CloudWatchLogs.CreateLogStream, CloudWatchLogs.DeleteLogStream |
 | AWS::Logs::SubscriptionFilter | NewLogsSubscriptionFilterHandler | 4 | 0 | CloudWatchLogs.DeleteSubscriptionFilter, CloudWatchLogs.PutSubscriptionFilter |
-| AWS::S3::Bucket | NewS3BucketHandler | 1 | 3 | Object.CreateBucket, Object.DeleteBucket |
+| AWS::S3::Bucket | NewS3BucketHandler | 3 | 3 | Object.CreateBucket, Object.DeleteBucket, Object.DeleteBucketTagging, Object.PutBucketTagging |
 | AWS::S3::BucketPolicy | NewS3BucketPolicyHandler | 2 | 0 | Object.DeleteBucketPolicy, Object.PutBucketPolicy |
 | AWS::SNS::Subscription | NewSNSSubscriptionHandler | 0 | 1 | Notification.Subscribe, Notification.Unsubscribe |
 | AWS::SNS::Topic | NewSNSTopicHandler | 8 | 15 | Notification.CreateTopic, Notification.DeleteTopic, Notification.GetSubscriptionAttributes, Notification.ListSubscriptionsByTopic, Notification.PutDataProtectionPolicy, Notification.SetSubscriptionAttributes, Notification.SetTopicAttributes, Notification.Subscribe, Notification.TagResource, Notification.Unsubscribe, Notification.UntagResource |
-| AWS::SQS::Queue | NewSQSQueueHandler | 6 | 5 | Queue.CreateQueue, Queue.DeleteQueue, Queue.SetQueueAttributes |
+| AWS::SQS::Queue | NewSQSQueueHandler | 7 | 7 | Queue.CreateQueue, Queue.DeleteQueue, Queue.SetQueueAttributes, Queue.TagQueue, Queue.UntagQueue |
 | AWS::SSM::Parameter | NewSSMParameterHandler | 3 | 2 | Parameter.DeleteParameter, Parameter.PutParameter |
 | AWS::SecretsManager::Secret | NewSecretsManagerSecretHandler | 4 | 4 | Secret.CreateSecret, Secret.DeleteSecret, Secret.UpdateSecret |
 | AWS::StepFunctions::StateMachine | NewStepFunctionsStateMachineHandler | 1 | 2 | StepFunctions.CreateStateMachine, StepFunctions.DeleteStateMachine, StepFunctions.UpdateStateMachine |
@@ -171,46 +160,10 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 
 - Services with no unit test: 24: account, acm, apigateway, backup, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, execute-api, firehose, glue, monitoring, … (+4)
 - Services with no integration test: 2: eks, execute-api
-- Services with no Terraform case: 25: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, emr-containers, events, execute-api, firehose, glue, … (+5)
-- Operations with neither unit nor integration coverage: 240: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+215)
+- Services with no Terraform case: 22: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, eks, elasticache, elasticloadbalancing, emr, emr-containers, events, execute-api, firehose, redshift, redshift-serverless, resource-groups, … (+2)
+- Operations with neither unit nor integration coverage: 241: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+216)
 
 ## Findings by AC ID
-
-### AC8 — CloudFormation parity (11)
-
-- **Gateway.CreateDeployment** `internal/aws/provider/stack/handlers/apigateway_deployment.go:11` (low, low confidence) — AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing)  
-  evidence: missing: description  
-  recommended wave: B3
-- **Gateway.UpdateStage** `internal/aws/provider/stack/handlers/apigateway_stage.go:11` (medium, medium confidence) — AWS::ApiGateway::Stage maps 2 of the provider's request fields (4 missing)  
-  evidence: missing: Tags, patchOperations  
-  recommended wave: B3
-- **Compute.CreateRouteTable** `internal/aws/provider/stack/handlers/ec2_routetable.go:11` (medium, medium confidence) — AWS::EC2::RouteTable maps 1 of the provider's request fields (2 missing)  
-  evidence: missing: Tags  
-  recommended wave: B3
-- **Compute.CreateSecurityGroup** `internal/aws/provider/stack/handlers/ec2_securitygroup.go:11` (medium, medium confidence) — AWS::EC2::SecurityGroup maps 3 of the provider's request fields (4 missing)  
-  evidence: missing: Tags  
-  recommended wave: B3
-- **Compute.CreateSubnet** `internal/aws/provider/stack/handlers/ec2_subnet.go:11` (medium, medium confidence) — AWS::EC2::Subnet maps 3 of the provider's request fields (5 missing)  
-  evidence: missing: MapPublicIpOnLaunch, Tags  
-  recommended wave: B3
-- **Compute.CreateVpc** `internal/aws/provider/stack/handlers/ec2_vpc.go:11` (medium, medium confidence) — AWS::EC2::VPC maps 1 of the provider's request fields (3 missing)  
-  evidence: missing: InstanceTenancy, Tags  
-  recommended wave: B3
-- **ECS.CreateCluster** `internal/aws/provider/stack/handlers/ecs_cluster.go:11` (medium, medium confidence) — AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing)  
-  evidence: missing: tags  
-  recommended wave: B3
-- **EventBridge.CreateEventBus** `internal/aws/provider/stack/handlers/events_eventbus.go:11` (medium, medium confidence) — AWS::Events::EventBus maps 1 of the provider's request fields (3 missing)  
-  evidence: missing: Description, Tags  
-  recommended wave: B3
-- **IAM.CreateInstanceProfile** `internal/aws/provider/stack/handlers/iam_instanceprofile.go:11` (medium, medium confidence) — AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing)  
-  evidence: missing: Path, Tags  
-  recommended wave: B3
-- **Object.CreateBucket** `internal/aws/provider/stack/handlers/s3_bucket.go:12` (low, low confidence) — AWS::S3::Bucket maps 0 of the provider's request fields (1 missing)  
-  evidence: missing: LocationConstraint  
-  recommended wave: B3
-- **Queue.CreateQueue** `internal/aws/provider/stack/handlers/sqs_queue.go:11` (medium, medium confidence) — AWS::SQS::Queue maps 2 of the provider's request fields (3 missing)  
-  evidence: missing: Tags  
-  recommended wave: B3
 
 ## Inventory anomalies
 

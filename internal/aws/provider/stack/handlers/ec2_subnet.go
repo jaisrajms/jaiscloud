@@ -11,11 +11,15 @@ import (
 func NewEC2SubnetHandler(call Invoker) stackprovider.ResourceHandler {
 	return stackprovider.ResourceHandler{
 		Create: func(ctx context.Context, logicalID string, props map[string]any, nr *model.NormalizedRequest) (string, map[string]any, error) {
-			resp, err := call(ctx, "Compute.CreateSubnet", child(nr, map[string]any{
+			params := withEC2Tags(map[string]any{
 				"VpcId":            propStr(props, "VpcId", ""),
 				"CidrBlock":        propStr(props, "CidrBlock", ""),
 				"AvailabilityZone": propStr(props, "AvailabilityZone", ""),
-			}))
+			}, props)
+			if _, ok := props["MapPublicIpOnLaunch"]; ok {
+				params["MapPublicIpOnLaunch"] = propScalar(props, "MapPublicIpOnLaunch", "false")
+			}
+			resp, err := call(ctx, "Compute.CreateSubnet", child(nr, params))
 			if err != nil {
 				return "", nil, err
 			}
@@ -34,6 +38,19 @@ func NewEC2SubnetHandler(call Invoker) stackprovider.ResourceHandler {
 					return "", nil, true, nil
 				}
 			}
+			oldMapPub := propScalar(oldProps, "MapPublicIpOnLaunch", "false")
+			newMapPub := propScalar(newProps, "MapPublicIpOnLaunch", "false")
+			if oldMapPub != newMapPub {
+				if _, err := call(ctx, "Compute.ModifySubnetAttribute", child(nr, map[string]any{
+					"SubnetId":                  physicalID,
+					"MapPublicIpOnLaunch.Value": newMapPub,
+				})); err != nil {
+					return "", nil, false, err
+				}
+			}
+			if err := syncEC2Tags(ctx, call, nr, physicalID, oldProps, newProps); err != nil {
+				return "", nil, false, err
+			}
 			return physicalID, map[string]any{
 				"SubnetId":         physicalID,
 				"VpcId":            propStr(newProps, "VpcId", ""),
@@ -48,6 +65,7 @@ func NewEC2SubnetHandler(call Invoker) stackprovider.ResourceHandler {
 		GetAttAttrs: []string{"SubnetId", "VpcId", "AvailabilityZone", "CidrBlock"},
 		ReplacementRules: stackprovider.ReplacementRules{
 			RequireReplacement: []string{"VpcId", "CidrBlock", "AvailabilityZone"},
+			RequireUpdate:      []string{"MapPublicIpOnLaunch", "Tags"},
 		},
 	}
 }

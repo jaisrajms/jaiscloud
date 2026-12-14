@@ -14,11 +14,21 @@ func NewAPIGatewayStageHandler(call Invoker) stackprovider.ResourceHandler {
 			restAPIID := propStr(props, "RestApiId", "")
 			stageName := propStr(props, "StageName", logicalID)
 			deploymentID := propStr(props, "DeploymentId", "")
-			resp, err := call(ctx, "Gateway.CreateStage", child(nr, map[string]any{
+			params := map[string]any{
 				"restApiId":    restAPIID,
 				"stageName":    stageName,
 				"deploymentId": deploymentID,
-			}))
+			}
+			if desc := propStr(props, "Description", ""); desc != "" {
+				params["description"] = desc
+			}
+			if vars := propStringMap(props["Variables"]); len(vars) > 0 {
+				params["variables"] = vars
+			}
+			if tags := propTagMap(props); len(tags) > 0 {
+				params["tags"] = tags
+			}
+			resp, err := call(ctx, "Gateway.CreateStage", child(nr, params))
 			if err != nil {
 				return "", nil, err
 			}
@@ -30,10 +40,24 @@ func NewAPIGatewayStageHandler(call Invoker) stackprovider.ResourceHandler {
 		Update: func(ctx context.Context, logicalID, physicalID string, oldProps, newProps map[string]any, nr *model.NormalizedRequest) (string, map[string]any, bool, error) {
 			restAPIID := propStr(newProps, "RestApiId", "")
 			stageName := propStr(newProps, "StageName", logicalID)
-			if _, err := call(ctx, "Gateway.UpdateStage", child(nr, map[string]any{
+			updateParams := map[string]any{
 				"restApiId": restAPIID,
 				"stageName": stageName,
-			})); err != nil {
+			}
+			if ops := propList(newProps["PatchOperations"]); len(ops) > 0 {
+				updateParams["patchOperations"] = ops
+			} else if propStr(oldProps, "Description", "") != propStr(newProps, "Description", "") {
+				updateParams["patchOperations"] = []any{map[string]any{
+					"op": "replace", "path": "/description", "value": propStr(newProps, "Description", ""),
+				}}
+			}
+			if _, ok := newProps["Variables"]; ok {
+				updateParams["variables"] = propStringMap(newProps["Variables"])
+			}
+			if _, ok := newProps["Tags"]; ok {
+				updateParams["tags"] = propTagMap(newProps)
+			}
+			if _, err := call(ctx, "Gateway.UpdateStage", child(nr, updateParams)); err != nil {
 				return "", nil, false, err
 			}
 			arn := nr.ResourceID("apigateway-stage", restAPIID+"/stages/"+stageName)
@@ -49,7 +73,7 @@ func NewAPIGatewayStageHandler(call Invoker) stackprovider.ResourceHandler {
 		},
 		GetAttAttrs: []string{"StageArn"},
 		ReplacementRules: stackprovider.ReplacementRules{
-			RequireUpdate: []string{"Description", "Variables"},
+			RequireUpdate: []string{"Description", "Variables", "Tags", "PatchOperations"},
 		},
 	}
 }

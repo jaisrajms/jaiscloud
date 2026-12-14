@@ -74,3 +74,20 @@ check_state "Lambda configuration and computed ARNs round-trip" aws_lambda_funct
   'description *= *"wave1 function"' \
   'WAVE' \
   'runtime *= *"python3.12"'
+
+check_state "Glue catalog database round-trips" aws_glue_catalog_database.wave2 \
+  'name *= *"jaiscloud_tf_wave2_' \
+  'description *= *"wave2 glue database"'
+
+check_state "ECS cluster settings and tags round-trip" aws_ecs_cluster.wave2 \
+  'name *= *"jaiscloud-tf-wave2-' \
+  'arn *= *"arn:aws:ecs:.*:cluster/jaiscloud-tf-wave2-' \
+  'containerInsights' \
+  'enabled' \
+  '"env" *= *"compat-test"' \
+  '"rev" *= *"2"'
+
+check_state "SES domain identity round-trips" aws_ses_domain_identity.wave2 \
+  'domain *= *"wave2-' \
+  'arn *= *"arn:aws:ses:.*:identity/wave2-' \
+  'verification_token'

@@ -84,8 +84,9 @@ func (p *ContainerProvider) Routes() map[string]provider.HandlerFunc {
 		// ExecuteCommand stub (14.1)
 		"ECS.ExecuteCommand": p.ExecuteCommand,
 		// UpdateCluster / StartTask
-		"ECS.UpdateCluster": p.UpdateCluster,
-		"ECS.StartTask":     p.StartTask,
+		"ECS.UpdateCluster":         p.UpdateCluster,
+		"ECS.UpdateClusterSettings": p.UpdateClusterSettings,
+		"ECS.StartTask":             p.StartTask,
 		// TaskSet CRUD
 		"ECS.CreateTaskSet":               p.CreateTaskSet,
 		"ECS.DescribeTaskSets":            p.DescribeTaskSets,
@@ -125,17 +126,18 @@ func newID() string {
 // ─── Clusters ─────────────────────────────────────────────────────────────────
 
 type cluster struct {
-	ClusterName                       string `json:"clusterName"`
-	ClusterArn                        string `json:"clusterArn"`
-	Status                            string `json:"status"`
-	RunningTasksCount                 int    `json:"runningTasksCount"`
-	PendingTasksCount                 int    `json:"pendingTasksCount"`
-	ActiveServicesCount               int    `json:"activeServicesCount"`
-	RegisteredContainerInstancesCount int    `json:"registeredContainerInstancesCount"`
+	ClusterName                       string           `json:"clusterName"`
+	ClusterArn                        string           `json:"clusterArn"`
+	Status                            string           `json:"status"`
+	Settings                          []map[string]any `json:"settings,omitempty"`
+	RunningTasksCount                 int              `json:"runningTasksCount"`
+	PendingTasksCount                 int              `json:"pendingTasksCount"`
+	ActiveServicesCount               int              `json:"activeServicesCount"`
+	RegisteredContainerInstancesCount int              `json:"registeredContainerInstancesCount"`
 }
 
 func (c cluster) toWire() map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"clusterName":                       c.ClusterName,
 		"clusterArn":                        c.ClusterArn,
 		"status":                            c.Status,
@@ -144,6 +146,20 @@ func (c cluster) toWire() map[string]any {
 		"activeServicesCount":               c.ActiveServicesCount,
 		"registeredContainerInstancesCount": c.RegisteredContainerInstancesCount,
 	}
+	if len(c.Settings) > 0 {
+		m["settings"] = c.Settings
+	}
+	return m
+}
+
+// ecsTagList converts the persisted tag map to the lowercase key/value list the
+// ECS JSON API returns.
+func ecsTagList(tags map[string]string) []map[string]any {
+	out := make([]map[string]any, 0, len(tags))
+	for k, v := range tags {
+		out = append(out, map[string]any{"key": k, "value": v})
+	}
+	return out
 }
 
 func (p *ContainerProvider) CreateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -155,6 +171,13 @@ func (p *ContainerProvider) CreateCluster(ctx context.Context, nr *model.Normali
 		ClusterName: name,
 		ClusterArn:  nr.ResourceID("ecs-cluster", name),
 		Status:      "ACTIVE",
+	}
+	if rawSettings, ok := nr.Params["settings"].([]any); ok {
+		for _, rs := range rawSettings {
+			if m, ok := rs.(map[string]any); ok {
+				c.Settings = append(c.Settings, m)
+			}
+		}
 	}
 	data, _ := json.Marshal(c)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtCluster, ID: name, Data: data}); err != nil {
@@ -197,7 +220,9 @@ func (p *ContainerProvider) DescribeClusters(ctx context.Context, nr *model.Norm
 		for _, e := range entries {
 			var c cluster
 			json.Unmarshal(e.Data, &c)
-			clusters = append(clusters, c.toWire())
+			wire := c.toWire()
+			wire["tags"] = ecsTagList(p.loadECSTags(ctx, nr.AccountID, nr.Region, c.ClusterArn))
+			clusters = append(clusters, wire)
 		}
 	} else {
 		for _, name := range names {
@@ -213,7 +238,9 @@ func (p *ContainerProvider) DescribeClusters(ctx context.Context, nr *model.Norm
 			}
 			var c cluster
 			json.Unmarshal(e.Data, &c)
-			clusters = append(clusters, c.toWire())
+			wire := c.toWire()
+			wire["tags"] = ecsTagList(p.loadECSTags(ctx, nr.AccountID, nr.Region, c.ClusterArn))
+			clusters = append(clusters, wire)
 		}
 	}
 	return provider.OK(map[string]any{"clusters": clusters, "failures": failures}), nil
@@ -1007,6 +1034,33 @@ func (p *ContainerProvider) ListTasks(ctx context.Context, nr *model.NormalizedR
 		data["nextToken"] = next
 	}
 	return provider.OK(data), nil
+}
+
+// UpdateClusterSettings persists the settings list of a cluster.
+func (p *ContainerProvider) UpdateClusterSettings(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := splitARN(clusterParam(nr.Params))
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtCluster, name)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "ClusterNotFoundException", Message: "Cluster not found", HTTPStatus: http.StatusBadRequest}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c cluster
+	json.Unmarshal(e.Data, &c)
+	if rawSettings, ok := nr.Params["settings"].([]any); ok {
+		c.Settings = nil
+		for _, rs := range rawSettings {
+			if m, ok := rs.(map[string]any); ok {
+				c.Settings = append(c.Settings, m)
+			}
+		}
+	}
+	data, _ := json.Marshal(c)
+	_ = p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtCluster, ID: name, Data: data})
+	wire := c.toWire()
+	wire["tags"] = ecsTagList(p.loadECSTags(ctx, nr.AccountID, nr.Region, c.ClusterArn))
+	return provider.OK(map[string]any{"cluster": wire}), nil
 }
 
 func (p *ContainerProvider) UpdateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

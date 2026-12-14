@@ -49,12 +49,17 @@ provider "aws" {
     apigateway   = var.endpoint
     athena       = var.endpoint
     backup       = var.endpoint
+    cognitoidentityprovider = var.endpoint
+    config       = var.endpoint
     cloudformation = var.endpoint
     cloudwatch     = var.endpoint
     dynamodb     = var.endpoint
     ec2          = var.endpoint
+    ecs          = var.endpoint
+    elasticloadbalancingv2 = var.endpoint
     ecr          = var.endpoint
     events       = var.endpoint
+    glue         = var.endpoint
     iam          = var.endpoint
     kinesis      = var.endpoint
     lambda       = var.endpoint
@@ -65,6 +70,7 @@ provider "aws" {
     route53      = var.endpoint
     s3           = var.endpoint
     secretsmanager = var.endpoint
+    ses          = var.endpoint
     sfn          = var.endpoint
     sns          = var.endpoint
     sqs          = var.endpoint

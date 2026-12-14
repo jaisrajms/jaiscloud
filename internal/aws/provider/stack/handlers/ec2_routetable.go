@@ -11,9 +11,10 @@ import (
 func NewEC2RouteTableHandler(call Invoker) stackprovider.ResourceHandler {
 	return stackprovider.ResourceHandler{
 		Create: func(ctx context.Context, logicalID string, props map[string]any, nr *model.NormalizedRequest) (string, map[string]any, error) {
-			resp, err := call(ctx, "Compute.CreateRouteTable", child(nr, map[string]any{
+			params := withEC2Tags(map[string]any{
 				"VpcId": propStr(props, "VpcId", ""),
-			}))
+			}, props)
+			resp, err := call(ctx, "Compute.CreateRouteTable", child(nr, params))
 			if err != nil {
 				return "", nil, err
 			}
@@ -27,6 +28,9 @@ func NewEC2RouteTableHandler(call Invoker) stackprovider.ResourceHandler {
 			if propStr(oldProps, "VpcId", "") != propStr(newProps, "VpcId", "") {
 				return "", nil, true, nil
 			}
+			if err := syncEC2Tags(ctx, call, nr, physicalID, oldProps, newProps); err != nil {
+				return "", nil, false, err
+			}
 			return physicalID, map[string]any{"RouteTableId": physicalID}, false, nil
 		},
 		Delete: func(ctx context.Context, physicalID string, _ map[string]any) error {
@@ -36,6 +40,7 @@ func NewEC2RouteTableHandler(call Invoker) stackprovider.ResourceHandler {
 		GetAttAttrs: []string{"RouteTableId"},
 		ReplacementRules: stackprovider.ReplacementRules{
 			RequireReplacement: []string{"VpcId"},
+			RequireUpdate:      []string{"Tags"},
 		},
 	}
 }
