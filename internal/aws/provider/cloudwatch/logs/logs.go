@@ -5,9 +5,11 @@ package logs
 import (
 	"context"
 	"io"
+	"sync"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
+	"jaiscloud/internal/store"
 )
 
 // KMSKeyResolver resolves a KMS key ID, ARN, or alias to its key ARN. The KMS
@@ -22,6 +24,9 @@ type Provider struct {
 	subInvoker LambdaRawInvoker
 	cwMetrics  MetricDataPutter
 	kms        KMSKeyResolver
+	resources  store.ResourceStore
+	loadMu     sync.Mutex
+	loaded     bool
 }
 
 // SetKMSResolver wires the KMS lookup used by CreateLogGroup and
@@ -33,8 +38,59 @@ func New() *Provider {
 	return &Provider{store: newMemStore()}
 }
 
+// NewWithStore constructs a Provider that persists its state through the
+// ResourceStore. This is the same store IAM, SNS and DynamoDB use, so log
+// groups survive a restart in both memory+snapshot and Postgres modes.
+func NewWithStore(resources store.ResourceStore) *Provider {
+	return &Provider{store: newMemStore(), resources: resources}
+}
+
 // Routes returns all CloudWatch Logs handler registrations.
 func (p *Provider) Routes() map[string]provider.HandlerFunc {
+	routes := p.baseRoutes()
+	if p.resources == nil {
+		return routes
+	}
+	for action, handler := range routes {
+		action, handler := action, handler
+		if logsReadOnly[action] {
+			routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+				p.ensureLoaded(ctx, nr)
+				return handler(ctx, nr)
+			}
+			continue
+		}
+		routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+			p.ensureLoaded(ctx, nr)
+			resp, err := handler(ctx, nr)
+			if err == nil {
+				p.persist(ctx, nr)
+			}
+			return resp, err
+		}
+	}
+	return routes
+}
+
+// logsReadOnly lists actions that only read state; they restore the persisted
+// snapshot but never write one back.
+var logsReadOnly = map[string]bool{
+	"CloudWatchLogs.DescribeLogGroups":           true,
+	"CloudWatchLogs.DescribeLogStreams":          true,
+	"CloudWatchLogs.GetLogEvents":                true,
+	"CloudWatchLogs.FilterLogEvents":             true,
+	"CloudWatchLogs.DescribeSubscriptionFilters": true,
+	"CloudWatchLogs.GetQueryResults":             true,
+	"CloudWatchLogs.DescribeQueryDefinitions":    true,
+	"CloudWatchLogs.DescribeExportTasks":         true,
+	"CloudWatchLogs.DescribeMetricFilters":       true,
+	"CloudWatchLogs.TestMetricFilter":            true,
+	"CloudWatchLogs.ListTagsLogGroup":            true,
+	"CloudWatchLogs.ListTagsForResource":         true,
+	"CloudWatchLogs.DescribeResourcePolicies":    true,
+}
+
+func (p *Provider) baseRoutes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		"CloudWatchLogs.CreateLogGroup":        p.CreateLogGroup,
 		"CloudWatchLogs.DeleteLogGroup":        p.DeleteLogGroup,
@@ -85,7 +141,15 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 }
 
 // Reset wipes all state. Implements admin.Resetter.
-func (p *Provider) Reset(ctx context.Context) { p.store.Reset(ctx) }
+func (p *Provider) Reset(ctx context.Context) {
+	p.store.Reset(ctx)
+	if p.resources != nil {
+		_ = p.resources.DeleteByTypePrefix(ctx, rtLogsState)
+		p.loadMu.Lock()
+		p.loaded = false
+		p.loadMu.Unlock()
+	}
+}
 
 // Snapshot implements admin.Snapshotter.
 func (p *Provider) Snapshot(ctx context.Context, w io.Writer) error {
@@ -94,7 +158,13 @@ func (p *Provider) Snapshot(ctx context.Context, w io.Writer) error {
 
 // Restore implements admin.Snapshotter.
 func (p *Provider) Restore(ctx context.Context, r io.Reader) error {
-	return p.store.Restore(ctx, r)
+	if err := p.store.Restore(ctx, r); err != nil {
+		return err
+	}
+	p.loadMu.Lock()
+	p.loaded = true
+	p.loadMu.Unlock()
+	return nil
 }
 
 // IsEmpty implements admin.Snapshotter.

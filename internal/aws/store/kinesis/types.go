@@ -44,6 +44,7 @@ type Stream struct {
 	KeyID                string
 	Tags                 map[string]string
 	ResourcePolicy       string
+	EnhancedMonitoring   []string
 }
 
 // Shard describes a single kinesis shard.

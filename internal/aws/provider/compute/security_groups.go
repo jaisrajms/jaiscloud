@@ -550,6 +550,8 @@ func (p *ComputeProvider) sgRuleWire(nr *model.NormalizedRequest, sg *securityGr
 }
 
 func (p *ComputeProvider) addSGRules(ctx context.Context, nr *model.NormalizedRequest, egress bool) (*model.ProviderResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	id := strParam(nr.Params, "GroupId")
 	sg, err := p.loadSecurityGroup(ctx, nr.AccountID, nr.Region, id)
 	if err == store.ErrNotFound {
@@ -575,6 +577,8 @@ func (p *ComputeProvider) addSGRules(ctx context.Context, nr *model.NormalizedRe
 }
 
 func (p *ComputeProvider) revokeSGRules(ctx context.Context, nr *model.NormalizedRequest, egress bool) (*model.ProviderResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	id := strParam(nr.Params, "GroupId")
 	sg, err := p.loadSecurityGroup(ctx, nr.AccountID, nr.Region, id)
 	if err == store.ErrNotFound {
@@ -701,6 +705,8 @@ func (p *ComputeProvider) applySGRuleDescription(sg *securityGroup, ruleID, desc
 }
 
 func (p *ComputeProvider) ModifySecurityGroupRules(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	sg, err := p.loadSecurityGroup(ctx, nr.AccountID, nr.Region, strParam(nr.Params, "GroupId"))
 	if err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "InvalidGroup.NotFound", Message: "security group not found", HTTPStatus: http.StatusBadRequest}
@@ -744,6 +750,8 @@ func (p *ComputeProvider) UpdateSecurityGroupRuleDescriptionsEgress(ctx context.
 }
 
 func (p *ComputeProvider) updateSGRuleDescriptions(ctx context.Context, nr *model.NormalizedRequest, egress bool) (*model.ProviderResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	sg, err := p.loadSecurityGroup(ctx, nr.AccountID, nr.Region, strParam(nr.Params, "GroupId"))
 	if err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "InvalidGroup.NotFound", Message: "security group not found", HTTPStatus: http.StatusBadRequest}
