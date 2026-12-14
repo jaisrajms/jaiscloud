@@ -17,6 +17,7 @@ provider against the emulator:
 | `aws_iam_role` / `aws_iam_user` | `permissions_boundary` must round-trip through Create/Get/List and the Put/Delete boundary operations. |
 | `aws_db_subnet_group` / `aws_db_snapshot` / `aws_db_option_group` | tags must be readable via `ListTagsForResource`; snapshots must also return `DBSnapshotArn` and the restore attribute. |
 | `aws_vpc_endpoint` / `aws_vpc_endpoint_service` | `DescribeVpcEndpointServices` must resolve Interface and Gateway services; endpoint Create/Describe/Modify/Delete must round-trip service name, private DNS, subnets, security groups, route tables and policy. |
+| `aws_sfn_state_machine` | the provider validates the definition first, then Create/Describe/ListTags must round-trip definition, role, type and tags (including the tag modify cycle). |
 
 ## Run
 

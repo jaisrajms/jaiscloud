@@ -274,8 +274,8 @@ check_state "lifecycle noncurrent rules + size bounds" aws_s3_bucket_lifecycle_c
 check_state "lifecycle transition default minimum object size" aws_s3_bucket_lifecycle_configuration.compat \
   'transition_default_minimum_object_size *= *"all_storage_classes_128K"'
 
-# Batch 4 and 5 slices add their own assertion files.
-for extra in "$DIR"/checks_batch4_*.sh "$DIR"/checks_batch5_*.sh; do
+# Batch 4, 5 and 6 slices add their own assertion files.
+for extra in "$DIR"/checks_batch4_*.sh "$DIR"/checks_batch5_*.sh "$DIR"/checks_batch6_*.sh; do
   [[ -e "$extra" ]] || continue
   # shellcheck disable=SC1090
   source "$extra"
