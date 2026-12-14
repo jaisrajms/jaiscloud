@@ -74,6 +74,11 @@ type ObjectMetaStore interface {
 	CreateBucket(ctx context.Context, bucket string, meta map[string]any) error
 	GetBucket(ctx context.Context, bucket string) (map[string]any, error)
 	UpdateBucketMeta(ctx context.Context, bucket string, meta map[string]any) error
+	// UpdateBucketMetaAtomic runs mutate against the bucket's current metadata
+	// while holding a lock on that bucket, then persists the result. Concurrent
+	// writes to different sub-resources of the same bucket therefore compose
+	// instead of overwriting each other (read-modify-write lost updates).
+	UpdateBucketMetaAtomic(ctx context.Context, bucket string, mutate func(meta map[string]any) error) error
 	DeleteBucket(ctx context.Context, bucket string) error
 	ListBuckets(ctx context.Context, accountID string) ([]map[string]any, error)
 

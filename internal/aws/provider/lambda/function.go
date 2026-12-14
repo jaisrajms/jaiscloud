@@ -206,6 +206,10 @@ type functionConfig struct {
 	ReservedConcurrency *int              `json:"ReservedConcurrency,omitempty"`
 	VersionCounter      int64             `json:"VersionCounter,omitempty"`
 	Layers              []string          `json:"Layers,omitempty"` // layer version ARNs
+	PackageType         string            `json:"PackageType,omitempty"`
+	Architectures       []string          `json:"Architectures,omitempty"`
+	EphemeralStorage    map[string]any    `json:"EphemeralStorage,omitempty"`
+	TracingConfig       map[string]any    `json:"TracingConfig,omitempty"`
 }
 
 type versionEntry struct {
@@ -280,17 +284,30 @@ func extractFunctionName(name string) string {
 }
 
 func parseLayerARNs(params map[string]any) []string {
-	raw, ok := params["Layers"].([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, v := range raw {
-		if s, ok := v.(string); ok && s != "" {
-			out = append(out, s)
+	return stringSliceParam(params["Layers"])
+}
+
+func stringSliceParam(v any) []string {
+	switch items := v.(type) {
+	case []string:
+		return items
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
 		}
+		return out
 	}
-	return out
+	return nil
+}
+
+func mapParam(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return nil
 }
 
 func parseEnvVars(params map[string]any) map[string]string {
@@ -385,6 +402,20 @@ func cfgToWire(cfg functionConfig) map[string]any {
 		}
 		m["Layers"] = layerObjs
 	}
+	// Defaults every real GetFunctionConfiguration carries. State written before
+	// these fields existed must not start reporting a spurious diff.
+	if cfg.PackageType == "" {
+		m["PackageType"] = "Zip"
+	}
+	if len(cfg.Architectures) == 0 {
+		m["Architectures"] = []string{"x86_64"}
+	}
+	if cfg.EphemeralStorage == nil {
+		m["EphemeralStorage"] = map[string]any{"Size": 512}
+	}
+	if cfg.TracingConfig == nil {
+		m["TracingConfig"] = map[string]any{"Mode": "PassThrough"}
+	}
 	return m
 }
 
@@ -434,21 +465,42 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		}
 	}
 
+	packageType := strParam(nr.Params, "PackageType")
+	if packageType == "" {
+		packageType = "Zip"
+	}
+	architectures := stringSliceParam(nr.Params["Architectures"])
+	if len(architectures) == 0 {
+		architectures = []string{"x86_64"}
+	}
+	ephemeralStorage := mapParam(nr.Params["EphemeralStorage"])
+	if ephemeralStorage == nil {
+		ephemeralStorage = map[string]any{"Size": 512}
+	}
+	tracingConfig := mapParam(nr.Params["TracingConfig"])
+	if tracingConfig == nil {
+		tracingConfig = map[string]any{"Mode": "PassThrough"}
+	}
+
 	cfg := functionConfig{
-		FunctionName: name,
-		FunctionArn:  p.functionARN(nr, name),
-		Runtime:      runtime,
-		Role:         strParam(nr.Params, "Role"),
-		Handler:      strParam(nr.Params, "Handler"),
-		Description:  strParam(nr.Params, "Description"),
-		Timeout:      timeout,
-		MemorySize:   memSize,
-		State:        "Active",
-		LastModified: clock.Now().Format(time.RFC3339),
-		RevisionId:   "1",
-		Environment:  parseEnvVars(nr.Params),
-		Tags:         tags,
-		Layers:       parseLayerARNs(nr.Params),
+		FunctionName:     name,
+		FunctionArn:      p.functionARN(nr, name),
+		Runtime:          runtime,
+		Role:             strParam(nr.Params, "Role"),
+		Handler:          strParam(nr.Params, "Handler"),
+		Description:      strParam(nr.Params, "Description"),
+		Timeout:          timeout,
+		MemorySize:       memSize,
+		State:            "Active",
+		LastModified:     clock.Now().Format(time.RFC3339),
+		RevisionId:       "1",
+		Environment:      parseEnvVars(nr.Params),
+		Tags:             tags,
+		Layers:           parseLayerARNs(nr.Params),
+		PackageType:      packageType,
+		Architectures:    architectures,
+		EphemeralStorage: ephemeralStorage,
+		TracingConfig:    tracingConfig,
 	}
 
 	var zipBytes []byte
@@ -470,6 +522,28 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
 		return nil, model.NewProviderError("ResourceConflictException", "Function already exists", 409)
 	}
+
+	// CreateFunction with Publish=true atomically publishes version 1 and
+	// returns it as Version; callers (the Terraform provider, provisioned
+	// concurrency) then reference that numeric version instead of $LATEST.
+	publish := false
+	switch v := nr.Params["Publish"].(type) {
+	case bool:
+		publish = v
+	case string:
+		publish = strings.EqualFold(v, "true")
+	}
+	if publish {
+		pub, pubErr := p.PublishVersion(ctx, &model.NormalizedRequest{
+			AccountID: nr.AccountID,
+			Region:    nr.Region,
+			Params:    map[string]any{"_function_name": name},
+		})
+		if pubErr != nil {
+			return nil, pubErr
+		}
+		return &model.ProviderResponse{HTTPStatus: 201, Data: pub.Data}, nil
+	}
 	return &model.ProviderResponse{HTTPStatus: 201, Data: cfgToWire(cfg)}, nil
 }
 
@@ -482,10 +556,14 @@ func (p *FunctionProvider) GetFunction(ctx context.Context, nr *model.Normalized
 	}
 	wire := cfgToWire(cfg)
 	wire["Version"] = resolvedVersion
+	tags := cfg.Tags
+	if tags == nil {
+		tags = map[string]string{}
+	}
 	return provider.OK(map[string]any{
 		"Configuration": wire,
 		"Code":          map[string]any{"Location": ""},
-		"Tags":          cfg.Tags,
+		"Tags":          tags,
 	}), nil
 }
 
@@ -885,7 +963,13 @@ func (p *FunctionProvider) ListVersionsByFunction(ctx context.Context, nr *model
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
 	}
 
+	// AWS sorts oldest to latest and reports the unpublished version first:
+	// $LATEST, then the published versions ascending. Clients that resolve the
+	// latest published version (the Terraform provider) take the last entry.
+	latestWire := cfgToWire(cfg)
+	latestWire["Version"] = "$LATEST"
 	versions := make([]map[string]any, 0, len(entries)+1)
+	versions = append(versions, latestWire)
 	for _, e := range entries {
 		var ve versionEntry
 		if json.Unmarshal(e.Data, &ve) == nil {
@@ -894,16 +978,11 @@ func (p *FunctionProvider) ListVersionsByFunction(ctx context.Context, nr *model
 			versions = append(versions, wire)
 		}
 	}
-	// Sort by version number ascending
-	sort.Slice(versions, func(i, j int) bool {
-		vi, _ := strconv.ParseInt(fmt.Sprint(versions[i]["Version"]), 10, 64)
-		vj, _ := strconv.ParseInt(fmt.Sprint(versions[j]["Version"]), 10, 64)
+	sort.Slice(versions[1:], func(i, j int) bool {
+		vi, _ := strconv.ParseInt(fmt.Sprint(versions[1+i]["Version"]), 10, 64)
+		vj, _ := strconv.ParseInt(fmt.Sprint(versions[1+j]["Version"]), 10, 64)
 		return vi < vj
 	})
-	// Append $LATEST
-	latestWire := cfgToWire(cfg)
-	latestWire["Version"] = "$LATEST"
-	versions = append(versions, latestWire)
 
 	maxResults := 50
 	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {

@@ -418,12 +418,30 @@ func (p *IAMProvider) ListRoles(ctx context.Context, nr *model.NormalizedRequest
 	return provider.OK(resp), nil
 }
 
+// isServiceLinkedRole reports whether a role lives on the service-linked path.
+// Service-linked roles can have their description and tags changed, but their
+// permissions, trust policy and lifecycle belong to the linked service.
+func isServiceLinkedRole(r roleData) bool {
+	return strings.HasPrefix(r.Path, "/aws-service-role/") ||
+		strings.Contains(r.Arn, ":role/aws-service-role/")
+}
+
+// unmodifiableEntityError is the refusal AWS returns when a caller tries to
+// change a protected part of a service-linked role.
+func unmodifiableEntityError(roleName string) *model.ProviderError {
+	return model.NewProviderError("UnmodifiableEntity",
+		fmt.Sprintf("Cannot perform the operation on the protected role '%s' - this role is only modifiable by AWS", roleName),
+		http.StatusBadRequest)
+}
+
 func (p *IAMProvider) UpdateRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", name)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, arn, err := p.findRole(ctx, nr, name)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := nr.Params["MaxSessionDuration"]; ok && isServiceLinkedRole(r) {
+		return nil, unmodifiableEntityError(name)
 	}
 	if _, ok := nr.Params["Description"]; ok {
 		r.Description = strParam(nr.Params, "Description")
@@ -436,10 +454,9 @@ func (p *IAMProvider) UpdateRole(ctx context.Context, nr *model.NormalizedReques
 
 func (p *IAMProvider) UpdateRoleDescription(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", name)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, arn, err := p.findRole(ctx, nr, name)
+	if err != nil {
+		return nil, err
 	}
 	r.Description = strParam(nr.Params, "Description")
 	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
@@ -513,10 +530,12 @@ func (p *IAMProvider) ListEntitiesForPolicy(ctx context.Context, nr *model.Norma
 
 func (p *IAMProvider) UpdateAssumeRolePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", name)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, arn, err := p.findRole(ctx, nr, name)
+	if err != nil {
+		return nil, err
+	}
+	if isServiceLinkedRole(r) {
+		return nil, unmodifiableEntityError(name)
 	}
 	r.AssumeRolePolicyDocument = strParam(nr.Params, "PolicyDocument")
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
@@ -524,10 +543,12 @@ func (p *IAMProvider) UpdateAssumeRolePolicy(ctx context.Context, nr *model.Norm
 
 func (p *IAMProvider) PutRolePermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", name)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, arn, err := p.findRole(ctx, nr, name)
+	if err != nil {
+		return nil, err
+	}
+	if isServiceLinkedRole(r) {
+		return nil, unmodifiableEntityError(name)
 	}
 	boundary := strParam(nr.Params, "PermissionsBoundary")
 	if !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
@@ -539,10 +560,12 @@ func (p *IAMProvider) PutRolePermissionsBoundary(ctx context.Context, nr *model.
 
 func (p *IAMProvider) DeleteRolePermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", name)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, arn, err := p.findRole(ctx, nr, name)
+	if err != nil {
+		return nil, err
+	}
+	if isServiceLinkedRole(r) {
+		return nil, unmodifiableEntityError(name)
 	}
 	r.PermissionsBoundaryArn = ""
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
@@ -904,9 +927,12 @@ func policyNameForARN(policyArn string) string {
 func (p *IAMProvider) AttachRolePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
 	policyArn := strParam(nr.Params, "PolicyArn")
-	roleArn := nr.ResourceID("iam-role", roleName)
-	if !p.roleExists(ctx, nr.AccountID, roleArn) {
-		return nil, model.NewProviderError("NoSuchEntity", "Role not found: "+roleName, 400)
+	role, roleArn, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
+	}
+	if isServiceLinkedRole(role) {
+		return nil, unmodifiableEntityError(roleName)
 	}
 	if def, ok := lookupManagedPolicy(policyArn); ok {
 		if !def.Attachable {
@@ -926,9 +952,12 @@ func (p *IAMProvider) AttachRolePolicy(ctx context.Context, nr *model.Normalized
 func (p *IAMProvider) DetachRolePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
 	policyArn := strParam(nr.Params, "PolicyArn")
-	roleArn := nr.ResourceID("iam-role", roleName)
-	if !p.roleExists(ctx, nr.AccountID, roleArn) {
-		return nil, model.NewProviderError("NoSuchEntity", "Role not found: "+roleName, 400)
+	role, roleArn, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
+	}
+	if isServiceLinkedRole(role) {
+		return nil, unmodifiableEntityError(roleName)
 	}
 	if _, ok := lookupManagedPolicy(policyArn); !ok {
 		var pol policyData
@@ -986,6 +1015,13 @@ type inlinePolicyData struct {
 func (p *IAMProvider) PutRolePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
 	policyName := strParam(nr.Params, "PolicyName")
+	role, _, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
+	}
+	if isServiceLinkedRole(role) {
+		return nil, unmodifiableEntityError(roleName)
+	}
 	doc := strParam(nr.Params, "PolicyDocument")
 	if err := ValidatePolicyDocument(doc); err != nil {
 		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
@@ -1012,6 +1048,13 @@ func (p *IAMProvider) GetRolePolicy(ctx context.Context, nr *model.NormalizedReq
 func (p *IAMProvider) DeleteRolePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
 	policyName := strParam(nr.Params, "PolicyName")
+	role, _, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
+	}
+	if isServiceLinkedRole(role) {
+		return nil, unmodifiableEntityError(roleName)
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_inline_policies", roleName+"::"+policyName)
 	return provider.OK(nil), nil
 }
@@ -1264,10 +1307,9 @@ func (p *IAMProvider) ListAccessKeys(ctx context.Context, nr *model.NormalizedRe
 
 func (p *IAMProvider) TagRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", roleName)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, arn, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
 	}
 	if r.Tags == nil {
 		r.Tags = map[string]string{}
@@ -1280,10 +1322,9 @@ func (p *IAMProvider) TagRole(ctx context.Context, nr *model.NormalizedRequest) 
 
 func (p *IAMProvider) UntagRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", roleName)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, arn, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
 	}
 	if keys, ok := nr.Params["TagKeys"].([]any); ok {
 		for _, k := range keys {
@@ -1295,10 +1336,9 @@ func (p *IAMProvider) UntagRole(ctx context.Context, nr *model.NormalizedRequest
 
 func (p *IAMProvider) ListRoleTags(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", roleName)
-	var r roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	r, _, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
 	}
 	var tags []map[string]any
 	for k, v := range r.Tags {
@@ -2138,6 +2178,10 @@ func (p *IAMProvider) CreateServiceLinkedRole(ctx context.Context, nr *model.Nor
 		serviceName,
 	)
 
+	description := entry.Description
+	if d := strParam(nr.Params, "Description"); d != "" {
+		description = d
+	}
 	arn := nr.ResourceID("iam-role", roleName)
 	r := roleData{
 		RoleName:                 displayRoleName,
@@ -2145,7 +2189,7 @@ func (p *IAMProvider) CreateServiceLinkedRole(ctx context.Context, nr *model.Nor
 		Arn:                      arn,
 		Path:                     "/aws-service-role/" + serviceName + "/",
 		AssumeRolePolicyDocument: assumeDoc,
-		Description:              entry.Description,
+		Description:              description,
 		MaxSessionDuration:       3600,
 		Tags:                     map[string]string{},
 		CreateDate:               clock.Now(),

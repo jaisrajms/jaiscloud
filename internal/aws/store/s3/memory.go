@@ -56,8 +56,74 @@ func (s *MemoryS3ObjectMetaStore) UpdateBucketMeta(_ context.Context, bucket str
 	if _, exists := s.buckets[bucket]; !exists {
 		return fmt.Errorf("NoSuchBucket")
 	}
-	s.buckets[bucket] = meta
+	s.buckets[bucket] = cloneBucketMeta(meta)
 	return nil
+}
+
+// UpdateBucketMetaAtomic applies mutate to a private copy of the bucket metadata
+// while holding the store lock, so two concurrent sub-resource writes cannot
+// overwrite each other's changes.
+func (s *MemoryS3ObjectMetaStore) UpdateBucketMetaAtomic(_ context.Context, bucket string, mutate func(meta map[string]any) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, exists := s.buckets[bucket]
+	if !exists {
+		return fmt.Errorf("NoSuchBucket")
+	}
+	next := cloneBucketMeta(current)
+	if err := mutate(next); err != nil {
+		return err
+	}
+	if next == nil {
+		next = map[string]any{}
+	}
+	s.buckets[bucket] = next
+	return nil
+}
+
+// cloneBucketMeta deep-copies the values a bucket record holds (nested maps and
+// slices), so callers can mutate their copy without racing readers of the stored
+// record.
+func cloneBucketMeta(meta map[string]any) map[string]any {
+	if meta == nil {
+		return nil
+	}
+	out := make(map[string]any, len(meta))
+	for k, v := range meta {
+		out[k] = cloneBucketMetaValue(v)
+	}
+	return out
+}
+
+func cloneBucketMetaValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return cloneBucketMeta(t)
+	case map[string]string:
+		m := make(map[string]string, len(t))
+		for k, vv := range t {
+			m[k] = vv
+		}
+		return m
+	case []any:
+		s := make([]any, len(t))
+		for i, vv := range t {
+			s[i] = cloneBucketMetaValue(vv)
+		}
+		return s
+	case []map[string]any:
+		s := make([]map[string]any, len(t))
+		for i, vv := range t {
+			s[i] = cloneBucketMeta(vv)
+		}
+		return s
+	case []string:
+		s := make([]string, len(t))
+		copy(s, t)
+		return s
+	default:
+		return v
+	}
 }
 
 func (s *MemoryS3ObjectMetaStore) GetBucketVersioning(_ context.Context, bucket string) (string, error) {
@@ -189,7 +255,7 @@ func (s *MemoryS3ObjectMetaStore) CreateBucket(_ context.Context, bucket string,
 	}
 	meta["Name"] = bucket
 	meta["CreationDate"] = clock.Now().Format(time.RFC3339)
-	s.buckets[bucket] = meta
+	s.buckets[bucket] = cloneBucketMeta(meta)
 	s.objects[bucket] = make(map[string]ObjectMeta)
 	return nil
 }
@@ -201,7 +267,7 @@ func (s *MemoryS3ObjectMetaStore) GetBucket(_ context.Context, bucket string) (m
 	if !ok {
 		return nil, fmt.Errorf("NoSuchBucket")
 	}
-	return meta, nil
+	return cloneBucketMeta(meta), nil
 }
 
 func (s *MemoryS3ObjectMetaStore) DeleteBucket(_ context.Context, bucket string) error {
@@ -230,7 +296,7 @@ func (s *MemoryS3ObjectMetaStore) ListBuckets(_ context.Context, accountID strin
 				continue
 			}
 		}
-		result = append(result, meta)
+		result = append(result, cloneBucketMeta(meta))
 	}
 	return result, nil
 }

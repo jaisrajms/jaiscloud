@@ -2,10 +2,12 @@ package s3
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 
+	objectstore "jaiscloud/internal/aws/store/object"
 	"jaiscloud/internal/clock"
-		objectstore "jaiscloud/internal/aws/store/object"
 )
 
 func setupBucketWithObjects(t *testing.T, store objectstore.ObjectMetaStore, bucket string, keys []string) {
@@ -306,5 +308,52 @@ func TestListObjectMeta_TruncatedAfterPrefixAndDelimiter(t *testing.T) {
 	// top/b/1 is the last examined key; next page should start at top/c/*.
 	if nextMarker != "top/b/1" {
 		t.Errorf("expected nextMarker=%q, got %q", "top/b/1", nextMarker)
+	}
+}
+
+// TestUpdateBucketMetaAtomic_ConcurrentWritesCompose pins the primitive that
+// keeps concurrent writes to different sub-resources of one bucket from
+// overwriting each other.
+func TestUpdateBucketMetaAtomic_ConcurrentWritesCompose(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryS3ObjectMetaStore()
+	if err := store.CreateBucket(ctx, "b", map[string]any{"seed": "kept"}); err != nil {
+		t.Fatalf("CreateBucket: %v", err)
+	}
+
+	const writers = 32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make([]error, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = store.UpdateBucketMetaAtomic(ctx, "b", func(meta map[string]any) error {
+				meta[fmt.Sprintf("field-%d", i)] = i
+				return nil
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("writer %d: %v", i, err)
+		}
+	}
+
+	meta, err := store.GetBucket(ctx, "b")
+	if err != nil {
+		t.Fatalf("GetBucket: %v", err)
+	}
+	if meta["seed"] != "kept" {
+		t.Errorf("seed field lost: %v", meta["seed"])
+	}
+	for i := 0; i < writers; i++ {
+		if got := meta[fmt.Sprintf("field-%d", i)]; got != i {
+			t.Errorf("field-%d = %v, want %d (lost update)", i, got, i)
+		}
 	}
 }
