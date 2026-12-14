@@ -216,6 +216,35 @@ results:
 | CloudFormation Terraform resource | **Deferred** to C1 ledger — `aws_cloudformation_stack` is not in the wave-1 fixture yet | — |
 | API Gateway Terraform resources | **Deferred** to C1 ledger — `aws_api_gateway_deployment` refresh calls `GetDeployment`, which the Gateway adapter does not route (`Gateway.Unknown`) | repair with B3/C1 |
 
+## B2 dispositions (SDK round-trip harness)
+
+The Go harness under `tests/integration/aws/roundtrip/` uses the official AWS
+SDK Go v2 clients. `make test-aws-roundtrip MODE=ephemeral|postgres` runs the
+same scenarios in both backends. `checklist.json` is generated from the SDK type
+definitions by `tools/awsroundtripgen` (every optional Create input and every
+Read output field); `exceptions.json` records the fields AWS deliberately does
+not return and the inputs a scenario cannot populate, with reasons. A missing
+assertion, an unexercised optional input or a stale checklist fails the suite.
+
+Covered operations: `sqs.CreateQueue` → `GetQueueAttributes`,
+`sns.CreateTopic` → `GetTopicAttributes`, `ssm.PutParameter` → `GetParameter`,
+`secretsmanager.CreateSecret` → `DescribeSecret`, `events.CreateEventBus` →
+`DescribeEventBus`, `events.PutRule` → `DescribeRule`, `kms.CreateKey` →
+`DescribeKey`, `ecr.CreateRepository` → `DescribeRepositories`,
+`iam.CreateRole` → `GetRole`, `dynamodb.CreateTable` → `DescribeTable`. Each
+scenario also exercises update, clear-to-empty, tags and status.
+
+Defects found by the harness and fixed:
+
+| Item | Disposition | Evidence |
+|---|---|---|
+| SSM `PutParameter` SecureString without `KeyId` | **Fixed** — encrypts with `alias/aws/ssm` (AWS's default key), including on overwrite; previously a 500 | `ParameterProvider.encryptValue` |
+| Internal KMS encrypt with an alias | **Fixed** — `OriginInternal` `Encrypt` resolves the KeyId against the caller's account/region, so aliases and key ARNs work for SSM/Secrets Manager | `encryptInternal` + `resolveKeyIDStr` |
+| SNS `GetTopicAttributes` | **Fixed** — returns `FifoTopic` (`false` for standard topics) like AWS | `normalizeTopic` |
+| EventBridge `DescribeEventBus` / `DescribeRule` | **Fixed** — bus returns `Description` and `CreationTime`; rule returns `EventBusName` | `eventBusData`; `DescribeRule` |
+| ECR `PutImageTagMutability` | **Fixed** — route, provider handler and store mutation added | `ECR.PutImageTagMutability` |
+| DynamoDB `CreateTable` / `UpdateTable` / `DescribeTable` | **Fixed** — persists and returns `TableId`, `ProvisionedThroughput` (for PROVISIONED tables) and `DeletionProtectionEnabled`; `UpdateTable` applies throughput and deletion protection | `tableSchema`, `tableDesc`, `UpdateTable` |
+
 ## Keeping it green
 
 1. Run `make aws-conformance` after changing a route, a handler or a CFN

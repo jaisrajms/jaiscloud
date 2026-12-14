@@ -17,6 +17,13 @@ import (
 
 func (p *KeyProvider) encryptInternal(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	keyID, _ := nr.Params["KeyId"].(string)
+	// Resolve here, where the caller's account and region are known, so an
+	// alias (alias/aws/ssm) or a bare key id resolves like the wire Encrypt does.
+	if resolved, err := p.resolveKeyIDStr(ctx, nr.AccountID, nr.Region, keyID); err == nil {
+		keyID = resolved
+	} else {
+		return nil, err
+	}
 	pt, err := base64.StdEncoding.DecodeString(strParam(nr.Params, "Plaintext"))
 	if err != nil {
 		return nil, model.NewProviderError("ValidationException", "Plaintext must be base64-encoded", 400)

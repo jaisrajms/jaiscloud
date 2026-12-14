@@ -78,6 +78,18 @@ func (s *MemoryECRStore) DeleteRepository(registryID, name string, force bool) e
 	return nil
 }
 
+// SetImageTagMutability updates a repository's tag mutability.
+func (s *MemoryECRStore) SetImageTagMutability(registryID, name, mutability string) (*Repository, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.repos[repoKey(registryID, name)]
+	if !ok {
+		return nil, &ECRError{Code: "RepositoryNotFoundException", Message: fmt.Sprintf("The repository with name '%s' does not exist in the registry", name), Status: 400}
+	}
+	r.ImageTagMutability = mutability
+	return cloneRepo(r), nil
+}
+
 // ListRepositories returns repos for registryID (when non-empty) or all repos (when empty).
 func (s *MemoryECRStore) ListRepositories(registryID, prefix string) []*Repository {
 	s.mu.RLock()

@@ -1,0 +1,102 @@
+{
+  "dynamodb.CreateTable": {
+    "input_exceptions": {
+      "GlobalSecondaryIndexes": {"field": "GlobalSecondaryIndexes", "reason": "GSI creation has separate integration coverage; this scenario pins the table-level optionals"},
+      "GlobalTableSettingsReplicationMode": {"field": "GlobalTableSettingsReplicationMode", "reason": "global-table v2 replication setting; not modelled by the emulator"},
+      "GlobalTableSourceArn": {"field": "GlobalTableSourceArn", "reason": "global-table v2 replica; not modelled by the emulator"},
+      "LocalSecondaryIndexes": {"field": "LocalSecondaryIndexes", "reason": "LSI creation has separate integration coverage"},
+      "OnDemandThroughput": {"field": "OnDemandThroughput", "reason": "on-demand throughput limits are not echoed by DescribeTable"},
+      "ResourcePolicy": {"field": "ResourcePolicy", "reason": "resource-based policy is managed through PutResourcePolicy, not echoed by DescribeTable"},
+      "TableClass": {"field": "TableClass", "reason": "table class is not returned by DescribeTable in this emulator"},
+      "WarmThroughput": {"field": "WarmThroughput", "reason": "warm throughput is not echoed by DescribeTable"}
+    },
+    "output_exceptions": {}
+  },
+  "ecr.CreateRepository": {
+    "input_exceptions": {
+      "ImageTagMutabilityExclusionFilters": {"field": "ImageTagMutabilityExclusionFilters", "reason": "exclusion filters are a newer ECR feature not modelled by the emulator"},
+      "RegistryId": {"field": "RegistryId", "reason": "registry id is the caller account by default; asserting it adds no field parity"}
+    },
+    "output_exceptions": {
+      "NextToken": {"field": "NextToken", "reason": "empty for a single-page describe; pagination is covered separately"}
+    }
+  },
+  "events.CreateEventBus": {
+    "input_exceptions": {
+      "DeadLetterConfig": {"field": "DeadLetterConfig", "reason": "bus DLQ requires a queue policy; not part of the round-trip scenario"},
+      "EventSourceName": {"field": "EventSourceName", "reason": "partner event sources are not registered by the emulator"},
+      "KmsKeyIdentifier": {"field": "KmsKeyIdentifier", "reason": "bus encryption key requires granting KMS permissions; covered by the rule scenario"},
+      "LogConfig": {"field": "LogConfig", "reason": "bus log config is not modelled by the emulator"}
+    },
+    "output_exceptions": {
+      "DeadLetterConfig": {"field": "DeadLetterConfig", "reason": "not set on the bus"},
+      "KmsKeyIdentifier": {"field": "KmsKeyIdentifier", "reason": "not set on the bus"},
+      "LogConfig": {"field": "LogConfig", "reason": "not modelled"},
+      "Policy": {"field": "Policy", "reason": "no resource policy set on the bus"},
+      "LastModifiedTime": {"field": "LastModifiedTime", "reason": "not returned by the emulator for a brand-new bus"}
+    }
+  },
+  "events.PutRule": {
+    "input_exceptions": {
+      "RoleArn": {"field": "RoleArn", "reason": "a target role is only useful for target delivery; not part of the rule readback"}
+    },
+    "output_exceptions": {
+      "CreatedBy": {"field": "CreatedBy", "reason": "AWS returns the creating principal; not modelled by the emulator"},
+      "ManagedBy": {"field": "ManagedBy", "reason": "AWS-managed rule marker; not applicable"},
+      "RoleArn": {"field": "RoleArn", "reason": "not set"}
+    }
+  },
+  "iam.CreateRole": {
+    "input_exceptions": {},
+    "output_exceptions": {}
+  },
+  "kms.CreateKey": {
+    "input_exceptions": {
+      "BypassPolicyLockoutSafetyCheck": {"field": "BypassPolicyLockoutSafetyCheck", "reason": "request control flag, not a stored field"},
+      "CustomerMasterKeySpec": {"field": "CustomerMasterKeySpec", "reason": "deprecated alias of KeySpec; the scenario sets KeySpec"},
+      "CustomKeyStoreId": {"field": "CustomKeyStoreId", "reason": "custom key stores are not modelled"},
+      "MultiRegion": {"field": "MultiRegion", "reason": "multi-region keys are not modelled"},
+      "Origin": {"field": "Origin", "reason": "non-AWS origin (EXTERNAL) changes the key import flow"},
+      "Policy": {"field": "Policy", "reason": "key policy is set and read through PutKeyPolicy/GetKeyPolicy"},
+      "XksKeyId": {"field": "XksKeyId", "reason": "external key store reference; not modelled"}
+    },
+    "output_exceptions": {}
+  },
+  "secretsmanager.CreateSecret": {
+    "input_exceptions": {
+      "AddReplicaRegions": {"field": "AddReplicaRegions", "reason": "replication needs a second region; not part of the single-region round-trip"},
+      "ClientRequestToken": {"field": "ClientRequestToken", "reason": "idempotency token; a second call with the same token is covered by the A1 tests"},
+      "ForceOverwriteReplicaSecret": {"field": "ForceOverwriteReplicaSecret", "reason": "only meaningful with AddReplicaRegions"},
+      "SecretBinary": {"field": "SecretBinary", "reason": "SecretString is used instead; both share the value path"},
+      "Type": {"field": "Type", "reason": "partner secret types are not modelled"}
+    },
+    "output_exceptions": {
+      "DeletedDate": {"field": "DeletedDate", "reason": "only present while a deletion is scheduled"},
+      "ExternalSecretRotationMetadata": {"field": "ExternalSecretRotationMetadata", "reason": "external rotation is not modelled"},
+      "ExternalSecretRotationRoleArn": {"field": "ExternalSecretRotationRoleArn", "reason": "external rotation is not modelled"},
+      "LastAccessedDate": {"field": "LastAccessedDate", "reason": "only present after a read with access tracking enabled"},
+      "LastRotatedDate": {"field": "LastRotatedDate", "reason": "only present after a rotation"},
+      "NextRotationDate": {"field": "NextRotationDate", "reason": "only present when rotation is enabled"},
+      "OwningService": {"field": "OwningService", "reason": "only present for service-owned secrets"},
+      "PrimaryRegion": {"field": "PrimaryRegion", "reason": "only present for replicated secrets"},
+      "ReplicationStatus": {"field": "ReplicationStatus", "reason": "only present for replicated secrets"},
+      "Type": {"field": "Type", "reason": "partner secret types are not modelled"}
+    }
+  },
+  "sns.CreateTopic": {
+    "input_exceptions": {
+      "DataProtectionPolicy": {"field": "DataProtectionPolicy", "reason": "data protection policy has its own PutDataProtectionPolicy/GetDataProtectionPolicy path"}
+    },
+    "output_exceptions": {}
+  },
+  "sqs.CreateQueue": {
+    "input_exceptions": {},
+    "output_exceptions": {}
+  },
+  "ssm.PutParameter": {
+    "input_exceptions": {
+      "Policies": {"field": "Policies", "reason": "parameter policies have a separate PutParameter policies path not modelled by the emulator"}
+    },
+    "output_exceptions": {}
+  }
+}
