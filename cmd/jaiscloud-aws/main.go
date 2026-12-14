@@ -207,6 +207,9 @@ func startCmd() *cobra.Command {
 				shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				_ = sfnEng.Shutdown(shutCtx)
+				// Executions finalize asynchronously; flush after the engine has
+				// stopped so completion and history survive a restart.
+				app.SfnP.Flush(shutCtx)
 				prevCleanup()
 			}
 
@@ -935,7 +938,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	cleanup = func() { esmProvider.Shutdown(ctx); funcP.Shutdown(ctx); prevCleanup2() }
 
 	// ── Construct providers that need cross-service wiring before registration ──
-	sfnP := sfnprovider.New(s.sfn)
+	sfnP := sfnprovider.New(s.sfn).WithResourceStore(s.resources)
 	glueP := catalog.New(s.resources)
 	glueP.SetObjectProvider(s3Seam)
 	// TODO: seedDefaultVPC runs at construction time, before any request arrives,

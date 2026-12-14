@@ -20,6 +20,13 @@ type MemoryStepFunctionsStore struct {
 	activities map[string]*Activity     // ARN → activity
 	// ARN-keyed tags for any resource type (machines, activities, aliases)
 	tags map[string]map[string]string
+
+	// onMutation, when set, is invoked after a mutating method releases the
+	// store lock. Persistence uses it to observe asynchronous engine updates
+	// that never pass through a provider handler. It may fire for a mutation
+	// that turned out to be a no-op or an error; the resulting snapshot is
+	// still consistent with the store.
+	onMutation func()
 }
 
 // sfnNameKey returns the scoped nameToARN key for a state machine.
@@ -46,7 +53,7 @@ func NewMemoryStepFunctionsStore() *MemoryStepFunctionsStore {
 
 func (s *MemoryStepFunctionsStore) CreateStateMachine(sm *StateMachine) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	if existing, ok := s.machines[sm.ARN]; ok {
 		if existing.Status == StateMachineStatusDeleting {
 			return &SFNError{Code: "StateMachineDeleting", Message: fmt.Sprintf("State machine '%s' is being deleted", sm.Name), Status: 400}
@@ -91,7 +98,7 @@ func (s *MemoryStepFunctionsStore) GetStateMachine(arn string) (*StateMachine, e
 
 func (s *MemoryStepFunctionsStore) UpdateStateMachine(arn, def, roleARN string, logging *LoggingConfiguration, tracing *TracingConfiguration, description string, revisionID string) (string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	sm, ok := s.machines[arn]
 	if !ok {
 		return "", &SFNError{Code: "StateMachineDoesNotExist", Message: fmt.Sprintf("State machine does not exist: '%s'", arn), Status: 400}
@@ -121,7 +128,7 @@ func (s *MemoryStepFunctionsStore) UpdateStateMachine(arn, def, roleARN string, 
 
 func (s *MemoryStepFunctionsStore) DeleteStateMachine(arn string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	sm, ok := s.machines[arn]
 	if !ok {
 		return &SFNError{Code: "StateMachineDoesNotExist", Message: fmt.Sprintf("State machine does not exist: '%s'", arn), Status: 400}
@@ -151,7 +158,7 @@ func (s *MemoryStepFunctionsStore) ListStateMachines(accountID string) []*StateM
 
 func (s *MemoryStepFunctionsStore) PublishVersion(smARN, description, revisionID string) (*StateMachineVersion, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	sm, ok := s.machines[smARN]
 	if !ok {
 		return nil, &SFNError{Code: "StateMachineDoesNotExist", Message: "State machine does not exist", Status: 400}
@@ -177,7 +184,7 @@ func (s *MemoryStepFunctionsStore) PublishVersion(smARN, description, revisionID
 
 func (s *MemoryStepFunctionsStore) DeleteVersion(versionARN string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	smARN, versionNum, err := parseVersionARN(versionARN)
 	if err != nil {
 		return &SFNError{Code: "ResourceNotFound", Message: "Version not found", Status: 400}
@@ -221,7 +228,7 @@ func (s *MemoryStepFunctionsStore) ListVersions(smARN string) []*StateMachineVer
 
 func (s *MemoryStepFunctionsStore) CreateAlias(smARN, aliasName string, routing []RoutingConfig, description string) (*StateMachineAlias, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	sm, ok := s.machines[smARN]
 	if !ok {
 		return nil, &SFNError{Code: "StateMachineDoesNotExist", Message: "State machine does not exist", Status: 400}
@@ -247,7 +254,7 @@ func (s *MemoryStepFunctionsStore) CreateAlias(smARN, aliasName string, routing 
 
 func (s *MemoryStepFunctionsStore) UpdateAlias(aliasARN string, routing []RoutingConfig, description string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	smARN, aliasName, err := parseAliasARN(aliasARN)
 	if err != nil {
 		return &SFNError{Code: "ResourceNotFound", Message: "Alias not found", Status: 400}
@@ -275,7 +282,7 @@ func (s *MemoryStepFunctionsStore) UpdateAlias(aliasARN string, routing []Routin
 
 func (s *MemoryStepFunctionsStore) DeleteAlias(aliasARN string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	smARN, aliasName, err := parseAliasARN(aliasARN)
 	if err != nil {
 		return &SFNError{Code: "ResourceNotFound", Message: "Alias not found", Status: 400}
@@ -330,7 +337,7 @@ func (s *MemoryStepFunctionsStore) ListAliases(smARN string) []*StateMachineAlia
 
 func (s *MemoryStepFunctionsStore) StartExecution(exec *Execution) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	if existing, ok := s.executions[exec.ARN]; ok {
 		if existing.Input == exec.Input {
 			return nil // idempotent
@@ -362,7 +369,7 @@ func (s *MemoryStepFunctionsStore) GetExecution(arn string) (*Execution, error) 
 
 func (s *MemoryStepFunctionsStore) StopExecution(arn, errMsg, cause string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	e, ok := s.executions[arn]
 	if !ok {
 		return &SFNError{Code: "ExecutionDoesNotExist", Message: fmt.Sprintf("Execution does not exist: '%s'", arn), Status: 400}
@@ -415,7 +422,7 @@ func (s *MemoryStepFunctionsStore) GetExecutionHistory(arn string, reverseOrder 
 
 func (s *MemoryStepFunctionsStore) AppendHistory(execARN string, event HistoryEvent) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	e, ok := s.executions[execARN]
 	if !ok {
 		return &SFNError{Code: "ExecutionDoesNotExist", Message: "Execution does not exist", Status: 400}
@@ -424,6 +431,12 @@ func (s *MemoryStepFunctionsStore) AppendHistory(execARN string, event HistoryEv
 	if len(e.History) > 0 {
 		event.PreviousEventID = e.History[len(e.History)-1].ID
 	}
+	if event.Timestamp.IsZero() {
+		// The engine records events without a clock; AWS requires a timestamp
+		// on every history event, and a zero (year 1) value breaks clients that
+		// format it (the AWS CLI refuses to render the history page).
+		event.Timestamp = now()
+	}
 	e.History = append(e.History, event)
 	return nil
 }
@@ -431,7 +444,7 @@ func (s *MemoryStepFunctionsStore) AppendHistory(execARN string, event HistoryEv
 // FinalizeExecution marks an execution as SUCCEEDED or FAILED with output/error.
 func (s *MemoryStepFunctionsStore) FinalizeExecution(arn string, status ExecutionStatus, output, errCode, cause string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	e, ok := s.executions[arn]
 	if !ok {
 		return &SFNError{Code: "ExecutionDoesNotExist", Message: "Execution does not exist", Status: 400}
@@ -449,7 +462,7 @@ func (s *MemoryStepFunctionsStore) FinalizeExecution(arn string, status Executio
 
 func (s *MemoryStepFunctionsStore) CreateActivity(act *Activity) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	if _, exists := s.activities[act.ARN]; exists {
 		return &SFNError{Code: "ActivityAlreadyExists", Message: fmt.Sprintf("Activity already exists: '%s'", act.Name), Status: 400}
 	}
@@ -466,7 +479,7 @@ func (s *MemoryStepFunctionsStore) CreateActivity(act *Activity) error {
 
 func (s *MemoryStepFunctionsStore) DeleteActivity(arn string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	if _, ok := s.activities[arn]; !ok {
 		return &SFNError{Code: "ActivityDoesNotExist", Message: "Activity does not exist", Status: 400}
 	}
@@ -502,7 +515,7 @@ func (s *MemoryStepFunctionsStore) ListActivities() []*Activity {
 
 func (s *MemoryStepFunctionsStore) AddTags(resourceARN string, tags map[string]string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	if !s.resourceExists(resourceARN) {
 		return &SFNError{Code: "ResourceNotFound", Message: "Resource not found: " + resourceARN, Status: 400}
 	}
@@ -526,7 +539,7 @@ func (s *MemoryStepFunctionsStore) AddTags(resourceARN string, tags map[string]s
 
 func (s *MemoryStepFunctionsStore) RemoveTags(resourceARN string, keys []string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlockAndNotify()
 	if t, ok := s.tags[resourceARN]; ok {
 		for _, k := range keys {
 			delete(t, k)
@@ -562,6 +575,26 @@ func (s *MemoryStepFunctionsStore) resourceExists(arn string) bool {
 }
 
 // ─── Admin ────────────────────────────────────────────────────────────────────
+
+// SetMutationHook registers fn to be called after every mutating method
+// releases the store lock. It must not call back into the store synchronously.
+func (s *MemoryStepFunctionsStore) SetMutationHook(fn func()) {
+	s.mu.Lock()
+	s.onMutation = fn
+	s.mu.Unlock()
+}
+
+// unlockAndNotify releases the write lock first, then runs the mutation hook.
+// The hook must never run under s.mu: it may take a store snapshot.
+func (s *MemoryStepFunctionsStore) unlockAndNotify() {
+	s.mu.Unlock()
+	s.mu.RLock()
+	fn := s.onMutation
+	s.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 func (s *MemoryStepFunctionsStore) Reset(ctx context.Context) {
 	s.mu.Lock()

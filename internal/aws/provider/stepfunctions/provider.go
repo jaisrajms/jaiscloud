@@ -25,6 +25,9 @@ type Provider struct {
 	store       *sfnstore.MemoryStepFunctionsStore
 	engine      *engine.ExecutionEngine // nil in memory mode
 	logIngestor engine.LogIngestor
+	// persist is nil unless the provider is attached to a ResourceStore. It
+	// owns the DSN-mode durability path (see persist.go).
+	persist *sfnPersistence
 }
 
 // Option is a functional option for the Provider.
@@ -61,6 +64,24 @@ func (p *Provider) SetLogsIngestor(ingestor engine.LogIngestor) {
 }
 
 func (p *Provider) Routes() map[string]provider.HandlerFunc {
+	routes := p.baseRoutes()
+	if p.persist == nil {
+		return routes
+	}
+	// Every action restores the persisted snapshot on first use. Writes are not
+	// hooked here: the store itself notifies the debounced flusher, so engine
+	// updates (execution completion, history) are persisted too.
+	for action, handler := range routes {
+		handler := handler
+		routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+			p.ensureLoaded(ctx, nr)
+			return handler(ctx, nr)
+		}
+	}
+	return routes
+}
+
+func (p *Provider) baseRoutes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		// State machine CRUD
 		"StepFunctions.CreateStateMachine":             p.CreateStateMachine,
@@ -108,8 +129,6 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 		"StepFunctions.ListTagsForResource": p.ListTagsForResource,
 	}
 }
-
-func (p *Provider) Reset(ctx context.Context) { p.store.Reset(ctx) }
 
 // ─── State Machine CRUD ───────────────────────────────────────────────────────
 

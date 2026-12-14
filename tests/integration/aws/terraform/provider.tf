@@ -58,6 +58,7 @@ provider "aws" {
     redshiftdata = var.endpoint
     route53      = var.endpoint
     s3           = var.endpoint
+    sfn          = var.endpoint
     sns          = var.endpoint
     sqs          = var.endpoint
     sts          = var.endpoint
