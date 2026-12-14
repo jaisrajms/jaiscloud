@@ -1492,17 +1492,17 @@ func buildECRProvider(ctx context.Context, cfg *config.Config, s appStores) *ecr
 		k8sClient, err := buildK8sClient()
 		if err != nil {
 			slog.Warn("ecr: cannot reach k8s, falling back to memory mode", "err", err)
-			return ecrprovider.New(s.ecr)
+			return ecrprovider.New(s.ecr).WithResourceStore(s.resources)
 		}
 		proxy := ecrprovider.NewRegistryProxy(k8sClient, k8sNS, s.ecr)
 		if err := proxy.Start(ctx); err != nil {
 			slog.Warn("ecr: registry:2 failed to start, falling back to memory mode", "err", err)
-			return ecrprovider.New(s.ecr)
+			return ecrprovider.New(s.ecr).WithResourceStore(s.resources)
 		}
 		slog.Info("ecr persistent mode: registry:2 proxy ready")
 		return ecrprovider.NewFull(s.ecr, proxy)
 	}
-	return ecrprovider.New(s.ecr)
+	return ecrprovider.New(s.ecr).WithResourceStore(s.resources)
 }
 
 // ─── kinesis provider factory ─────────────────────────────────────────────────

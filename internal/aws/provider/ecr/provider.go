@@ -12,12 +12,14 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sync"
 	"time"
 
 	ecrstore "jaiscloud/internal/aws/store/ecr"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
+	"jaiscloud/internal/store"
 )
 
 // validManifestMediaTypes are the only accepted mediaType values for PutImage.
@@ -57,13 +59,28 @@ func parseManifestLayers(manifest string) []ecrstore.LayerRef {
 var repoNameRe = regexp.MustCompile(`^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
 
 type Provider struct {
-	store    *ecrstore.MemoryECRStore
-	proxy    *RegistryProxy
-	fullMode bool
+	store     *ecrstore.MemoryECRStore
+	proxy     *RegistryProxy
+	fullMode  bool
+	resources store.ResourceStore
+	loadMu    sync.Mutex
+	loaded    bool
 }
 
 func New(store *ecrstore.MemoryECRStore) *Provider {
 	return &Provider{store: store}
+}
+
+// WithResourceStore persists repository metadata through the ResourceStore.
+// It is a no-op in full (registry:2) mode: image blobs there live outside the
+// ResourceStore, so persisting only the metadata would leave repositories that
+// exist but cannot serve their images. Lite mode has no blob plane, so its
+// image records are metadata-only by definition.
+func (p *Provider) WithResourceStore(resources store.ResourceStore) *Provider {
+	if !p.fullMode {
+		p.resources = resources
+	}
+	return p
 }
 
 // NewFull creates a Provider backed by a real registry:2 proxy for OCI push/pull.
@@ -81,6 +98,32 @@ func (p *Provider) OCIHandler() func(http.ResponseWriter, *http.Request) {
 }
 
 func (p *Provider) Routes() map[string]provider.HandlerFunc {
+	routes := p.baseRoutes()
+	if p.resources == nil {
+		return routes
+	}
+	for action, handler := range routes {
+		action, handler := action, handler
+		if ecrReadOnly[action] {
+			routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+				p.ensureLoaded(ctx, nr)
+				return handler(ctx, nr)
+			}
+			continue
+		}
+		routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+			p.ensureLoaded(ctx, nr)
+			resp, err := handler(ctx, nr)
+			if err == nil {
+				p.persist(ctx, nr)
+			}
+			return resp, err
+		}
+	}
+	return routes
+}
+
+func (p *Provider) baseRoutes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		// Repository CRUD
 		"ECR.CreateRepository":     p.CreateRepository,
@@ -134,7 +177,15 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 	}
 }
 
-func (p *Provider) Reset(ctx context.Context) { p.store.Reset(ctx) }
+func (p *Provider) Reset(ctx context.Context) {
+	p.store.Reset(ctx)
+	if p.resources != nil {
+		_ = p.resources.DeleteByTypePrefix(ctx, rtECRState)
+		p.loadMu.Lock()
+		p.loaded = false
+		p.loadMu.Unlock()
+	}
+}
 
 // ─── Repository CRUD ─────────────────────────────────────────────────────────
 
