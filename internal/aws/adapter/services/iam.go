@@ -193,9 +193,10 @@ func buildIAMXML(action, service string, data map[string]any, reqID string) stri
 
 	inner := buildIAMResult(action, data)
 
-	// For actions that return nothing, omit the result element.
+	// For actions that return nothing, omit the result element. UpdateRole has
+	// an empty output shape that newer SDKs still expect to be present.
 	resultXML := ""
-	if inner != "" {
+	if inner != "" || action == "UpdateRole" {
 		resultXML = "<" + action + "Result>" + inner + "</" + action + "Result>"
 	}
 
@@ -212,7 +213,7 @@ func buildIAMResult(action string, data map[string]any) string {
 	}
 	var sb strings.Builder
 	switch action {
-	case "CreateRole", "GetRole", "CreateServiceLinkedRole":
+	case "CreateRole", "GetRole", "CreateServiceLinkedRole", "UpdateRoleDescription":
 		if r, ok := data["Role"].(map[string]any); ok {
 			sb.WriteString("<Role>")
 			sb.WriteString(roleInline(r, true))
@@ -252,6 +253,30 @@ func buildIAMResult(action string, data map[string]any) string {
 			sb.WriteString(policyVersionInline(v))
 			sb.WriteString("</PolicyVersion>")
 		}
+	case "ListEntitiesForPolicy":
+		sb.WriteString("<PolicyGroups>")
+		sb.WriteString("</PolicyGroups>")
+		sb.WriteString("<PolicyUsers>")
+		if users, ok := data["PolicyUsers"].([]map[string]any); ok {
+			for _, u := range users {
+				sb.WriteString("<member>")
+				sb.WriteString(xmlTag("UserName", str(u["UserName"])))
+				sb.WriteString(xmlTag("UserId", str(u["UserId"])))
+				sb.WriteString("</member>")
+			}
+		}
+		sb.WriteString("</PolicyUsers>")
+		sb.WriteString("<PolicyRoles>")
+		if roles, ok := data["PolicyRoles"].([]map[string]any); ok {
+			for _, r := range roles {
+				sb.WriteString("<member>")
+				sb.WriteString(xmlTag("RoleName", str(r["RoleName"])))
+				sb.WriteString(xmlTag("RoleId", str(r["RoleId"])))
+				sb.WriteString("</member>")
+			}
+		}
+		sb.WriteString("</PolicyRoles>")
+		sb.WriteString(xmlPaginationFields(data))
 	case "ListPolicyVersions":
 		sb.WriteString("<Versions>")
 		if versions, ok := data["Versions"].([]map[string]any); ok {
@@ -569,6 +594,7 @@ func policyInline(p map[string]any) string {
 	sb.WriteString(xmlTag("PolicyId", str(p["PolicyId"])))
 	sb.WriteString(xmlTag("Arn", str(p["Arn"])))
 	sb.WriteString(xmlTag("Path", str(p["Path"])))
+	sb.WriteString(xmlTag("Description", str(p["Description"])))
 	sb.WriteString(xmlTag("AttachmentCount", str(p["AttachmentCount"])))
 	sb.WriteString(xmlTag("DefaultVersionId", str(p["DefaultVersionId"])))
 	sb.WriteString(xmlTag("CreateDate", str(p["CreateDate"])))

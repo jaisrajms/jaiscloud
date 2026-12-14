@@ -88,6 +88,10 @@ func route53ActionFromRequest(r *http.Request, body []byte) (string, map[string]
 		if method == "DELETE" {
 			return "DeleteHostedZone", params
 		}
+		if method == "POST" {
+			parseXMLBody(body, params)
+			return "UpdateHostedZoneComment", params
+		}
 	case strings.HasSuffix(path, "/rrset"):
 		parts := strings.Split(path, "/")
 		// /hostedzone/{id}/rrset
@@ -99,6 +103,15 @@ func route53ActionFromRequest(r *http.Request, body []byte) (string, map[string]
 			return "ChangeResourceRecordSets", params
 		}
 		if method == "GET" {
+			if v := r.URL.Query().Get("name"); v != "" {
+				params["StartRecordName"] = v
+			}
+			if v := r.URL.Query().Get("type"); v != "" {
+				params["StartRecordType"] = v
+			}
+			if v := r.URL.Query().Get("maxitems"); v != "" {
+				params["MaxItems"] = v
+			}
 			return "ListResourceRecordSets", params
 		}
 	// Health Checks
@@ -125,6 +138,21 @@ func route53ActionFromRequest(r *http.Request, body []byte) (string, map[string]
 		id := strings.TrimPrefix(path, "/change/")
 		params["Id"] = id
 		return "GetChange", params
+	// ListHostedZonesByVPC
+	case path == "/hostedzonesbyvpc" && method == "GET":
+		if v := r.URL.Query().Get("vpcid"); v != "" {
+			params["VPCId"] = v
+		}
+		if v := r.URL.Query().Get("vpcregion"); v != "" {
+			params["VPCRegion"] = v
+		}
+		if v := r.URL.Query().Get("maxitems"); v != "" {
+			params["MaxItems"] = v
+		}
+		if v := r.URL.Query().Get("nexttoken"); v != "" {
+			params["NextToken"] = v
+		}
+		return "ListHostedZonesByVPC", params
 	// ListHostedZonesByName
 	case path == "/hostedzonesbyname" && method == "GET":
 		if v := r.URL.Query().Get("dnsname"); v != "" {
@@ -339,10 +367,24 @@ func buildRoute53XML(data map[string]any) string {
 	}
 	ns := `xmlns="https://route53.amazonaws.com/doc/2013-04-01/"`
 
+	if _, ok := data["UpdateHostedZoneCommentResponse"]; ok {
+		if hz, ok := data["HostedZone"]; ok {
+			return `<?xml version="1.0" encoding="UTF-8"?>` +
+				`<UpdateHostedZoneCommentResponse ` + ns + `>` + encodeHostedZone(hz) +
+				`</UpdateHostedZoneCommentResponse>`
+		}
+	}
 	if hz, ok := data["HostedZone"]; ok {
-		inner := encodeHostedZone(hz)
-		return `<?xml version="1.0" encoding="UTF-8"?>` +
-			`<GetHostedZoneResponse ` + ns + `>` + inner + `</GetHostedZoneResponse>`
+		var sb strings.Builder
+		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
+		sb.WriteString(`<GetHostedZoneResponse ` + ns + `>`)
+		sb.WriteString(encodeHostedZone(hz))
+		if ds, ok := data["DelegationSet"]; ok {
+			sb.WriteString(encodeDelegationSet(ds))
+		}
+		sb.WriteString(encodeVPCs(data["VPCs"]))
+		sb.WriteString(`</GetHostedZoneResponse>`)
+		return sb.String()
 	}
 	if _, ok := data["CreateHostedZoneResponse"]; ok {
 		inner := encodeHostedZone(data["HostedZoneCreated"])
@@ -351,11 +393,56 @@ func buildRoute53XML(data map[string]any) string {
 		if changeID == "" {
 			changeID = "C1"
 		}
-		return `<?xml version="1.0" encoding="UTF-8"?>` +
-			`<CreateHostedZoneResponse ` + ns + `>` + inner +
-			`<ChangeInfo><Id>/change/` + xmlEscape(changeID) + `</Id><Status>INSYNC</Status></ChangeInfo>` +
-			`<Location>` + xmlEscape(loc) + `</Location>` +
-			`</CreateHostedZoneResponse>`
+		var sb strings.Builder
+		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
+		sb.WriteString(`<CreateHostedZoneResponse ` + ns + `>`)
+		sb.WriteString(inner)
+		sb.WriteString(`<ChangeInfo><Id>/change/` + xmlEscape(changeID) + `</Id><Status>INSYNC</Status></ChangeInfo>`)
+		if ds, ok := data["DelegationSet"]; ok {
+			sb.WriteString(encodeDelegationSet(ds))
+		}
+		if vpc, ok := data["VPC"]; ok {
+			sb.WriteString(encodeVPC(vpc))
+		}
+		sb.WriteString(encodeVPCs(data["VPCs"]))
+		sb.WriteString(`<Location>` + xmlEscape(loc) + `</Location>`)
+		sb.WriteString(`</CreateHostedZoneResponse>`)
+		return sb.String()
+	}
+	if summaries, ok := data["HostedZoneSummaries"]; ok {
+		var sb strings.Builder
+		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
+		sb.WriteString(`<ListHostedZonesByVPCResponse ` + ns + `>`)
+		sb.WriteString(`<HostedZoneSummaries>`)
+		if rows, ok := summaries.([]map[string]any); ok {
+			for _, row := range rows {
+				sb.WriteString(`<HostedZoneSummary>`)
+				sb.WriteString(xmlTag("HostedZoneId", str(row["HostedZoneId"])))
+				sb.WriteString(xmlTag("Name", str(row["Name"])))
+				if owner, ok := row["Owner"].(map[string]any); ok {
+					sb.WriteString(`<Owner>`)
+					if v := str(owner["OwningAccount"]); v != "" {
+						sb.WriteString(xmlTag("OwningAccount", v))
+					}
+					if v := str(owner["OwningService"]); v != "" {
+						sb.WriteString(xmlTag("OwningService", v))
+					}
+					sb.WriteString(`</Owner>`)
+				}
+				sb.WriteString(`</HostedZoneSummary>`)
+			}
+		}
+		sb.WriteString(`</HostedZoneSummaries>`)
+		maxItems := "100"
+		if v := str(data["MaxItems"]); v != "" {
+			maxItems = v
+		}
+		sb.WriteString(xmlTag("MaxItems", maxItems))
+		if next := str(data["NextToken"]); next != "" {
+			sb.WriteString(xmlTag("NextToken", next))
+		}
+		sb.WriteString(`</ListHostedZonesByVPCResponse>`)
+		return sb.String()
 	}
 	if list, ok := data["HostedZones"]; ok {
 		var sb strings.Builder
@@ -579,6 +666,31 @@ func encodeHealthCheck(v any) string {
 		`</HealthCheckConfig>` +
 		`<HealthCheckVersion>1</HealthCheckVersion>` +
 		`</HealthCheck>`
+}
+
+func encodeVPC(v any) string {
+	vpc, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	return `<VPC>` +
+		xmlTag("VPCRegion", str(vpc["VPCRegion"])) +
+		xmlTag("VPCId", str(vpc["VPCId"])) +
+		`</VPC>`
+}
+
+func encodeVPCs(v any) string {
+	vpcs, ok := v.([]map[string]any)
+	if !ok || len(vpcs) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(`<VPCs>`)
+	for _, vpc := range vpcs {
+		sb.WriteString(encodeVPC(vpc))
+	}
+	sb.WriteString(`</VPCs>`)
+	return sb.String()
 }
 
 func encodeDelegationSet(v any) string {

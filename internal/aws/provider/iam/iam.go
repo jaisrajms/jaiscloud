@@ -49,14 +49,17 @@ func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
 		"IAM.GetRole":                       p.GetRole,
 		"IAM.DeleteRole":                    p.DeleteRole,
 		"IAM.ListRoles":                     p.ListRoles,
+		"IAM.UpdateRole":                    p.UpdateRole,
+		"IAM.UpdateRoleDescription":         p.UpdateRoleDescription,
 		"IAM.UpdateAssumeRolePolicy":        p.UpdateAssumeRolePolicy,
 		"IAM.PutRolePermissionsBoundary":    p.PutRolePermissionsBoundary,
 		"IAM.DeleteRolePermissionsBoundary": p.DeleteRolePermissionsBoundary,
 		// Policies
-		"IAM.CreatePolicy": p.CreatePolicy,
-		"IAM.GetPolicy":    p.GetPolicy,
-		"IAM.DeletePolicy": p.DeletePolicy,
-		"IAM.ListPolicies": p.ListPolicies,
+		"IAM.CreatePolicy":          p.CreatePolicy,
+		"IAM.GetPolicy":             p.GetPolicy,
+		"IAM.DeletePolicy":          p.DeletePolicy,
+		"IAM.ListPolicies":          p.ListPolicies,
+		"IAM.ListEntitiesForPolicy": p.ListEntitiesForPolicy,
 		// Role-policy attachments
 		"IAM.AttachRolePolicy":         p.AttachRolePolicy,
 		"IAM.DetachRolePolicy":         p.DetachRolePolicy,
@@ -409,6 +412,99 @@ func (p *IAMProvider) ListRoles(ctx context.Context, nr *model.NormalizedRequest
 		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: 400}
 	}
 	resp := map[string]any{"Roles": page, "IsTruncated": nextMarker != ""}
+	if nextMarker != "" {
+		resp["Marker"] = nextMarker
+	}
+	return provider.OK(resp), nil
+}
+
+func (p *IAMProvider) UpdateRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "RoleName")
+	arn := nr.ResourceID("iam-role", name)
+	var r roleData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	}
+	if _, ok := nr.Params["Description"]; ok {
+		r.Description = strParam(nr.Params, "Description")
+	}
+	if v, ok := intParam(nr.Params, "MaxSessionDuration"); ok && v > 0 {
+		r.MaxSessionDuration = v
+	}
+	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
+}
+
+func (p *IAMProvider) UpdateRoleDescription(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	name := strParam(nr.Params, "RoleName")
+	arn := nr.ResourceID("iam-role", name)
+	var r roleData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err != nil {
+		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	}
+	r.Description = strParam(nr.Params, "Description")
+	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil
+}
+
+// ListEntitiesForPolicy returns the roles and users a policy is attached to.
+// Group attachments are not modeled, so PolicyGroups is always empty.
+func (p *IAMProvider) ListEntitiesForPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	policyArn := strParam(nr.Params, "PolicyArn")
+	if policyArn == "" {
+		return nil, model.NewProviderError("ValidationError", "PolicyArn is required", 400)
+	}
+	if _, ok := lookupManagedPolicy(policyArn); !ok {
+		var pol policyData
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", policyArn, &pol); err != nil {
+			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		}
+	}
+	entityFilter := strParam(nr.Params, "EntityFilter")
+	users := []map[string]any{}
+	roles := []map[string]any{}
+	if entityFilter == "" || entityFilter == "User" {
+		entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", "")
+		for _, e := range entries {
+			var d attachmentData
+			if json.Unmarshal(e.Data, &d) != nil || d.PolicyArn != policyArn {
+				continue
+			}
+			var u userData
+			if loadEntry(ctx, p.resources, nr.AccountID, "iam_users", d.RoleArn, &u) == nil {
+				users = append(users, map[string]any{"UserName": u.UserName, "UserId": u.UserID})
+			}
+		}
+	}
+	if entityFilter == "" || entityFilter == "Role" {
+		entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", "")
+		for _, e := range entries {
+			var d attachmentData
+			if json.Unmarshal(e.Data, &d) != nil || d.PolicyArn != policyArn {
+				continue
+			}
+			var r roleData
+			if loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", d.RoleArn, &r) == nil {
+				roles = append(roles, map[string]any{"RoleName": r.RoleName, "RoleId": r.RoleID})
+			}
+		}
+	}
+	maxItems := 100
+	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
+		maxItems = int(v)
+	}
+	marker, _ := nr.Params["Marker"].(string)
+	page, nextMarker, pgErr := pagination.Paginate(roles, maxItems, marker, "ListEntitiesForPolicy")
+	if pgErr != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: pgErr.Error(), HTTPStatus: 400}
+	}
+	resp := map[string]any{
+		"PolicyGroups": []map[string]any{},
+		"PolicyUsers":  users,
+		"PolicyRoles":  page,
+		"IsTruncated":  nextMarker != "",
+	}
 	if nextMarker != "" {
 		resp["Marker"] = nextMarker
 	}
