@@ -1497,9 +1497,15 @@ func s3BuildXML(action string, data map[string]any) []byte {
 		sb.WriteString(`<GetAccessPointResult xmlns="http://awss3control.amazonaws.com/doc/2018-08-20/">`)
 		sb.WriteString(xmlTag("Name", str(data["Name"])))
 		sb.WriteString(xmlTag("Bucket", str(data["Bucket"])))
+		if v := str(data["BucketAccountId"]); v != "" {
+			sb.WriteString(xmlTag("BucketAccountId", v))
+		}
 		sb.WriteString(xmlTag("AccessPointArn", str(data["AccessPointArn"])))
 		sb.WriteString(xmlTag("Alias", str(data["Alias"])))
 		sb.WriteString(xmlTag("NetworkOrigin", str(data["NetworkOrigin"])))
+		s3WriteVpcConfiguration(&sb, data["VpcConfiguration"])
+		s3WritePublicAccessBlockConfiguration(&sb, data["PublicAccessBlockConfiguration"])
+		s3WriteEndpoints(&sb, data["Endpoints"])
 		if cd := str(data["CreationDate"]); cd != "" {
 			sb.WriteString(xmlTag("CreationDate", cd))
 		}
@@ -1513,9 +1519,14 @@ func s3BuildXML(action string, data map[string]any) []byte {
 				sb.WriteString("<AccessPoint>")
 				sb.WriteString(xmlTag("Name", str(ap["Name"])))
 				sb.WriteString(xmlTag("Bucket", str(ap["Bucket"])))
+				if v := str(ap["BucketAccountId"]); v != "" {
+					sb.WriteString(xmlTag("BucketAccountId", v))
+				}
 				sb.WriteString(xmlTag("AccessPointArn", str(ap["AccessPointArn"])))
 				sb.WriteString(xmlTag("Alias", str(ap["Alias"])))
 				sb.WriteString(xmlTag("NetworkOrigin", str(ap["NetworkOrigin"])))
+				s3WriteVpcConfiguration(&sb, ap["VpcConfiguration"])
+				s3WritePublicAccessBlockConfiguration(&sb, ap["PublicAccessBlockConfiguration"])
 				if cd := str(ap["CreationDate"]); cd != "" {
 					sb.WriteString(xmlTag("CreationDate", cd))
 				}
@@ -1530,7 +1541,7 @@ func s3BuildXML(action string, data map[string]any) []byte {
 
 	case "GetAccessPointPolicy":
 		sb.WriteString(`<GetAccessPointPolicyResult xmlns="http://awss3control.amazonaws.com/doc/2018-08-20/">`)
-		sb.WriteString(xmlTag("Policy", str(data["Policy"])))
+		sb.WriteString("<Policy>" + xmlTextEscape(str(data["Policy"])) + "</Policy>")
 		sb.WriteString("</GetAccessPointPolicyResult>")
 
 	case "GetAccessPointPolicyStatus":
@@ -1556,6 +1567,70 @@ func s3BuildXML(action string, data map[string]any) []byte {
 		return nil
 	}
 	return []byte(sb.String())
+}
+
+// xmlTextEscape escapes element text only; quotes are legal in XML text, so
+// JSON policy documents stay readable/verbatim inside a <Policy> element.
+func xmlTextEscape(s string) string {
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
+}
+
+func s3WriteVpcConfiguration(sb *strings.Builder, raw any) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	vpcID := str(m["VpcId"])
+	if vpcID == "" {
+		return
+	}
+	sb.WriteString("<VpcConfiguration>")
+	sb.WriteString(xmlTag("VpcId", vpcID))
+	sb.WriteString("</VpcConfiguration>")
+}
+
+func s3WritePublicAccessBlockConfiguration(sb *strings.Builder, raw any) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	sb.WriteString("<PublicAccessBlockConfiguration>")
+	sb.WriteString(xmlTag("BlockPublicAcls", str(m["BlockPublicAcls"])))
+	sb.WriteString(xmlTag("IgnorePublicAcls", str(m["IgnorePublicAcls"])))
+	sb.WriteString(xmlTag("BlockPublicPolicy", str(m["BlockPublicPolicy"])))
+	sb.WriteString(xmlTag("RestrictPublicBuckets", str(m["RestrictPublicBuckets"])))
+	sb.WriteString("</PublicAccessBlockConfiguration>")
+}
+
+func s3WriteEndpoints(sb *strings.Builder, raw any) {
+	var endpoints map[string]string
+	switch m := raw.(type) {
+	case map[string]string:
+		endpoints = m
+	case map[string]any:
+		endpoints = make(map[string]string, len(m))
+		for k, v := range m {
+			endpoints[k] = str(v)
+		}
+	default:
+		return
+	}
+	if len(endpoints) == 0 {
+		return
+	}
+	sb.WriteString("<Endpoints>")
+	for _, key := range []string{"ipv4", "fips", "dualstack", "fips_dualstack"} {
+		if value := endpoints[key]; value != "" {
+			sb.WriteString("<entry>")
+			sb.WriteString(xmlTag("key", key))
+			sb.WriteString(xmlTag("value", value))
+			sb.WriteString("</entry>")
+		}
+	}
+	sb.WriteString("</Endpoints>")
 }
 
 // s3WriteNotificationEvents emits the flattened <Event> elements of a bucket

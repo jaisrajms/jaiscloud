@@ -42,6 +42,11 @@ func DetectService(r *http.Request, body []byte) (service string, source Detecti
 		}
 	}
 
+	// Priority 2.75: Lake Formation REST-JSON paths (no X-Amz-Target).
+	if p := strings.Trim(r.URL.Path, "/"); (p == "PutDataLakeSettings" || p == "GetDataLakeSettings") && knownServices["lakeformation"] {
+		return "lakeformation", SourceAction
+	}
+
 	// Priority 3: Action in URL query string or POST form body (Query protocol).
 	action := r.URL.Query().Get("Action")
 	if action == "" && len(body) > 0 {

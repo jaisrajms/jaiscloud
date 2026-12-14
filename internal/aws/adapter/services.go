@@ -105,6 +105,11 @@ var awsServices = []ServiceDescriptor{
 	{SigV4Name: "ec2", ProviderPrefix: "Compute"},
 	{SigV4Name: "route53", ProviderPrefix: "DNS"},
 	{SigV4Name: "rds", ProviderPrefix: "RDS"},
+	{
+		SigV4Name:      "lakeformation",
+		ProviderPrefix: "LakeFormation",
+		Codec:          func() adapter.Codec { return &services.LakeFormationCodec{} },
+	},
 	{SigV4Name: "elasticache", ProviderPrefix: "ElastiCache"},
 	{SigV4Name: "ecs", TargetPrefix: "AmazonEC2ContainerServiceV20141113.", ProviderPrefix: "ECS"},
 	{SigV4Name: "cloudformation", ProviderPrefix: "CloudFormation"},
