@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -329,6 +330,21 @@ func newID(prefix string) string {
 	return fmt.Sprintf("%s-%08x", prefix, b)
 }
 
+// VPCExists reports whether vpcID exists in the given account and region. It
+// implements the Route53 VPC reference validator.
+func (p *ComputeProvider) VPCExists(ctx context.Context, account, region, vpcID string) (bool, error) {
+	if vpcID == "" {
+		return false, nil
+	}
+	if _, err := p.resources.Get(ctx, account, region, rtVpc, vpcID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // ─── Instance metadata ────────────────────────────────────────────────────────
 
 type ec2Instance struct {
@@ -439,21 +455,52 @@ func (p *ComputeProvider) RunInstances(ctx context.Context, nr *model.Normalized
 	userData := strParam(nr.Params, "UserData")
 
 	// If no subnet specified, place in the first default subnet (seeded at startup).
-	defaultVpcId := ""
+	vpcID := ""
 	if subnetId == "" {
 		snEntries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtSubnet, "")
 		for _, se := range snEntries {
 			var sn ec2Subnet
 			if json.Unmarshal(se.Data, &sn) == nil && sn.IsDefault {
 				subnetId = sn.SubnetId
-				defaultVpcId = sn.VpcId
+				vpcID = sn.VpcId
 				break
 			}
 		}
+	} else {
+		// A supplied subnet must exist and determines the instance's VPC.
+		entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtSubnet, subnetId)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, &model.ProviderError{Code: "InvalidSubnetID.NotFound",
+					Message: fmt.Sprintf("The subnet ID '%s' does not exist", subnetId), HTTPStatus: http.StatusBadRequest}
+			}
+			return nil, err
+		}
+		var sn ec2Subnet
+		_ = json.Unmarshal(entry.Data, &sn)
+		vpcID = sn.VpcId
 	}
 
-	// SecurityGroupIds.N
+	// SecurityGroupIds.N — each group must exist and belong to the instance VPC.
 	sgIds := extractIndexedParam(nr.Params, "SecurityGroupId")
+	for _, sgID := range sgIds {
+		entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtSecurityGroup, sgID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, &model.ProviderError{Code: "InvalidGroup.NotFound",
+					Message: fmt.Sprintf("The security group '%s' does not exist", sgID), HTTPStatus: http.StatusBadRequest}
+			}
+			return nil, err
+		}
+		if vpcID != "" {
+			var sg securityGroup
+			if json.Unmarshal(entry.Data, &sg) == nil && sg.VpcId != "" && sg.VpcId != vpcID {
+				return nil, &model.ProviderError{Code: "InvalidGroup.NotFound",
+					Message:    fmt.Sprintf("The security group '%s' does not exist in VPC '%s'", sgID, vpcID),
+					HTTPStatus: http.StatusBadRequest}
+			}
+		}
+	}
 
 	// IamInstanceProfile
 	var iamArn, iamName string
@@ -477,7 +524,7 @@ func (p *ComputeProvider) RunInstances(ctx context.Context, nr *model.Normalized
 			InstanceType:           instanceType,
 			KeyName:                keyName,
 			SubnetId:               subnetId,
-			VpcId:                  defaultVpcId,
+			VpcId:                  vpcID,
 			SecurityGroupIds:       sgIds,
 			PrivateIpAddress:       fmt.Sprintf("10.0.%d.%d", i/256, i%256+10),
 			State:                  "pending",
@@ -1059,6 +1106,28 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 	}
 	if vpcId == "" {
 		vpcId = p.defaultVPCID(ctx, nr.AccountID, nr.Region)
+	} else if ok, err := p.VPCExists(ctx, nr.AccountID, nr.Region, vpcId); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, &model.ProviderError{Code: "InvalidVpcID.NotFound",
+			Message: fmt.Sprintf("The vpc ID '%s' does not exist", vpcId), HTTPStatus: http.StatusBadRequest}
+	}
+	// A security-group name is unique inside its VPC; a second create with the
+	// same name in the same VPC is InvalidGroup.Duplicate, not a new group.
+	existingGroups, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSecurityGroup, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range existingGroups {
+		var existing securityGroup
+		if json.Unmarshal(e.Data, &existing) != nil {
+			continue
+		}
+		if existing.GroupName == name && existing.VpcId == vpcId {
+			return nil, &model.ProviderError{Code: "InvalidGroup.Duplicate",
+				Message:    fmt.Sprintf("The security group '%s' already exists for VPC '%s'", name, vpcId),
+				HTTPStatus: http.StatusBadRequest}
+		}
 	}
 	sgId := newID("sg")
 	if customId := extractCustomID(nr.Params); customId != "" {
@@ -1887,8 +1956,24 @@ func (p *ComputeProvider) AttachInternetGateway(ctx context.Context, nr *model.N
 	if err != nil {
 		return nil, &model.ProviderError{Code: "InvalidInternetGatewayID.NotFound", Message: "igw not found", HTTPStatus: http.StatusBadRequest}
 	}
+	if vpcId == "" {
+		return nil, &model.ProviderError{Code: "MissingParameter", Message: "VpcId is required", HTTPStatus: http.StatusBadRequest}
+	}
+	if ok, err := p.VPCExists(ctx, nr.AccountID, nr.Region, vpcId); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, &model.ProviderError{Code: "InvalidVpcID.NotFound",
+			Message: fmt.Sprintf("The vpc ID '%s' does not exist", vpcId), HTTPStatus: http.StatusBadRequest}
+	}
 	var igw ec2IGW
 	json.Unmarshal(e.Data, &igw)
+	for _, att := range igw.Attachments {
+		if att["VpcId"] == vpcId {
+			return nil, &model.ProviderError{Code: "Resource.AlreadyAssociated",
+				Message:    fmt.Sprintf("The internetGateway '%s' is already attached to vpc '%s'", igwId, vpcId),
+				HTTPStatus: http.StatusBadRequest}
+		}
+	}
 	igw.Attachments = append(igw.Attachments, map[string]string{"VpcId": vpcId, "State": "available"})
 	data, _ := json.Marshal(igw)
 	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtIGW, ID: igwId, Data: data})
@@ -1919,15 +2004,25 @@ func (p *ComputeProvider) DetachInternetGateway(ctx context.Context, nr *model.N
 // ─── Route Table operations ───────────────────────────────────────────────────
 
 type ec2RouteTable struct {
-	RouteTableId string            `json:"RouteTableId"`
-	VpcId        string            `json:"VpcId"`
-	OwnerId      string            `json:"OwnerId"`
-	Routes       []map[string]any  `json:"Routes"`
-	Tags         map[string]string `json:"Tags"`
+	RouteTableId string              `json:"RouteTableId"`
+	VpcId        string              `json:"VpcId"`
+	OwnerId      string              `json:"OwnerId"`
+	Routes       []map[string]any    `json:"Routes"`
+	Associations []map[string]string `json:"Associations,omitempty"`
+	Tags         map[string]string   `json:"Tags"`
 }
 
 func (p *ComputeProvider) CreateRouteTable(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	vpcId := strParam(nr.Params, "VpcId")
+	if vpcId == "" {
+		return nil, &model.ProviderError{Code: "MissingParameter", Message: "VpcId is required", HTTPStatus: http.StatusBadRequest}
+	}
+	if ok, err := p.VPCExists(ctx, nr.AccountID, nr.Region, vpcId); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, &model.ProviderError{Code: "InvalidVpcID.NotFound",
+			Message: fmt.Sprintf("The vpc ID '%s' does not exist", vpcId), HTTPStatus: http.StatusBadRequest}
+	}
 	tags := extractTagSpecifications(nr.Params)
 	rt := ec2RouteTable{
 		RouteTableId: newID("rtb"),
@@ -1978,6 +2073,16 @@ func (p *ComputeProvider) CreateRoute(ctx context.Context, nr *model.NormalizedR
 	if err != nil {
 		return nil, &model.ProviderError{Code: "InvalidRouteTableID.NotFound", Message: "route table not found", HTTPStatus: http.StatusBadRequest}
 	}
+	if dest == "" {
+		return nil, &model.ProviderError{Code: "MissingParameter",
+			Message: "DestinationCidrBlock is required", HTTPStatus: http.StatusBadRequest}
+	}
+	if gwId != "" && gwId != "local" {
+		if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtIGW, gwId); err != nil {
+			return nil, &model.ProviderError{Code: "InvalidGatewayID.NotFound",
+				Message: fmt.Sprintf("The gateway ID '%s' does not exist", gwId), HTTPStatus: http.StatusBadRequest}
+		}
+	}
 	var rt ec2RouteTable
 	json.Unmarshal(e.Data, &rt)
 	rt.Routes = append(rt.Routes, map[string]any{
@@ -2012,17 +2117,54 @@ func (p *ComputeProvider) DeleteRoute(ctx context.Context, nr *model.NormalizedR
 }
 
 func (p *ComputeProvider) AssociateRouteTable(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	return provider.OK(map[string]any{"AssociationId": newID("rtbassoc")}), nil
+	rtID := strParam(nr.Params, "RouteTableId")
+	subnetID := strParam(nr.Params, "SubnetId")
+	if rtID == "" || subnetID == "" {
+		return nil, &model.ProviderError{Code: "MissingParameter",
+			Message: "RouteTableId and SubnetId are required", HTTPStatus: http.StatusBadRequest}
+	}
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtRouteTable, rtID)
+	if err != nil {
+		return nil, &model.ProviderError{Code: "InvalidRouteTableID.NotFound",
+			Message: fmt.Sprintf("The route table ID '%s' does not exist", rtID), HTTPStatus: http.StatusBadRequest}
+	}
+	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtSubnet, subnetID); err != nil {
+		return nil, &model.ProviderError{Code: "InvalidSubnetID.NotFound",
+			Message: fmt.Sprintf("The subnet ID '%s' does not exist", subnetID), HTTPStatus: http.StatusBadRequest}
+	}
+	var rt ec2RouteTable
+	_ = json.Unmarshal(e.Data, &rt)
+	assocID := newID("rtbassoc")
+	rt.Associations = append(rt.Associations, map[string]string{
+		"RouteTableAssociationId": assocID, "RouteTableId": rtID,
+		"SubnetId": subnetID, "AssociationState": "associated",
+	})
+	data, _ := json.Marshal(rt)
+	_ = p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtRouteTable, ID: rtID, Data: data})
+	return provider.OK(map[string]any{"AssociationId": assocID}), nil
 }
 
 func rtToWire(rt ec2RouteTable) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"RouteTableId": rt.RouteTableId,
 		"VpcId":        rt.VpcId,
 		"OwnerId":      rt.OwnerId,
 		"Routes":       rt.Routes,
 		"Tags":         rt.Tags,
 	}
+	if len(rt.Associations) > 0 {
+		assocs := make([]map[string]any, 0, len(rt.Associations))
+		for _, a := range rt.Associations {
+			assocs = append(assocs, map[string]any{
+				"RouteTableAssociationId": a["RouteTableAssociationId"],
+				"RouteTableId":            a["RouteTableId"],
+				"SubnetId":                a["SubnetId"],
+				"AssociationState":        map[string]any{"State": a["AssociationState"]},
+			})
+		}
+		m["Associations"] = assocs
+	}
+	return m
 }
 
 // ─── NAT Gateway operations ───────────────────────────────────────────────────

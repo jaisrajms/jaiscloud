@@ -22,6 +22,9 @@ var formatters = map[string]func(region, accountID, name string) string{
 	"dynamodb-stream": func(r, a, n string) string { return fmt.Sprintf("arn:aws:dynamodb:%s:%s:table/%s", r, a, n) },
 	// Lambda
 	"lambda-function": func(r, a, n string) string { return fmt.Sprintf("arn:aws:lambda:%s:%s:function:%s", r, a, n) },
+	"lambda-event-source-mapping": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:lambda:%s:%s:event-source-mapping:%s", r, a, n)
+	},
 	// SNS
 	"sns-topic":        func(r, a, n string) string { return fmt.Sprintf("arn:aws:sns:%s:%s:%s", r, a, n) },
 	"sns-subscription": func(r, a, n string) string { return fmt.Sprintf("arn:aws:sns:%s:%s:%s", r, a, n) },

@@ -22,12 +22,24 @@ func TestEC2RunInstancesWithParams(t *testing.T) {
 
 	userData := base64.StdEncoding.EncodeToString([]byte("#!/bin/bash\necho hello"))
 
+	// AWS refuses an instance in an unknown security group, so the groups the
+	// request names must exist first.
+	var sgIDs []string
+	for _, name := range []string{"run-a", "run-b"} {
+		sgOut, sgErr := client.CreateSecurityGroup(ctx, &awsec2.CreateSecurityGroupInput{
+			GroupName:   aws.String(name),
+			Description: aws.String(name),
+		})
+		require.NoError(t, sgErr)
+		sgIDs = append(sgIDs, aws.ToString(sgOut.GroupId))
+	}
+
 	runOut, err := client.RunInstances(ctx, &awsec2.RunInstancesInput{
 		ImageId:          aws.String("ami-0abcdef1234567890"),
 		InstanceType:     types.InstanceTypeT3Micro,
 		MinCount:         aws.Int32(2),
 		MaxCount:         aws.Int32(2),
-		SecurityGroupIds: []string{"sg-aabbccdd", "sg-11223344"},
+		SecurityGroupIds: sgIDs,
 		UserData:         aws.String(userData),
 		TagSpecifications: []types.TagSpecification{
 			{
@@ -59,8 +71,8 @@ func TestEC2RunInstancesWithParams(t *testing.T) {
 		for _, sg := range inst.SecurityGroups {
 			sgIds = append(sgIds, aws.ToString(sg.GroupId))
 		}
-		assert.Contains(t, sgIds, "sg-aabbccdd", "instance %d: sg-aabbccdd must be in SecurityGroups", i)
-		assert.Contains(t, sgIds, "sg-11223344", "instance %d: sg-11223344 must be in SecurityGroups", i)
+		assert.Contains(t, sgIds, sgIDs[0], "instance %d: first group must be in SecurityGroups", i)
+		assert.Contains(t, sgIds, sgIDs[1], "instance %d: second group must be in SecurityGroups", i)
 	}
 
 	// Verify both instances are distinct.

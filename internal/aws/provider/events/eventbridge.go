@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/aws/provider/events/pattern"
 	"jaiscloud/internal/aws/provider/events/scheduler"
 	"jaiscloud/internal/aws/provider/events/targets"
@@ -235,12 +236,32 @@ func targetKeyPrefix(busName, ruleName string) string {
 	return busName + "/" + ruleName + "/"
 }
 
-// normBus returns "default" when the bus name is empty.
+// normBus returns the event bus name for a request value that may be a name or
+// an event-bus ARN. An empty value addresses the default bus.
 func normBus(busName string) string {
+	busName = strings.TrimSpace(busName)
 	if busName == "" {
 		return "default"
 	}
+	// Clients may pass the bus ARN wherever AWS accepts "name or ARN".
+	if strings.HasPrefix(busName, "arn:") {
+		parsed, err := awsarn.Parse(busName)
+		if err == nil && parsed.Service == "events" &&
+			strings.HasPrefix(parsed.Resource, "event-bus/") {
+			return strings.TrimPrefix(parsed.Resource, "event-bus/")
+		}
+	}
 	return busName
+}
+
+// ruleARNName returns the resource component of a rule ARN. A rule on the
+// default bus is "rule/<name>"; a rule on a custom bus is
+// "rule/<busName>/<ruleName>", which is the ARN AWS returns.
+func ruleARNName(busName, ruleName string) string {
+	if busName == "" || busName == "default" {
+		return ruleName
+	}
+	return busName + "/" + ruleName
 }
 
 // ─── rule CRUD ────────────────────────────────────────────────────────────────
@@ -266,8 +287,8 @@ func (p *EventBridgeProvider) PutRule(ctx context.Context, nr *model.NormalizedR
 		state = "ENABLED"
 	}
 
-	arn := nr.ResourceID("events-rule", name)
 	busName := normBus(strParam(nr.Params, "EventBusName"))
+	arn := nr.ResourceID("events-rule", ruleARNName(busName, name))
 	eventPattern := strParam(nr.Params, "EventPattern")
 	schedExpr := strParam(nr.Params, "ScheduleExpression")
 

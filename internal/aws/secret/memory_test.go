@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"jaiscloud/internal/aws/secret"
 	"jaiscloud/internal/clock"
-		"jaiscloud/internal/aws/secret"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +25,7 @@ func TestMemorySecretStore_CreateGet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "my/secret", got.Name)
 
-	got, err = s.GetSecretByName(ctx, "", "my/secret")
+	got, err = s.GetSecretByName(ctx, "", "", "my/secret")
 	require.NoError(t, err)
 	assert.Equal(t, "s1", got.SecretID)
 
@@ -51,7 +51,7 @@ func TestMemorySecretStore_Delete(t *testing.T) {
 	require.NoError(t, s.DeleteSecret(ctx, "s1"))
 	_, err := s.GetSecret(ctx, "s1")
 	assert.ErrorIs(t, err, secret.ErrSecretNotFound)
-	_, err = s.GetSecretByName(ctx, "", "n1")
+	_, err = s.GetSecretByName(ctx, "", "", "n1")
 	assert.ErrorIs(t, err, secret.ErrSecretNotFound)
 }
 

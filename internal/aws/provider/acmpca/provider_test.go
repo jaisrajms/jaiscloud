@@ -166,3 +166,39 @@ func TestCreateWithoutActiveCertificate(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "ResourceNotFoundException", err.(*model.ProviderError).Code)
 }
+
+// TestCertificateAuthorityARNValidation pins the InvalidArnException contract:
+// the field is an ARN for this account/region, not an ID or a foreign ARN.
+func TestCertificateAuthorityARNValidation(t *testing.T) {
+	p := New(store.NewMemoryResourceStore())
+	routes := p.Routes()
+	created := callPCA(t, routes, "CreateCertificateAuthority", map[string]any{
+		"CertificateAuthorityConfiguration": map[string]any{
+			"KeyAlgorithm":     "RSA_2048",
+			"SigningAlgorithm": "SHA256WITHRSA",
+			"Subject":          map[string]any{"CommonName": "Root"},
+		},
+		"CertificateAuthorityType": "ROOT",
+	})
+	arn := created["CertificateAuthorityArn"].(string)
+
+	// The returned ARN resolves.
+	callPCA(t, routes, "DescribeCertificateAuthority", map[string]any{"CertificateAuthorityArn": arn})
+
+	bad := []string{
+		"not-an-arn",
+		"arn:aws:acm-pca:us-east-1:111111111111:certificate-authority/abc",
+		"arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/abc",
+		"arn:aws:kms:us-east-1:000000000000:key/abc",
+	}
+	for _, value := range bad {
+		t.Run(value, func(t *testing.T) {
+			_, err := routes["ACMPrivateCA.DescribeCertificateAuthority"](context.Background(),
+				pcaNR(map[string]any{"CertificateAuthorityArn": value}))
+			require.Error(t, err)
+			var perr *model.ProviderError
+			require.ErrorAs(t, err, &perr)
+			assert.Equal(t, "InvalidArnException", perr.Code)
+		})
+	}
+}

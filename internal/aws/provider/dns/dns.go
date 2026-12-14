@@ -23,10 +23,44 @@ import (
 // DNSProvider handles Route53 hosted zones, record sets, and health checks.
 type DNSProvider struct {
 	resources store.ResourceStore
+	// vpcExists validates a VPC reference when set. Route53 rejects an
+	// association to a VPC that does not exist; the callback keeps the DNS
+	// provider free of a compute dependency.
+	vpcExists func(ctx context.Context, account, region, vpcID string) (bool, error)
 }
 
 func New(resources store.ResourceStore) *DNSProvider {
 	return &DNSProvider{resources: resources}
+}
+
+// SetVPCValidator wires the EC2 VPC lookup used to validate Route53 VPC
+// references.
+func (p *DNSProvider) SetVPCValidator(fn func(ctx context.Context, account, region, vpcID string) (bool, error)) {
+	p.vpcExists = fn
+}
+
+// vpcRegionOr returns the VPC's region, defaulting to the request region.
+func vpcRegionOr(nr *model.NormalizedRequest, region string) string {
+	if region != "" {
+		return region
+	}
+	return nr.Region
+}
+
+// requireVPC returns InvalidVPCId when the referenced VPC does not exist.
+func (p *DNSProvider) requireVPC(ctx context.Context, account, region, vpcID string) error {
+	if p.vpcExists == nil || vpcID == "" {
+		return nil
+	}
+	ok, err := p.vpcExists(ctx, account, region, vpcID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &model.ProviderError{Code: "InvalidVPCId",
+			Message: "The VPC ID is invalid: " + vpcID, HTTPStatus: http.StatusBadRequest}
+	}
+	return nil
 }
 
 func (p *DNSProvider) Routes() map[string]provider.HandlerFunc {
@@ -153,7 +187,11 @@ func (p *DNSProvider) CreateHostedZone(ctx context.Context, nr *model.Normalized
 	privateZone := strParam(nr.Params, "PrivateZone") == "true"
 	vpcs := []vpcRef{}
 	if vpcID := strParam(nr.Params, "VPCId"); vpcID != "" {
-		vpcs = append(vpcs, vpcRef{VPCRegion: strParam(nr.Params, "VPCRegion"), VPCId: vpcID})
+		vpcRegion := strParam(nr.Params, "VPCRegion")
+		if err := p.requireVPC(ctx, nr.AccountID, vpcRegionOr(nr, vpcRegion), vpcID); err != nil {
+			return nil, err
+		}
+		vpcs = append(vpcs, vpcRef{VPCRegion: vpcRegion, VPCId: vpcID})
 		privateZone = true
 	}
 	hz := hostedZone{
@@ -277,6 +315,9 @@ func rrID(zoneId, name, rrtype string) string {
 
 func (p *DNSProvider) ChangeResourceRecordSets(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	zoneId := cleanZoneID(strParam(nr.Params, "HostedZoneId"))
+	if _, err := p.loadZone(ctx, nr, zoneId); err != nil {
+		return nil, err
+	}
 
 	changeID := newChangeID()
 
@@ -357,6 +398,9 @@ func (p *DNSProvider) applyRRSetChange(ctx context.Context, account, zoneId stri
 
 func (p *DNSProvider) ListResourceRecordSets(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	zoneId := cleanZoneID(strParam(nr.Params, "HostedZoneId"))
+	if _, err := p.loadZone(ctx, nr, zoneId); err != nil {
+		return nil, err
+	}
 	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, rtRRSet, zoneId)
 	if err != nil {
 		return nil, err

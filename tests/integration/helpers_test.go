@@ -27,6 +27,7 @@ import (
 	awsdynamo "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	awsdynamostreams "github.com/aws/aws-sdk-go-v2/service/dynamodbstreams"
 	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	awsecs "github.com/aws/aws-sdk-go-v2/service/ecs"
 	awselasticache "github.com/aws/aws-sdk-go-v2/service/elasticache"
 	awselbv2 "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
@@ -732,4 +733,23 @@ func clockModeFromServer(t testing.TB) string {
 		t.Fatalf("clockModeFromServer decode: %v", err)
 	}
 	return out.Mode
+}
+
+// createVPCWithID creates a VPC with a caller-chosen ID (through the emulator's
+// `_custom_id_` tag convention) so a test can reference a stable VPC in another
+// service. Route53, for one, rejects an association to a VPC that does not
+// exist, so tests that name a VPC must create it first.
+func createVPCWithID(t *testing.T, client *awsec2.Client, vpcID string) {
+	t.Helper()
+	_, err := client.CreateVpc(context.Background(), &awsec2.CreateVpcInput{
+		CidrBlock: aws.String("10.0.0.0/16"),
+		TagSpecifications: []ec2types.TagSpecification{{
+			ResourceType: ec2types.ResourceTypeVpc,
+			Tags: []ec2types.Tag{{
+				Key:   aws.String("_custom_id_"),
+				Value: aws.String(vpcID),
+			}},
+		}},
+	})
+	require.NoError(t, err, "create VPC %s", vpcID)
 }

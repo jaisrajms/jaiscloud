@@ -36,8 +36,7 @@ func (c *eventInvokeConfig) unmarshal(data []byte) error {
 }
 
 func (p *FunctionProvider) PutFunctionEventInvokeConfig(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	funcName := extractFunctionName(strParam(nr.Params, "FunctionName"))
-	qualifier := strParam(nr.Params, "Qualifier")
+	funcName, qualifier := functionNameAndQualifier(nr)
 	cfg := eventInvokeConfig{
 		FunctionName: funcName,
 		Qualifier:    qualifier,
@@ -59,11 +58,10 @@ func (p *FunctionProvider) PutFunctionEventInvokeConfig(ctx context.Context, nr 
 }
 
 func (p *FunctionProvider) GetFunctionEventInvokeConfig(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	funcName := extractFunctionName(strParam(nr.Params, "FunctionName"))
-	qualifier := strParam(nr.Params, "Qualifier")
+	funcName, qualifier := functionNameAndQualifier(nr)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, resTypeEventInvoke, eiKey(funcName, qualifier))
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Event invoke config not found")
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Event invoke config not found", 404)
 	}
 	var cfg eventInvokeConfig
 	json.Unmarshal(e.Data, &cfg)
@@ -76,8 +74,7 @@ func (p *FunctionProvider) UpdateFunctionEventInvokeConfig(ctx context.Context, 
 }
 
 func (p *FunctionProvider) DeleteFunctionEventInvokeConfig(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	funcName := extractFunctionName(strParam(nr.Params, "FunctionName"))
-	qualifier := strParam(nr.Params, "Qualifier")
+	funcName, qualifier := functionNameAndQualifier(nr)
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeEventInvoke, eiKey(funcName, qualifier))
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }

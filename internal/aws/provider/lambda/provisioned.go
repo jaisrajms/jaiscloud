@@ -31,11 +31,7 @@ type provisionedEntry struct {
 // concurrency request names. $LATEST is not a valid qualifier, and the alias or
 // version must resolve against the function.
 func (p *FunctionProvider) provisionedTarget(ctx context.Context, nr *model.NormalizedRequest) (functionConfig, string, string, error) {
-	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	if name == "" {
-		name = extractFunctionName(strParam(nr.Params, "FunctionName"))
-	}
-	qualifier := strParam(nr.Params, "Qualifier")
+	name, qualifier := functionNameAndQualifier(nr)
 	if qualifier == "" {
 		return functionConfig{}, "", "", model.NewProviderError(
 			"InvalidParameterValueException", "Qualifier is required", 400)

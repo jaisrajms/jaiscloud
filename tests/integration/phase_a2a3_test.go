@@ -124,6 +124,7 @@ func TestRoute53_AssociateVPCWithHostedZone(t *testing.T) {
 	resetState(t)
 	ctx := context.Background()
 	client := newRoute53Client(t)
+	createVPCWithID(t, newEC2Client(t), "vpc-12345")
 
 	createOut, err := client.CreateHostedZone(ctx, &awsroute53.CreateHostedZoneInput{
 		Name:            aws.String("test.local."),

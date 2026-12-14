@@ -185,6 +185,16 @@ func (p *Provider) runSQSPoller(poller *esmPoller, esm EventSourceMapping) {
 	}
 }
 
+// invokerTarget returns the value the invoker should address: the mapping's
+// FunctionArn, which carries the alias/version qualifier, falling back to the
+// bare name for a mapping stored without one.
+func invokerTarget(esm EventSourceMapping) string {
+	if esm.FunctionArn != "" {
+		return esm.FunctionArn
+	}
+	return esm.FunctionName
+}
+
 // processSQSBatch invokes Lambda with the given messages, recursively bisecting on error
 // if BisectBatchOnFunctionError is configured.
 // It returns whether all messages were processed successfully, and the outage
@@ -197,7 +207,7 @@ func (p *Provider) processSQSBatch(ctx context.Context, msgs []InternalMessage, 
 	}
 
 	payload := buildSQSEventPayload(msgs, cfg.EventSourceArn, cfg.Cloud, cfg.Region)
-	_, invokeErr := p.invoker.InvokeInternal(ctx, cfg.FunctionName, payload)
+	_, invokeErr := p.invoker.InvokeInternal(ctx, invokerTarget(cfg), payload)
 	if invokeErr == nil {
 		return true, nil
 	}
@@ -314,7 +324,7 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 		// Build payload and invoke
 		payload := buildDynamoDBStreamsEventPayload(batch, esm.EventSourceArn, esm.Cloud, esm.Region)
 
-		_, invokeErr := p.invoker.InvokeInternal(poller.ctx, esm.FunctionName, payload)
+		_, invokeErr := p.invoker.InvokeInternal(poller.ctx, invokerTarget(esm), payload)
 		if invokeErr != nil {
 			select {
 			case <-poller.ctx.Done():

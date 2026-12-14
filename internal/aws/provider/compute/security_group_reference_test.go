@@ -22,6 +22,17 @@ func createGroup(t *testing.T, routes map[string]provider.HandlerFunc, name stri
 	return fmt.Sprint(out["GroupId"])
 }
 
+// createTestVPC creates a VPC with a caller-chosen ID so security-group tests
+// can reference a VPC that exists (AWS rejects a group in an unknown VPC).
+func createTestVPC(t *testing.T, routes map[string]provider.HandlerFunc, vpcID string) {
+	t.Helper()
+	callCompute(t, routes, "CreateVpc", map[string]any{
+		"CidrBlock":                      "10.0.0.0/16",
+		"TagSpecification.1.Tag.1.Key":   "_custom_id_",
+		"TagSpecification.1.Tag.1.Value": vpcID,
+	})
+}
+
 // TestSecurityGroupRuleGroupReferences pins the wire form the AWS CLI and SDK
 // send: UserIdGroupPairs is serialized as IpPermissions.N.Groups.M.GroupId.
 // The rule must keep the referenced group in both authorize and describe
@@ -30,6 +41,7 @@ func createGroup(t *testing.T, routes map[string]provider.HandlerFunc, name stri
 func TestSecurityGroupRuleGroupReferences(t *testing.T) {
 	p := compute.New(store.NewMemoryResourceStore(), "000000000000", "us-east-1")
 	routes := p.Routes()
+	createTestVPC(t, routes, "vpc-reftest")
 	a := createGroup(t, routes, "a")
 	b := createGroup(t, routes, "b")
 

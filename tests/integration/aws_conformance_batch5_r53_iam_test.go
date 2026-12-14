@@ -18,6 +18,11 @@ func TestBatch5_Route53HostedZoneAssociations(t *testing.T) {
 	ctx := context.Background()
 	client := newRoute53Client(t)
 
+	// Route53 validates VPC references against EC2, so the VPCs must exist.
+	ec2c := newEC2Client(t)
+	createVPCWithID(t, ec2c, "vpc-batch5")
+	createVPCWithID(t, ec2c, "vpc-batch5-b")
+
 	public, err := client.CreateHostedZone(ctx, &awsroute53.CreateHostedZoneInput{
 		Name:            aws.String("public.example.com"),
 		CallerReference: aws.String("batch5-public"),

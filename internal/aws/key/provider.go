@@ -434,8 +434,21 @@ func (p *KeyProvider) CreateAlias(ctx context.Context, nr *model.NormalizedReque
 	return provider.OK(map[string]any{}), nil
 }
 
+// requireAliasName enforces AWS's alias naming rule: AliasName must begin with
+// "alias/" on every alias operation, not only CreateAlias.
+func requireAliasName(aliasName string) error {
+	if !strings.HasPrefix(aliasName, "alias/") {
+		return model.NewProviderError("ValidationException",
+			"AliasName must begin with 'alias/'", 400)
+	}
+	return nil
+}
+
 func (p *KeyProvider) DeleteAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	aliasName, _ := nr.Params["AliasName"].(string)
+	if err := requireAliasName(aliasName); err != nil {
+		return nil, err
+	}
 	if err := requireUnreservedAlias(aliasName, "kms:DeleteAlias"); err != nil {
 		return nil, err
 	}
@@ -451,6 +464,9 @@ func (p *KeyProvider) DeleteAlias(ctx context.Context, nr *model.NormalizedReque
 func (p *KeyProvider) UpdateAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	aliasName, _ := nr.Params["AliasName"].(string)
 	newTarget, _ := nr.Params["TargetKeyId"].(string)
+	if err := requireAliasName(aliasName); err != nil {
+		return nil, err
+	}
 	if err := requireUnreservedAlias(aliasName, "kms:UpdateAlias"); err != nil {
 		return nil, err
 	}
@@ -461,7 +477,10 @@ func (p *KeyProvider) UpdateAlias(ctx context.Context, nr *model.NormalizedReque
 	if err := p.requireCustomerManagedKey(ctx, resolvedID, "kms:UpdateAlias"); err != nil {
 		return nil, err
 	}
-	if err := p.store.DeleteAlias(ctx, nr.AccountID, nr.Region, aliasName); err != nil && !errors.Is(err, ErrAliasNotFound) {
+	if err := p.store.DeleteAlias(ctx, nr.AccountID, nr.Region, aliasName); err != nil {
+		if errors.Is(err, ErrAliasNotFound) {
+			return nil, model.NewProviderError("NotFoundException", "alias not found: "+aliasName, 400)
+		}
 		return nil, fmt.Errorf("kms: update alias delete: %w", err)
 	}
 	if err := p.store.CreateAlias(ctx, AliasEntry{AccountID: nr.AccountID, Region: nr.Region, AliasName: aliasName, TargetKeyID: resolvedID}); err != nil {

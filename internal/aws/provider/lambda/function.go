@@ -262,7 +262,7 @@ type policyDocument struct {
 type policyStatement struct {
 	Sid       string         `json:"Sid"`
 	Effect    string         `json:"Effect"`
-	Principal map[string]any `json:"Principal"`
+	Principal any            `json:"Principal"`
 	Action    string         `json:"Action"`
 	Resource  string         `json:"Resource"`
 	Condition map[string]any `json:"Condition,omitempty"`
@@ -287,15 +287,62 @@ func strParam(params map[string]any, key string) string {
 	return ""
 }
 
-// extractFunctionName strips an ARN to a plain function name.
-func extractFunctionName(name string) string {
-	if strings.HasPrefix(name, "arn:") {
-		parts := strings.Split(name, ":")
-		if len(parts) >= 7 {
-			return parts[6]
+// splitFunctionReference splits the FunctionName value Lambda accepts into a
+// bare function name and an optional qualifier. The accepted forms are:
+//
+//	my-function
+//	my-function:v1            (alias or version)
+//	123456789012:function:my-function[:v1]   (partial ARN)
+//	arn:aws:lambda:r:a:function:my-function[:v1]
+func splitFunctionReference(ref string) (name, qualifier string) {
+	switch {
+	case strings.HasPrefix(ref, "arn:"):
+		parts := strings.Split(ref, ":")
+		if len(parts) >= 7 && parts[5] == "function" {
+			name = parts[6]
+			if len(parts) > 7 {
+				qualifier = parts[7]
+			}
+			return name, qualifier
 		}
+		return ref, ""
+	case strings.Contains(ref, ":function:"):
+		// Partial ARN: account-id:function:name[:qualifier]
+		parts := strings.Split(ref, ":")
+		if len(parts) >= 3 {
+			name = parts[2]
+			if len(parts) > 3 {
+				qualifier = parts[3]
+			}
+			return name, qualifier
+		}
+		return ref, ""
 	}
+	// Bare name with an optional ":qualifier" suffix.
+	name, qualifier, _ = strings.Cut(ref, ":")
+	return name, qualifier
+}
+
+// extractFunctionName strips an ARN (full or partial) and any qualifier to the
+// plain function name used as the store key.
+func extractFunctionName(ref string) string {
+	name, _ := splitFunctionReference(ref)
 	return name
+}
+
+// functionNameAndQualifier resolves the store name and effective qualifier for
+// an operation, preferring the explicit Qualifier parameter over one embedded
+// in the FunctionName value.
+func functionNameAndQualifier(nr *model.NormalizedRequest) (name, qualifier string) {
+	ref := strParam(nr.Params, "_function_name")
+	if ref == "" {
+		ref = strParam(nr.Params, "FunctionName")
+	}
+	name, qualifier = splitFunctionReference(ref)
+	if q := strParam(nr.Params, "Qualifier"); q != "" {
+		qualifier = q
+	}
+	return name, qualifier
 }
 
 func parseLayerARNs(params map[string]any) []string {
@@ -727,11 +774,10 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 }
 
 func (p *FunctionProvider) GetFunction(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	qualifier := strParam(nr.Params, "Qualifier")
+	name, qualifier := functionNameAndQualifier(nr)
 	cfg, resolvedVersion, err := p.resolveConfig(ctx, nr.AccountID, nr.Region, name, qualifier)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if resolvedVersion == "$LATEST" {
 		p.settleUpdateStatus(ctx, nr.AccountID, nr.Region, &cfg)
@@ -750,11 +796,10 @@ func (p *FunctionProvider) GetFunction(ctx context.Context, nr *model.Normalized
 }
 
 func (p *FunctionProvider) GetFunctionConfiguration(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	qualifier := strParam(nr.Params, "Qualifier")
+	name, qualifier := functionNameAndQualifier(nr)
 	cfg, resolvedVersion, err := p.resolveConfig(ctx, nr.AccountID, nr.Region, name, qualifier)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if resolvedVersion == "$LATEST" {
 		p.settleUpdateStatus(ctx, nr.AccountID, nr.Region, &cfg)
@@ -768,7 +813,7 @@ func (p *FunctionProvider) DeleteFunction(ctx context.Context, nr *model.Normali
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	cfg, cfgErr := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeFunction, name); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if cfgErr == nil && cfg.BlobKey != "" {
 		_ = p.blobs.Delete(ctx, "lambda-code", cfg.BlobKey)
@@ -810,7 +855,7 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	cfg, err := p.loadSettledConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if err := p.beginUpdate(&cfg); err != nil {
 		return nil, err
@@ -855,7 +900,7 @@ func (p *FunctionProvider) UpdateFunctionCode(ctx context.Context, nr *model.Nor
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	cfg, err := p.loadSettledConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if err := p.beginUpdate(&cfg); err != nil {
 		return nil, err
@@ -956,8 +1001,7 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	if nr.Origin == model.OriginInternal {
 		return p.invokeFunctionInternal(ctx, nr)
 	}
-	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	qualifier := strParam(nr.Params, "Qualifier")
+	name, qualifier := functionNameAndQualifier(nr)
 
 	invType := strParam(nr.Params, "_invocation_type")
 	isDryRun := strings.EqualFold(invType, "DryRun")
@@ -966,14 +1010,14 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	// DryRun: validate the function exists then return 204 without invoking.
 	if isDryRun {
 		if _, _, err := p.resolveConfig(ctx, nr.AccountID, nr.Region, name, qualifier); err != nil {
-			return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+			return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 		}
 		return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 	}
 
 	cfg, _, err := p.resolveConfig(ctx, nr.AccountID, nr.Region, name, qualifier)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 
 	payload, _ := nr.Params["_payload"].([]byte)
@@ -1124,7 +1168,7 @@ func (p *FunctionProvider) PublishVersion(ctx context.Context, nr *model.Normali
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	cfg, err := p.loadSettledConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if cfg.LastUpdateStatus == "InProgress" {
 		// Publishing while an update is still winding down is fine; the version
@@ -1161,7 +1205,7 @@ func (p *FunctionProvider) ListVersionsByFunction(ctx context.Context, nr *model
 	// Also include $LATEST
 	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 
 	// AWS sorts oldest to latest and reports the unpublished version first:
@@ -1232,7 +1276,7 @@ func (p *FunctionProvider) CreateAlias(ctx context.Context, nr *model.Normalized
 	}
 
 	if _, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 
 	a := aliasEntry{
@@ -1258,7 +1302,7 @@ func (p *FunctionProvider) GetAlias(ctx context.Context, nr *model.NormalizedReq
 	aliasName := strParam(nr.Params, "_alias_name")
 	a, err := p.loadAlias(ctx, nr.AccountID, nr.Region, name, aliasName)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Alias not found: "+aliasName)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Alias not found: "+aliasName, 404)
 	}
 	return provider.OK(aliasToWire(a)), nil
 }
@@ -1268,7 +1312,7 @@ func (p *FunctionProvider) UpdateAlias(ctx context.Context, nr *model.Normalized
 	aliasName := strParam(nr.Params, "_alias_name")
 	a, err := p.loadAlias(ctx, nr.AccountID, nr.Region, name, aliasName)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Alias not found: "+aliasName)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Alias not found: "+aliasName, 404)
 	}
 	if v := strParam(nr.Params, "FunctionVersion"); v != "" {
 		a.FunctionVersion = v
@@ -1286,7 +1330,7 @@ func (p *FunctionProvider) DeleteAlias(ctx context.Context, nr *model.Normalized
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	aliasName := strParam(nr.Params, "_alias_name")
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeAliases, aliasKey(name, aliasName)); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Alias not found: "+aliasName)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Alias not found: "+aliasName, 404)
 	}
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }
@@ -1408,7 +1452,7 @@ func (p *FunctionProvider) GetLayerVersion(ctx context.Context, nr *model.Normal
 
 	entry, err := p.resources.Get(ctx, nr.AccountID, nr.Region, resTypeLayers, layerVersionKey(layerName, version))
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Layer version not found: "+layerName+":"+versionStr)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Layer version not found: "+layerName+":"+versionStr, 404)
 	}
 	var le layerEntry
 	if err := json.Unmarshal(entry.Data, &le); err != nil {
@@ -1423,7 +1467,7 @@ func (p *FunctionProvider) DeleteLayerVersion(ctx context.Context, nr *model.Nor
 	version, _ := strconv.ParseInt(versionStr, 10, 64)
 
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeLayers, layerVersionKey(layerName, version)); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Layer version not found")
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Layer version not found", 404)
 	}
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }
@@ -1507,7 +1551,7 @@ func (p *FunctionProvider) TagResource(ctx context.Context, nr *model.Normalized
 	name := functionNameFromARN(arn)
 	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if cfg.Tags == nil {
 		cfg.Tags = make(map[string]string)
@@ -1528,7 +1572,7 @@ func (p *FunctionProvider) UntagResource(ctx context.Context, nr *model.Normaliz
 	name := functionNameFromARN(arn)
 	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	// Tag keys come as repeated query params: ?tagKeys=k1&tagKeys=k2
 	// Already copied into params by the codec's query param loop (only first value).
@@ -1550,7 +1594,7 @@ func (p *FunctionProvider) ListTags(ctx context.Context, nr *model.NormalizedReq
 	name := functionNameFromARN(arn)
 	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	tags := cfg.Tags
 	if tags == nil {
@@ -1586,6 +1630,20 @@ func permissionPolicyKey(name, qualifier string) string {
 	return name + ":" + qualifier
 }
 
+// principalPolicyValue maps AddPermission's Principal to the policy element
+// AWS emits: a service principal is {"Service": ...}, an account id or IAM
+// principal is {"AWS": ...}, and "*" is the wildcard principal.
+func principalPolicyValue(principal string) any {
+	switch {
+	case principal == "*":
+		return "*"
+	case strings.Contains(principal, ".amazonaws.com"):
+		return map[string]any{"Service": principal}
+	default:
+		return map[string]any{"AWS": principal}
+	}
+}
+
 // permissionResourceARN returns the resource ARN a permission statement names:
 // the qualified ARN when the permission was added to an alias or version.
 func (p *FunctionProvider) permissionResourceARN(nr *model.NormalizedRequest, name, qualifier string) string {
@@ -1597,28 +1655,25 @@ func (p *FunctionProvider) permissionResourceARN(nr *model.NormalizedRequest, na
 }
 
 func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := extractFunctionName(strParam(nr.Params, "_function_name"))
+	name, qualifier := functionNameAndQualifier(nr)
 	statementID := strParam(nr.Params, "StatementId")
 	if statementID == "" {
 		return nil, model.NewProviderError("ValidationException", "StatementId is required", 400)
 	}
 	if _, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 
-	qualifier := strParam(nr.Params, "Qualifier")
 	principal := strParam(nr.Params, "Principal")
 	action := strParam(nr.Params, "Action")
 	functionARN := p.permissionResourceARN(nr, name, qualifier)
 
 	stmt := policyStatement{
-		Sid:    statementID,
-		Effect: "Allow",
-		Principal: map[string]any{
-			"Service": principal,
-		},
-		Action:   action,
-		Resource: functionARN,
+		Sid:       statementID,
+		Effect:    "Allow",
+		Principal: principalPolicyValue(principal),
+		Action:    action,
+		Resource:  functionARN,
 	}
 	if src := strParam(nr.Params, "SourceArn"); src != "" {
 		stmt.Condition = map[string]any{
@@ -1631,14 +1686,15 @@ func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.Normaliz
 	if err != nil {
 		return nil, err
 	}
-	// Remove existing statement with same Sid
-	filtered := doc.Statement[:0]
-	for _, s := range doc.Statement {
-		if s.Sid != statementID {
-			filtered = append(filtered, s)
+	// AWS refuses a duplicate StatementId rather than replacing the statement.
+	for _, existing := range doc.Statement {
+		if existing.Sid == statementID {
+			return nil, model.NewProviderError("ResourceConflictException",
+				"The statement id ("+statementID+") provided already exists. Please provide a new statement id, or remove the existing statement.",
+				409)
 		}
 	}
-	doc.Statement = append(filtered, stmt)
+	doc.Statement = append(doc.Statement, stmt)
 	if err := p.savePolicy(ctx, nr.AccountID, nr.Region, policyKey, doc); err != nil {
 		return nil, err
 	}
@@ -1650,9 +1706,8 @@ func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.Normaliz
 }
 
 func (p *FunctionProvider) RemovePermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := extractFunctionName(strParam(nr.Params, "_function_name"))
+	name, qualifier := functionNameAndQualifier(nr)
 	statementID := strParam(nr.Params, "_statement_id")
-	qualifier := strParam(nr.Params, "Qualifier")
 	policyKey := permissionPolicyKey(name, qualifier)
 
 	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, policyKey)
@@ -1673,11 +1728,10 @@ func (p *FunctionProvider) RemovePermission(ctx context.Context, nr *model.Norma
 }
 
 func (p *FunctionProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := extractFunctionName(strParam(nr.Params, "_function_name"))
+	name, qualifier := functionNameAndQualifier(nr)
 	if _, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
-	qualifier := strParam(nr.Params, "Qualifier")
 	policyKey := permissionPolicyKey(name, qualifier)
 	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, policyKey)
 	if err != nil {
@@ -1713,7 +1767,7 @@ func (p *FunctionProvider) saveURLConfig(ctx context.Context, account, region, n
 func (p *FunctionProvider) CreateFunctionUrlConfig(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	if _, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if _, err := p.loadURLConfig(ctx, nr.AccountID, nr.Region, name); err == nil {
 		return nil, model.NewProviderError("ResourceConflictException", "Function URL config already exists", 409)
@@ -1740,7 +1794,7 @@ func (p *FunctionProvider) GetFunctionUrlConfig(ctx context.Context, nr *model.N
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	uc, err := p.loadURLConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function URL config not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function URL config not found: "+name, 404)
 	}
 	return provider.OK(urlToWire(uc)), nil
 }
@@ -1749,7 +1803,7 @@ func (p *FunctionProvider) UpdateFunctionUrlConfig(ctx context.Context, nr *mode
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	uc, err := p.loadURLConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function URL config not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function URL config not found: "+name, 404)
 	}
 	if a := strParam(nr.Params, "AuthType"); a != "" {
 		uc.AuthType = a
@@ -1764,7 +1818,7 @@ func (p *FunctionProvider) UpdateFunctionUrlConfig(ctx context.Context, nr *mode
 func (p *FunctionProvider) DeleteFunctionUrlConfig(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeURLs, name); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function URL config not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function URL config not found: "+name, 404)
 	}
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }
@@ -1785,7 +1839,7 @@ func (p *FunctionProvider) PutFunctionConcurrency(ctx context.Context, nr *model
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	var concurrency int
 	switch v := nr.Params["ReservedConcurrentExecutions"].(type) {
@@ -1805,7 +1859,7 @@ func (p *FunctionProvider) GetFunctionConcurrency(ctx context.Context, nr *model
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	if cfg.ReservedConcurrency == nil {
 		return provider.OK(map[string]any{}), nil
@@ -1817,7 +1871,7 @@ func (p *FunctionProvider) DeleteFunctionConcurrency(ctx context.Context, nr *mo
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
 	cfg.ReservedConcurrency = nil
 	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {

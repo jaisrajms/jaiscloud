@@ -150,6 +150,38 @@ finding it closed, the defects the audit found, and what stays open:
 | Mobile-push publish to an endpoint | Deferred | `Publish` still requires `TopicArn` and `TargetArn` is not decoded, so publishing to a platform endpoint is not wired. |
 | Scanner AC1 blind spots | Recorded for C1 | `looksLikeParamKey` skips lowercase keys, so providers whose adapter forwards lowerCamel wire members (redshift-serverless) are not checked. `duplicateHandled` also treats any identifier named `exists` as a duplicate path, so an `UpsertAtomic` create whose callback names its boolean `exists` can be suppressed; review those by hand. |
 
+## A2 dispositions (identity, ARNs, qualifiers, references)
+
+Wave A2 audited AC3 across Lambda, ACM PCA, Route53, IAM, EC2, KMS, S3 and
+EventBridge. The A1 deferrals owned by A2 and the defects the audit found:
+
+| Item | Disposition | Evidence |
+|---|---|---|
+| Lambda ESM ARN by concatenation (`esm.go`) | **Already fixed before A2** — the ARN is built through `arn.ResourceID`; the AC3 static finding is zero | `lambdaFunctionARN` routes through the shared formatter |
+| Secrets Manager `SecretId` as a returned full ARN (random suffix) | **Fixed** — full ARN, partial ARN (without suffix), ARN name segment and bare name all resolve; the suffix is now persisted in `secret_data` so the ARN is stable in Postgres too | `resolveSecret` + `secretNameFromReference`; `random_suffix` added to the Postgres read/write path |
+| Secrets Manager name scoping | **Fixed** — secret names are scoped by account **and region**, matching the Postgres schema and AWS | `secretNameKey(account, region, name)`; `GetSecretByName` takes a region |
+| IAM `NoSuchEntity` HTTP status | **Fixed** — IAM not-found reads now return 404, not the shared 400 | `provider.StoreNotFoundStatusError`; every IAM `NoSuchEntity` site |
+| Lambda `ResourceNotFoundException` HTTP status | **Fixed** — Lambda not-found reads return 404 | same helper across function/alias/URL/ESM reads |
+| IAM `CreateAccessKey` | **Fixed** — `NoSuchEntity` (404) for an unknown user, `LimitExceeded` (409) on the third key, quota freed by delete, `root` inferred when `UserName` is omitted | `CreateAccessKey` |
+| IAM paths | **Fixed** — `Path` is accepted on role/user/group/policy/instance-profile create, the returned ARN includes it, lookups accept name or ARN, and a duplicate name under another path is `EntityAlreadyExists` | `iamPath` / `iamEntityARN` / `nameInUse` / `find*` |
+| IAM service-linked roles | **Fixed** — the SLR carries its `aws-service-role` policy (visible in `ListAttachedRolePolicies`), and an unknown `AWSServiceName` is `InvalidInput` instead of an invented role | `CreateServiceLinkedRole` + `slrCatalog` |
+| Lambda `FunctionName` forms | **Fixed** — bare name, `name:qualifier`, partial ARN and full ARN (with or without a qualifier) all resolve; the qualifier is no longer dropped | `splitFunctionReference` / `functionNameAndQualifier` |
+| Lambda permissions | **Fixed** — a duplicate `StatementId` is `ResourceConflictException` (409), and `Principal` is emitted as `Service`, `AWS` or the `*` wildcard as AWS does | `AddPermission` / `principalPolicyValue` |
+| Lambda ESM delivery + ARN | **Fixed** — the poller invokes the qualified `FunctionArn` (not `$LATEST`), and responses carry `EventSourceMappingArn` | `invokerTarget`; `lambda-event-source-mapping` formatter |
+| EventBridge rule ARN | **Fixed** — a rule on a custom bus returns `rule/<busName>/<ruleName>`; `EventBusName` accepts a name or an event-bus ARN | `ruleARNName` / `normBus` |
+| KMS aliases | **Fixed** — `UpdateAlias` on a missing alias is `NotFoundException`, and `UpdateAlias`/`DeleteAlias` require the `alias/` prefix | `UpdateAlias` / `DeleteAlias` / `requireAliasName` |
+| EC2 security groups | **Fixed** — an unknown VPC is `InvalidVpcID.NotFound` and a duplicate `GroupName` in one VPC is `InvalidGroup.Duplicate` | `CreateSecurityGroup` |
+| EC2 instance references | **Fixed** — `RunInstances` validates the subnet and security groups, returns the subnet's `VpcId` (previously `""`), and rejects a group from another VPC | `RunInstances` |
+| EC2 route references | **Fixed** — route-table/IGW/route creates validate their VPC/gateway, a double IGW attach is `Resource.AlreadyAssociated`, and `AssociateRouteTable` persists the association so it round-trips | `CreateRouteTable` / `AttachInternetGateway` / `CreateRoute` / `AssociateRouteTable` |
+| Route53 references | **Fixed** — a record change or list against an unknown zone is `NoSuchHostedZone` (404), and a VPC association validates the VPC (`InvalidVPCId`) | `ChangeResourceRecordSets`, `ListResourceRecordSets`, `requireVPC` |
+| ACM PCA ARN parsing | **Fixed** — the field must be a certificate-authority ARN for the caller's account and region, otherwise `InvalidArnException` | `loadCA` |
+| IAM name case-insensitivity | **No fix** (C1 ledger) | Uniqueness is exact-case. AWS treats IAM entity names as case-insensitive; an account-wide case-folded index is a storage change with no observed client impact. Recorded, not silently dropped. |
+| Lambda `RevisionId` preconditions | **No fix** (C1 ledger) | `GetPolicy` returns a constant `RevisionId` and `SourceRevisionId` is ignored. Documented; no conformance scenario depends on it. |
+| Route53 `CallerReference` idempotency | **No fix** (C1 ledger) | A repeat `CreateHostedZone` with the same caller reference creates a second zone instead of `HostedZoneAlreadyExists`. |
+| KMS alias cross-region ARN checks | **No fix** (C1 ledger) | Key/alias ARN parsing does not reject an ARN from another region or service; the prefix and `UpdateAlias` rules are fixed. |
+| S3 object-lambda / Outposts access-point ARNs | **Out of scope** | The standard `arn:aws:s3:<r>:<a>:accesspoint/<name>` form is correct; the specialized partitions are a feature gap. |
+| EventBridge partner event sources | **Out of scope** | `CreatePartnerEventSource` and `aws.partner/...` bus creation are not registered; a partner name passed as `Name` still yields a correct bus ARN. |
+
 ## Keeping it green
 
 1. Run `make aws-conformance` after changing a route, a handler or a CFN

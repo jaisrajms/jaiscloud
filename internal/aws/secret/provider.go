@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -604,18 +605,62 @@ func (p *SecretProvider) resolveSecret(ctx context.Context, nr *model.Normalized
 	if id == "" {
 		return SecretEntry{}, model.NewProviderError("ValidationException", "SecretId is required", 400)
 	}
-	// Try by ID first, then by name (AWS accepts both).
+	// AWS accepts the secret name and three ARN forms: the returned full ARN
+	// (name + random suffix), the partial ARN without the suffix, and the
+	// name-suffix segment itself. Try the internal ID first, then the name,
+	// then the ARN name segment.
 	e, err := p.store.GetSecret(ctx, id)
-	if errors.Is(err, ErrSecretNotFound) {
-		e, err = p.store.GetSecretByName(ctx, nr.AccountID, id)
+	if err == nil {
+		return e, nil
 	}
-	if errors.Is(err, ErrSecretNotFound) {
-		return SecretEntry{}, model.NewProviderError("ResourceNotFoundException", "secret not found: "+id, 400)
-	}
-	if err != nil {
+	if !errors.Is(err, ErrSecretNotFound) {
 		return SecretEntry{}, fmt.Errorf("sm: resolve secret: %w", err)
 	}
-	return e, nil
+	name, ok := secretNameFromReference(id, nr)
+	if ok {
+		if e, err = p.store.GetSecretByName(ctx, nr.AccountID, nr.Region, name); err == nil {
+			return e, nil
+		}
+		// The full ARN carries the random suffix; match it against the stored
+		// ARN name (name-XXXXXX), which is what AWS returns from CreateSecret.
+		entries, lerr := p.store.ListSecrets(ctx, nr.AccountID)
+		if lerr != nil {
+			return SecretEntry{}, fmt.Errorf("sm: resolve secret: %w", lerr)
+		}
+		for _, candidate := range entries {
+			if candidate.arnName() == name {
+				return candidate, nil
+			}
+		}
+	}
+	if !errors.Is(err, ErrSecretNotFound) {
+		return SecretEntry{}, fmt.Errorf("sm: resolve secret: %w", err)
+	}
+	return SecretEntry{}, model.NewProviderError("ResourceNotFoundException", "secret not found: "+id, 400)
+}
+
+// secretNameFromReference returns the secret name carried by a SecretId. A bare
+// name is returned as-is; an ARN is accepted only when it names this account and
+// region, because a secret cannot be read across them in this emulator.
+func secretNameFromReference(ref string, nr *model.NormalizedRequest) (string, bool) {
+	if !strings.HasPrefix(ref, "arn:") {
+		return ref, true
+	}
+	parsed, err := awsarn.Parse(ref)
+	if err != nil || parsed.Service != "secretsmanager" {
+		return "", false
+	}
+	if parsed.AccountID != "" && parsed.AccountID != nr.AccountID {
+		return "", false
+	}
+	if parsed.Region != "" && nr.Region != "" && parsed.Region != nr.Region {
+		return "", false
+	}
+	name := strings.TrimPrefix(parsed.Resource, "secret:")
+	if name == "" || name == parsed.Resource {
+		return "", false
+	}
+	return name, true
 }
 
 func (p *SecretProvider) putValue(ctx context.Context, secretID, kmsKeyID string, raw []byte, name string, isBinary bool) error {
