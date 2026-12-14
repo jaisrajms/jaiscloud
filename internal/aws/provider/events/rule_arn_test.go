@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	ev "jaiscloud/internal/events"
@@ -47,4 +48,33 @@ func TestRuleARNIncludesCustomBus(t *testing.T) {
 	def, err := p.DescribeRule(ctx, ebRequest(map[string]any{"Name": "default-rule"}))
 	require.NoError(t, err)
 	assert.Equal(t, "arn:aws:events:us-east-1:000000000000:events-rule/default-rule", def.Data["Arn"])
+}
+
+// TestUpdateArchiveClearsDescription verifies an explicit empty Description
+// clears an archive description instead of being ignored (AC7).
+func TestUpdateArchiveClearsDescription(t *testing.T) {
+	p := New(store.NewMemoryResourceStore(), nil, ev.NewEventBus())
+	ctx := context.Background()
+
+	_, err := p.CreateArchive(ctx, ebRequest(map[string]any{
+		"ArchiveName":    "a1",
+		"EventSourceArn": "arn:aws:events:us-east-1:000000000000:event-bus/default",
+		"Description":    "archive description",
+	}))
+	require.NoError(t, err)
+
+	_, err = p.UpdateArchive(ctx, ebRequest(map[string]any{
+		"ArchiveName": "a1",
+		"Description": "",
+	}))
+	require.NoError(t, err)
+
+	got, err := p.DescribeArchive(ctx, ebRequest(map[string]any{"ArchiveName": "a1"}))
+	require.NoError(t, err)
+	archive := got.Data["Archive"]
+	raw, _ := json.Marshal(archive)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(raw, &m))
+	assert.True(t, m["Description"] == nil || m["Description"] == "",
+		"a cleared description must not read back as the old value: %#v", m["Description"])
 }

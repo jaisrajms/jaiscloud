@@ -157,6 +157,29 @@ func stringListParam(params map[string]any, prefixes ...string) []string {
 	return nil
 }
 
+// removeStrings returns values without any element named in remove, preserving
+// order. It is how CloudwatchLogsExportConfiguration.DisableLogTypes and similar
+// "remove these" lists are applied.
+func removeStrings(values, remove []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		drop := false
+		for _, r := range remove {
+			if v == r {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // boolParamWithDefault distinguishes an omitted bool from an explicit false.
 func boolParamWithDefault(params map[string]any, key string, def bool) bool {
 	if _, ok := params[key]; ok {
@@ -708,20 +731,7 @@ func (p *RelationalProvider) ModifyDBInstance(ctx context.Context, nr *model.Nor
 		inst.EnabledCloudwatchLogsExports = enabled
 	}
 	if disabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.DisableLogTypes.member"); len(disabled) > 0 {
-		keep := inst.EnabledCloudwatchLogsExports[:0]
-		for _, existing := range inst.EnabledCloudwatchLogsExports {
-			remove := false
-			for _, d := range disabled {
-				if existing == d {
-					remove = true
-					break
-				}
-			}
-			if !remove {
-				keep = append(keep, existing)
-			}
-		}
-		inst.EnabledCloudwatchLogsExports = keep
+		inst.EnabledCloudwatchLogsExports = removeStrings(inst.EnabledCloudwatchLogsExports, disabled)
 	}
 	setBool("CopyTagsToSnapshot", &inst.CopyTagsToSnapshot)
 	setBool("DeletionProtection", &inst.DeletionProtection)
@@ -1219,8 +1229,14 @@ func (p *RelationalProvider) ModifyDBCluster(ctx context.Context, nr *model.Norm
 	setBool("DeletionProtection", &c.DeletionProtection)
 	setBool("CopyTagsToSnapshot", &c.CopyTagsToSnapshot)
 	setStringList("EnableCloudwatchLogsExports", []string{"EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"}, &c.EnabledCloudwatchLogsExports)
+	// CloudwatchLogsExportConfiguration can both enable and disable log types.
+	// Without the disable path a cluster can never drop a log type it enabled,
+	// so the field is write-only in practice (AC7).
 	if enabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.EnableLogTypes.member"); len(enabled) > 0 {
 		c.EnabledCloudwatchLogsExports = enabled
+	}
+	if disabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.DisableLogTypes.member"); len(disabled) > 0 {
+		c.EnabledCloudwatchLogsExports = removeStrings(c.EnabledCloudwatchLogsExports, disabled)
 	}
 	setBool("MultiAZ", &c.MultiAZ)
 	setString("StorageType", &c.StorageType)

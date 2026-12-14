@@ -11,10 +11,10 @@ Terraform and SDK round-trip suites.
 |---|---|
 | Services inventoried | 46 |
 | Registered operations | 1249 |
-| Findings | 12 |
+| Findings | 11 |
 | Terraform resource blocks / services | 52 / 16 |
 | Registered CloudFormation handlers | 45 |
-| Operations with a unit test | 341 (27%) |
+| Operations with a unit test | 348 (27%) |
 | Operations referenced by an integration test | 984 (78%) |
 | Unclassified route prefixes | 0 |
 | Duplicate route definitions | 0 |
@@ -30,7 +30,7 @@ Terraform and SDK round-trip suites.
 | AC4 | tags | 0 | 0 |
 | AC5 | state and status | 0 | 0 |
 | AC6 | persistence | 0 | 0 |
-| AC7 | update semantics | 1 | 0 |
+| AC7 | update semantics | 0 | 0 |
 | AC8 | CloudFormation parity | 11 | 0 |
 | AC9 | errors and validation | 0 | 0 |
 | AC10 | defaults and omission | 0 | 0 |
@@ -41,7 +41,7 @@ Terraform and SDK round-trip suites.
 |---|---:|
 | critical | 0 |
 | high | 0 |
-| medium | 10 |
+| medium | 9 |
 | low | 2 |
 
 Zero-finding checks: AC2, AC4, AC5, AC6, AC9. They remain enabled as regression guards and are
@@ -54,18 +54,17 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 
 | # | AC | Severity | Service | Operation | Finding | Evidence | Wave |
 |---:|---|---|---|---|---|---|---|
-| 1 | AC7 | medium | rds | RDS.ModifyDBCluster | EnabledCloudwatchLogsExports cannot be cleared by an empty value | assignment is guarded by a non-empty check and no else/clear path handles empty input | A3 |
-| 2 | AC8 | medium | apigateway | Gateway.UpdateStage | AWS::ApiGateway::Stage maps 2 of the provider's request fields (4 missing) | missing: Tags, patchOperations | B3 |
-| 3 | AC8 | medium | ec2 | Compute.CreateRouteTable | AWS::EC2::RouteTable maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
-| 4 | AC8 | medium | ec2 | Compute.CreateSecurityGroup | AWS::EC2::SecurityGroup maps 3 of the provider's request fields (4 missing) | missing: Tags | B3 |
-| 5 | AC8 | medium | ec2 | Compute.CreateSubnet | AWS::EC2::Subnet maps 3 of the provider's request fields (5 missing) | missing: MapPublicIpOnLaunch, Tags | B3 |
-| 6 | AC8 | medium | ec2 | Compute.CreateVpc | AWS::EC2::VPC maps 1 of the provider's request fields (3 missing) | missing: InstanceTenancy, Tags | B3 |
-| 7 | AC8 | medium | ecs | ECS.CreateCluster | AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing) | missing: tags | B3 |
-| 8 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
-| 9 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing) | missing: Path, Tags | B3 |
-| 10 | AC8 | medium | sqs | Queue.CreateQueue | AWS::SQS::Queue maps 2 of the provider's request fields (3 missing) | missing: Tags | B3 |
-| 11 | AC8 | low | apigateway | Gateway.CreateDeployment | AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing) | missing: description | B3 |
-| 12 | AC8 | low | s3 | Object.CreateBucket | AWS::S3::Bucket maps 0 of the provider's request fields (1 missing) | missing: LocationConstraint | B3 |
+| 1 | AC8 | medium | apigateway | Gateway.UpdateStage | AWS::ApiGateway::Stage maps 2 of the provider's request fields (4 missing) | missing: Tags, patchOperations | B3 |
+| 2 | AC8 | medium | ec2 | Compute.CreateRouteTable | AWS::EC2::RouteTable maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
+| 3 | AC8 | medium | ec2 | Compute.CreateSecurityGroup | AWS::EC2::SecurityGroup maps 3 of the provider's request fields (4 missing) | missing: Tags | B3 |
+| 4 | AC8 | medium | ec2 | Compute.CreateSubnet | AWS::EC2::Subnet maps 3 of the provider's request fields (5 missing) | missing: MapPublicIpOnLaunch, Tags | B3 |
+| 5 | AC8 | medium | ec2 | Compute.CreateVpc | AWS::EC2::VPC maps 1 of the provider's request fields (3 missing) | missing: InstanceTenancy, Tags | B3 |
+| 6 | AC8 | medium | ecs | ECS.CreateCluster | AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing) | missing: tags | B3 |
+| 7 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
+| 8 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing) | missing: Path, Tags | B3 |
+| 9 | AC8 | medium | sqs | Queue.CreateQueue | AWS::SQS::Queue maps 2 of the provider's request fields (3 missing) | missing: Tags | B3 |
+| 10 | AC8 | low | apigateway | Gateway.CreateDeployment | AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing) | missing: description | B3 |
+| 11 | AC8 | low | s3 | Object.CreateBucket | AWS::S3::Bucket maps 0 of the provider's request fields (1 missing) | missing: LocationConstraint | B3 |
 
 ## Service coverage
 
@@ -93,22 +92,22 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | email | limited | 10 | 0 | 9 | no |
 | emr | full | 31 | 0 | 27 | no |
 | emr-containers | full | 24 | 1 | 19 | no |
-| events | full | 41 | 5 | 25 | no |
+| events | full | 41 | 7 | 25 | no |
 | execute-api | limited | 1 | 0 | 0 | no |
 | firehose | metadata | 12 | 0 | 10 | no |
 | glue | full | 51 | 0 | 32 | no |
 | iam | full | 85 | 47 | 70 | yes |
 | kinesis | full | 32 | 14 | 27 | yes |
 | kms | full | 44 | 21 | 36 | yes |
-| lambda | full | 60 | 22 | 34 | no |
+| lambda | full | 60 | 23 | 34 | no |
 | logs | full | 38 | 13 | 34 | yes |
 | monitoring | full | 29 | 0 | 14 | no |
-| rds | metadata | 43 | 13 | 35 | yes |
+| rds | metadata | 43 | 16 | 35 | yes |
 | redshift | metadata | 14 | 0 | 8 | no |
 | redshift-data | metadata | 6 | 6 | 6 | yes |
 | redshift-serverless | metadata | 13 | 3 | 12 | no |
 | resource-groups | metadata | 8 | 0 | 8 | no |
-| route53 | metadata | 24 | 9 | 22 | yes |
+| route53 | metadata | 24 | 10 | 22 | yes |
 | s3 | full | 106 | 55 | 87 | yes |
 | secretsmanager | full | 20 | 10 | 18 | no |
 | sns | full | 37 | 21 | 29 | yes |
@@ -173,15 +172,9 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 - Services with no unit test: 24: account, acm, apigateway, backup, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, execute-api, firehose, glue, monitoring, … (+4)
 - Services with no integration test: 2: eks, execute-api
 - Services with no Terraform case: 30: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecr, ecs, eks, elasticache, elasticloadbalancing, email, emr, emr-containers, events, execute-api, firehose, … (+10)
-- Operations with neither unit nor integration coverage: 241: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+216)
+- Operations with neither unit nor integration coverage: 240: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+215)
 
 ## Findings by AC ID
-
-### AC7 — update semantics (1)
-
-- **RDS.ModifyDBCluster** `internal/aws/provider/rds/rds.go:1223` (medium, medium confidence) — EnabledCloudwatchLogsExports cannot be cleared by an empty value  
-  evidence: assignment is guarded by a non-empty check and no else/clear path handles empty input  
-  recommended wave: A3
 
 ### AC8 — CloudFormation parity (11)
 

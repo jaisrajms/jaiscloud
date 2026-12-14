@@ -866,8 +866,8 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 	if h := strParam(nr.Params, "Handler"); h != "" {
 		cfg.Handler = h
 	}
-	if d := strParam(nr.Params, "Description"); d != "" {
-		cfg.Description = d
+	if _, ok := nr.Params["Description"]; ok {
+		cfg.Description = strParam(nr.Params, "Description")
 	}
 	if env := parseEnvVars(nr.Params); env != nil {
 		cfg.Environment = env
@@ -1317,8 +1317,8 @@ func (p *FunctionProvider) UpdateAlias(ctx context.Context, nr *model.Normalized
 	if v := strParam(nr.Params, "FunctionVersion"); v != "" {
 		a.FunctionVersion = v
 	}
-	if d := strParam(nr.Params, "Description"); d != "" {
-		a.Description = d
+	if _, ok := nr.Params["Description"]; ok {
+		a.Description = strParam(nr.Params, "Description")
 	}
 	if err := p.saveAlias(ctx, nr.AccountID, nr.Region, a); err != nil {
 		return nil, err

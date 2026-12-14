@@ -82,3 +82,22 @@ func TestVPCReferencesAreValidated(t *testing.T) {
 	})
 	assert.Contains(t, seen, "vpc-known")
 }
+
+// TestUpdateHostedZoneCommentClears pins AC7: an explicit empty Comment clears
+// the zone comment rather than preserving the previous value.
+func TestUpdateHostedZoneCommentClears(t *testing.T) {
+	p := dns.New(store.NewMemoryResourceStore())
+	routes := p.Routes()
+
+	created := callR53(t, routes, "CreateHostedZone", map[string]any{
+		"Name": "clear.example.com", "Comment": "initial comment",
+	})
+	zoneID := created["HostedZoneCreated"].(map[string]any)["Id"].(string)
+
+	callR53(t, routes, "UpdateHostedZoneComment", map[string]any{
+		"Id": zoneID, "Comment": "",
+	})
+
+	got := callR53(t, routes, "GetHostedZone", map[string]any{"Id": zoneID})
+	assert.Equal(t, "", got["HostedZone"].(map[string]any)["Comment"])
+}

@@ -281,6 +281,33 @@ func (p *Provider) CreateWorkgroup(ctx context.Context, nr *model.NormalizedRequ
 		}
 		return nil, err
 	}
+	// A duplicate name is the first conflict AWS reports. A namespace can also
+	// hold at most one workgroup, so a second workgroup for the same namespace
+	// is ConflictException even under a different name.
+	existing, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtWorkgroup, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range existing {
+		var wg workgroup
+		if json.Unmarshal(e.Data, &wg) != nil {
+			continue
+		}
+		if wg.WorkgroupName == name {
+			return nil, model.NewProviderError("ConflictException",
+				"The workgroup with name "+name+" already exists.", http.StatusConflict)
+		}
+	}
+	for _, e := range existing {
+		var wg workgroup
+		if json.Unmarshal(e.Data, &wg) != nil {
+			continue
+		}
+		if wg.NamespaceName == nsName {
+			return nil, model.NewProviderError("ConflictException",
+				"The namespace "+nsName+" already has a workgroup ("+wg.WorkgroupName+").", http.StatusConflict)
+		}
+	}
 	var params []map[string]any
 	if raw, ok := nr.Params["configParameters"].([]any); ok {
 		for _, item := range raw {
