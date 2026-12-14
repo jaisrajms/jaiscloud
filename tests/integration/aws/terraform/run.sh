@@ -44,6 +44,17 @@ export AWS_EC2_METADATA_DISABLED=true
 # One unique suffix per invocation: S3 bucket names and SQS queue names must
 # not collide with a previous (or crashed) run, and SQS refuses a reused name
 # for 60s after deletion. The value is stable for every command in this run.
+# aws_lambda_function needs a real deployment package on disk. Python is
+# present wherever the rest of the suite runs, so build a tiny zip here rather
+# than depending on the archive provider.
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$DIR/wave1_lambda.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("index.py", "def handler(event, context):\n    return {'ok': True}\n")
+PY
+fi
+
 RUN_ID="$(date +%s)-$$"
 TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID" -var="rev=1")
 PASS=0
@@ -56,6 +67,7 @@ destroy() {
   [[ "$DESTROYED" == "1" ]] && return 0
   DESTROYED=1
   tf destroy -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null 2>&1 || true
+  rm -f "$DIR/wave1_lambda.zip"
 }
 trap 'destroy' EXIT INT TERM
 
@@ -125,6 +137,25 @@ echo "== $TF: modify (tag revision 1 -> 2)"
 TF_VARS=(-var="endpoint=$ENDPOINT" -var="run_id=$RUN_ID" -var="rev=2")
 tf apply -input=false -auto-approve -no-color "${TF_VARS[@]}" >/dev/null
 check_plan "post-modify refresh re-plan reports no changes" /tmp/jaiscloud-aws-tf-modify-plan.log
+
+# Restart the emulator and refresh again. TF_RESTART_CMD is an executable that
+# stops and starts the server from the same data directory (the Makefile target
+# provides one); without it the restart step is skipped.
+if [[ -n "${TF_RESTART_CMD:-}" && -x "${TF_RESTART_CMD}" ]]; then
+  echo "== $TF: restart emulator"
+  "$TF_RESTART_CMD"
+  n=0
+  until curl -sf "$ENDPOINT/_jaiscloud/health" >/dev/null 2>&1; do
+    n=$((n + 1))
+    if [[ "$n" -ge 60 ]]; then
+      printf '  [FAIL] emulator did not become healthy after restart\n'
+      FAIL=$((FAIL + 1))
+      break
+    fi
+    sleep 1
+  done
+  check_plan "post-restart refresh re-plan reports no changes" /tmp/jaiscloud-aws-tf-restart-plan.log
+fi
 
 # Direct read-back evidence, independent of plan diffing.
 echo "== $TF: state assertions"
@@ -275,15 +306,77 @@ check_state "lifecycle transition default minimum object size" aws_s3_bucket_lif
   'transition_default_minimum_object_size *= *"all_storage_classes_128K"'
 
 # Batch 4, 5, 6 and 8 slices add their own assertion files.
-for extra in "$DIR"/checks_batch4_*.sh "$DIR"/checks_batch5_*.sh "$DIR"/checks_batch6_*.sh "$DIR"/checks_batch8_*.sh; do
+for extra in "$DIR"/checks_*.sh; do
   [[ -e "$extra" ]] || continue
   # shellcheck disable=SC1090
   source "$extra"
 done
 
 echo
+if [[ "$FAIL" -ne 0 ]]; then
+  echo "== FAILED before destroy: $FAIL checks failed, $PASS passed"
+  destroy
+  rm -f "$DIR/wave1_lambda.zip"
+  exit 1
+fi
+
+# ── Destroy and post-destroy not-found proof ─────────────────────────────────
+# Terraform's `import` calls the provider's Read. If the resource really is
+# gone, Read finds nothing and Terraform refuses the import with
+# "Cannot import non-existent remote object" — a provider-level not-found
+# assertion that needs no extra tooling.
+CAPTURE_FILE="$(mktemp)"
+capture() {
+  local resource="$1" id
+  id="$(tf state show -no-color "$resource" 2>/dev/null |
+    sed -n 's/^ *id *= *"\(.*\)"$/\1/p' | head -1 || true)"
+  if [[ -z "$id" ]]; then
+    printf '  [FAIL] %s has no state id to verify after destroy\n' "$resource"
+    FAIL=$((FAIL + 1))
+    return 0
+  fi
+  printf '%s\t%s\n' "$resource" "$id" >>"$CAPTURE_FILE"
+}
+
+capture aws_s3_bucket.compat
+capture aws_sqs_queue.compat
+capture aws_sns_topic.compat
+capture aws_iam_role.compat
+capture aws_dynamodb_table.compat_sse
+capture aws_lambda_function.wave1
+capture aws_secretsmanager_secret.wave1
+capture aws_ssm_parameter.wave1
+capture aws_ecr_repository.wave1
+capture aws_cloudwatch_event_bus.wave1
+
+echo "== $TF: destroy"
+if ! tf destroy -input=false -auto-approve -no-color "${TF_VARS[@]}" >/tmp/jaiscloud-aws-tf-destroy.log 2>&1; then
+  printf '  [FAIL] destroy failed:\n'
+  sed 's/^/        /' /tmp/jaiscloud-aws-tf-destroy.log
+  FAIL=$((FAIL + 1))
+else
+  printf '  [PASS] destroy reported success\n'
+  PASS=$((PASS + 1))
+fi
+DESTROYED=1
+rm -f "$DIR/wave1_lambda.zip"
+
+echo "== $TF: post-destroy reads are not-found"
+while IFS=$'\t' read -r resource id; do
+  [[ -n "$resource" ]] || continue
+  if tf import -input=false -no-color "$resource" "$id" >/tmp/jaiscloud-aws-tf-import.log 2>&1; then
+    printf '  [FAIL] %s still exists after destroy (import succeeded)\n' "$resource"
+    FAIL=$((FAIL + 1))
+  else
+    printf '  [PASS] %s is not-found after destroy\n' "$resource"
+    PASS=$((PASS + 1))
+  fi
+done <"$CAPTURE_FILE"
+rm -f "$CAPTURE_FILE"
+
+echo
 if [[ "$FAIL" -eq 0 ]]; then
-  echo "== OK: $PASS checks passed, refresh re-plan is clean"
+  echo "== OK: $PASS checks passed, refresh re-plan is clean, destroy verified"
   exit 0
 fi
 echo "== FAILED: $FAIL checks failed, $PASS passed"

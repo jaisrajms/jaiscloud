@@ -12,7 +12,7 @@ Terraform and SDK round-trip suites.
 | Services inventoried | 46 |
 | Registered operations | 1249 |
 | Findings | 11 |
-| Terraform resource blocks / services | 52 / 16 |
+| Terraform resource blocks / services | 61 / 21 |
 | Registered CloudFormation handlers | 45 |
 | Operations with a unit test | 348 (27%) |
 | Operations referenced by an integration test | 984 (78%) |
@@ -84,7 +84,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | dynamodb | full | 45 | 4 | 32 | yes |
 | dynamodbstreams | limited | 4 | 0 | 4 | no |
 | ec2 | metadata | 68 | 25 | 54 | yes |
-| ecr | full | 32 | 9 | 21 | no |
+| ecr | full | 32 | 9 | 21 | yes |
 | ecs | metadata | 39 | 0 | 20 | no |
 | eks | metadata | 15 | 0 | 0 | no |
 | elasticache | metadata | 19 | 0 | 16 | no |
@@ -99,9 +99,9 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | iam | full | 85 | 47 | 70 | yes |
 | kinesis | full | 32 | 14 | 27 | yes |
 | kms | full | 44 | 21 | 36 | yes |
-| lambda | full | 60 | 23 | 34 | no |
+| lambda | full | 60 | 23 | 34 | yes |
 | logs | full | 38 | 13 | 34 | yes |
-| monitoring | full | 29 | 0 | 14 | no |
+| monitoring | full | 29 | 0 | 14 | yes |
 | rds | metadata | 43 | 16 | 35 | yes |
 | redshift | metadata | 14 | 0 | 8 | no |
 | redshift-data | metadata | 6 | 6 | 6 | yes |
@@ -109,10 +109,10 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | resource-groups | metadata | 8 | 0 | 8 | no |
 | route53 | metadata | 24 | 10 | 22 | yes |
 | s3 | full | 106 | 55 | 87 | yes |
-| secretsmanager | full | 20 | 10 | 18 | no |
+| secretsmanager | full | 20 | 10 | 18 | yes |
 | sns | full | 37 | 21 | 29 | yes |
 | sqs | full | 23 | 15 | 22 | yes |
-| ssm | full | 13 | 10 | 13 | no |
+| ssm | full | 13 | 10 | 13 | yes |
 | states | full | 33 | 13 | 30 | yes |
 | sts | metadata | 8 | 0 | 8 | no |
 | tagging | metadata | 5 | 0 | 5 | no |
@@ -171,7 +171,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 
 - Services with no unit test: 24: account, acm, apigateway, backup, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, execute-api, firehose, glue, monitoring, … (+4)
 - Services with no integration test: 2: eks, execute-api
-- Services with no Terraform case: 30: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecr, ecs, eks, elasticache, elasticloadbalancing, email, emr, emr-containers, events, execute-api, firehose, … (+10)
+- Services with no Terraform case: 25: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, emr-containers, events, execute-api, firehose, glue, … (+5)
 - Operations with neither unit nor integration coverage: 240: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+215)
 
 ## Findings by AC ID

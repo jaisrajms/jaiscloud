@@ -19,6 +19,39 @@ provider against the emulator:
 | `aws_vpc_endpoint` / `aws_vpc_endpoint_service` | `DescribeVpcEndpointServices` must resolve Interface and Gateway services; endpoint Create/Describe/Modify/Delete must round-trip service name, private DNS, subnets, security groups, route tables and policy. |
 | `aws_sfn_state_machine` | the provider validates the definition first, then Create/Describe/ListTags must round-trip definition, role, type and tags (including the tag modify cycle). |
 
+## Wave 1 (B1)
+
+`wave1_services.tf` adds the Terraform-critical services the base fixture did
+not drive: STS (`aws_caller_identity`), KMS alias, Secrets Manager
+(secret + version with a KMS key), SSM Parameter Store, ECR, EventBridge
+(bus + rule on a custom bus + target), and Lambda (with `environment`,
+timeout and memory set). `checks_wave1.sh` asserts the ForceNew/computed fields
+(ARNs, `qualified_arn`, `invoke_arn`, `repository_url`, `version`,
+`execution_arn`/`root_resource_id`, etc.) so a dropped readback names the field
+instead of only showing a replacement plan.
+
+`run.sh` now proves the full lifecycle for every wave-1 resource:
+
+1. `apply` succeeds;
+2. `plan -refresh=true -detailed-exitcode` reports zero changes;
+3. a modify step (tag revision) applies in place and the next refresh plan is
+   clean;
+4. the emulator is restarted from the same data directory (`TF_RESTART_CMD`,
+   supplied by `make test-aws-terraform`) and the refresh plan is still clean;
+5. `destroy` succeeds and `terraform import` of a captured ID for each
+   representative resource fails as not-found.
+
+The rerun found and fixed: Secrets Manager `GetResourcePolicy` returning
+not-found for a secret without a policy (the provider treats that as a deleted
+secret), KMS internal encrypt/decrypt not resolving a key ARN, SSM
+`DescribeParameters` omitting `KeyId`/`ARN`/`LastModifiedDate`, and the KMS
+server DEK not persisting in memory+state.json mode (restored key material could
+not be decrypted after a restart).
+
+Still open (recorded in `docs/aws/conformance/README.md`): `aws_cloudformation_stack`
+is not in the fixture, and `aws_api_gateway_deployment` refresh calls
+`GetDeployment`, which the Gateway adapter does not route yet.
+
 ## Run
 
 ```bash

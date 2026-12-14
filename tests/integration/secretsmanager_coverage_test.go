@@ -70,8 +70,9 @@ func TestSM_PutResourcePolicy_InvalidJSON_Error(t *testing.T) {
 }
 
 // TestSM_GetResourcePolicy_NotSet_Empty verifies that GetResourcePolicy on a
-// brand-new secret without a policy returns an appropriate response.  The
-// emulator returns ResourceNotFoundException in this case.
+// brand-new secret without a policy succeeds with an empty policy. AWS answers
+// 200 here; ResourceNotFoundException means the secret itself is missing, which
+// a client (Terraform's read) interprets as "remove it from state".
 func TestSM_GetResourcePolicy_NotSet_Empty(t *testing.T) {
 	resetState(t)
 	ctx := context.Background()
@@ -86,13 +87,9 @@ func TestSM_GetResourcePolicy_NotSet_Empty(t *testing.T) {
 	out, err := c.GetResourcePolicy(ctx, &awssm.GetResourcePolicyInput{
 		SecretId: aws.String("rp-not-set"),
 	})
-	if err != nil {
-		// ResourceNotFoundException is the expected response when no policy exists.
-		assertAWSError(t, err, "ResourceNotFoundException")
-		return
-	}
-	// If no error, the policy field should be empty or nil.
+	require.NoError(t, err)
 	assert.Empty(t, aws.ToString(out.ResourcePolicy), "policy should be empty when not set")
+	assert.NotEmpty(t, aws.ToString(out.ARN))
 }
 
 // TestSM_GetResourcePolicy_AfterPut_ReturnsSame verifies GetResourcePolicy

@@ -1544,9 +1544,24 @@ func (p *KeyProvider) GenerateRandom(ctx context.Context, nr *model.NormalizedRe
 
 // ─── KeyEncryptor interface (injected into SecretProvider etc.) ───────────────
 
+// resolveInternalKeyID maps a KeyId an internal caller stored (bare UUID, key
+// ARN or alias) to the key UUID. Secrets Manager stores the KmsKeyId the client
+// supplied, which is usually the key ARN.
+func (p *KeyProvider) resolveInternalKeyID(ctx context.Context, keyID string) (resolved, account, region string, err error) {
+	if parsed, aErr := awsarn.Parse(keyID); aErr == nil {
+		account, region = parsed.AccountID, parsed.Region
+	}
+	resolved, err = p.resolveKeyIDStr(ctx, account, region, keyID)
+	return resolved, account, region, err
+}
+
 // Encrypt implements model.KeyEncryptor.
 func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, encCtx map[string]string) ([]byte, error) {
-	e, err := p.store.GetKey(ctx, keyID)
+	resolvedID, encAccount, encRegion, err := p.resolveInternalKeyID(ctx, keyID)
+	if err != nil {
+		return nil, err
+	}
+	e, err := p.store.GetKey(ctx, resolvedID)
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1554,7 +1569,7 @@ func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, enc
 		return nil, fmt.Errorf("kms: key disabled")
 	}
 	aad := marshalEncCtx(encCtx)
-	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(resolvedID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", err)
 	}
@@ -1562,12 +1577,9 @@ func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, enc
 	if err != nil {
 		return nil, fmt.Errorf("kms: encrypt: %w", err)
 	}
-	// Extract account+region from keyID ARN if available (internal cross-service calls).
-	encAccount, encRegion := "", ""
-	if parsed, aErr := awsarn.Parse(keyID); aErr == nil {
-		encAccount, encRegion = parsed.AccountID, parsed.Region
-	}
-	return buildCiphertextBlob(keyID, encAccount, encRegion, ct), nil
+	// The blob names the canonical key UUID so decrypt does not need to resolve
+	// an ARN that may have come from a client.
+	return buildCiphertextBlob(resolvedID, encAccount, encRegion, ct), nil
 }
 
 // Decrypt2 implements model.KeyEncryptor.
@@ -1576,7 +1588,11 @@ func (p *KeyProvider) Decrypt2(ctx context.Context, _ string, ctBlob []byte, enc
 	if err != nil {
 		return nil, fmt.Errorf("kms: invalid ciphertext blob")
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	resolvedID, _, _, err := p.resolveInternalKeyID(ctx, keyID)
+	if err != nil {
+		return nil, err
+	}
+	e, err := p.store.GetKey(ctx, resolvedID)
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1584,7 +1600,7 @@ func (p *KeyProvider) Decrypt2(ctx context.Context, _ string, ctBlob []byte, enc
 		return nil, fmt.Errorf("kms: key disabled")
 	}
 	aad := marshalEncCtx(encCtx)
-	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(resolvedID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", err)
 	}

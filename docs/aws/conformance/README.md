@@ -202,6 +202,20 @@ results:
 | Store snapshot/restore parity | **Verified by the scanner** — no `store-persistence` finding (every store with `Snapshot` has `Restore`); the restart tests exercise the aggregate `state.json` path | check 7, 0 findings |
 | Explicit-empty string clearing beyond the services above | **Deferred** (C1 ledger) | Every `if v := strParam(...); v != ""` guard is a potential "cannot clear" site. The audit fixed the high-traffic Description/Comment fields and the list fields the scanner flags; the remainder needs a per-operation decision against the AWS model. |
 
+## B1 dispositions (Terraform wave 1)
+
+| Item | Disposition | Evidence |
+|---|---|---|
+| Terraform fixture coverage | **Extended** — STS, KMS alias, Secrets Manager, SSM, ECR, EventBridge bus/rule/target and Lambda added (`wave1_services.tf`); the base fixture already covers IAM, S3, SQS, SNS, DynamoDB, KMS, CloudWatch Logs, Step Functions and more | `tests/integration/aws/terraform/wave1_services.tf`, `checks_wave1.sh` |
+| Lifecycle proof | **Extended** — `run.sh` now also restarts the emulator (`TF_RESTART_CMD` with a persistent data directory) and asserts a clean refresh plan, then destroys and proves post-destroy not-found via `terraform import` for 10 representative resources | `make test-aws-terraform` — 82 checks |
+| Secrets Manager `GetResourcePolicy` without a policy | **Fixed** — returns 200 with no `ResourcePolicy` instead of `ResourceNotFoundException` (the provider reads not-found as "secret gone" and removes it from state) | `internal/aws/secret/provider.go` |
+| KMS internal encrypt/decrypt with a key ARN | **Fixed** — Secrets Manager stores the `KmsKeyId` the client supplied (usually a key ARN); `Encrypt2`/`Decrypt2` now resolve it to the key UUID | `resolveInternalKeyID`; `TestEncrypt2ResolvesKeyARN` |
+| SSM `DescribeParameters` metadata | **Fixed** — now returns `ARN`, `KeyId` and epoch `LastModifiedDate`/`LastModifiedUser`; without `KeyId` a `key_id` parameter permadiffed on every refresh | `internal/aws/parameter/provider.go` |
+| KMS DEK across memory-mode restart | **Fixed** — with a data directory the server DEK is persisted to `<data-dir>/kms-dek` (wrapped when `JAISCLOUD_KMS_MASTER_KEY` is set) instead of regenerated; previously restored key material failed GCM authentication, breaking SSM SecureStrings and Secrets Manager values after restart (AC6) | `bootstrapDEK` + `FileDEKStore`; `TestFileDEKStoreSurvivesRestart` |
+| CloudWatch `aws_cloudwatch_metric_alarm` | **No fix** (C1 ledger) — the fixture's alarm caused a Terraform provider state-serialisation crash (`ObjectStatus(0)`); removed from the fixture pending investigation of the readback shape | recorded here |
+| CloudFormation Terraform resource | **Deferred** to C1 ledger — `aws_cloudformation_stack` is not in the wave-1 fixture yet | — |
+| API Gateway Terraform resources | **Deferred** to C1 ledger — `aws_api_gateway_deployment` refresh calls `GetDeployment`, which the Gateway adapter does not route (`Gateway.Unknown`) | repair with B3/C1 |
+
 ## Keeping it green
 
 1. Run `make aws-conformance` after changing a route, a handler or a CFN
