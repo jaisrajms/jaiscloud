@@ -18,8 +18,17 @@ func NewS3BucketHandler(call Invoker) stackprovider.ResourceHandler {
 				defaultName = strings.ToLower(stackName + "-" + logicalID)
 			}
 			name := propStr(props, "BucketName", defaultName)
-			if _, err := call(ctx, "Object.CreateBucket", child(nr, map[string]any{"_bucket": name})); err != nil {
+			createParams := map[string]any{"_bucket": name}
+			if lc := propStr(props, "LocationConstraint", ""); lc != "" {
+				createParams["LocationConstraint"] = lc
+			}
+			if _, err := call(ctx, "Object.CreateBucket", child(nr, createParams)); err != nil {
 				return "", nil, err
+			}
+			if tags := propTagMap(props); len(tags) > 0 {
+				if err := putBucketTags(ctx, call, nr, name, tags); err != nil {
+					return "", nil, err
+				}
 			}
 			arn := nr.ResourceID("s3-bucket", name)
 			return name, map[string]any{"Arn": arn, "DomainName": name + ".s3.amazonaws.com", "WebsiteURL": ""}, nil
@@ -29,6 +38,9 @@ func NewS3BucketHandler(call Invoker) stackprovider.ResourceHandler {
 				return "", nil, true, nil
 			}
 			// In-place: bucket settings can be updated; no provider-level UpdateBucket call needed
+			if err := syncBucketTags(ctx, call, nr, physicalID, oldProps, newProps); err != nil {
+				return "", nil, false, err
+			}
 			arn := nr.ResourceID("s3-bucket", physicalID)
 			return physicalID, map[string]any{"Arn": arn, "DomainName": physicalID + ".s3.amazonaws.com", "WebsiteURL": ""}, false, nil
 		},
@@ -38,7 +50,7 @@ func NewS3BucketHandler(call Invoker) stackprovider.ResourceHandler {
 		},
 		GetAttAttrs: []string{"Arn", "DomainName", "WebsiteURL"},
 		ReplacementRules: stackprovider.ReplacementRules{
-			RequireReplacement: []string{"BucketName"},
+			RequireReplacement: []string{"BucketName", "LocationConstraint"},
 			RequireUpdate:      []string{"Tags", "WebsiteConfiguration", "CorsConfiguration", "LifecycleConfiguration", "NotificationConfiguration"},
 		},
 	}

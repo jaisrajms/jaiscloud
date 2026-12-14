@@ -12,9 +12,11 @@ func NewEC2VPCHandler(call Invoker) stackprovider.ResourceHandler {
 	return stackprovider.ResourceHandler{
 		Create: func(ctx context.Context, logicalID string, props map[string]any, nr *model.NormalizedRequest) (string, map[string]any, error) {
 			cidr := propStr(props, "CidrBlock", "")
-			resp, err := call(ctx, "Compute.CreateVpc", child(nr, map[string]any{
-				"CidrBlock": cidr,
-			}))
+			params := withEC2Tags(map[string]any{"CidrBlock": cidr}, props)
+			if tenancy := propStr(props, "InstanceTenancy", ""); tenancy != "" {
+				params["InstanceTenancy"] = tenancy
+			}
+			resp, err := call(ctx, "Compute.CreateVpc", child(nr, params))
 			if err != nil {
 				return "", nil, err
 			}
@@ -25,8 +27,12 @@ func NewEC2VPCHandler(call Invoker) stackprovider.ResourceHandler {
 			return vpcID, map[string]any{"VpcId": vpcID, "CidrBlock": cidr, "DefaultSecurityGroup": "", "DefaultNetworkAcl": ""}, nil
 		},
 		Update: func(ctx context.Context, logicalID, physicalID string, oldProps, newProps map[string]any, nr *model.NormalizedRequest) (string, map[string]any, bool, error) {
-			if propStr(oldProps, "CidrBlock", "") != propStr(newProps, "CidrBlock", "") {
+			if propStr(oldProps, "CidrBlock", "") != propStr(newProps, "CidrBlock", "") ||
+				propStr(oldProps, "InstanceTenancy", "") != propStr(newProps, "InstanceTenancy", "") {
 				return "", nil, true, nil
+			}
+			if err := syncEC2Tags(ctx, call, nr, physicalID, oldProps, newProps); err != nil {
+				return "", nil, false, err
 			}
 			return physicalID, map[string]any{"VpcId": physicalID, "CidrBlock": propStr(newProps, "CidrBlock", ""), "DefaultSecurityGroup": "", "DefaultNetworkAcl": ""}, false, nil
 		},
@@ -36,7 +42,8 @@ func NewEC2VPCHandler(call Invoker) stackprovider.ResourceHandler {
 		},
 		GetAttAttrs: []string{"VpcId", "CidrBlock", "DefaultNetworkAcl", "DefaultSecurityGroup"},
 		ReplacementRules: stackprovider.ReplacementRules{
-			RequireReplacement: []string{"CidrBlock"},
+			RequireReplacement: []string{"CidrBlock", "InstanceTenancy"},
+			RequireUpdate:      []string{"Tags"},
 		},
 	}
 }

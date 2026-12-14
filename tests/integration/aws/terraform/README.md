@@ -48,6 +48,13 @@ secret), KMS internal encrypt/decrypt not resolving a key ARN, SSM
 server DEK not persisting in memory+state.json mode (restored key material could
 not be decrypted after a restart).
 
+## Wave 2 (B3)
+
+`wave2_services.tf` adds Glue catalog database, ECS cluster (with a setting and
+tags) and SES domain identity, with state assertions in `checks_wave1.sh` and
+post-destroy not-found proofs in `run.sh`. The CFN parity work in the same wave
+is covered by `internal/aws/provider/stack/handlers/matrix_test.go`.
+
 Still open (recorded in `docs/aws/conformance/README.md`): `aws_cloudformation_stack`
 is not in the fixture, and `aws_api_gateway_deployment` refresh calls
 `GetDeployment`, which the Gateway adapter does not route yet.

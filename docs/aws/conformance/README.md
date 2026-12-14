@@ -245,6 +245,59 @@ Defects found by the harness and fixed:
 | ECR `PutImageTagMutability` | **Fixed** — route, provider handler and store mutation added | `ECR.PutImageTagMutability` |
 | DynamoDB `CreateTable` / `UpdateTable` / `DescribeTable` | **Fixed** — persists and returns `TableId`, `ProvisionedThroughput` (for PROVISIONED tables) and `DeletionProtectionEnabled`; `UpdateTable` applies throughput and deletion protection | `tableSchema`, `tableDesc`, `UpdateTable` |
 
+## B3 dispositions (Terraform wave 2 and CFN parity)
+
+Wave B3 closed every AC8 finding (CloudFormation property parity now reports 0
+findings in the gap report) and extended the Terraform fixture to more services.
+
+### CloudFormation property parity (11 findings closed)
+
+Each handler now maps the provider request properties the scanner flagged,
+especially create-time `Tags` (and tag reconciliation on in-place updates), plus
+the other missing properties:
+
+| Resource | Properties added / fixed |
+|---|---|
+| `AWS::ApiGateway::Stage` | `Description`, `Variables`, `Tags` on create and update; `PatchOperations` passed through; provider `CreateStage`/`UpdateStage` now persist description, variables and tags |
+| `AWS::ApiGateway::Deployment` | `Description` passed and marked replacement |
+| `AWS::EC2::RouteTable` | `Tags` on create; tag sync on update |
+| `AWS::EC2::SecurityGroup` | `Tags` on create; tag sync on update |
+| `AWS::EC2::Subnet` | `MapPublicIpOnLaunch` on create (`ModifySubnetAttribute` on change); `Tags`; both in the update rules |
+| `AWS::EC2::VPC` | `InstanceTenancy` (replacement) and `Tags`; tag sync on update |
+| `AWS::ECS::Cluster` | `Tags` (lowercase ECS JSON shape); `DescribeClusters` now returns `tags` and `settings`; `ECS.UpdateClusterSettings` added |
+| `AWS::Events::EventBus` | `Tags` + `Description` on create; tag sync on update |
+| `AWS::IAM::InstanceProfile` | `Path` (replacement) and `Tags`; tag sync on update |
+| `AWS::SQS::Queue` | `Tags` on create; `TagQueue`/`UntagQueue` on update |
+| `AWS::S3::Bucket` | `LocationConstraint` (replacement) and `Tags` on create (`PutBucketTagging`); `DeleteBucketTagging`/`PutBucketTagging` on update |
+
+`internal/aws/provider/stack/handlers/matrix_test.go` runs a property matrix for
+all 11 handlers: create with the property set (asserting the exact provider
+params), update (asserting in-place vs replacement and the tag diff calls), and
+delete.
+
+### Terraform wave 2
+
+`tests/integration/aws/terraform/wave2_services.tf` adds Glue catalog database,
+ECS cluster (settings + tags) and SES domain identity; the shared lifecycle in
+`run.sh` proves apply → refresh zero → modify → refresh zero → restart → refresh
+zero → destroy → not-found for them too. `make test-aws-terraform` reports 88
+checks.
+
+Defects found and fixed while adding wave 2: ECS `DescribeClusters` omitted
+`tags` and `settings` (a permanent diff for `aws_ecs_cluster`), and
+`ECS.UpdateClusterSettings` was not routed.
+
+Deferred to the C1 ledger (Terraform cannot drive these against the current
+emulator without more emulator work or a live executor):
+
+- **ELBv2 target group** — the provider calls `ModifyTargetGroupAttributes`,
+  which is not registered (`ELBv2.UnknownAction`).
+- **Cognito user pool** — the provider's create read hung after
+  `CreateUserPool` (no response → plugin timeout).
+- **EMR / EMR-EKS clusters**, **AWS Config**, **Firehose**, **ACM
+  certificate**, **EKS** — need a live executor or auxiliary resources
+  (EMR steps, delivery stream destinations) beyond the fixture's scope.
+
 ## Keeping it green
 
 1. Run `make aws-conformance` after changing a route, a handler or a CFN
