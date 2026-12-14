@@ -171,6 +171,10 @@ var formatters = map[string]func(region, accountID, name string) string{
 	},
 	// ACM
 	"acm-certificate": func(r, a, n string) string { return fmt.Sprintf("arn:aws:acm:%s:%s:certificate/%s", r, a, n) },
+	// ACM Private CA
+	"acmpca-certificate-authority": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:acm-pca:%s:%s:certificate-authority/%s", r, a, n)
+	},
 	// Firehose
 	"firehose-stream": func(r, a, n string) string {
 		return fmt.Sprintf("arn:aws:firehose:%s:%s:deliverystream/%s", r, a, n)

@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -116,7 +117,7 @@ func notFound(msg string) error {
 }
 
 func caARN(region, account, id string) string {
-	return fmt.Sprintf("arn:aws:acm-pca:%s:%s:certificate-authority/%s", region, account, id)
+	return arn.ResourceID(region, account)("acmpca-certificate-authority", id)
 }
 
 func certARN(caARN, id string) string {
