@@ -489,6 +489,12 @@ test: ## Run all unit tests with the race detector  (no server needed)
 test-aws: ## Run AWS + shared unit tests (excludes internal/gcp — mirrors CI test-aws)
 	go test -race $$(go list ./internal/... | grep -v '/internal/gcp/')
 
+aws-conformance: ## Regenerate docs/aws/conformance/{inventory.csv,gap-report.md} from the AWS tree
+	go run ./tools/awsconformance
+
+test-aws-conformance: ## Run the AWS conformance scanner unit tests
+	go test -race ./tools/awsconformance/
+
 test-sdk: ## Plugin SDK (nested module sdk/): vet + race tests
 	cd sdk && go vet ./... && go test -race -count=1 ./...
 
