@@ -3,13 +3,14 @@ package engine_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
-	"jaiscloud/internal/clock"
-		"jaiscloud/internal/aws/provider/stepfunctions/asl"
+	"jaiscloud/internal/aws/provider/stepfunctions/asl"
 	"jaiscloud/internal/aws/provider/stepfunctions/engine"
 	sfnstore "jaiscloud/internal/aws/store/stepfunctions"
+	"jaiscloud/internal/clock"
 )
 
 // mockDispatcher is a no-op dispatcher that echoes params as output.
@@ -233,6 +234,76 @@ func TestEngine_Shutdown_CancelsInflight(t *testing.T) {
 	exec, _ := store.GetExecution(execARN)
 	if exec.Status == sfnstore.ExecutionStatusRunning {
 		t.Errorf("execution still running after shutdown")
+	}
+}
+
+func TestEngine_Stop_MarksAbortedOnce(t *testing.T) {
+	eng, store, _ := newTestEngine(t)
+	def := `{"StartAt":"W","States":{"W":{"Type":"Wait","Seconds":60,"End":true}}}`
+	execARN := startExec(t, store, eng, "sm1", def, `{}`)
+
+	// Let the execution enter the Wait state, as a real StopExecution would.
+	time.Sleep(50 * time.Millisecond)
+	eng.Stop(execARN, "ManualStop", "test stop")
+
+	exec := waitTerminal(t, store, execARN, 3*time.Second)
+	if exec.Status != sfnstore.ExecutionStatusAborted {
+		t.Fatalf("status = %s, want ABORTED", exec.Status)
+	}
+	if exec.Error != "ManualStop" {
+		t.Errorf("error = %q, want ManualStop", exec.Error)
+	}
+	if exec.Cause != "test stop" {
+		t.Errorf("cause = %q, want %q", exec.Cause, "test stop")
+	}
+
+	history, err := store.GetExecutionHistory(execARN, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aborted, failed, succeeded := 0, 0, 0
+	for _, ev := range history {
+		switch ev.Type {
+		case "ExecutionAborted":
+			aborted++
+		case "ExecutionFailed":
+			failed++
+		case "ExecutionSucceeded":
+			succeeded++
+		}
+	}
+	if aborted != 1 || failed != 0 || succeeded != 0 {
+		t.Fatalf("terminal events: aborted=%d failed=%d succeeded=%d, want 1/0/0", aborted, failed, succeeded)
+	}
+	if last := history[len(history)-1]; last.Type != "ExecutionAborted" {
+		t.Errorf("last event = %q, want ExecutionAborted", last.Type)
+	}
+}
+
+func TestFinalizeExecution_IsOneShot(t *testing.T) {
+	store := sfnstore.NewMemoryStepFunctionsStore()
+	const arn = "arn:aws:states:us-east-1:000000000000:execution:test:one-shot"
+	if err := store.StartExecution(&sfnstore.Execution{
+		Name: "one-shot", ARN: arn, StateMachineARN: "sm1",
+		Status: sfnstore.ExecutionStatusRunning, StartDate: clock.RealNow(),
+		History: []sfnstore.HistoryEvent{},
+	}); err != nil {
+		t.Fatalf("StartExecution: %v", err)
+	}
+
+	if err := store.FinalizeExecution(arn, sfnstore.ExecutionStatusAborted, "", "ManualStop", "stop"); err != nil {
+		t.Fatalf("first FinalizeExecution: %v", err)
+	}
+	if err := store.FinalizeExecution(arn, sfnstore.ExecutionStatusFailed, "", "States.Timeout", "late"); !errors.Is(err, sfnstore.ErrExecutionTerminal) {
+		t.Fatalf("second FinalizeExecution error = %v, want ErrExecutionTerminal", err)
+	}
+
+	exec, err := store.GetExecution(arn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec.Status != sfnstore.ExecutionStatusAborted || exec.Error != "ManualStop" {
+		t.Errorf("status/error = %s/%q, want ABORTED/ManualStop", exec.Status, exec.Error)
 	}
 }
 

@@ -95,14 +95,18 @@ func (e *ExecutionEngine) Stop(execARN, errCode, cause string) {
 	if !ok {
 		return
 	}
-	_ = e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusAborted, "", errCode, cause)
-	_ = e.store.AppendHistory(execARN, sfnstore.HistoryEvent{
-		Type: "ExecutionAborted",
-		ExecutionAbortedEventDetails: &sfnstore.ExecutionAbortedEventDetails{
-			Error: errCode,
-			Cause: cause,
-		},
-	})
+	// Only append the abort event when this Stop wins the terminal transition;
+	// a late Stop against a finished execution must not add a second terminal
+	// event.
+	if err := e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusAborted, "", errCode, cause); err == nil {
+		_ = e.store.AppendHistory(execARN, sfnstore.HistoryEvent{
+			Type: "ExecutionAborted",
+			ExecutionAbortedEventDetails: &sfnstore.ExecutionAbortedEventDetails{
+				Error: errCode,
+				Cause: cause,
+			},
+		})
+	}
 	cancel()
 }
 
@@ -177,7 +181,10 @@ func (e *ExecutionEngine) runExecution(ctx context.Context, execARN string, def 
 	for currentStateName != "" {
 		select {
 		case <-ctx.Done():
-			// Cancelled externally — check if already finalized by Stop()
+			// Cancelled externally — Stop() usually finalizes the execution as
+			// ABORTED before cancelling. FinalizeExecution is a one-shot
+			// transition, so this only applies to a still-RUNNING execution
+			// (for example a TimeoutSeconds expiry).
 			_ = e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusAborted, "", "States.Timeout", ctx.Err().Error())
 			return
 		default:
@@ -223,7 +230,11 @@ func (e *ExecutionEngine) runExecution(ctx context.Context, execARN string, def 
 
 	// Execution succeeded
 	outputJSON := mustJSON(currentDoc)
-	_ = e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusSucceeded, outputJSON, "", "")
+	if err := e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusSucceeded, outputJSON, "", ""); err != nil {
+		// Already terminal (a concurrent Stop won), so do not append a second
+		// terminal event or emit success logs for an aborted execution.
+		return
+	}
 	_ = e.store.AppendHistory(execARN, sfnstore.HistoryEvent{
 		Type: "ExecutionSucceeded",
 		ExecutionSucceededEventDetails: &sfnstore.ExecutionSucceededEventDetails{
@@ -338,7 +349,12 @@ func (e *ExecutionEngine) evaluateState(
 }
 
 func (e *ExecutionEngine) failExecution(execARN, errCode, cause string) {
-	_ = e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusFailed, "", errCode, cause)
+	if err := e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusFailed, "", errCode, cause); err != nil {
+		// The execution is already terminal (StopExecution finalized it as
+		// ABORTED, or a concurrent completion won) or was deleted; appending an
+		// ExecutionFailed event would contradict the terminal status.
+		return
+	}
 	_ = e.store.AppendHistory(execARN, sfnstore.HistoryEvent{
 		Type: "ExecutionFailed",
 		ExecutionFailedEventDetails: &sfnstore.ExecutionFailedEventDetails{

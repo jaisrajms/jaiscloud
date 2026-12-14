@@ -441,13 +441,19 @@ func (s *MemoryStepFunctionsStore) AppendHistory(execARN string, event HistoryEv
 	return nil
 }
 
-// FinalizeExecution marks an execution as SUCCEEDED or FAILED with output/error.
+// FinalizeExecution marks a RUNNING execution as SUCCEEDED or FAILED with
+// output/error. It is a one-shot terminal transition: once the execution is
+// terminal (including a Stop's ABORTED), it returns ErrExecutionTerminal and
+// leaves the existing status, timestamps and error intact.
 func (s *MemoryStepFunctionsStore) FinalizeExecution(arn string, status ExecutionStatus, output, errCode, cause string) error {
 	s.mu.Lock()
 	defer s.unlockAndNotify()
 	e, ok := s.executions[arn]
 	if !ok {
 		return &SFNError{Code: "ExecutionDoesNotExist", Message: "Execution does not exist", Status: 400}
+	}
+	if e.Status != ExecutionStatusRunning {
+		return ErrExecutionTerminal
 	}
 	t := now()
 	e.Status = status
@@ -668,6 +674,11 @@ func (s *MemoryStepFunctionsStore) Restore(_ context.Context, r io.Reader) error
 }
 
 // ─── Errors ───────────────────────────────────────────────────────────────────
+
+// ErrExecutionTerminal is returned by FinalizeExecution when the execution has
+// already reached a terminal state. A late engine completion or a second Stop
+// must not overwrite the terminal status or append a contradictory event.
+var ErrExecutionTerminal = errors.New("execution already terminal")
 
 type SFNError struct {
 	Code    string
