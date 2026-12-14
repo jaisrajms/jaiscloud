@@ -11,11 +11,11 @@ Terraform and SDK round-trip suites.
 |---|---|
 | Services inventoried | 46 |
 | Registered operations | 1249 |
-| Findings | 14 |
+| Findings | 13 |
 | Terraform resource blocks / services | 49 / 16 |
 | Registered CloudFormation handlers | 45 |
-| Operations with a unit test | 300 (24%) |
-| Operations referenced by an integration test | 972 (77%) |
+| Operations with a unit test | 311 (24%) |
+| Operations referenced by an integration test | 979 (78%) |
 | Unclassified route prefixes | 0 |
 | Duplicate route definitions | 0 |
 | Orphan handler references | 0 |
@@ -24,7 +24,7 @@ Terraform and SDK round-trip suites.
 
 | AC | Area | Findings | High+critical |
 |---|---|---:|---:|
-| AC1 | create semantics | 1 | 1 |
+| AC1 | create semantics | 0 | 0 |
 | AC2 | field round-trip | 0 | 0 |
 | AC3 | identity and references | 1 | 0 |
 | AC4 | tags | 0 | 0 |
@@ -40,7 +40,7 @@ Terraform and SDK round-trip suites.
 | Severity | Findings |
 |---|---:|
 | critical | 0 |
-| high | 1 |
+| high | 0 |
 | medium | 11 |
 | low | 2 |
 
@@ -54,20 +54,19 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 
 | # | AC | Severity | Service | Operation | Finding | Evidence | Wave |
 |---:|---|---|---|---|---|---|---|
-| 1 | AC1 | high | sns | Notification.CreatePlatformApplication | Create writes through Upsert/saveEntry without a duplicate lookup or conflict path | CreatePlatformApplication has a name-like request field but no Get/List/exists/AlreadyExi… | A1 |
-| 2 | AC3 | medium | lambda |  | ARN constructed outside internal/aws/arn formatters | arn = "arn:aws:lambda:" + nr.Region + ":" + nr.AccountID + ":function:" + name | A2 |
-| 3 | AC7 | medium | rds | RDS.ModifyDBCluster | EnabledCloudwatchLogsExports cannot be cleared by an empty value | assignment is guarded by a non-empty check and no else/clear path handles empty input | A3 |
-| 4 | AC8 | medium | apigateway | Gateway.UpdateStage | AWS::ApiGateway::Stage maps 2 of the provider's request fields (4 missing) | missing: Tags, patchOperations | B3 |
-| 5 | AC8 | medium | ec2 | Compute.CreateRouteTable | AWS::EC2::RouteTable maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
-| 6 | AC8 | medium | ec2 | Compute.CreateSecurityGroup | AWS::EC2::SecurityGroup maps 3 of the provider's request fields (4 missing) | missing: Tags | B3 |
-| 7 | AC8 | medium | ec2 | Compute.CreateSubnet | AWS::EC2::Subnet maps 3 of the provider's request fields (5 missing) | missing: MapPublicIpOnLaunch, Tags | B3 |
-| 8 | AC8 | medium | ec2 | Compute.CreateVpc | AWS::EC2::VPC maps 1 of the provider's request fields (3 missing) | missing: InstanceTenancy, Tags | B3 |
-| 9 | AC8 | medium | ecs | ECS.CreateCluster | AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing) | missing: tags | B3 |
-| 10 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
-| 11 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
-| 12 | AC8 | medium | sqs | Queue.CreateQueue | AWS::SQS::Queue maps 2 of the provider's request fields (3 missing) | missing: Tags | B3 |
-| 13 | AC8 | low | apigateway | Gateway.CreateDeployment | AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing) | missing: description | B3 |
-| 14 | AC8 | low | s3 | Object.CreateBucket | AWS::S3::Bucket maps 0 of the provider's request fields (1 missing) | missing: LocationConstraint | B3 |
+| 1 | AC3 | medium | lambda |  | ARN constructed outside internal/aws/arn formatters | arn = "arn:aws:lambda:" + nr.Region + ":" + nr.AccountID + ":function:" + name | A2 |
+| 2 | AC7 | medium | rds | RDS.ModifyDBCluster | EnabledCloudwatchLogsExports cannot be cleared by an empty value | assignment is guarded by a non-empty check and no else/clear path handles empty input | A3 |
+| 3 | AC8 | medium | apigateway | Gateway.UpdateStage | AWS::ApiGateway::Stage maps 2 of the provider's request fields (4 missing) | missing: Tags, patchOperations | B3 |
+| 4 | AC8 | medium | ec2 | Compute.CreateRouteTable | AWS::EC2::RouteTable maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
+| 5 | AC8 | medium | ec2 | Compute.CreateSecurityGroup | AWS::EC2::SecurityGroup maps 3 of the provider's request fields (4 missing) | missing: Tags | B3 |
+| 6 | AC8 | medium | ec2 | Compute.CreateSubnet | AWS::EC2::Subnet maps 3 of the provider's request fields (5 missing) | missing: MapPublicIpOnLaunch, Tags | B3 |
+| 7 | AC8 | medium | ec2 | Compute.CreateVpc | AWS::EC2::VPC maps 1 of the provider's request fields (3 missing) | missing: InstanceTenancy, Tags | B3 |
+| 8 | AC8 | medium | ecs | ECS.CreateCluster | AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing) | missing: tags | B3 |
+| 9 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
+| 10 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
+| 11 | AC8 | medium | sqs | Queue.CreateQueue | AWS::SQS::Queue maps 2 of the provider's request fields (3 missing) | missing: Tags | B3 |
+| 12 | AC8 | low | apigateway | Gateway.CreateDeployment | AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing) | missing: description | B3 |
+| 13 | AC8 | low | s3 | Object.CreateBucket | AWS::S3::Bucket maps 0 of the provider's request fields (1 missing) | missing: LocationConstraint | B3 |
 
 ## Service coverage
 
@@ -101,21 +100,21 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | glue | full | 51 | 0 | 32 | no |
 | iam | full | 85 | 40 | 70 | yes |
 | kinesis | full | 32 | 14 | 27 | yes |
-| kms | full | 44 | 20 | 35 | yes |
+| kms | full | 44 | 20 | 36 | yes |
 | lambda | full | 60 | 19 | 34 | no |
 | logs | full | 38 | 13 | 34 | yes |
 | monitoring | full | 29 | 0 | 14 | no |
 | rds | metadata | 43 | 13 | 35 | yes |
 | redshift | metadata | 14 | 0 | 8 | no |
 | redshift-data | metadata | 6 | 6 | 6 | yes |
-| redshift-serverless | metadata | 13 | 0 | 10 | no |
+| redshift-serverless | metadata | 13 | 3 | 11 | no |
 | resource-groups | metadata | 8 | 0 | 8 | no |
 | route53 | metadata | 24 | 7 | 22 | yes |
 | s3 | full | 106 | 52 | 87 | yes |
 | secretsmanager | full | 20 | 10 | 18 | no |
-| sns | full | 37 | 12 | 20 | yes |
+| sns | full | 37 | 18 | 25 | yes |
 | sqs | full | 23 | 15 | 22 | yes |
-| ssm | full | 13 | 8 | 13 | no |
+| ssm | full | 13 | 10 | 13 | no |
 | states | full | 33 | 13 | 30 | yes |
 | sts | metadata | 8 | 0 | 8 | no |
 | tagging | metadata | 5 | 0 | 5 | no |
@@ -172,18 +171,12 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 
 ### Coverage gaps
 
-- Services with no unit test: 25: account, acm, apigateway, backup, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, execute-api, firehose, glue, monitoring, … (+5)
+- Services with no unit test: 24: account, acm, apigateway, backup, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, execute-api, firehose, glue, monitoring, … (+4)
 - Services with no integration test: 2: eks, execute-api
 - Services with no Terraform case: 30: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecr, ecs, eks, elasticache, elasticloadbalancing, email, emr, emr-containers, events, execute-api, firehose, … (+10)
-- Operations with neither unit nor integration coverage: 256: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+231)
+- Operations with neither unit nor integration coverage: 248: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+223)
 
 ## Findings by AC ID
-
-### AC1 — create semantics (1)
-
-- **Notification.CreatePlatformApplication** `internal/aws/provider/notification/platform.go:31` (high, medium confidence) — Create writes through Upsert/saveEntry without a duplicate lookup or conflict path  
-  evidence: CreatePlatformApplication has a name-like request field but no Get/List/exists/AlreadyExists path before the write  
-  recommended wave: A1
 
 ### AC3 — identity and references (1)
 

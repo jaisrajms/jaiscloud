@@ -588,6 +588,14 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	}
 	name = extractFunctionName(name)
 
+	// CreateFunction is not an upsert: a second create for an existing function
+	// is the AWS ResourceConflictException and leaves the held function as it is.
+	if _, existsErr := p.loadConfig(ctx, nr.AccountID, nr.Region, name); existsErr == nil {
+		return nil, model.NewProviderError("ResourceConflictException", "Function already exists: "+name, 409)
+	} else if !errors.Is(existsErr, store.ErrNotFound) {
+		return nil, existsErr
+	}
+
 	runtime := strParam(nr.Params, "Runtime")
 	if runtime == "" {
 		runtime = "provided"

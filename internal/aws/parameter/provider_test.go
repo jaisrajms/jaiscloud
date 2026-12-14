@@ -92,6 +92,96 @@ func TestParameterProvider_Overwrite(t *testing.T) {
 	assert.Equal(t, int64(2), param["Version"])
 }
 
+// ─── Create semantics and tags ────────────────────────────────────────────────
+
+func parameterTags(t *testing.T, routes map[string]provider.HandlerFunc, name string) map[string]string {
+	t.Helper()
+	out := callParam(t, routes, "ListTagsForResource", map[string]any{"ResourceId": name})
+	tags := map[string]string{}
+	for _, raw := range out["TagList"].([]map[string]string) {
+		tags[raw["Key"]] = raw["Value"]
+	}
+	return tags
+}
+
+func TestParameterProvider_CreateTagsReadBack(t *testing.T) {
+	p := newParamProvider(t)
+	routes := p.Routes()
+
+	callParam(t, routes, "PutParameter", map[string]any{
+		"Name": "/tagged", "Type": "String", "Value": "v1",
+		"Tags": []any{
+			map[string]any{"Key": "env", "Value": "prod"},
+			map[string]any{"Key": "team", "Value": "platform"},
+		},
+	})
+
+	assert.Equal(t, map[string]string{"env": "prod", "team": "platform"}, parameterTags(t, routes, "/tagged"))
+}
+
+// A second create without Overwrite is the AWS ParameterAlreadyExists refusal and
+// leaves the held parameter (value, version and tags) untouched.
+func TestParameterProvider_DuplicateCreateRejectedWithoutMutation(t *testing.T) {
+	p := newParamProvider(t)
+	routes := p.Routes()
+
+	callParam(t, routes, "PutParameter", map[string]any{
+		"Name": "/dup", "Type": "String", "Value": "v1",
+		"Tags": []any{map[string]any{"Key": "env", "Value": "prod"}},
+	})
+
+	_, err := routes["Parameter.PutParameter"](context.Background(), pnr(map[string]any{
+		"Name": "/dup", "Type": "String", "Value": "clobbered",
+		"Tags": []any{map[string]any{"Key": "env", "Value": "dev"}},
+	}))
+	require.Error(t, err)
+	var perr *model.ProviderError
+	require.ErrorAs(t, err, &perr)
+	assert.Equal(t, "ParameterAlreadyExists", perr.Code)
+	assert.Equal(t, 400, perr.HTTPStatus)
+
+	param := callParam(t, routes, "GetParameter", map[string]any{"Name": "/dup"})["Parameter"].(map[string]any)
+	assert.Equal(t, "v1", param["Value"])
+	assert.Equal(t, int64(1), param["Version"])
+	assert.Equal(t, map[string]string{"env": "prod"}, parameterTags(t, routes, "/dup"))
+}
+
+// AWS points callers at AddTagsToResource for an existing parameter, so an
+// overwrite that omits Tags must preserve the tags the create stored.
+func TestParameterProvider_OverwritePreservesTags(t *testing.T) {
+	p := newParamProvider(t)
+	routes := p.Routes()
+
+	callParam(t, routes, "PutParameter", map[string]any{
+		"Name": "/keep-tags", "Type": "String", "Value": "v1",
+		"Tags": []any{map[string]any{"Key": "env", "Value": "prod"}},
+	})
+
+	callParam(t, routes, "PutParameter", map[string]any{
+		"Name": "/keep-tags", "Type": "String", "Value": "v2", "Overwrite": true,
+	})
+
+	assert.Equal(t, map[string]string{"env": "prod"}, parameterTags(t, routes, "/keep-tags"))
+}
+
+// A supplied tag set is applied on overwrite rather than merging stale keys.
+func TestParameterProvider_OverwriteWithTagsReplaces(t *testing.T) {
+	p := newParamProvider(t)
+	routes := p.Routes()
+
+	callParam(t, routes, "PutParameter", map[string]any{
+		"Name": "/replace-tags", "Type": "String", "Value": "v1",
+		"Tags": []any{map[string]any{"Key": "env", "Value": "prod"}},
+	})
+
+	callParam(t, routes, "PutParameter", map[string]any{
+		"Name": "/replace-tags", "Type": "String", "Value": "v2", "Overwrite": true,
+		"Tags": []any{map[string]any{"Key": "team", "Value": "platform"}},
+	})
+
+	assert.Equal(t, map[string]string{"team": "platform"}, parameterTags(t, routes, "/replace-tags"))
+}
+
 // ─── GetParameters ────────────────────────────────────────────────────────────
 
 func TestParameterProvider_GetParameters(t *testing.T) {
