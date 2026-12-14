@@ -19,8 +19,11 @@ func TestStoreAndLoadCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storeCode: %v", err)
 	}
-	if len(sha) != 64 {
-		t.Errorf("expected 64-char hex sha256, got %d chars", len(sha))
+	if len(sha) != 44 {
+		t.Errorf("expected 44-char base64 sha256, got %d chars", len(sha))
+	}
+	if sha != "Sn1YwBvPvNpd0G9c7sJJM38jhwZ7KRNvSS1llYgmIP0=" {
+		t.Errorf("unexpected CodeSha256 %q", sha)
 	}
 	if size != int64(len(original)) {
 		t.Errorf("size: got %d want %d", size, len(original))

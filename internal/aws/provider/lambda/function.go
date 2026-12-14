@@ -4,6 +4,7 @@ package lambda
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,29 +188,43 @@ func validateLambdaTimeout(t int) error {
 // ─── data models ──────────────────────────────────────────────────────────────
 
 type functionConfig struct {
-	FunctionName        string            `json:"FunctionName"`
-	FunctionArn         string            `json:"FunctionArn"`
-	Runtime             string            `json:"Runtime"`
-	Role                string            `json:"Role"`
-	Handler             string            `json:"Handler"`
-	Description         string            `json:"Description"`
-	Timeout             int               `json:"Timeout"`
-	MemorySize          int               `json:"MemorySize"`
-	State               string            `json:"State"`
-	LastModified        string            `json:"LastModified"`
-	RevisionId          string            `json:"RevisionId"`
-	CodeSize            int64             `json:"CodeSize"`
-	CodeSha256          string            `json:"CodeSha256,omitempty"`
-	BlobKey             string            `json:"BlobKey,omitempty"`
-	Environment         map[string]string `json:"Environment,omitempty"`
-	Tags                map[string]string `json:"Tags,omitempty"`
-	ReservedConcurrency *int              `json:"ReservedConcurrency,omitempty"`
-	VersionCounter      int64             `json:"VersionCounter,omitempty"`
-	Layers              []string          `json:"Layers,omitempty"` // layer version ARNs
-	PackageType         string            `json:"PackageType,omitempty"`
-	Architectures       []string          `json:"Architectures,omitempty"`
-	EphemeralStorage    map[string]any    `json:"EphemeralStorage,omitempty"`
-	TracingConfig       map[string]any    `json:"TracingConfig,omitempty"`
+	FunctionName               string            `json:"FunctionName"`
+	FunctionArn                string            `json:"FunctionArn"`
+	Runtime                    string            `json:"Runtime"`
+	Role                       string            `json:"Role"`
+	Handler                    string            `json:"Handler"`
+	Description                string            `json:"Description"`
+	Timeout                    int               `json:"Timeout"`
+	MemorySize                 int               `json:"MemorySize"`
+	State                      string            `json:"State"`
+	LastModified               string            `json:"LastModified"`
+	RevisionId                 string            `json:"RevisionId"`
+	CodeSize                   int64             `json:"CodeSize"`
+	CodeSha256                 string            `json:"CodeSha256,omitempty"`
+	BlobKey                    string            `json:"BlobKey,omitempty"`
+	Environment                map[string]string `json:"Environment,omitempty"`
+	Tags                       map[string]string `json:"Tags,omitempty"`
+	ReservedConcurrency        *int              `json:"ReservedConcurrency,omitempty"`
+	VersionCounter             int64             `json:"VersionCounter,omitempty"`
+	Layers                     []string          `json:"Layers,omitempty"` // layer version ARNs
+	PackageType                string            `json:"PackageType,omitempty"`
+	Architectures              []string          `json:"Architectures,omitempty"`
+	EphemeralStorage           map[string]any    `json:"EphemeralStorage,omitempty"`
+	TracingConfig              map[string]any    `json:"TracingConfig,omitempty"`
+	VpcConfig                  *vpcConfig        `json:"VpcConfig,omitempty"`
+	LastUpdateStatus           string            `json:"LastUpdateStatus,omitempty"`
+	LastUpdateStatusReason     string            `json:"LastUpdateStatusReason,omitempty"`
+	LastUpdateStatusReasonCode string            `json:"LastUpdateStatusReasonCode,omitempty"`
+	// LastUpdateStartedAt drives the short InProgress window. It is internal
+	// state (stripped from the wire by cfgToWire) but must survive a restart.
+	LastUpdateStartedAt time.Time `json:"_lastUpdateStartedAt,omitempty"`
+}
+
+type vpcConfig struct {
+	SubnetIds               []string `json:"SubnetIds"`
+	SecurityGroupIds        []string `json:"SecurityGroupIds"`
+	VpcId                   string   `json:"VpcId,omitempty"`
+	Ipv6AllowedForDualStack bool     `json:"Ipv6AllowedForDualStack"`
 }
 
 type versionEntry struct {
@@ -386,11 +401,40 @@ func (p *FunctionProvider) resolveConfig(ctx context.Context, account, region, n
 	return cfg, a.FunctionVersion, err
 }
 
+// normalizeCodeSha256 accepts digests persisted by older builds (lowercase
+// hex) and converts them to the base64 form AWS uses on the wire.
+func normalizeCodeSha256(s string) string {
+	if len(s) != 64 {
+		return s
+	}
+	raw, err := hex.DecodeString(s)
+	if err != nil {
+		return s
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
 // cfgToWire converts a functionConfig to the wire map.
 func cfgToWire(cfg functionConfig) map[string]any {
 	var m map[string]any
 	b, _ := json.Marshal(cfg)
 	json.Unmarshal(b, &m)
+	// LastUpdateStartedAt is emulator bookkeeping, never an AWS field.
+	delete(m, "_lastUpdateStartedAt")
+	if cfg.CodeSha256 != "" {
+		m["CodeSha256"] = normalizeCodeSha256(cfg.CodeSha256)
+	}
+	// State and LastUpdateStatus are mandatory on every configuration response.
+	if cfg.State == "" {
+		m["State"] = "Active"
+	}
+	if cfg.LastUpdateStatus == "" {
+		m["LastUpdateStatus"] = "Successful"
+	}
+	if m["LastUpdateStatus"] == "Successful" {
+		delete(m, "LastUpdateStatusReason")
+		delete(m, "LastUpdateStatusReasonCode")
+	}
 	if cfg.Environment != nil {
 		m["Environment"] = map[string]any{"Variables": cfg.Environment}
 	}
@@ -417,6 +461,119 @@ func cfgToWire(cfg functionConfig) map[string]any {
 		m["TracingConfig"] = map[string]any{"Mode": "PassThrough"}
 	}
 	return m
+}
+
+// lambdaUpdateWindow is how long a configuration/code update reports
+// LastUpdateStatus InProgress before reads settle it to Successful. AWS also
+// rejects a second update while one is in progress.
+const lambdaUpdateWindow = time.Second
+
+// parseVpcConfig converts the request VpcConfig block into the stored form.
+func parseVpcConfig(params map[string]any) *vpcConfig {
+	raw, ok := params["VpcConfig"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	vc := &vpcConfig{
+		SubnetIds:        stringSliceParam(raw["SubnetIds"]),
+		SecurityGroupIds: stringSliceParam(raw["SecurityGroupIds"]),
+	}
+	if vc.SubnetIds == nil {
+		vc.SubnetIds = []string{}
+	}
+	if vc.SecurityGroupIds == nil {
+		vc.SecurityGroupIds = []string{}
+	}
+	if v, ok := raw["Ipv6AllowedForDualStack"].(bool); ok {
+		vc.Ipv6AllowedForDualStack = v
+	}
+	if len(vc.SubnetIds) == 0 && len(vc.SecurityGroupIds) == 0 {
+		return nil
+	}
+	return vc
+}
+
+// subnetVPCID derives the VPC of a Lambda VpcConfig from its first subnet,
+// which is the same value AWS reports on the configuration.
+func (p *FunctionProvider) subnetVPCID(ctx context.Context, account, region, subnetID string) string {
+	if subnetID == "" {
+		return ""
+	}
+	entries, err := p.resources.List(ctx, account, region, "ec2_subnet", "")
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		var sn struct {
+			SubnetId string `json:"SubnetId"`
+			VpcId    string `json:"VpcId"`
+		}
+		if json.Unmarshal(e.Data, &sn) != nil {
+			continue
+		}
+		if (sn.SubnetId != "" && sn.SubnetId == subnetID) || e.ID == subnetID {
+			return sn.VpcId
+		}
+	}
+	return ""
+}
+
+// applyVpcConfig stores the requested VPC settings, deriving VpcId from the
+// first subnet. An empty SubnetIds list removes the VPC configuration.
+func (p *FunctionProvider) applyVpcConfig(ctx context.Context, account, region string, params map[string]any, cfg *functionConfig) {
+	if _, present := params["VpcConfig"]; !present {
+		return
+	}
+	vc := parseVpcConfig(params)
+	if vc == nil {
+		cfg.VpcConfig = nil
+		return
+	}
+	if len(vc.SubnetIds) > 0 {
+		vc.VpcId = p.subnetVPCID(ctx, account, region, vc.SubnetIds[0])
+	}
+	cfg.VpcConfig = vc
+}
+
+// settleUpdateStatus moves an update that has been InProgress past the window
+// to Successful. Business state, so it uses the simulated clock.
+func (p *FunctionProvider) settleUpdateStatus(ctx context.Context, account, region string, cfg *functionConfig) {
+	if cfg.LastUpdateStatus != "InProgress" {
+		return
+	}
+	if !cfg.LastUpdateStartedAt.IsZero() && clock.Now().Sub(cfg.LastUpdateStartedAt) < lambdaUpdateWindow {
+		return
+	}
+	cfg.LastUpdateStatus = "Successful"
+	cfg.LastUpdateStatusReason = ""
+	cfg.LastUpdateStatusReasonCode = ""
+	cfg.LastUpdateStartedAt = time.Time{}
+	if err := p.saveConfig(ctx, account, region, *cfg); err != nil {
+		return
+	}
+}
+
+func (p *FunctionProvider) loadSettledConfig(ctx context.Context, account, region, name string) (functionConfig, error) {
+	cfg, err := p.loadConfig(ctx, account, region, name)
+	if err != nil {
+		return cfg, err
+	}
+	p.settleUpdateStatus(ctx, account, region, &cfg)
+	return cfg, nil
+}
+
+// beginUpdate marks a function as being updated and reports a conflicting
+// update the way AWS does while the previous one is still in progress.
+func (p *FunctionProvider) beginUpdate(cfg *functionConfig) error {
+	if cfg.LastUpdateStatus == "InProgress" {
+		return model.NewProviderError("ResourceConflictException",
+			"The operation cannot be performed at this time. An update is in progress for resource: "+cfg.FunctionArn, 409)
+	}
+	cfg.LastUpdateStatus = "InProgress"
+	cfg.LastUpdateStatusReason = "The function is being updated."
+	cfg.LastUpdateStatusReasonCode = ""
+	cfg.LastUpdateStartedAt = clock.Now()
+	return nil
 }
 
 // ─── Core CRUD ────────────────────────────────────────────────────────────────
@@ -492,6 +649,7 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		Timeout:          timeout,
 		MemorySize:       memSize,
 		State:            "Active",
+		LastUpdateStatus: "Successful",
 		LastModified:     clock.Now().Format(time.RFC3339),
 		RevisionId:       "1",
 		Environment:      parseEnvVars(nr.Params),
@@ -502,6 +660,7 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		EphemeralStorage: ephemeralStorage,
 		TracingConfig:    tracingConfig,
 	}
+	p.applyVpcConfig(ctx, nr.AccountID, nr.Region, nr.Params, &cfg)
 
 	var zipBytes []byte
 	if zf, ok := nr.Params["Code"].(map[string]any); ok {
@@ -510,11 +669,11 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		}
 	}
 	if len(zipBytes) > 0 {
-		sha256hex, codeSize, blobKey, err := p.storeCode(ctx, nr.AccountID, name, "$LATEST", zipBytes)
+		codeSha, codeSize, blobKey, err := p.storeCode(ctx, nr.AccountID, name, "$LATEST", zipBytes)
 		if err != nil {
 			return nil, fmt.Errorf("lambda: store code: %w", err)
 		}
-		cfg.CodeSha256 = sha256hex
+		cfg.CodeSha256 = codeSha
 		cfg.CodeSize = codeSize
 		cfg.BlobKey = blobKey
 	}
@@ -554,6 +713,9 @@ func (p *FunctionProvider) GetFunction(ctx context.Context, nr *model.Normalized
 	if err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
 	}
+	if resolvedVersion == "$LATEST" {
+		p.settleUpdateStatus(ctx, nr.AccountID, nr.Region, &cfg)
+	}
 	wire := cfgToWire(cfg)
 	wire["Version"] = resolvedVersion
 	tags := cfg.Tags
@@ -573,6 +735,9 @@ func (p *FunctionProvider) GetFunctionConfiguration(ctx context.Context, nr *mod
 	cfg, resolvedVersion, err := p.resolveConfig(ctx, nr.AccountID, nr.Region, name, qualifier)
 	if err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+	}
+	if resolvedVersion == "$LATEST" {
+		p.settleUpdateStatus(ctx, nr.AccountID, nr.Region, &cfg)
 	}
 	wire := cfgToWire(cfg)
 	wire["Version"] = resolvedVersion
@@ -601,6 +766,7 @@ func (p *FunctionProvider) ListFunctions(ctx context.Context, nr *model.Normaliz
 	for _, e := range entries {
 		var cfg functionConfig
 		if json.Unmarshal(e.Data, &cfg) == nil {
+			p.settleUpdateStatus(ctx, nr.AccountID, nr.Region, &cfg)
 			functions = append(functions, cfgToWire(cfg))
 		}
 	}
@@ -622,9 +788,12 @@ func (p *FunctionProvider) ListFunctions(ctx context.Context, nr *model.Normaliz
 
 func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
+	cfg, err := p.loadSettledConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+	}
+	if err := p.beginUpdate(&cfg); err != nil {
+		return nil, err
 	}
 	if r := strParam(nr.Params, "Role"); r != "" {
 		cfg.Role = r
@@ -641,6 +810,7 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 	if layers := parseLayerARNs(nr.Params); layers != nil {
 		cfg.Layers = layers
 	}
+	p.applyVpcConfig(ctx, nr.AccountID, nr.Region, nr.Params, &cfg)
 	if t, ok := nr.Params["Timeout"]; ok {
 		var newTimeout int
 		switch v := t.(type) {
@@ -663,9 +833,12 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 
 func (p *FunctionProvider) UpdateFunctionCode(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
+	cfg, err := p.loadSettledConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+	}
+	if err := p.beginUpdate(&cfg); err != nil {
+		return nil, err
 	}
 	cfg.LastModified = clock.Now().Format(time.RFC3339)
 	var zipBytes []byte
@@ -673,11 +846,11 @@ func (p *FunctionProvider) UpdateFunctionCode(ctx context.Context, nr *model.Nor
 		zipBytes, _ = base64.StdEncoding.DecodeString(zf)
 	}
 	if len(zipBytes) > 0 {
-		sha256hex, codeSize, blobKey, err := p.storeCode(ctx, nr.AccountID, cfg.FunctionName, "$LATEST", zipBytes)
+		codeSha, codeSize, blobKey, err := p.storeCode(ctx, nr.AccountID, cfg.FunctionName, "$LATEST", zipBytes)
 		if err != nil {
 			return nil, fmt.Errorf("lambda: store code: %w", err)
 		}
-		cfg.CodeSha256 = sha256hex
+		cfg.CodeSha256 = codeSha
 		cfg.CodeSize = codeSize
 		cfg.BlobKey = blobKey
 	}
@@ -929,9 +1102,17 @@ func (p *FunctionProvider) loadVersion(ctx context.Context, account, region, nam
 
 func (p *FunctionProvider) PublishVersion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	cfg, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
+	cfg, err := p.loadSettledConfig(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
+	}
+	if cfg.LastUpdateStatus == "InProgress" {
+		// Publishing while an update is still winding down is fine; the version
+		// copies the settled configuration rather than the transient status.
+		cfg.LastUpdateStatus = "Successful"
+		cfg.LastUpdateStatusReason = ""
+		cfg.LastUpdateStatusReasonCode = ""
+		cfg.LastUpdateStartedAt = time.Time{}
 	}
 	cfg.VersionCounter++
 	versionStr := strconv.FormatInt(cfg.VersionCounter, 10)
@@ -1375,6 +1556,26 @@ func (p *FunctionProvider) savePolicy(ctx context.Context, account, region, name
 	return p.resources.Upsert(ctx, account, region, entry)
 }
 
+// permissionPolicyKey namespaces a resource policy by qualifier. AWS keeps a
+// separate policy for $LATEST, each published version and each alias, and the
+// unqualified GetPolicy only reads the $LATEST policy.
+func permissionPolicyKey(name, qualifier string) string {
+	if qualifier == "" || qualifier == "$LATEST" {
+		return name
+	}
+	return name + ":" + qualifier
+}
+
+// permissionResourceARN returns the resource ARN a permission statement names:
+// the qualified ARN when the permission was added to an alias or version.
+func (p *FunctionProvider) permissionResourceARN(nr *model.NormalizedRequest, name, qualifier string) string {
+	arn := p.functionARN(nr, name)
+	if qualifier != "" && qualifier != "$LATEST" {
+		arn += ":" + qualifier
+	}
+	return arn
+}
+
 func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	statementID := strParam(nr.Params, "StatementId")
@@ -1385,9 +1586,10 @@ func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.Normaliz
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
 	}
 
+	qualifier := strParam(nr.Params, "Qualifier")
 	principal := strParam(nr.Params, "Principal")
 	action := strParam(nr.Params, "Action")
-	functionARN := p.functionARN(nr, name)
+	functionARN := p.permissionResourceARN(nr, name, qualifier)
 
 	stmt := policyStatement{
 		Sid:    statementID,
@@ -1404,7 +1606,8 @@ func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.Normaliz
 		}
 	}
 
-	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, name)
+	policyKey := permissionPolicyKey(name, qualifier)
+	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, policyKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1416,7 +1619,7 @@ func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.Normaliz
 		}
 	}
 	doc.Statement = append(filtered, stmt)
-	if err := p.savePolicy(ctx, nr.AccountID, nr.Region, name, doc); err != nil {
+	if err := p.savePolicy(ctx, nr.AccountID, nr.Region, policyKey, doc); err != nil {
 		return nil, err
 	}
 
@@ -1429,8 +1632,10 @@ func (p *FunctionProvider) AddPermission(ctx context.Context, nr *model.Normaliz
 func (p *FunctionProvider) RemovePermission(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
 	statementID := strParam(nr.Params, "_statement_id")
+	qualifier := strParam(nr.Params, "Qualifier")
+	policyKey := permissionPolicyKey(name, qualifier)
 
-	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, name)
+	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, policyKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1441,7 +1646,7 @@ func (p *FunctionProvider) RemovePermission(ctx context.Context, nr *model.Norma
 		}
 	}
 	doc.Statement = filtered
-	if err := p.savePolicy(ctx, nr.AccountID, nr.Region, name, doc); err != nil {
+	if err := p.savePolicy(ctx, nr.AccountID, nr.Region, policyKey, doc); err != nil {
 		return nil, err
 	}
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
@@ -1452,7 +1657,9 @@ func (p *FunctionProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRe
 	if _, err := p.loadConfig(ctx, nr.AccountID, nr.Region, name); err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Function not found: "+name)
 	}
-	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, name)
+	qualifier := strParam(nr.Params, "Qualifier")
+	policyKey := permissionPolicyKey(name, qualifier)
+	doc, err := p.loadPolicy(ctx, nr.AccountID, nr.Region, policyKey)
 	if err != nil {
 		return nil, err
 	}

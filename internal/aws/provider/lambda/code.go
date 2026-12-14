@@ -3,6 +3,7 @@ package lambda
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 
@@ -18,9 +19,11 @@ func layerBlobKey(account, layerName string, version int64) string {
 	return fmt.Sprintf("lambda/layer/%s/%s/%d.zip", account, layerName, version)
 }
 
-func (p *FunctionProvider) storeCode(ctx context.Context, account, funcName, versionID string, zipBytes []byte) (sha256hex string, codeSize int64, blobKey string, err error) {
+// storeCode stores a function package and returns the CodeSha256 value in the
+// form AWS reports it: the base64 encoding of the SHA-256 digest, not hex.
+func (p *FunctionProvider) storeCode(ctx context.Context, account, funcName, versionID string, zipBytes []byte) (codeSha256 string, codeSize int64, blobKey string, err error) {
 	sum := sha256.Sum256(zipBytes)
-	sha256hex = hex.EncodeToString(sum[:])
+	codeSha256 = base64.StdEncoding.EncodeToString(sum[:])
 	codeSize = int64(len(zipBytes))
 	blobKey = blobKeyFor(account, funcName, versionID)
 	err = p.blobs.Put(ctx, "lambda-code", blobKey, zipBytes)
