@@ -498,8 +498,9 @@ func (s *PostgresS3ObjectMetaStore) PutObjectVersion(ctx context.Context, bucket
 		  (bucket, key, version_id, is_delete_marker, is_latest, etag, crc32, size, content_type, last_modified, metadata, storage_class, encryption, kms_key_id, ssec_key_md5, lock_mode, lock_retain_until, legal_hold_status, acl, tags, checksum_algorithm, checksum_value)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
 		ON CONFLICT (bucket, key, version_id) DO UPDATE
-		  SET is_latest=$5, etag=$6, crc32=$7, size=$8, content_type=$9, last_modified=$10, metadata=$11,
-		      checksum_algorithm=$21, checksum_value=$22
+		  SET is_latest=$5, is_delete_marker=$4, etag=$6, crc32=$7, size=$8, content_type=$9, last_modified=$10, metadata=$11,
+		      storage_class=$12, encryption=$13, kms_key_id=$14, ssec_key_md5=$15, lock_mode=$16, lock_retain_until=$17,
+		      legal_hold_status=$18, acl=$19, tags=$20, checksum_algorithm=$21, checksum_value=$22
 	`, bucket, key, meta.VersionID, meta.IsDeleteMarker, true,
 		meta.ETag, meta.CRC32, meta.Size, meta.ContentType, meta.LastModified,
 		json.RawMessage(metaRaw), meta.StorageClass, meta.Encryption, meta.KMSKeyID, meta.SSECKeyMD5,
@@ -507,6 +508,14 @@ func (s *PostgresS3ObjectMetaStore) PutObjectVersion(ctx context.Context, bucket
 		meta.ChecksumAlgorithm, meta.ChecksumValue)
 	if err != nil {
 		return "", err
+	}
+	// A delete marker is not a current object. Removing the index row here keeps
+	// every caller (single DeleteObject, DeleteObjects, suspended null markers)
+	// consistent without each one having to remember the extra write.
+	if meta.IsDeleteMarker {
+		if _, err := s.pool.Exec(ctx, `DELETE FROM jc_s3_objects WHERE bucket=$1 AND key=$2`, bucket, key); err != nil {
+			return "", err
+		}
 	}
 	return meta.VersionID, nil
 }
@@ -550,20 +559,82 @@ func (s *PostgresS3ObjectMetaStore) GetObjectVersion(ctx context.Context, bucket
 }
 
 func (s *PostgresS3ObjectMetaStore) DeleteObjectVersion(ctx context.Context, bucket, key, versionID string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM jc_s3_object_versions WHERE bucket=$1 AND key=$2 AND version_id=$3`, bucket, key, versionID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx,
+		`DELETE FROM jc_s3_object_versions WHERE bucket=$1 AND key=$2 AND version_id=$3`,
+		bucket, key, versionID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("NoSuchVersion")
 	}
-	// Promote latest if needed.
-	s.pool.Exec(ctx, `
-		UPDATE jc_s3_object_versions SET is_latest=TRUE
+
+	// Recompute the newest remaining version. Trusting is_latest here would
+	// leave the index stale after deletes performed by older builds or after a
+	// non-latest version is removed.
+	var newestID string
+	var newestIsMarker bool
+	err = tx.QueryRow(ctx, `
+		SELECT version_id, is_delete_marker FROM jc_s3_object_versions
 		WHERE bucket=$1 AND key=$2
-		  AND last_modified = (SELECT MAX(last_modified) FROM jc_s3_object_versions WHERE bucket=$1 AND key=$2)
-	`, bucket, key)
-	return nil
+		ORDER BY last_modified DESC, version_id DESC
+		LIMIT 1
+	`, bucket, key).Scan(&newestID, &newestIsMarker)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_s3_objects WHERE bucket=$1 AND key=$2`, bucket, key); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	if err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE jc_s3_object_versions
+		SET is_latest = (version_id = $3)
+		WHERE bucket=$1 AND key=$2
+	`, bucket, key, newestID); err != nil {
+		return err
+	}
+
+	if newestIsMarker {
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_s3_objects WHERE bucket=$1 AND key=$2`, bucket, key); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+
+	// Promote the newest remaining object version into the current-object index.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO jc_s3_objects
+			(bucket, key, etag, crc32, size, content_type, last_modified, metadata,
+			 storage_class, version_id, tags, encryption, kms_key_id, ssec_key_md5,
+			 lock_mode, lock_retain_until, legal_hold_status, acl, checksum_algorithm, checksum_value)
+		SELECT bucket, key, etag, crc32, size, content_type, last_modified, metadata,
+			 storage_class, version_id, tags, encryption, kms_key_id, ssec_key_md5,
+			 lock_mode, lock_retain_until, legal_hold_status, acl, checksum_algorithm, checksum_value
+		FROM jc_s3_object_versions
+		WHERE bucket=$1 AND key=$2 AND version_id=$3
+		ON CONFLICT (bucket, key) DO UPDATE
+			SET etag=EXCLUDED.etag, crc32=EXCLUDED.crc32, size=EXCLUDED.size,
+			    content_type=EXCLUDED.content_type, last_modified=EXCLUDED.last_modified,
+			    metadata=EXCLUDED.metadata, storage_class=EXCLUDED.storage_class,
+			    version_id=EXCLUDED.version_id, tags=EXCLUDED.tags, encryption=EXCLUDED.encryption,
+			    kms_key_id=EXCLUDED.kms_key_id, ssec_key_md5=EXCLUDED.ssec_key_md5,
+			    lock_mode=EXCLUDED.lock_mode, lock_retain_until=EXCLUDED.lock_retain_until,
+			    legal_hold_status=EXCLUDED.legal_hold_status, acl=EXCLUDED.acl,
+			    checksum_algorithm=EXCLUDED.checksum_algorithm, checksum_value=EXCLUDED.checksum_value
+	`, bucket, key, newestID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *PostgresS3ObjectMetaStore) ListObjectVersions(ctx context.Context, bucket, prefix, keyMarker, _ string, maxKeys int) ([]ObjectMeta, bool, error) {

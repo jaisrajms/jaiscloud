@@ -2,6 +2,7 @@ package object
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -12,6 +13,47 @@ import (
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 )
+
+// isVersionedBucket reports whether a bucket keeps object versions.
+func isVersionedBucket(status string) bool {
+	return status == objectstore.VersioningEnabled || status == objectstore.VersioningSuspended
+}
+
+// latestVersionForKey returns the newest version record for exactly this key.
+// ListObjectVersions treats its argument as a prefix, so the key equality check
+// is required: a missing key must not resolve to another key that shares it as
+// a prefix.
+func (p *ObjectProvider) latestVersionForKey(ctx context.Context, bucket, key string) (objectstore.ObjectMeta, bool, error) {
+	versions, _, err := p.meta.ListObjectVersions(ctx, bucket, key, "", "", 1)
+	if err != nil {
+		return objectstore.ObjectMeta{}, false, err
+	}
+	if len(versions) == 0 || versions[0].Key != key {
+		return objectstore.ObjectMeta{}, false, fmt.Errorf("NoSuchVersion")
+	}
+	return versions[0], true, nil
+}
+
+// currentObjectMeta resolves the object a no-version read sees. The
+// current-object index is authoritative; when it has no row, a still-present
+// delete marker is reported so HeadObject can emit x-amz-delete-marker.
+func (p *ObjectProvider) currentObjectMeta(ctx context.Context, bucket, key string) (objectstore.ObjectMeta, bool, error) {
+	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
+	if err == nil {
+		return m, false, nil
+	}
+	if strings.Contains(err.Error(), "NoSuchBucket") {
+		return objectstore.ObjectMeta{}, false, err
+	}
+	vStatus, verr := p.meta.GetBucketVersioning(ctx, bucket)
+	if verr != nil || !isVersionedBucket(vStatus) {
+		return objectstore.ObjectMeta{}, false, err
+	}
+	if v, ok, verr := p.latestVersionForKey(ctx, bucket, key); verr == nil && ok {
+		return v, v.IsDeleteMarker, nil
+	}
+	return objectstore.ObjectMeta{}, false, err
+}
 
 // ─── Objects ──────────────────────────────────────────────────────────────────
 
@@ -244,46 +286,30 @@ func (p *ObjectProvider) GetObject(ctx context.Context, nr *model.NormalizedRequ
 
 	vStatus, _ := p.meta.GetBucketVersioning(ctx, bucket)
 	requestedVersionID := strParam(nr.Params, "versionId")
-	blobKey := key
 
 	var m objectstore.ObjectMeta
-	if vStatus == objectstore.VersioningEnabled || vStatus == objectstore.VersioningSuspended {
-		if requestedVersionID != "" {
-			var err error
-			m, err = p.meta.GetObjectVersion(ctx, bucket, key, requestedVersionID)
-			if err != nil {
-				return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
-			}
-			if m.IsDeleteMarker {
-				return nil, model.NewProviderError("MethodNotAllowed", "The specified method is not allowed against this resource", 405)
-			}
-			blobKey = blobKeyForVersion(key, m.VersionID)
-		} else {
-			versions, _, _ := p.meta.ListObjectVersions(ctx, bucket, key, "", "", 100)
-			var found *objectstore.ObjectMeta
-			for i := range versions {
-				if versions[i].Key == key {
-					found = &versions[i]
-					break
-				}
-			}
-			if found == nil {
-				return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
-			}
-			if found.IsDeleteMarker {
-				return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404).
-					WithData(map[string]any{"_delete_marker": true, "_version_id": found.VersionID})
-			}
-			m = *found
-			blobKey = blobKeyForVersion(key, m.VersionID)
+	if requestedVersionID != "" && isVersionedBucket(vStatus) {
+		var err error
+		m, err = p.meta.GetObjectVersion(ctx, bucket, key, requestedVersionID)
+		if err != nil {
+			return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
+		}
+		if m.IsDeleteMarker {
+			return nil, model.NewProviderError("MethodNotAllowed", "The specified method is not allowed against this resource", 405)
 		}
 	} else {
+		var isMarker bool
 		var err error
-		m, err = p.meta.GetObjectMeta(ctx, bucket, key)
+		m, isMarker, err = p.currentObjectMeta(ctx, bucket, key)
 		if err != nil {
 			return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
 		}
+		if isMarker {
+			return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404).
+				WithData(map[string]any{"_delete_marker": true, "_version_id": m.VersionID})
+		}
 	}
+	blobKey := blobKeyForVersion(key, m.VersionID)
 	// P4.2: SSE-C re-validation — the caller must supply the matching key
 	if err := checkSSECKey(nr, m, "_"); err != nil {
 		return nil, err
@@ -444,32 +470,26 @@ func (p *ObjectProvider) HeadObject(ctx context.Context, nr *model.NormalizedReq
 	vStatus, _ := p.meta.GetBucketVersioning(ctx, bucket)
 
 	var m objectstore.ObjectMeta
-	if vStatus == objectstore.VersioningEnabled || vStatus == objectstore.VersioningSuspended {
-		if requestedVersionID != "" {
-			vm, err := p.meta.GetObjectVersion(ctx, bucket, key, requestedVersionID)
-			if err != nil {
-				return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
-			}
-			if vm.IsDeleteMarker {
-				return nil, model.NewProviderError("MethodNotAllowed", "The specified method is not allowed against this resource", 405).
-					WithData(map[string]any{"_delete_marker": true, "_version_id": requestedVersionID})
-			}
-			m = vm
-		} else {
-			versions, _, _ := p.meta.ListObjectVersions(ctx, bucket, key, "", "", 1)
-			if len(versions) == 0 {
-				return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
-			}
-			if versions[0].IsDeleteMarker {
-				return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
-			}
-			m = versions[0]
+	if requestedVersionID != "" && isVersionedBucket(vStatus) {
+		vm, err := p.meta.GetObjectVersion(ctx, bucket, key, requestedVersionID)
+		if err != nil {
+			return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
 		}
+		if vm.IsDeleteMarker {
+			return nil, model.NewProviderError("MethodNotAllowed", "The specified method is not allowed against this resource", 405).
+				WithData(map[string]any{"_delete_marker": true, "_version_id": requestedVersionID})
+		}
+		m = vm
 	} else {
+		var isMarker bool
 		var err error
-		m, err = p.meta.GetObjectMeta(ctx, bucket, key)
+		m, isMarker, err = p.currentObjectMeta(ctx, bucket, key)
 		if err != nil {
 			return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
+		}
+		if isMarker {
+			return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404).
+				WithData(map[string]any{"_delete_marker": true, "_version_id": m.VersionID})
 		}
 	}
 	// SSE-C: HeadObject requires the customer key exactly as GetObject does.
@@ -516,7 +536,7 @@ func (p *ObjectProvider) DeleteObject(ctx context.Context, nr *model.NormalizedR
 
 	// P2-2: Versioning path
 	vStatus, _ := p.meta.GetBucketVersioning(ctx, bucket)
-	if vStatus == objectstore.VersioningEnabled {
+	if isVersionedBucket(vStatus) {
 		if requestedVersionID != "" {
 			// Delete a specific version — check lock before deleting.
 			m, err := p.meta.GetObjectVersion(ctx, bucket, key, requestedVersionID)
@@ -525,20 +545,31 @@ func (p *ObjectProvider) DeleteObject(ctx context.Context, nr *model.NormalizedR
 					return nil, lockErr
 				}
 			}
-			_ = p.meta.DeleteObjectVersion(ctx, bucket, key, requestedVersionID)
+			if delErr := p.meta.DeleteObjectVersion(ctx, bucket, key, requestedVersionID); delErr != nil {
+				return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
+			}
 			_ = p.blobs.Delete(ctx, bucket, blobKeyForVersion(key, requestedVersionID))
-			return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{
-				"_version_id": requestedVersionID,
-			}}, nil
+			data := map[string]any{"_version_id": requestedVersionID}
+			if err == nil && m.IsDeleteMarker {
+				data["_delete_marker"] = true
+			}
+			return &model.ProviderResponse{HTTPStatus: 204, Data: data}, nil
 		}
-		// No versionId: insert a delete marker.
+		// No versionId: insert a delete marker. Suspended buckets use the single
+		// "null" version slot, as AWS does.
 		marker := objectstore.ObjectMeta{
 			Key:            key,
 			IsDeleteMarker: true,
 			LastModified:   clock.Now(),
 			StorageClass:   "STANDARD",
 		}
-		markerID, _ := p.meta.PutObjectVersion(ctx, bucket, key, marker)
+		if vStatus == objectstore.VersioningSuspended {
+			marker.VersionID = "null"
+		}
+		markerID, err := p.meta.PutObjectVersion(ctx, bucket, key, marker)
+		if err != nil {
+			return nil, model.NewProviderError("InternalError", err.Error(), 500)
+		}
 		return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{
 			"_delete_marker": true,
 			"_version_id":    markerID,
@@ -595,8 +626,8 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	}
 	srcBucket, srcKey := parts[0], parts[1]
 
-	srcMeta, err := p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
-	if err != nil {
+	srcMeta, srcMarker, err := p.currentObjectMeta(ctx, srcBucket, srcKey)
+	if err != nil || srcMarker {
 		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
 	}
 
@@ -805,7 +836,7 @@ func (p *ObjectProvider) DeleteObjects(ctx context.Context, nr *model.Normalized
 		key, _ := km["Key"].(string)
 		versionID, _ := km["VersionId"].(string)
 
-		if vStatus == objectstore.VersioningEnabled || vStatus == objectstore.VersioningSuspended {
+		if isVersionedBucket(vStatus) {
 			if versionID != "" {
 				// Delete a specific version.
 				m, err := p.meta.GetObjectVersion(ctx, bucket, key, versionID)
@@ -832,7 +863,7 @@ func (p *ObjectProvider) DeleteObjects(ctx context.Context, nr *model.Normalized
 					continue
 				}
 				if !wasMarker {
-					_ = p.blobs.Delete(ctx, bucket, key)
+					_ = p.blobs.Delete(ctx, bucket, blobKeyForVersion(key, versionID))
 				}
 				entry := map[string]any{"Key": key, "VersionId": versionID}
 				if wasMarker {
@@ -841,10 +872,14 @@ func (p *ObjectProvider) DeleteObjects(ctx context.Context, nr *model.Normalized
 				}
 				deleted = append(deleted, entry)
 			} else {
-				// No versionId: create a delete marker.
+				// No versionId: create a delete marker. Suspended buckets use the
+				// single "null" version slot.
 				marker := objectstore.ObjectMeta{
 					Key:            key,
 					IsDeleteMarker: true,
+				}
+				if vStatus == objectstore.VersioningSuspended {
+					marker.VersionID = "null"
 				}
 				markerID, err := p.meta.PutObjectVersion(ctx, bucket, key, marker)
 				if err != nil {

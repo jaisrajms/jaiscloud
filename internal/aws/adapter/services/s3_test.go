@@ -475,6 +475,96 @@ func TestS3Decode_NotificationEventBridgeMarker(t *testing.T) {
 	assert.False(t, has, "absent element must not enable it")
 }
 
+func TestS3Encode_GetBucketNotificationConfiguration(t *testing.T) {
+	c := &S3Codec{}
+	nr := &model.NormalizedRequest{Action: "GetBucketNotificationConfiguration"}
+	data := map[string]any{
+		"QueueConfigurations": []map[string]any{{
+			"Id":       "q1",
+			"QueueArn": "arn:aws:sqs:us-east-1:000000000000:queue",
+			"Events":   []string{"s3:ObjectCreated:Put"},
+			"Filter": map[string]any{"S3Key": map[string]any{"FilterRules": []map[string]any{
+				{"Name": "prefix", "Value": "dev-"},
+			}}},
+		}},
+		"TopicConfigurations": []map[string]any{{
+			"Id":       "t1",
+			"TopicArn": "arn:aws:sns:us-east-1:000000000000:topic",
+			"Events":   []string{"s3:ObjectRemoved:*"},
+		}},
+		"LambdaConfigurations": []map[string]any{{
+			"Id":                "l1",
+			"LambdaFunctionArn": "arn:aws:lambda:us-east-1:000000000000:function:fn",
+			"Events":            []string{"s3:ObjectCreated:*"},
+		}},
+		"EventBridgeConfiguration": map[string]any{},
+	}
+	status, h, body := c.Encode(nr, &model.ProviderResponse{HTTPStatus: 200, Data: data})
+	assert.Equal(t, 200, status)
+	assert.Equal(t, "application/xml", h.Get("Content-Type"))
+	got := string(body)
+	for _, want := range []string{
+		"<NotificationConfiguration",
+		"<QueueConfiguration>",
+		"<Queue>arn:aws:sqs:us-east-1:000000000000:queue</Queue>",
+		"<Event>s3:ObjectCreated:Put</Event>",
+		"<Filter><S3Key><FilterRule><Name>prefix</Name><Value>dev-</Value></FilterRule></S3Key></Filter>",
+		"<TopicConfiguration>",
+		"<Topic>arn:aws:sns:us-east-1:000000000000:topic</Topic>",
+		"<CloudFunctionConfiguration>",
+		"<CloudFunction>arn:aws:lambda:us-east-1:000000000000:function:fn</CloudFunction>",
+		"<EventBridgeConfiguration/>",
+	} {
+		assert.Contains(t, got, want)
+	}
+}
+
+func TestS3Decode_DeleteObjectsVersionIds(t *testing.T) {
+	c := &S3Codec{}
+	body := []byte(`<Delete><Object><Key>a</Key><VersionId>v1</VersionId></Object><Object><Key>b</Key></Object></Delete>`)
+	req := newS3Req(http.MethodPost, "http://localhost:4566/b?delete", "localhost:4566")
+
+	nr, err := c.Decode(req, body)
+	require.NoError(t, err)
+	require.Equal(t, "DeleteObjects", nr.Action)
+	del, _ := nr.Params["Delete"].(map[string]any)
+	objs, _ := del["Object"].([]any)
+	require.Len(t, objs, 2)
+	first, _ := objs[0].(map[string]any)
+	second, _ := objs[1].(map[string]any)
+	assert.Equal(t, "a", first["Key"])
+	assert.Equal(t, "v1", first["VersionId"])
+	assert.Equal(t, "b", second["Key"])
+	_, has := second["VersionId"]
+	assert.False(t, has)
+}
+
+func TestS3EncodeError_DeleteMarkerHeaders(t *testing.T) {
+	c := &S3Codec{}
+	perr := model.NewProviderError("NoSuchKey", "The specified key does not exist", 404).
+		WithData(map[string]any{"_delete_marker": true, "_version_id": "v-marker"})
+	status, h, _ := c.EncodeError(&model.NormalizedRequest{Action: "HeadObject"}, perr)
+	assert.Equal(t, 404, status)
+	assert.Equal(t, "true", h.Get("x-amz-delete-marker"))
+	assert.Equal(t, "v-marker", h.Get("x-amz-version-id"))
+}
+
+func TestS3Encode_DeleteObjectsVersionResponse(t *testing.T) {
+	c := &S3Codec{}
+	nr := &model.NormalizedRequest{Action: "DeleteObjects"}
+	status, _, body := c.Encode(nr, &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{
+		"Deleted": []map[string]any{
+			{"Key": "k", "VersionId": "v1"},
+			{"Key": "m", "DeleteMarker": true, "DeleteMarkerVersionId": "v2"},
+		},
+	}})
+	assert.Equal(t, 200, status)
+	got := string(body)
+	assert.Contains(t, got, "<VersionId>v1</VersionId>")
+	assert.Contains(t, got, "<DeleteMarker>true</DeleteMarker>")
+	assert.Contains(t, got, "<DeleteMarkerVersionId>v2</DeleteMarkerVersionId>")
+}
+
 // ─── Empty response documents ─────────────────────────────────────────────────
 
 // TestS3Encode_DataLessResponseHasEmptyBody pins the wire shape of operations

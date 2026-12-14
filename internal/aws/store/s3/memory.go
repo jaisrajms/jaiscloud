@@ -166,14 +166,30 @@ func (s *MemoryS3ObjectMetaStore) PutObjectVersion(_ context.Context, bucket, ke
 	if meta.LastModified.IsZero() {
 		meta.LastModified = clock.Now()
 	}
-	// Mark all existing versions as not-latest.
 	existing := s.versions[bucket][key]
+	if vID == "null" {
+		// Suspended versioning has one "null" version slot per key: a new PUT
+		// replaces it instead of stacking duplicate null records.
+		kept := make([]ObjectMeta, 0, len(existing)+1)
+		for _, v := range existing {
+			if v.VersionID != "null" {
+				kept = append(kept, v)
+			}
+		}
+		existing = kept
+	}
+	// Mark all existing versions as not-latest.
 	for i := range existing {
 		existing[i].IsLatest = false
 	}
 	meta.IsLatest = true
 	// Prepend (newest first).
 	s.versions[bucket][key] = append([]ObjectMeta{meta}, existing...)
+	// A delete marker is not a current object: the key must disappear from the
+	// current-object index until a newer object version is written.
+	if meta.IsDeleteMarker {
+		delete(s.objects[bucket], key)
+	}
 	return vID, nil
 }
 
@@ -207,16 +223,31 @@ func (s *MemoryS3ObjectMetaStore) DeleteObjectVersion(_ context.Context, bucket,
 	defer s.mu.Unlock()
 	vs := s.versions[bucket][key]
 	for i, v := range vs {
-		if v.VersionID == versionID {
-			s.versions[bucket][key] = append(vs[:i], vs[i+1:]...)
-			// If we deleted the latest, mark next as latest.
-			remaining := s.versions[bucket][key]
-			if len(remaining) > 0 {
-				remaining[0].IsLatest = true
-				s.versions[bucket][key] = remaining
-			}
+		if v.VersionID != versionID {
+			continue
+		}
+		vs = append(vs[:i], vs[i+1:]...)
+		if len(vs) == 0 {
+			delete(s.versions[bucket], key)
+			delete(s.objects[bucket], key)
 			return nil
 		}
+		// Recompute the newest remaining version instead of trusting the
+		// previous IsLatest flags: deleting a non-latest version must leave the
+		// current object alone, and deleting the latest must promote the next.
+		for j := range vs {
+			vs[j].IsLatest = j == 0
+		}
+		s.versions[bucket][key] = vs
+		if vs[0].IsDeleteMarker {
+			delete(s.objects[bucket], key)
+		} else {
+			if s.objects[bucket] == nil {
+				s.objects[bucket] = make(map[string]ObjectMeta)
+			}
+			s.objects[bucket][key] = vs[0]
+		}
+		return nil
 	}
 	return fmt.Errorf("NoSuchVersion")
 }

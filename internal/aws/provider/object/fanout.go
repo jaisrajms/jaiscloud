@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	"jaiscloud/internal/aws/provider/queue"
+	"jaiscloud/internal/clock"
 )
 
 // S3SQSSender sends a message to an SQS queue for S3 notifications.
@@ -90,13 +90,13 @@ func buildS3EventRecord(bucket, key, eventName, etag string, size int64, region,
 }
 
 // dispatchS3Notification fans out an S3 event to all configured notification targets.
-func (p *ObjectProvider) dispatchS3Notification(_ context.Context, bucket, key, eventName, etag string, size int64, region, accountID string) {
-	raw, ok := p.notifStore.Load(bucket)
-	if !ok {
+func (p *ObjectProvider) dispatchS3Notification(ctx context.Context, bucket, key, eventName, etag string, size int64, region, accountID string) {
+	meta, err := p.meta.GetBucket(ctx, bucket)
+	if err != nil {
 		return
 	}
-	var cfg bucketNotificationConfig
-	if err := json.Unmarshal([]byte(raw.(string)), &cfg); err != nil {
+	cfg := notificationConfigFromMeta(meta[notificationConfigKey])
+	if cfg.isEmpty() {
 		return
 	}
 	now := clock.Now()
