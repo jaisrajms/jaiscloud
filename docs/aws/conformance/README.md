@@ -129,6 +129,27 @@ wave on each finding is the plan's fix wave:
 - B3 — CloudFormation property parity
 - C1 — the generated ledger and CI gate
 
+## A1 dispositions (create semantics)
+
+Wave A1 audited AC1/AC4/AC9 across the representative creates. The static
+finding it closed, the defects the audit found, and what stays open:
+
+| Item | Disposition | Evidence |
+|---|---|---|
+| AC1 `Notification.CreatePlatformApplication` | **Fixed** — explicit idempotent create (same ARN, one record, held attributes untouched) | The ARN is a function of `(Platform, Name)`, so a second create addresses the same application; attributes are changed through `SetPlatformApplicationAttributes`, the documented update action. The handler also lost `Platform`/`PlatformApplicationArn` at the wire layer and never encoded the result; both are fixed. |
+| `Notification.CreatePlatformEndpoint` (new, AC1/AC9) | **Fixed** — idempotent for the same token; re-registering a disabled endpoint succeeds without enabling it; `InvalidParameter` 400 for the same token with different requested attributes; `NotFound` 404 for a missing application | AWS answers the same endpoint ARN and refuses only a differing requested attribute set (`Endpoint … already exists with the same Token, but different attributes.`); the dev guide states a re-registration does not enable a disabled endpoint. |
+| `Parameter.PutParameter` overwrite (new, AC4) | **Fixed** — an overwrite leaves the stored tags alone (request tags are ignored) | The PutParameter reference points callers at `AddTagsToResource` to tag an existing parameter; an overwrite is not the tag API and previously cleared them. |
+| `RedshiftServerless.CreateWorkgroup` (new, AC1) | **Fixed** — duplicate name is `ConflictException` 409, namespace existence is `ResourceNotFoundException` 404 | The scanner skipped this handler because its wire members are lowerCamel; the create was a plain upsert. |
+| `Function.CreateFunction` (new, AC1) | **Fixed** — a second create for an existing function is `ResourceConflictException` 409 and does not overwrite it | CreateFunction is not an upsert; the held configuration must survive a refused duplicate. |
+| Not-found HTTP status (`NoSuchEntity`, `ResourceNotFoundException` on some reads) | Deferred to A2 | Most not-found paths still ride the shared 400 helper; AWS returns 404 for IAM and Lambda not-found. Codes are correct and pinned by tests. |
+| Secrets Manager `SecretId` as a full ARN | Deferred to A2 | Resolving a created secret by its returned ARN (which carries the random suffix) misses; reading by name works and is what A1 tests use. |
+| IAM `CreateAccessKey` quota/not-found validation | Deferred | No 2-key `LimitExceeded` or `NoSuchEntity` for an unknown user; not a name-duplicate create. |
+| Platform application write-only attributes | Deferred | `GetPlatformApplicationAttributes` returns `PlatformCredential`/`PlatformPrincipal`, which AWS withholds. |
+| Redshift Serverless one-workgroup-per-namespace conflict | Deferred | The name-duplicate conflict is implemented; the namespace-scoped conflict is not. |
+| Platform application/endpoint length validation | Deferred | Token and `CustomUserData` length/format rules are not enforced; `CustomUserData` > 2048 bytes is rejected and the platform catalog is enforced. |
+| Mobile-push publish to an endpoint | Deferred | `Publish` still requires `TopicArn` and `TargetArn` is not decoded, so publishing to a platform endpoint is not wired. |
+| Scanner AC1 blind spots | Recorded for C1 | `looksLikeParamKey` skips lowercase keys, so providers whose adapter forwards lowerCamel wire members (redshift-serverless) are not checked. `duplicateHandled` also treats any identifier named `exists` as a duplicate path, so an `UpsertAtomic` create whose callback names its boolean `exists` can be suppressed; review those by hand. |
+
 ## Keeping it green
 
 1. Run `make aws-conformance` after changing a route, a handler or a CFN
@@ -145,6 +166,13 @@ invariants (all services routed, all non-stub handlers located).
 ## Limits
 
 - Static only: no request is sent and no store is exercised.
+- The create-semantics check treats lowercase parameter keys as internal
+  normalization, so a provider that forwards lowerCamel wire members
+  (`redshift-serverless`) is skipped; those create paths are audited by hand.
+- `duplicateHandled` accepts an identifier named `exists` as evidence of a
+  duplicate path, so an `UpsertAtomic` create that names its callback boolean
+  `exists` is suppressed without a real conflict check. Review such handlers by
+  hand.
 - "Stored" means a matching field/key appears in reachable code, not that the
   stored value equals the request value.
 - The update-clearing check only considers slice, map, pointer and interface
