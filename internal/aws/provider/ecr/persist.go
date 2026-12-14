@@ -1,0 +1,76 @@
+package ecr
+
+import (
+	"bytes"
+	"context"
+
+	"jaiscloud/internal/model"
+	"jaiscloud/internal/store"
+)
+
+const rtECRState = "ecr_state"
+
+// ecrReadOnly lists actions that only read state; they restore the persisted
+// snapshot but never write one back.
+var ecrReadOnly = map[string]bool{
+	"ECR.DescribeRepositories":               true,
+	"ECR.BatchGetImage":                      true,
+	"ECR.ListImages":                         true,
+	"ECR.DescribeImages":                     true,
+	"ECR.BatchCheckLayerAvailability":        true,
+	"ECR.GetAuthorizationToken":              true,
+	"ECR.GetLifecyclePolicy":                 true,
+	"ECR.GetLifecyclePolicyPreview":          true,
+	"ECR.GetRepositoryPolicy":                true,
+	"ECR.ListTagsForResource":                true,
+	"ECR.DescribeImageScanFindings":          true,
+	"ECR.DescribePullThroughCacheRules":      true,
+	"ECR.GetRegistryPolicy":                  true,
+	"ECR.DescribeRegistry":                   true,
+	"ECR.DescribeRepositoriesForReplication": true,
+}
+
+// ensureLoaded restores the persisted repository snapshot on the first request.
+// The ECR store keeps all accounts and regions in one snapshot (as its
+// Snapshot/Restore already do), so one blob is stored per account under the
+// global region, matching the Logs provider.
+func (p *Provider) ensureLoaded(ctx context.Context, nr *model.NormalizedRequest) {
+	if p.resources == nil {
+		return
+	}
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
+	if p.loaded {
+		return
+	}
+	// An admin import restores the store directly; do not overwrite it with a
+	// staler ResourceStore snapshot.
+	if empty, err := p.store.IsEmpty(ctx); err == nil && !empty {
+		p.loaded = true
+		return
+	}
+	p.loaded = true
+	e, err := p.resources.Get(ctx, nr.AccountID, store.GlobalRegion, rtECRState, "state")
+	if err != nil {
+		return
+	}
+	_ = p.store.Restore(ctx, bytes.NewReader(e.Data))
+}
+
+// persist writes the current repository metadata snapshot through the
+// ResourceStore. Image manifests/layers are not stored here; lite mode has no
+// blob plane.
+func (p *Provider) persist(ctx context.Context, nr *model.NormalizedRequest) {
+	if p.resources == nil {
+		return
+	}
+	var buf bytes.Buffer
+	if err := p.store.Snapshot(ctx, &buf); err != nil {
+		return
+	}
+	_ = p.resources.Upsert(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{
+		Type: rtECRState,
+		ID:   "state",
+		Data: buf.Bytes(),
+	})
+}
