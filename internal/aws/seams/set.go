@@ -757,7 +757,7 @@ var _ cwlogs.KMSKeyResolver = (*KMS)(nil)
 func (s *Set) KMS() *KMS { return &KMS{s} }
 
 // ResolveKeyARN resolves a key ID, ARN, or alias to its canonical key ARN for
-// callers that store a KMS key reference (CloudWatch Logs).
+// callers that store a KMS key reference (DynamoDB SSE, CloudWatch Logs).
 func (k *KMS) ResolveKeyARN(ctx context.Context, accountID, region, keyID string) (string, error) {
 	if accountID == "" {
 		accountID = k.s.scope.Account

@@ -26,16 +26,26 @@ import (
 )
 
 // TableProvider handles all DynamoDB operations.
+// KMSKeyResolver resolves a KMS key ID, ARN, or alias to its key ARN. The KMS
+// seam implements it; tests can substitute a fake.
+type KMSKeyResolver interface {
+	ResolveKeyARN(ctx context.Context, accountID, region, keyID string) (string, error)
+}
+
 type TableProvider struct {
 	resources store.ResourceStore
 	items     dynamostore.DynamoDBItemStore
 	streams   *streamstore.MemoryStreamStore
 	ttlWorker *TTLWorker
+	kms       KMSKeyResolver
 }
 
 func New(resources store.ResourceStore, items dynamostore.DynamoDBItemStore) *TableProvider {
 	return &TableProvider{resources: resources, items: items}
 }
+
+// SetKMSResolver wires the resolver used for SSESpecification.KMSMasterKeyId.
+func (p *TableProvider) SetKMSResolver(r KMSKeyResolver) { p.kms = r }
 
 func NewWithStreams(resources store.ResourceStore, items dynamostore.DynamoDBItemStore, streams *streamstore.MemoryStreamStore) *TableProvider {
 	return &TableProvider{resources: resources, items: items, streams: streams}
@@ -150,6 +160,13 @@ type TTLSpecification struct {
 	Enabled       bool   `json:"Enabled"`
 }
 
+// SSESpecification is the persisted table encryption configuration.
+type SSESpecification struct {
+	Enabled        bool   `json:"Enabled"`
+	SSEType        string `json:"SSEType"`
+	KMSMasterKeyID string `json:"KMSMasterKeyId,omitempty"`
+}
+
 type tableSchema struct {
 	TableName              string              `json:"TableName"`
 	TableArn               string              `json:"TableArn"`
@@ -168,6 +185,7 @@ type tableSchema struct {
 	LatestStreamArn        string              `json:"LatestStreamArn"`
 	TTLSpec                *TTLSpecification   `json:"TTLSpec,omitempty"`
 	PITREnabled            bool                `json:"PITREnabled"`
+	SSE                    *SSESpecification   `json:"SSE,omitempty"`
 }
 
 func tableArn(nr *model.NormalizedRequest, name string) string {
@@ -239,6 +257,14 @@ func (p *TableProvider) CreateTable(ctx context.Context, nr *model.NormalizedReq
 		Tags:                   map[string]string{},
 	}
 	applyTableTags(ts.Tags, nr.Params["Tags"])
+
+	if _, present := nr.Params["SSESpecification"]; present {
+		sse, sseErr := p.parseSSE(ctx, nr)
+		if sseErr != nil {
+			return nil, sseErr
+		}
+		ts.SSE = sse
+	}
 
 	// Handle StreamSpecification at table creation time.
 	if ss, ok := nr.Params["StreamSpecification"].(map[string]any); ok {
@@ -325,6 +351,13 @@ func (p *TableProvider) UpdateTable(ctx context.Context, nr *model.NormalizedReq
 	}
 	if billing := strParam(nr.Params, "BillingMode"); billing != "" {
 		ts.BillingMode = billing
+	}
+	if _, present := nr.Params["SSESpecification"]; present {
+		sse, sseErr := p.parseSSE(ctx, nr)
+		if sseErr != nil {
+			return nil, sseErr
+		}
+		ts.SSE = sse
 	}
 	// Handle StreamSpecification.
 	if ss, ok := nr.Params["StreamSpecification"].(map[string]any); ok {
@@ -1258,6 +1291,14 @@ func tableDesc(ts tableSchema) map[string]any {
 		"TableSizeBytes":         ts.TableSizeBytes,
 		"CreationDateTime":       ts.CreationDateTime.Unix(),
 	}
+	if ts.SSE != nil && ts.SSE.Enabled {
+		desc := map[string]any{
+			"Status":          "ENABLED",
+			"SSEType":         ts.SSE.SSEType,
+			"KMSMasterKeyArn": ts.SSE.KMSMasterKeyID,
+		}
+		d["SSEDescription"] = desc
+	}
 	if ts.StreamEnabled {
 		d["StreamSpecification"] = map[string]any{
 			"StreamEnabled":  true,
@@ -1266,6 +1307,32 @@ func tableDesc(ts tableSchema) map[string]any {
 		d["LatestStreamArn"] = ts.LatestStreamArn
 	}
 	return d
+}
+
+// parseSSE converts DynamoDB's SSESpecification into the stored form, resolving
+// a key alias (for example alias/aws/dynamodb) to its key ARN.
+func (p *TableProvider) parseSSE(ctx context.Context, nr *model.NormalizedRequest) (*SSESpecification, error) {
+	raw, _ := nr.Params["SSESpecification"].(map[string]any)
+	enabled, _ := raw["Enabled"].(bool)
+	if !enabled {
+		return nil, nil
+	}
+	keyID, _ := raw["KMSMasterKeyId"].(string)
+	if keyID == "" {
+		keyID = "alias/aws/dynamodb"
+	}
+	if p.kms != nil {
+		resolved, err := p.kms.ResolveKeyARN(ctx, nr.AccountID, nr.Region, keyID)
+		if err != nil {
+			return nil, model.NewProviderError("KMSKeyNotFoundException", "The KMS key "+keyID+" does not exist", 400)
+		}
+		keyID = resolved
+	}
+	sseType, _ := raw["SSEType"].(string)
+	if sseType == "" {
+		sseType = "KMS"
+	}
+	return &SSESpecification{Enabled: true, SSEType: sseType, KMSMasterKeyID: keyID}, nil
 }
 
 func parseKeySchema(v any) []map[string]string {

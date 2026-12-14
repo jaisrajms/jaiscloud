@@ -851,6 +851,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	cleanup := func() {}
 
 	tableProvider := table.NewWithTTL(s.resources, s.dynamo, streams, string(cfg.Cloud), cfg.Region, cfg.AccountID, time.Hour)
+	tableProvider.SetKMSResolver(seamSet.KMS())
 
 	var keyStore keyprovider.KeyStore
 	if cfg.DSN != "" {

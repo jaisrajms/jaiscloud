@@ -45,8 +45,10 @@ provider "aws" {
   s3_use_path_style = true
 
   endpoints {
+    acmpca       = var.endpoint
     athena       = var.endpoint
     backup       = var.endpoint
+    dynamodb     = var.endpoint
     ec2          = var.endpoint
     iam          = var.endpoint
     kinesis      = var.endpoint
@@ -54,6 +56,7 @@ provider "aws" {
     logs         = var.endpoint
     rds          = var.endpoint
     redshiftdata = var.endpoint
+    route53      = var.endpoint
     s3           = var.endpoint
     sns          = var.endpoint
     sqs          = var.endpoint
