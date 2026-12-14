@@ -12,7 +12,10 @@ const (
 	RTDynamoDBStream = "dynamodb-stream"
 
 	// Lambda
-	RTLambdaFunction = "lambda-function"
+	RTLambdaFunction           = "lambda-function"
+	RTLambdaEventSourceMapping = "lambda-event-source-mapping"
+	RTLambdaCodeSigningConfig  = "lambda-code-signing-config"
+	RTLambdaLayerVersion       = "lambda-layer-version"
 
 	// SNS
 	RTSNSTopic        = "sns-topic"

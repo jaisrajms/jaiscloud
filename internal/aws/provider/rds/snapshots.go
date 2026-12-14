@@ -213,17 +213,44 @@ func saveRDSTags(ctx context.Context, res store.ResourceStore, account, region, 
 	_ = res.Upsert(ctx, account, region, entry)
 }
 
+// updateRDSTags performs an atomic read-modify-write of the tag map for one
+// resource so concurrent AddTagsToResource/RemoveTagsFromResource calls do not
+// clobber each other's changes.
+func (p *RelationalProvider) updateRDSTags(ctx context.Context, account, region, arn string, mutate func(map[string]string)) error {
+	_, err := p.resources.UpsertAtomic(ctx, account, region, rtRDSTags, arn,
+		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
+			tags := map[string]string{}
+			if exists && len(current.Data) > 0 {
+				if err := json.Unmarshal(current.Data, &tags); err != nil {
+					return store.ResourceEntry{}, err
+				}
+			}
+			if tags == nil {
+				tags = map[string]string{}
+			}
+			mutate(tags)
+			data, err := json.Marshal(tags)
+			if err != nil {
+				return store.ResourceEntry{}, err
+			}
+			return store.ResourceEntry{Data: data}, nil
+		})
+	return err
+}
+
 func (p *RelationalProvider) AddTagsToResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "ResourceName")
 	if !p.rdsResourceExists(ctx, nr.AccountID, nr.Region, arn) {
 		return nil, rdsResourceNotFound(arn)
 	}
 	newTags := extractRDSTags(nr.Params)
-	existing := loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, arn)
-	for k, v := range newTags {
-		existing[k] = v
+	if err := p.updateRDSTags(ctx, nr.AccountID, nr.Region, arn, func(existing map[string]string) {
+		for k, v := range newTags {
+			existing[k] = v
+		}
+	}); err != nil {
+		return nil, err
 	}
-	saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, arn, existing)
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -233,11 +260,13 @@ func (p *RelationalProvider) RemoveTagsFromResource(ctx context.Context, nr *mod
 		return nil, rdsResourceNotFound(arn)
 	}
 	keys := extractRDSTagKeys(nr.Params)
-	existing := loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, arn)
-	for _, k := range keys {
-		delete(existing, k)
+	if err := p.updateRDSTags(ctx, nr.AccountID, nr.Region, arn, func(existing map[string]string) {
+		for _, k := range keys {
+			delete(existing, k)
+		}
+	}); err != nil {
+		return nil, err
 	}
-	saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, arn, existing)
 	return provider.OK(map[string]any{}), nil
 }
 

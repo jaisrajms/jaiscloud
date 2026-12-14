@@ -52,6 +52,11 @@ func (p *FunctionProvider) CreateCodeSigningConfig(ctx context.Context, nr *mode
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: resTypeCodeSigning, ID: arn, Data: data}); err != nil {
 		return nil, err
 	}
+	if tags := extractLambdaTags(nr.Params["Tags"]); len(tags) > 0 {
+		if err := p.saveResourceTags(ctx, nr.AccountID, nr.Region, arn, tags); err != nil {
+			return nil, err
+		}
+	}
 	return &model.ProviderResponse{HTTPStatus: 201, Data: map[string]any{"CodeSigningConfig": cscToWire(csc)}}, nil
 }
 
@@ -88,6 +93,7 @@ func (p *FunctionProvider) UpdateCodeSigningConfig(ctx context.Context, nr *mode
 func (p *FunctionProvider) DeleteCodeSigningConfig(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "CodeSigningConfigArn")
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeCodeSigning, arn)
+	_ = p.deleteResourceTags(ctx, nr.AccountID, nr.Region, arn)
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }
 

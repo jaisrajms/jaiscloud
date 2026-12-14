@@ -35,6 +35,18 @@ func (c *LambdaCodec) Decode(r *http.Request, body []byte) (*model.NormalizedReq
 		params[k] = v
 	}
 
+	// Tag resource ARNs may contain a slash (the code-signing-config form).
+	// Recover the full ARN from the escaped path so the slash does not split
+	// the path segment before the handler sees it.
+	if action == "ListTags" || action == "TagResource" || action == "UntagResource" {
+		raw := stripLambdaAPIVersion(r.URL.EscapedPath())
+		if strings.HasPrefix(raw, "tags/") {
+			if arn, err := url.PathUnescape(strings.TrimPrefix(raw, "tags/")); err == nil && arn != "" {
+				params["_resource_arn"] = arn
+			}
+		}
+	}
+
 	if len(body) > 0 {
 		var decoded map[string]any
 		if json.Unmarshal(body, &decoded) == nil {

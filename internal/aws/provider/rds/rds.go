@@ -201,6 +201,73 @@ func rolesToWire(roles []rdsRole) []map[string]any {
 	return out
 }
 
+func dbInstanceNotFoundError() *model.ProviderError {
+	return &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
+}
+
+// updateDBInstance performs an atomic read-modify-write of a DB instance record.
+// Using UpsertAtomic for every mutation of the record (modifications, role
+// associations, status transitions) prevents concurrent writes from replacing
+// the record with a stale copy and losing each other's changes.
+func (p *RelationalProvider) updateDBInstance(ctx context.Context, account, region, id string, mutate func(*dbInstance) error) (dbInstance, error) {
+	var out dbInstance
+	_, err := p.resources.UpsertAtomic(ctx, account, region, rtDBInstance, id,
+		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
+			if !exists {
+				return store.ResourceEntry{}, dbInstanceNotFoundError()
+			}
+			var inst dbInstance
+			if err := json.Unmarshal(current.Data, &inst); err != nil {
+				return store.ResourceEntry{}, err
+			}
+			if err := mutate(&inst); err != nil {
+				return store.ResourceEntry{}, err
+			}
+			data, err := json.Marshal(inst)
+			if err != nil {
+				return store.ResourceEntry{}, err
+			}
+			out = inst
+			return store.ResourceEntry{Data: data}, nil
+		})
+	if err != nil {
+		return dbInstance{}, err
+	}
+	return out, nil
+}
+
+func dbClusterNotFoundError() *model.ProviderError {
+	return &model.ProviderError{Code: "DBClusterNotFoundFault", Message: "DB cluster not found", HTTPStatus: http.StatusNotFound}
+}
+
+// updateDBCluster is the cluster counterpart to updateDBInstance.
+func (p *RelationalProvider) updateDBCluster(ctx context.Context, account, region, id string, mutate func(*dbCluster) error) (dbCluster, error) {
+	var out dbCluster
+	_, err := p.resources.UpsertAtomic(ctx, account, region, rtDBCluster, id,
+		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
+			if !exists {
+				return store.ResourceEntry{}, dbClusterNotFoundError()
+			}
+			var c dbCluster
+			if err := json.Unmarshal(current.Data, &c); err != nil {
+				return store.ResourceEntry{}, err
+			}
+			if err := mutate(&c); err != nil {
+				return store.ResourceEntry{}, err
+			}
+			data, err := json.Marshal(c)
+			if err != nil {
+				return store.ResourceEntry{}, err
+			}
+			out = c
+			return store.ResourceEntry{Data: data}, nil
+		})
+	if err != nil {
+		return dbCluster{}, err
+	}
+	return out, nil
+}
+
 // ─── DB Instances ─────────────────────────────────────────────────────────────
 
 type dbInstance struct {
@@ -658,126 +725,119 @@ func (p *RelationalProvider) DescribeDBInstances(ctx context.Context, nr *model.
 
 func (p *RelationalProvider) ModifyDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "DBInstanceIdentifier")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
-	}
-	if err != nil {
-		return nil, err
-	}
-	var inst dbInstance
-	json.Unmarshal(e.Data, &inst)
 
 	applyImmediately := true
 	if _, ok := nr.Params["ApplyImmediately"]; ok {
 		applyImmediately = boolParam(nr.Params, "ApplyImmediately")
 	}
-	pending := map[string]any{}
-	setString := func(key string, dst *string) {
-		if v := strParam(nr.Params, key); v != "" {
-			pending[key] = v
-			if applyImmediately {
-				*dst = v
-			}
-		}
-	}
-	setInt := func(key string, dst *int) {
-		if _, ok := nr.Params[key]; ok {
-			if v := intParam(nr.Params, key, -1); v >= 0 {
+	var pendingWire map[string]any
+	inst, err := p.updateDBInstance(ctx, nr.AccountID, nr.Region, id, func(inst *dbInstance) error {
+		pending := map[string]any{}
+		setString := func(key string, dst *string) {
+			if v := strParam(nr.Params, key); v != "" {
 				pending[key] = v
 				if applyImmediately {
 					*dst = v
 				}
 			}
 		}
-	}
-	setBool := func(key string, dst *bool) {
-		if _, ok := nr.Params[key]; ok {
-			v := boolParam(nr.Params, key)
-			pending[key] = v
-			if applyImmediately {
-				*dst = v
-			}
-		}
-	}
-	setStringList := func(key string, prefixes []string, dst *[]string) {
-		for _, prefix := range prefixes {
-			if _, ok := nr.Params[prefix+".1"]; !ok {
-				continue
-			}
-			v := stringListParam(nr.Params, prefixes...)
-			pending[key] = v
-			if applyImmediately {
-				*dst = v
-			}
-			return
-		}
-	}
-
-	setString("DBInstanceClass", &inst.DBInstanceClass)
-	setString("EngineVersion", &inst.EngineVersion)
-	setInt("AllocatedStorage", &inst.AllocatedStorage)
-	setBool("MultiAZ", &inst.MultiAZ)
-	setInt("BackupRetentionPeriod", &inst.BackupRetentionPeriod)
-	setString("DBParameterGroupName", &inst.DBParameterGroupName)
-	setString("MasterUserPassword", &inst.MasterUserPassword)
-	setString("StorageType", &inst.StorageType)
-	setInt("Iops", &inst.Iops)
-	setInt("StorageThroughput", &inst.StorageThroughput)
-	setInt("MaxAllocatedStorage", &inst.MaxAllocatedStorage)
-	setString("CACertificateIdentifier", &inst.CACertificateIdentifier)
-	setInt("MonitoringInterval", &inst.MonitoringInterval)
-	setString("MonitoringRoleArn", &inst.MonitoringRoleArn)
-	setBool("EnablePerformanceInsights", &inst.PerformanceInsightsEnabled)
-	setString("PerformanceInsightsKMSKeyId", &inst.PerformanceInsightsKMSKeyId)
-	setInt("PerformanceInsightsRetentionPeriod", &inst.PerformanceInsightsRetentionPeriod)
-	setBool("EnableIAMDatabaseAuthentication", &inst.IAMDatabaseAuthenticationEnabled)
-	setBool("AutoMinorVersionUpgrade", &inst.AutoMinorVersionUpgrade)
-	setStringList("EnableCloudwatchLogsExports", []string{"EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"}, &inst.EnabledCloudwatchLogsExports)
-	if enabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.EnableLogTypes.member"); len(enabled) > 0 {
-		inst.EnabledCloudwatchLogsExports = enabled
-	}
-	if disabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.DisableLogTypes.member"); len(disabled) > 0 {
-		keep := inst.EnabledCloudwatchLogsExports[:0]
-		for _, existing := range inst.EnabledCloudwatchLogsExports {
-			remove := false
-			for _, d := range disabled {
-				if existing == d {
-					remove = true
-					break
+		setInt := func(key string, dst *int) {
+			if _, ok := nr.Params[key]; ok {
+				if v := intParam(nr.Params, key, -1); v >= 0 {
+					pending[key] = v
+					if applyImmediately {
+						*dst = v
+					}
 				}
 			}
-			if !remove {
-				keep = append(keep, existing)
+		}
+		setBool := func(key string, dst *bool) {
+			if _, ok := nr.Params[key]; ok {
+				v := boolParam(nr.Params, key)
+				pending[key] = v
+				if applyImmediately {
+					*dst = v
+				}
 			}
 		}
-		inst.EnabledCloudwatchLogsExports = keep
-	}
-	setBool("CopyTagsToSnapshot", &inst.CopyTagsToSnapshot)
-	setBool("DeletionProtection", &inst.DeletionProtection)
-	setString("OptionGroupName", &inst.OptionGroupName)
-	setBool("PubliclyAccessible", &inst.PubliclyAccessible)
-	setString("PreferredBackupWindow", &inst.PreferredBackupWindow)
-	setString("PreferredMaintenanceWindow", &inst.PreferredMaintenanceWindow)
-	setString("LicenseModel", &inst.LicenseModel)
-	setString("NetworkType", &inst.NetworkType)
-	setBool("CustomerOwnedIpEnabled", &inst.CustomerOwnedIpEnabled)
-	setBool("DedicatedLogVolume", &inst.DedicatedLogVolume)
-	setString("EngineLifecycleSupport", &inst.EngineLifecycleSupport)
-	setString("DatabaseInsightsMode", &inst.DatabaseInsightsMode)
-	setString("CustomIamInstanceProfile", &inst.CustomIamInstanceProfile)
-	setStringList("VpcSecurityGroupIds", []string{"VpcSecurityGroupIds.VpcSecurityGroupId", "VpcSecurityGroupIds.member"}, &inst.VpcSecurityGroupIds)
-
-	var pendingWire map[string]any
-	if !applyImmediately {
-		pendingWire = make(map[string]any, len(pending))
-		for k, v := range pending {
-			pendingWire[k] = fmt.Sprintf("%v", v)
+		setStringList := func(key string, prefixes []string, dst *[]string) {
+			for _, prefix := range prefixes {
+				if _, ok := nr.Params[prefix+".1"]; !ok {
+					continue
+				}
+				v := stringListParam(nr.Params, prefixes...)
+				pending[key] = v
+				if applyImmediately {
+					*dst = v
+				}
+				return
+			}
 		}
-	}
 
-	data, _ := json.Marshal(inst)
-	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data}); err != nil {
+		setString("DBInstanceClass", &inst.DBInstanceClass)
+		setString("EngineVersion", &inst.EngineVersion)
+		setInt("AllocatedStorage", &inst.AllocatedStorage)
+		setBool("MultiAZ", &inst.MultiAZ)
+		setInt("BackupRetentionPeriod", &inst.BackupRetentionPeriod)
+		setString("DBParameterGroupName", &inst.DBParameterGroupName)
+		setString("MasterUserPassword", &inst.MasterUserPassword)
+		setString("StorageType", &inst.StorageType)
+		setInt("Iops", &inst.Iops)
+		setInt("StorageThroughput", &inst.StorageThroughput)
+		setInt("MaxAllocatedStorage", &inst.MaxAllocatedStorage)
+		setString("CACertificateIdentifier", &inst.CACertificateIdentifier)
+		setInt("MonitoringInterval", &inst.MonitoringInterval)
+		setString("MonitoringRoleArn", &inst.MonitoringRoleArn)
+		setBool("EnablePerformanceInsights", &inst.PerformanceInsightsEnabled)
+		setString("PerformanceInsightsKMSKeyId", &inst.PerformanceInsightsKMSKeyId)
+		setInt("PerformanceInsightsRetentionPeriod", &inst.PerformanceInsightsRetentionPeriod)
+		setBool("EnableIAMDatabaseAuthentication", &inst.IAMDatabaseAuthenticationEnabled)
+		setBool("AutoMinorVersionUpgrade", &inst.AutoMinorVersionUpgrade)
+		setStringList("EnableCloudwatchLogsExports", []string{"EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"}, &inst.EnabledCloudwatchLogsExports)
+		if enabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.EnableLogTypes.member"); len(enabled) > 0 {
+			inst.EnabledCloudwatchLogsExports = enabled
+		}
+		if disabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.DisableLogTypes.member"); len(disabled) > 0 {
+			keep := inst.EnabledCloudwatchLogsExports[:0]
+			for _, existing := range inst.EnabledCloudwatchLogsExports {
+				remove := false
+				for _, d := range disabled {
+					if existing == d {
+						remove = true
+						break
+					}
+				}
+				if !remove {
+					keep = append(keep, existing)
+				}
+			}
+			inst.EnabledCloudwatchLogsExports = keep
+		}
+		setBool("CopyTagsToSnapshot", &inst.CopyTagsToSnapshot)
+		setBool("DeletionProtection", &inst.DeletionProtection)
+		setString("OptionGroupName", &inst.OptionGroupName)
+		setBool("PubliclyAccessible", &inst.PubliclyAccessible)
+		setString("PreferredBackupWindow", &inst.PreferredBackupWindow)
+		setString("PreferredMaintenanceWindow", &inst.PreferredMaintenanceWindow)
+		setString("LicenseModel", &inst.LicenseModel)
+		setString("NetworkType", &inst.NetworkType)
+		setBool("CustomerOwnedIpEnabled", &inst.CustomerOwnedIpEnabled)
+		setBool("DedicatedLogVolume", &inst.DedicatedLogVolume)
+		setString("EngineLifecycleSupport", &inst.EngineLifecycleSupport)
+		setString("DatabaseInsightsMode", &inst.DatabaseInsightsMode)
+		setString("CustomIamInstanceProfile", &inst.CustomIamInstanceProfile)
+		setStringList("VpcSecurityGroupIds", []string{"VpcSecurityGroupIds.VpcSecurityGroupId", "VpcSecurityGroupIds.member"}, &inst.VpcSecurityGroupIds)
+
+		pendingWire = nil
+		if !applyImmediately {
+			pendingWire = make(map[string]any, len(pending))
+			for k, v := range pending {
+				pendingWire[k] = fmt.Sprintf("%v", v)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -808,72 +868,49 @@ func (p *RelationalProvider) DeleteDBInstance(ctx context.Context, nr *model.Nor
 
 func (p *RelationalProvider) RebootDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "DBInstanceIdentifier")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
-	}
+	inst, err := p.updateDBInstance(ctx, nr.AccountID, nr.Region, id, func(inst *dbInstance) error {
+		inst.DBInstanceStatus = "available"
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var inst dbInstance
-	json.Unmarshal(e.Data, &inst)
-	inst.DBInstanceStatus = "rebooting"
-	data, _ := json.Marshal(inst)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data})
-	inst.DBInstanceStatus = "available"
-	data, _ = json.Marshal(inst)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data})
 	return provider.OK(map[string]any{"DBInstanceRebooted": inst.toWire()}), nil
 }
 
 func (p *RelationalProvider) StartDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "DBInstanceIdentifier")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
-	}
+	inst, err := p.updateDBInstance(ctx, nr.AccountID, nr.Region, id, func(inst *dbInstance) error {
+		inst.DBInstanceStatus = "available"
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var inst dbInstance
-	json.Unmarshal(e.Data, &inst)
-	inst.DBInstanceStatus = "available"
-	data, _ := json.Marshal(inst)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data})
 	return provider.OK(map[string]any{"DBInstanceStarted": inst.toWire()}), nil
 }
 
 func (p *RelationalProvider) StopDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "DBInstanceIdentifier")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
-	}
+	inst, err := p.updateDBInstance(ctx, nr.AccountID, nr.Region, id, func(inst *dbInstance) error {
+		inst.DBInstanceStatus = "stopped"
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var inst dbInstance
-	json.Unmarshal(e.Data, &inst)
-	inst.DBInstanceStatus = "stopped"
-	data, _ := json.Marshal(inst)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data})
 	return provider.OK(map[string]any{"DBInstanceStopped": inst.toWire()}), nil
 }
 
 func (p *RelationalProvider) PromoteReadReplica(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "DBInstanceIdentifier")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
-	}
+	inst, err := p.updateDBInstance(ctx, nr.AccountID, nr.Region, id, func(inst *dbInstance) error {
+		inst.ReadReplicaSourceDBInstanceIdentifier = ""
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var inst dbInstance
-	json.Unmarshal(e.Data, &inst)
-	inst.ReadReplicaSourceDBInstanceIdentifier = ""
-	data, _ := json.Marshal(inst)
-	p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data})
 	return provider.OK(map[string]any{"DBInstancePromoted": inst.toWire()}), nil
 }
 
@@ -944,25 +981,16 @@ func (p *RelationalProvider) AddRoleToDBInstance(ctx context.Context, nr *model.
 	id := strParam(nr.Params, "DBInstanceIdentifier")
 	roleArn := strParam(nr.Params, "RoleArn")
 	featureName := strParam(nr.Params, "FeatureName")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
-	}
-	if err != nil {
-		return nil, err
-	}
-	var inst dbInstance
-	if err := json.Unmarshal(e.Data, &inst); err != nil {
-		return nil, err
-	}
-	for _, r := range inst.AssociatedRoles {
-		if roleKeyMatch(r, roleArn, featureName) {
-			return nil, &model.ProviderError{Code: "DBInstanceRoleAlreadyExists", Message: "The IAM role is already associated with the DB instance with the same feature name", HTTPStatus: http.StatusBadRequest}
+	_, err := p.updateDBInstance(ctx, nr.AccountID, nr.Region, id, func(inst *dbInstance) error {
+		for _, r := range inst.AssociatedRoles {
+			if roleKeyMatch(r, roleArn, featureName) {
+				return &model.ProviderError{Code: "DBInstanceRoleAlreadyExists", Message: "The IAM role is already associated with the DB instance with the same feature name", HTTPStatus: http.StatusBadRequest}
+			}
 		}
-	}
-	inst.AssociatedRoles = append(inst.AssociatedRoles, rdsRole{RoleArn: roleArn, FeatureName: featureName, Status: "ACTIVE"})
-	data, _ := json.Marshal(inst)
-	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data}); err != nil {
+		inst.AssociatedRoles = append(inst.AssociatedRoles, rdsRole{RoleArn: roleArn, FeatureName: featureName, Status: "ACTIVE"})
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
@@ -972,30 +1000,21 @@ func (p *RelationalProvider) RemoveRoleFromDBInstance(ctx context.Context, nr *m
 	id := strParam(nr.Params, "DBInstanceIdentifier")
 	roleArn := strParam(nr.Params, "RoleArn")
 	featureName := strParam(nr.Params, "FeatureName")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
-	}
-	if err != nil {
-		return nil, err
-	}
-	var inst dbInstance
-	if err := json.Unmarshal(e.Data, &inst); err != nil {
-		return nil, err
-	}
-	idx := -1
-	for i, r := range inst.AssociatedRoles {
-		if roleKeyMatch(r, roleArn, featureName) {
-			idx = i
-			break
+	_, err := p.updateDBInstance(ctx, nr.AccountID, nr.Region, id, func(inst *dbInstance) error {
+		idx := -1
+		for i, r := range inst.AssociatedRoles {
+			if roleKeyMatch(r, roleArn, featureName) {
+				idx = i
+				break
+			}
 		}
-	}
-	if idx < 0 {
-		return nil, &model.ProviderError{Code: "DBInstanceRoleNotFound", Message: "The IAM role is not associated with the DB instance for the given feature name", HTTPStatus: http.StatusBadRequest}
-	}
-	inst.AssociatedRoles = append(inst.AssociatedRoles[:idx], inst.AssociatedRoles[idx+1:]...)
-	data, _ := json.Marshal(inst)
-	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data}); err != nil {
+		if idx < 0 {
+			return &model.ProviderError{Code: "DBInstanceRoleNotFound", Message: "The IAM role is not associated with the DB instance for the given feature name", HTTPStatus: http.StatusBadRequest}
+		}
+		inst.AssociatedRoles = append(inst.AssociatedRoles[:idx], inst.AssociatedRoles[idx+1:]...)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
@@ -1005,25 +1024,16 @@ func (p *RelationalProvider) AddRoleToDBCluster(ctx context.Context, nr *model.N
 	id := strParam(nr.Params, "DBClusterIdentifier")
 	roleArn := strParam(nr.Params, "RoleArn")
 	featureName := strParam(nr.Params, "FeatureName")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBCluster, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBClusterNotFoundFault", Message: "DB cluster not found", HTTPStatus: http.StatusNotFound}
-	}
-	if err != nil {
-		return nil, err
-	}
-	var c dbCluster
-	if err := json.Unmarshal(e.Data, &c); err != nil {
-		return nil, err
-	}
-	for _, r := range c.AssociatedRoles {
-		if roleKeyMatch(r, roleArn, featureName) {
-			return nil, &model.ProviderError{Code: "DBClusterRoleAlreadyExists", Message: "The IAM role is already associated with the DB cluster with the same feature name", HTTPStatus: http.StatusBadRequest}
+	_, err := p.updateDBCluster(ctx, nr.AccountID, nr.Region, id, func(c *dbCluster) error {
+		for _, r := range c.AssociatedRoles {
+			if roleKeyMatch(r, roleArn, featureName) {
+				return &model.ProviderError{Code: "DBClusterRoleAlreadyExists", Message: "The IAM role is already associated with the DB cluster with the same feature name", HTTPStatus: http.StatusBadRequest}
+			}
 		}
-	}
-	c.AssociatedRoles = append(c.AssociatedRoles, rdsRole{RoleArn: roleArn, FeatureName: featureName, Status: "ACTIVE"})
-	data, _ := json.Marshal(c)
-	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data}); err != nil {
+		c.AssociatedRoles = append(c.AssociatedRoles, rdsRole{RoleArn: roleArn, FeatureName: featureName, Status: "ACTIVE"})
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
@@ -1033,30 +1043,21 @@ func (p *RelationalProvider) RemoveRoleFromDBCluster(ctx context.Context, nr *mo
 	id := strParam(nr.Params, "DBClusterIdentifier")
 	roleArn := strParam(nr.Params, "RoleArn")
 	featureName := strParam(nr.Params, "FeatureName")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBCluster, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBClusterNotFoundFault", Message: "DB cluster not found", HTTPStatus: http.StatusNotFound}
-	}
-	if err != nil {
-		return nil, err
-	}
-	var c dbCluster
-	if err := json.Unmarshal(e.Data, &c); err != nil {
-		return nil, err
-	}
-	idx := -1
-	for i, r := range c.AssociatedRoles {
-		if roleKeyMatch(r, roleArn, featureName) {
-			idx = i
-			break
+	_, err := p.updateDBCluster(ctx, nr.AccountID, nr.Region, id, func(c *dbCluster) error {
+		idx := -1
+		for i, r := range c.AssociatedRoles {
+			if roleKeyMatch(r, roleArn, featureName) {
+				idx = i
+				break
+			}
 		}
-	}
-	if idx < 0 {
-		return nil, &model.ProviderError{Code: "DBClusterRoleNotFound", Message: "The IAM role is not associated with the DB cluster for the given feature name", HTTPStatus: http.StatusBadRequest}
-	}
-	c.AssociatedRoles = append(c.AssociatedRoles[:idx], c.AssociatedRoles[idx+1:]...)
-	data, _ := json.Marshal(c)
-	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data}); err != nil {
+		if idx < 0 {
+			return &model.ProviderError{Code: "DBClusterRoleNotFound", Message: "The IAM role is not associated with the DB cluster for the given feature name", HTTPStatus: http.StatusBadRequest}
+		}
+		c.AssociatedRoles = append(c.AssociatedRoles[:idx], c.AssociatedRoles[idx+1:]...)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
@@ -1331,71 +1332,62 @@ func (p *RelationalProvider) DescribeDBClusters(ctx context.Context, nr *model.N
 
 func (p *RelationalProvider) ModifyDBCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	id := strParam(nr.Params, "DBClusterIdentifier")
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBCluster, id)
-	if err == store.ErrNotFound {
-		return nil, &model.ProviderError{Code: "DBClusterNotFoundFault", Message: "DB cluster not found", HTTPStatus: http.StatusNotFound}
-	}
-	if err != nil {
-		return nil, err
-	}
-	var c dbCluster
-	json.Unmarshal(e.Data, &c)
-
-	setString := func(key string, dst *string) {
-		if v := strParam(nr.Params, key); v != "" {
-			*dst = v
-		}
-	}
-	setInt := func(key string, dst *int) {
-		if _, ok := nr.Params[key]; ok {
-			*dst = intParam(nr.Params, key, *dst)
-		}
-	}
-	setBool := func(key string, dst *bool) {
-		if _, ok := nr.Params[key]; ok {
-			*dst = boolParam(nr.Params, key)
-		}
-	}
-	setStringList := func(key string, prefixes []string, dst *[]string) {
-		for _, prefix := range prefixes {
-			if _, ok := nr.Params[prefix+".1"]; !ok {
-				continue
+	c, err := p.updateDBCluster(ctx, nr.AccountID, nr.Region, id, func(c *dbCluster) error {
+		setString := func(key string, dst *string) {
+			if v := strParam(nr.Params, key); v != "" {
+				*dst = v
 			}
-			*dst = stringListParam(nr.Params, prefixes...)
-			return
 		}
-	}
+		setInt := func(key string, dst *int) {
+			if _, ok := nr.Params[key]; ok {
+				*dst = intParam(nr.Params, key, *dst)
+			}
+		}
+		setBool := func(key string, dst *bool) {
+			if _, ok := nr.Params[key]; ok {
+				*dst = boolParam(nr.Params, key)
+			}
+		}
+		setStringList := func(key string, prefixes []string, dst *[]string) {
+			for _, prefix := range prefixes {
+				if _, ok := nr.Params[prefix+".1"]; !ok {
+					continue
+				}
+				*dst = stringListParam(nr.Params, prefixes...)
+				return
+			}
+		}
 
-	setString("EngineVersion", &c.EngineVersion)
-	setString("EngineMode", &c.EngineMode)
-	setInt("Port", &c.Port)
-	setString("MasterUserPassword", &c.MasterUserPassword)
-	setString("DBClusterParameterGroupName", &c.DBClusterParameterGroupName)
-	setString("DBSubnetGroupName", &c.DBSubnetGroupName)
-	setStringList("VpcSecurityGroupIds", []string{"VpcSecurityGroupIds.VpcSecurityGroupId", "VpcSecurityGroupIds.member"}, &c.VpcSecurityGroupIds)
-	setInt("BackupRetentionPeriod", &c.BackupRetentionPeriod)
-	setString("PreferredBackupWindow", &c.PreferredBackupWindow)
-	setString("PreferredMaintenanceWindow", &c.PreferredMaintenanceWindow)
-	setBool("DeletionProtection", &c.DeletionProtection)
-	setBool("CopyTagsToSnapshot", &c.CopyTagsToSnapshot)
-	setStringList("EnableCloudwatchLogsExports", []string{"EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"}, &c.EnabledCloudwatchLogsExports)
-	if enabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.EnableLogTypes.member"); len(enabled) > 0 {
-		c.EnabledCloudwatchLogsExports = enabled
-	}
-	setBool("MultiAZ", &c.MultiAZ)
-	setString("StorageType", &c.StorageType)
-	setInt("Iops", &c.Iops)
-	setInt("AllocatedStorage", &c.AllocatedStorage)
-	setBool("EnablePerformanceInsights", &c.PerformanceInsightsEnabled)
-	setString("PerformanceInsightsKMSKeyId", &c.PerformanceInsightsKMSKeyId)
-	setInt("PerformanceInsightsRetentionPeriod", &c.PerformanceInsightsRetentionPeriod)
-	setBool("EnableIAMDatabaseAuthentication", &c.IAMDatabaseAuthenticationEnabled)
-	setBool("AutoMinorVersionUpgrade", &c.AutoMinorVersionUpgrade)
-	setInt("MonitoringInterval", &c.MonitoringInterval)
-	setString("MonitoringRoleArn", &c.MonitoringRoleArn)
-
-	data, _ := json.Marshal(c)
-	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data}); err != nil {
+		setString("EngineVersion", &c.EngineVersion)
+		setString("EngineMode", &c.EngineMode)
+		setInt("Port", &c.Port)
+		setString("MasterUserPassword", &c.MasterUserPassword)
+		setString("DBClusterParameterGroupName", &c.DBClusterParameterGroupName)
+		setString("DBSubnetGroupName", &c.DBSubnetGroupName)
+		setStringList("VpcSecurityGroupIds", []string{"VpcSecurityGroupIds.VpcSecurityGroupId", "VpcSecurityGroupIds.member"}, &c.VpcSecurityGroupIds)
+		setInt("BackupRetentionPeriod", &c.BackupRetentionPeriod)
+		setString("PreferredBackupWindow", &c.PreferredBackupWindow)
+		setString("PreferredMaintenanceWindow", &c.PreferredMaintenanceWindow)
+		setBool("DeletionProtection", &c.DeletionProtection)
+		setBool("CopyTagsToSnapshot", &c.CopyTagsToSnapshot)
+		setStringList("EnableCloudwatchLogsExports", []string{"EnableCloudwatchLogsExports.member", "EnableCloudwatchLogsExports.EnableCloudwatchLogsExport"}, &c.EnabledCloudwatchLogsExports)
+		if enabled := stringListParam(nr.Params, "CloudwatchLogsExportConfiguration.EnableLogTypes.member"); len(enabled) > 0 {
+			c.EnabledCloudwatchLogsExports = enabled
+		}
+		setBool("MultiAZ", &c.MultiAZ)
+		setString("StorageType", &c.StorageType)
+		setInt("Iops", &c.Iops)
+		setInt("AllocatedStorage", &c.AllocatedStorage)
+		setBool("EnablePerformanceInsights", &c.PerformanceInsightsEnabled)
+		setString("PerformanceInsightsKMSKeyId", &c.PerformanceInsightsKMSKeyId)
+		setInt("PerformanceInsightsRetentionPeriod", &c.PerformanceInsightsRetentionPeriod)
+		setBool("EnableIAMDatabaseAuthentication", &c.IAMDatabaseAuthenticationEnabled)
+		setBool("AutoMinorVersionUpgrade", &c.AutoMinorVersionUpgrade)
+		setInt("MonitoringInterval", &c.MonitoringInterval)
+		setString("MonitoringRoleArn", &c.MonitoringRoleArn)
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	wire := c.toWire()
