@@ -717,6 +717,15 @@ func encodeSGIPPermissions(label string, v any) string {
 				sb.WriteString("<item>")
 				sb.WriteString(xmlTag("userId", str(pair["UserId"])))
 				sb.WriteString(xmlTag("groupId", str(pair["GroupId"])))
+				if vpc := str(pair["VpcId"]); vpc != "" {
+					sb.WriteString(xmlTag("vpcId", vpc))
+				}
+				if peering := str(pair["PeeringStatus"]); peering != "" {
+					sb.WriteString(xmlTag("peeringStatus", peering))
+				}
+				if pcx := str(pair["VpcPeeringConnectionId"]); pcx != "" {
+					sb.WriteString(xmlTag("vpcPeeringConnectionId", pcx))
+				}
 				if desc := str(pair["Description"]); desc != "" {
 					sb.WriteString(xmlTag("description", desc))
 				}
@@ -775,6 +784,9 @@ func encodeSGRuleSet(label string, v any) string {
 			}
 			if vpc := str(info["VpcId"]); vpc != "" {
 				sb.WriteString(xmlTag("vpcId", vpc))
+			}
+			if peering := str(info["PeeringStatus"]); peering != "" {
+				sb.WriteString(xmlTag("peeringStatus", peering))
 			}
 			if pcx := str(info["VpcPeeringConnectionId"]); pcx != "" {
 				sb.WriteString(xmlTag("vpcPeeringConnectionId", pcx))

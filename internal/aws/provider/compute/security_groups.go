@@ -29,6 +29,9 @@ type sgRule struct {
 	PrefixListId        string `json:"PrefixListId,omitempty"`
 	ReferencedGroupId   string `json:"ReferencedGroupId,omitempty"`
 	ReferencedUserId    string `json:"ReferencedUserId,omitempty"`
+	ReferencedVpcId     string `json:"ReferencedVpcId,omitempty"`
+	ReferencedPeering   string `json:"ReferencedPeeringStatus,omitempty"`
+	ReferencedPeerConn  string `json:"ReferencedVpcPeeringConnectionId,omitempty"`
 	Description         string `json:"Description,omitempty"`
 }
 
@@ -148,6 +151,9 @@ func normalizeSGRules(sg *securityGroup) {
 					ToPort:              to,
 					ReferencedGroupId:   groupID,
 					ReferencedUserId:    userID,
+					ReferencedVpcId:     strParam(g, "VpcId"),
+					ReferencedPeering:   strParam(g, "PeeringStatus"),
+					ReferencedPeerConn:  strParam(g, "VpcPeeringConnectionId"),
 					Description:         strParam(g, "Description"),
 				})
 				idx++
@@ -238,11 +244,20 @@ func permissionsFromRules(rules []sgRule, egress bool) []map[string]any {
 			appendSGTarget(p, "PrefixListIds", target)
 		case r.ReferencedGroupId != "" || r.ReferencedUserId != "":
 			target := map[string]any{}
+			if r.ReferencedUserId != "" {
+				target["UserId"] = r.ReferencedUserId
+			}
 			if r.ReferencedGroupId != "" {
 				target["GroupId"] = r.ReferencedGroupId
 			}
-			if r.ReferencedUserId != "" {
-				target["UserId"] = r.ReferencedUserId
+			if r.ReferencedVpcId != "" {
+				target["VpcId"] = r.ReferencedVpcId
+			}
+			if r.ReferencedPeering != "" {
+				target["PeeringStatus"] = r.ReferencedPeering
+			}
+			if r.ReferencedPeerConn != "" {
+				target["VpcPeeringConnectionId"] = r.ReferencedPeerConn
 			}
 			if r.Description != "" {
 				target["Description"] = r.Description
@@ -317,18 +332,27 @@ func parseSGRuleConfig(params map[string]any, egress bool) []sgRule {
 			out = append(out, r)
 			created++
 		}
-		for j := 1; ; j++ {
-			groupID := strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.GroupId", i, j))
-			userID := strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.UserId", i, j))
-			if groupID == "" && userID == "" {
-				break
+		// EC2's Query protocol serializes UserIdGroupPairs as `Groups.N` on
+		// the wire (the AWS CLI and SDKs send Groups.1.GroupId), while the JSON
+		// form and older clients use UserIdGroupPairs.N. Accept both.
+		for _, groupKey := range []string{"UserIdGroupPairs", "Groups"} {
+			for j := 1; ; j++ {
+				prefix := fmt.Sprintf("IpPermissions.%d.%s.%d.", i, groupKey, j)
+				groupID := strParam(params, prefix+"GroupId")
+				userID := strParam(params, prefix+"UserId")
+				if groupID == "" && userID == "" {
+					break
+				}
+				r := base
+				r.ReferencedGroupId = groupID
+				r.ReferencedUserId = userID
+				r.ReferencedVpcId = strParam(params, prefix+"VpcId")
+				r.ReferencedPeering = strParam(params, prefix+"PeeringStatus")
+				r.ReferencedPeerConn = strParam(params, prefix+"VpcPeeringConnectionId")
+				r.Description = strParam(params, prefix+"Description")
+				out = append(out, r)
+				created++
 			}
-			r := base
-			r.ReferencedGroupId = groupID
-			r.ReferencedUserId = userID
-			r.Description = strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.Description", i, j))
-			out = append(out, r)
-			created++
 		}
 		if created == 0 {
 			out = append(out, base)
@@ -382,12 +406,14 @@ func parseSGRuleMatchers(params map[string]any) []sgRuleMatcher {
 			}
 			m.Prefixes = append(m.Prefixes, pl)
 		}
-		for j := 1; ; j++ {
-			groupID := strParam(params, fmt.Sprintf("IpPermissions.%d.UserIdGroupPairs.%d.GroupId", i, j))
-			if groupID == "" {
-				break
+		for _, groupKey := range []string{"UserIdGroupPairs", "Groups"} {
+			for j := 1; ; j++ {
+				groupID := strParam(params, fmt.Sprintf("IpPermissions.%d.%s.%d.GroupId", i, groupKey, j))
+				if groupID == "" {
+					break
+				}
+				m.Groups = append(m.Groups, groupID)
 			}
-			m.Groups = append(m.Groups, groupID)
 		}
 		out = append(out, m)
 	}
@@ -541,6 +567,15 @@ func (p *ComputeProvider) sgRuleWire(nr *model.NormalizedRequest, sg *securityGr
 		if r.ReferencedUserId != "" {
 			info["UserId"] = r.ReferencedUserId
 		}
+		if r.ReferencedVpcId != "" {
+			info["VpcId"] = r.ReferencedVpcId
+		}
+		if r.ReferencedPeering != "" {
+			info["PeeringStatus"] = r.ReferencedPeering
+		}
+		if r.ReferencedPeerConn != "" {
+			info["VpcPeeringConnectionId"] = r.ReferencedPeerConn
+		}
 		w["ReferencedGroupInfo"] = info
 	}
 	if r.Description != "" {
@@ -561,6 +596,25 @@ func (p *ComputeProvider) addSGRules(ctx context.Context, nr *model.NormalizedRe
 		return nil, err
 	}
 	rules := parseSGRuleConfig(nr.Params, egress)
+	for i := range rules {
+		if rules[i].ReferencedGroupId == "" {
+			continue
+		}
+		ref, refErr := p.loadSecurityGroup(ctx, nr.AccountID, nr.Region, rules[i].ReferencedGroupId)
+		if refErr == store.ErrNotFound {
+			return nil, &model.ProviderError{Code: "InvalidGroup.NotFound",
+				Message: fmt.Sprintf("The security group '%s' does not exist", rules[i].ReferencedGroupId), HTTPStatus: http.StatusBadRequest}
+		}
+		if refErr != nil {
+			return nil, refErr
+		}
+		if rules[i].ReferencedUserId == "" {
+			rules[i].ReferencedUserId = ref.OwnerId
+		}
+		if rules[i].ReferencedVpcId == "" {
+			rules[i].ReferencedVpcId = ref.VpcId
+		}
+	}
 	tags := extractTagSpecifications(nr.Params)
 	wire := make([]map[string]any, 0, len(rules))
 	for _, r := range rules {

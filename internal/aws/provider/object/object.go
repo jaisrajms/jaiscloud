@@ -544,12 +544,10 @@ func blobKeyForVersion(key, versionID string) string {
 // ─── updateBucketConfig ───────────────────────────────────────────────────────
 
 func (p *ObjectProvider) updateBucketConfig(ctx context.Context, bucket string, mutate func(meta map[string]any)) error {
-	meta, err := p.meta.GetBucket(ctx, bucket)
-	if err != nil {
-		return err
-	}
-	mutate(meta)
-	return p.meta.UpdateBucketMeta(ctx, bucket, meta)
+	return p.meta.UpdateBucketMetaAtomic(ctx, bucket, func(meta map[string]any) error {
+		mutate(meta)
+		return nil
+	})
 }
 
 // ─── Internal helpers (cross-provider) ───────────────────────────────────────

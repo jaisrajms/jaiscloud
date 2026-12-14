@@ -179,3 +179,106 @@ func TestInstanceProfileTags(t *testing.T) {
 	_, hasTags := profiles[0]["Tags"]
 	assert.False(t, hasTags)
 }
+
+func TestCreateServiceLinkedRoleAcceptsDescription(t *testing.T) {
+	p := iam.New(store.NewMemoryResourceStore())
+	routes := p.Routes()
+	created := callIAM(t, routes, "CreateServiceLinkedRole", map[string]any{
+		"AWSServiceName": "elasticmapreduce.amazonaws.com",
+		"CustomSuffix":   "described",
+		"Description":    "created with a description",
+	})
+	role := created["Role"].(map[string]any)
+	assert.Equal(t, "created with a description", role["Description"])
+	got := callIAM(t, routes, "GetRole", map[string]any{"RoleName": role["RoleName"]})
+	assert.Equal(t, "created with a description", got["Role"].(map[string]any)["Description"])
+}
+
+// TestServiceLinkedRoleMutableFieldsAndProtectedChanges pins the split real AWS
+// makes for a service-linked role: description and tags are the account's own
+// metadata and stay mutable, while the trust policy, permissions boundary,
+// attached/inline policies and session duration belong to the linked service.
+func TestServiceLinkedRoleMutableFieldsAndProtectedChanges(t *testing.T) {
+	p := iam.New(store.NewMemoryResourceStore())
+	routes := p.Routes()
+
+	created := callIAM(t, routes, "CreateServiceLinkedRole", map[string]any{
+		"AWSServiceName": "elasticmapreduce.amazonaws.com",
+	})
+	roleName := created["Role"].(map[string]any)["RoleName"].(string)
+	require.Equal(t, "AWSServiceRoleForEMRCleanup", roleName)
+
+	// UpdateRole by bare name must find the role under its service path.
+	callIAM(t, routes, "UpdateRole", map[string]any{
+		"RoleName":    roleName,
+		"Description": "updated by the account",
+	})
+	got := callIAM(t, routes, "GetRole", map[string]any{"RoleName": roleName})
+	assert.Equal(t, "updated by the account", got["Role"].(map[string]any)["Description"])
+
+	// UpdateRoleDescription is likewise allowed.
+	desc := callIAM(t, routes, "UpdateRoleDescription", map[string]any{
+		"RoleName":    roleName,
+		"Description": "description via UpdateRoleDescription",
+	})
+	assert.Equal(t, "description via UpdateRoleDescription", desc["Role"].(map[string]any)["Description"])
+
+	// Tags are mutable.
+	callIAM(t, routes, "TagRole", map[string]any{
+		"RoleName": roleName,
+		"Tags":     []any{map[string]any{"Key": "team", "Value": "data"}},
+	})
+	tags := callIAM(t, routes, "ListRoleTags", map[string]any{"RoleName": roleName})
+	require.Len(t, tags["Tags"].([]map[string]any), 1)
+	assert.Equal(t, "team", tags["Tags"].([]map[string]any)[0]["Key"])
+	callIAM(t, routes, "UntagRole", map[string]any{
+		"RoleName": roleName,
+		"TagKeys":  []any{"team"},
+	})
+	require.Len(t, callIAM(t, routes, "ListRoleTags", map[string]any{"RoleName": roleName})["Tags"].([]map[string]any), 0)
+
+	// Protected changes are refused without touching the role.
+	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`
+	trust := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}`
+	for _, tc := range []struct {
+		action string
+		params map[string]any
+	}{
+		{"UpdateAssumeRolePolicy", map[string]any{"RoleName": roleName, "PolicyDocument": trust}},
+		{"UpdateRole", map[string]any{"RoleName": roleName, "MaxSessionDuration": float64(7200)}},
+		{"PutRolePermissionsBoundary", map[string]any{"RoleName": roleName, "PermissionsBoundary": "arn:aws:iam::aws:policy/ReadOnlyAccess"}},
+		{"AttachRolePolicy", map[string]any{"RoleName": roleName, "PolicyArn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}},
+		{"PutRolePolicy", map[string]any{"RoleName": roleName, "PolicyName": "inline", "PolicyDocument": doc}},
+		{"DeleteRolePolicy", map[string]any{"RoleName": roleName, "PolicyName": "inline"}},
+		{"DeleteRolePermissionsBoundary", map[string]any{"RoleName": roleName}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			perr := callIAMErr(t, routes, tc.action, tc.params)
+			assert.Equal(t, "UnmodifiableEntity", perr.Code)
+			assert.Contains(t, perr.Message, "only modifiable by AWS")
+		})
+	}
+
+	before := callIAM(t, routes, "GetRole", map[string]any{"RoleName": roleName})["Role"].(map[string]any)
+	assert.Equal(t, "description via UpdateRoleDescription", before["Description"])
+	assert.Contains(t, before["AssumeRolePolicyDocument"], "elasticmapreduce.amazonaws.com")
+}
+
+// TestUpdateRoleOrdinaryRoleStillWorks guards the service-linked lookup change
+// against regressing plain roles addressed by name or ARN.
+func TestUpdateRoleOrdinaryRoleStillWorks(t *testing.T) {
+	p := iam.New(store.NewMemoryResourceStore())
+	routes := p.Routes()
+	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}`
+	created := callIAM(t, routes, "CreateRole", map[string]any{
+		"RoleName":                 "ordinary",
+		"AssumeRolePolicyDocument": doc,
+	})
+	arn := created["Role"].(map[string]any)["Arn"].(string)
+
+	callIAM(t, routes, "UpdateRole", map[string]any{"RoleName": "ordinary", "Description": "by name"})
+	callIAM(t, routes, "UpdateRole", map[string]any{"RoleName": arn, "Description": "by arn", "MaxSessionDuration": float64(7200)})
+	got := callIAM(t, routes, "GetRole", map[string]any{"RoleName": "ordinary"})["Role"].(map[string]any)
+	assert.Equal(t, "by arn", got["Description"])
+	assert.Equal(t, 7200, got["MaxSessionDuration"])
+}

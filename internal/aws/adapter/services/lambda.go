@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"jaiscloud/internal/model"
@@ -27,7 +28,7 @@ func isESMAction(action string) bool {
 }
 
 func (c *LambdaCodec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest, error) {
-	action, pathParams := lambdaDetectAction(r.Method, r.URL.Path)
+	action, pathParams := lambdaDetectAction(r.Method, r.URL.Path, r.URL.Query())
 
 	params := map[string]any{"_body": body}
 	for k, v := range pathParams {
@@ -67,14 +68,36 @@ func (c *LambdaCodec) Decode(r *http.Request, body []byte) (*model.NormalizedReq
 	}, nil
 }
 
-func lambdaDetectAction(method, path string) (action string, params map[string]string) {
-	params = map[string]string{}
-	for _, prefix := range []string{"/2015-03-31/", "/2016-08-19/", "/2017-03-31/", "/2017-10-31/", "/2018-10-31/", "/2019-09-25/", "/2019-09-30/"} {
-		if strings.HasPrefix(path, prefix) {
-			path = path[len(prefix):]
-			break
+// stripLambdaAPIVersion removes the date-stamped API prefix ("/2015-03-31/",
+// "/2020-04-22/", ...). Lambda adds prefixes per feature area, so match any
+// leading YYYY-MM-DD segment instead of enumerating them.
+func stripLambdaAPIVersion(path string) string {
+	if !strings.HasPrefix(path, "/") {
+		return path
+	}
+	rest := path[1:]
+	i := strings.IndexByte(rest, '/')
+	if i <= 0 {
+		return path
+	}
+	head := rest[:i]
+	if len(head) != 10 || head[4] != '-' || head[7] != '-' {
+		return path
+	}
+	for j, c := range head {
+		if j == 4 || j == 7 {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return path
 		}
 	}
+	return rest[i+1:]
+}
+
+func lambdaDetectAction(method, path string, query url.Values) (action string, params map[string]string) {
+	params = map[string]string{}
+	path = stripLambdaAPIVersion(path)
 
 	// event-source-mappings handled before generic split
 	if strings.HasPrefix(path, "event-source-mappings") {
@@ -125,12 +148,12 @@ func lambdaDetectAction(method, path string) (action string, params map[string]s
 	case "layers":
 		return lambdaLayerDetect(method, segs[1:], params)
 	case "functions":
-		return lambdaFunctionDetect(method, segs[1:], params)
+		return lambdaFunctionDetect(method, segs[1:], params, query)
 	}
 	return "Unknown", params
 }
 
-func lambdaFunctionDetect(method string, segs []string, params map[string]string) (string, map[string]string) {
+func lambdaFunctionDetect(method string, segs []string, params map[string]string, query url.Values) (string, map[string]string) {
 	if len(segs) == 0 || segs[0] == "" {
 		switch method {
 		case http.MethodGet:
@@ -234,6 +257,32 @@ func lambdaFunctionDetect(method string, segs []string, params map[string]string
 			return "GetFunctionConcurrency", params
 		case http.MethodDelete:
 			return "DeleteFunctionConcurrency", params
+		}
+	case "provisioned-concurrency":
+		switch method {
+		case http.MethodPut:
+			return "PutProvisionedConcurrencyConfig", params
+		case http.MethodDelete:
+			return "DeleteProvisionedConcurrencyConfig", params
+		case http.MethodGet:
+			// GET ...?List=ALL lists every config for the function; a GET
+			// carrying only Qualifier fetches that one config.
+			if strings.EqualFold(query.Get("List"), "ALL") {
+				return "ListProvisionedConcurrencyConfigs", params
+			}
+			if query.Get("Qualifier") != "" {
+				return "GetProvisionedConcurrencyConfig", params
+			}
+			return "ListProvisionedConcurrencyConfigs", params
+		}
+	case "code-signing-config":
+		switch method {
+		case http.MethodGet:
+			return "GetFunctionCodeSigningConfig", params
+		case http.MethodPut:
+			return "PutFunctionCodeSigningConfig", params
+		case http.MethodDelete:
+			return "DeleteFunctionCodeSigningConfig", params
 		}
 	case "event-invoke-config":
 		if len(rest) == 0 {

@@ -1151,6 +1151,8 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 }
 
 func (p *ComputeProvider) DeleteSecurityGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.sgMu.Lock()
+	defer p.sgMu.Unlock()
 	id := strParam(nr.Params, "GroupId")
 	sg, err := p.loadSecurityGroup(ctx, nr.AccountID, nr.Region, id)
 	if err == store.ErrNotFound {
@@ -1158,6 +1160,29 @@ func (p *ComputeProvider) DeleteSecurityGroup(ctx context.Context, nr *model.Nor
 	}
 	if err != nil {
 		return nil, err
+	}
+	// A group referenced as the source of another group's rule cannot be
+	// deleted; AWS reports DependencyViolation until the referencing rule is
+	// revoked. Self-references do not count: they disappear with the group.
+	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSecurityGroup, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.ID == id {
+			continue
+		}
+		var other securityGroup
+		if json.Unmarshal(e.Data, &other) != nil {
+			continue
+		}
+		normalizeSGRules(&other)
+		for _, r := range other.Rules {
+			if r.ReferencedGroupId == id {
+				return nil, &model.ProviderError{Code: "DependencyViolation",
+					Message: fmt.Sprintf("resource %s has a dependent object", id), HTTPStatus: http.StatusBadRequest}
+			}
+		}
 	}
 	for _, r := range sg.Rules {
 		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, r.SecurityGroupRuleId)

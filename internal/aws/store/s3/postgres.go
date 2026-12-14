@@ -74,6 +74,45 @@ func (s *PostgresS3ObjectMetaStore) UpdateBucketMeta(ctx context.Context, bucket
 	return nil
 }
 
+// UpdateBucketMetaAtomic runs mutate while holding a row lock on the bucket
+// (SELECT ... FOR UPDATE), then persists the result in the same transaction.
+// The lock spans the read-mutate-write sequence, so two concurrent sub-resource
+// writes cannot overwrite each other's changes.
+func (s *PostgresS3ObjectMetaStore) UpdateBucketMetaAtomic(ctx context.Context, bucket string, mutate func(meta map[string]any) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var raw []byte
+	err = tx.QueryRow(ctx, `SELECT meta FROM jc_s3_buckets WHERE name=$1 FOR UPDATE`, bucket).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("NoSuchBucket")
+	}
+	if err != nil {
+		return err
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return err
+	}
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	if err := mutate(meta); err != nil {
+		return err
+	}
+	out, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE jc_s3_buckets SET meta=$2 WHERE name=$1`, bucket, json.RawMessage(out)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *PostgresS3ObjectMetaStore) DeleteBucket(ctx context.Context, bucket string) error {
 	// Check not empty.
 	var count int
@@ -427,12 +466,14 @@ func (s *PostgresS3ObjectMetaStore) GetBucketVersioning(ctx context.Context, buc
 }
 
 func (s *PostgresS3ObjectMetaStore) SetBucketVersioning(ctx context.Context, bucket, status string) error {
-	meta, err := s.GetBucket(ctx, bucket)
+	err := s.UpdateBucketMetaAtomic(ctx, bucket, func(meta map[string]any) error {
+		meta["versioning_status"] = status
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("NoSuchBucket")
 	}
-	meta["versioning_status"] = status
-	return s.UpdateBucketMeta(ctx, bucket, meta)
+	return nil
 }
 
 func (s *PostgresS3ObjectMetaStore) PutObjectVersion(ctx context.Context, bucket, key string, meta ObjectMeta) (string, error) {
