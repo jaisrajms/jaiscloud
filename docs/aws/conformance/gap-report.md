@@ -14,8 +14,8 @@ Terraform and SDK round-trip suites.
 | Findings | 13 |
 | Terraform resource blocks / services | 49 / 16 |
 | Registered CloudFormation handlers | 45 |
-| Operations with a unit test | 311 (24%) |
-| Operations referenced by an integration test | 979 (78%) |
+| Operations with a unit test | 314 (25%) |
+| Operations referenced by an integration test | 984 (78%) |
 | Unclassified route prefixes | 0 |
 | Duplicate route definitions | 0 |
 | Orphan handler references | 0 |
@@ -107,12 +107,12 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | rds | metadata | 43 | 13 | 35 | yes |
 | redshift | metadata | 14 | 0 | 8 | no |
 | redshift-data | metadata | 6 | 6 | 6 | yes |
-| redshift-serverless | metadata | 13 | 3 | 11 | no |
+| redshift-serverless | metadata | 13 | 3 | 12 | no |
 | resource-groups | metadata | 8 | 0 | 8 | no |
 | route53 | metadata | 24 | 7 | 22 | yes |
 | s3 | full | 106 | 52 | 87 | yes |
 | secretsmanager | full | 20 | 10 | 18 | no |
-| sns | full | 37 | 18 | 25 | yes |
+| sns | full | 37 | 21 | 29 | yes |
 | sqs | full | 23 | 15 | 22 | yes |
 | ssm | full | 13 | 10 | 13 | no |
 | states | full | 33 | 13 | 30 | yes |
@@ -174,7 +174,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 - Services with no unit test: 24: account, acm, apigateway, backup, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, execute-api, firehose, glue, monitoring, … (+4)
 - Services with no integration test: 2: eks, execute-api
 - Services with no Terraform case: 30: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecr, ecs, eks, elasticache, elasticloadbalancing, email, emr, emr-containers, events, execute-api, firehose, … (+10)
-- Operations with neither unit nor integration coverage: 248: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+223)
+- Operations with neither unit nor integration coverage: 244: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+219)
 
 ## Findings by AC ID
 

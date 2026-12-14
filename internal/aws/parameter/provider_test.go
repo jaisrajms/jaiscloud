@@ -164,22 +164,24 @@ func TestParameterProvider_OverwritePreservesTags(t *testing.T) {
 	assert.Equal(t, map[string]string{"env": "prod"}, parameterTags(t, routes, "/keep-tags"))
 }
 
-// A supplied tag set is applied on overwrite rather than merging stale keys.
-func TestParameterProvider_OverwriteWithTagsReplaces(t *testing.T) {
+// AWS does not tag an existing parameter through PutParameter — the reference
+// points callers at AddTagsToResource — so request tags are ignored on an
+// overwrite and the held tags survive.
+func TestParameterProvider_OverwriteIgnoresRequestTags(t *testing.T) {
 	p := newParamProvider(t)
 	routes := p.Routes()
 
 	callParam(t, routes, "PutParameter", map[string]any{
-		"Name": "/replace-tags", "Type": "String", "Value": "v1",
+		"Name": "/keep-tags", "Type": "String", "Value": "v1",
 		"Tags": []any{map[string]any{"Key": "env", "Value": "prod"}},
 	})
 
 	callParam(t, routes, "PutParameter", map[string]any{
-		"Name": "/replace-tags", "Type": "String", "Value": "v2", "Overwrite": true,
+		"Name": "/keep-tags", "Type": "String", "Value": "v2", "Overwrite": true,
 		"Tags": []any{map[string]any{"Key": "team", "Value": "platform"}},
 	})
 
-	assert.Equal(t, map[string]string{"team": "platform"}, parameterTags(t, routes, "/replace-tags"))
+	assert.Equal(t, map[string]string{"env": "prod"}, parameterTags(t, routes, "/keep-tags"))
 }
 
 // ─── GetParameters ────────────────────────────────────────────────────────────

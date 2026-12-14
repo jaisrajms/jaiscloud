@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"jaiscloud/internal/model"
+	"jaiscloud/internal/provider"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,10 +22,20 @@ func requireProviderError(t *testing.T, err error, code string, status int) *mod
 	return perr
 }
 
+func createTestApp(t *testing.T, routes map[string]provider.HandlerFunc) string {
+	t.Helper()
+	return callSNS(t, routes, "CreatePlatformApplication", map[string]any{
+		"Platform":   "GCM",
+		"Name":       "push-app",
+		"Attributes": map[string]any{"PlatformCredential": "credential-one"},
+	})["PlatformApplicationArn"].(string)
+}
+
 // CreatePlatformApplication is idempotent: the ARN is a function of
-// (Platform, Name), so a second create addresses the same application and
-// applies the attributes it carries instead of replacing or conflicting.
-func TestCreatePlatformApplication_IdempotentMergesAttributes(t *testing.T) {
+// (Platform, Name), so a second create addresses the same application. Its held
+// attributes are not rewritten — SetPlatformApplicationAttributes is the update
+// action — so a repeated create cannot clobber live credentials.
+func TestCreatePlatformApplication_IdempotentDoesNotMutate(t *testing.T) {
 	p, _ := setupSNS(t)
 	routes := p.Routes()
 
@@ -41,9 +52,8 @@ func TestCreatePlatformApplication_IdempotentMergesAttributes(t *testing.T) {
 		"Platform": "GCM",
 		"Name":     "push-app",
 		"Attributes": map[string]any{
-			"PlatformCredential":        "credential-two",
-			"EventEndpointCreated":      "arn:aws:sns:us-east-1:000000000000:events",
-			"SuccessFeedbackSampleRate": "50",
+			"PlatformCredential":   "credential-two",
+			"EventEndpointCreated": "arn:aws:sns:us-east-1:000000000000:events",
 		},
 	})
 	assert.Equal(t, arn, again["PlatformApplicationArn"], "a re-create must answer the same ARN")
@@ -51,45 +61,22 @@ func TestCreatePlatformApplication_IdempotentMergesAttributes(t *testing.T) {
 	attrs := callSNS(t, routes, "GetPlatformApplicationAttributes", map[string]any{
 		"PlatformApplicationArn": arn,
 	})["Attributes"].(map[string]string)
-	assert.Equal(t, "credential-two", attrs["PlatformCredential"])
+	assert.Equal(t, "credential-one", attrs["PlatformCredential"], "a re-create must not overwrite held attributes")
 	assert.Equal(t, "true", attrs["Enabled"], "a registered application carries the delivery flag")
-	assert.Equal(t, "arn:aws:sns:us-east-1:000000000000:events", attrs["EventEndpointCreated"])
+	assert.NotContains(t, attrs, "EventEndpointCreated")
 
 	list := callSNS(t, routes, "ListPlatformApplications", map[string]any{})
 	assert.Len(t, list["PlatformApplications"], 1, "one application per (Platform, Name) pair")
 }
 
-// A first create's attributes survive a later create that does not repeat them.
-func TestCreatePlatformApplication_KeepsEarlierAttributes(t *testing.T) {
+// The documented name rule, the platform catalog and the required attribute map
+// are enforced; a refused create persists nothing.
+func TestCreatePlatformApplication_RejectsInvalidInput(t *testing.T) {
 	p, _ := setupSNS(t)
 	routes := p.Routes()
 
-	first := callSNS(t, routes, "CreatePlatformApplication", map[string]any{
-		"Platform":   "APNS",
-		"Name":       "ios-app",
-		"Attributes": map[string]any{"PlatformCredential": "pem", "EventEndpointCreated": "topic-a"},
-	})
-	arn := first["PlatformApplicationArn"].(string)
-
-	callSNS(t, routes, "CreatePlatformApplication", map[string]any{
-		"Platform":   "APNS",
-		"Name":       "ios-app",
-		"Attributes": map[string]any{"PlatformCredential": "pem"},
-	})
-
-	attrs := callSNS(t, routes, "GetPlatformApplicationAttributes", map[string]any{
-		"PlatformApplicationArn": arn,
-	})["Attributes"].(map[string]string)
-	assert.Equal(t, "topic-a", attrs["EventEndpointCreated"])
-}
-
-// The documented name rule: 1-256 characters of letters, numbers, underscores,
-// hyphens and periods. A refused create persists nothing.
-func TestCreatePlatformApplication_RejectsInvalidName(t *testing.T) {
-	p, _ := setupSNS(t)
-	routes := p.Routes()
-
-	for _, name := range []string{"", "two words", "push/app", "push!", strings.Repeat("a", 257)} {
+	invalidNames := []string{"", "two words", "push/app", "push!", strings.Repeat("a", 257)}
+	for _, name := range invalidNames {
 		_, err := routes["Notification.CreatePlatformApplication"](context.Background(), snsNR(map[string]any{
 			"Platform":   "GCM",
 			"Name":       name,
@@ -98,30 +85,31 @@ func TestCreatePlatformApplication_RejectsInvalidName(t *testing.T) {
 		requireProviderError(t, err, "InvalidParameter", 400)
 	}
 
+	for _, platform := range []string{"", "FCM", "NOT_A_REAL_PLATFORM"} {
+		_, err := routes["Notification.CreatePlatformApplication"](context.Background(), snsNR(map[string]any{
+			"Platform":   platform,
+			"Name":       "push-app",
+			"Attributes": map[string]any{"PlatformCredential": "cred"},
+		}))
+		requireProviderError(t, err, "InvalidParameter", 400)
+	}
+
+	_, err := routes["Notification.CreatePlatformApplication"](context.Background(), snsNR(map[string]any{
+		"Platform": "GCM",
+		"Name":     "push-app",
+	}))
+	requireProviderError(t, err, "InvalidParameter", 400)
+
 	list := callSNS(t, routes, "ListPlatformApplications", map[string]any{})
 	assert.Empty(t, list["PlatformApplications"])
 }
 
-func TestCreatePlatformApplication_MissingPlatformRejected(t *testing.T) {
-	p, _ := setupSNS(t)
-	_, err := p.Routes()["Notification.CreatePlatformApplication"](context.Background(), snsNR(map[string]any{
-		"Name":       "push-app",
-		"Attributes": map[string]any{"PlatformCredential": "cred"},
-	}))
-	requireProviderError(t, err, "InvalidParameter", 400)
-}
-
-// CreatePlatformEndpoint is idempotent for a token whose attributes match: the
-// same ARN comes back and no second endpoint is stored.
+// CreatePlatformEndpoint is idempotent for a token whose requested attributes
+// match: the same ARN comes back and no second endpoint is stored.
 func TestCreatePlatformEndpoint_IdempotentWhenAttributesMatch(t *testing.T) {
 	p, _ := setupSNS(t)
 	routes := p.Routes()
-
-	appArn := callSNS(t, routes, "CreatePlatformApplication", map[string]any{
-		"Platform":   "GCM",
-		"Name":       "push-app",
-		"Attributes": map[string]any{"PlatformCredential": "cred"},
-	})["PlatformApplicationArn"].(string)
+	appArn := createTestApp(t, routes)
 
 	first := callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
 		"PlatformApplicationArn": appArn,
@@ -141,17 +129,43 @@ func TestCreatePlatformEndpoint_IdempotentWhenAttributesMatch(t *testing.T) {
 	assert.Len(t, eps, 1)
 }
 
-// A token already registered with different attributes is refused with the
-// documented InvalidParameter and leaves the held endpoint untouched.
+// Re-registering a disabled endpoint with only its token succeeds and does not
+// re-enable it (SNS dev guide, "the create platform endpoint action succeeds
+// but does not enable the platform endpoint").
+func TestCreatePlatformEndpoint_DisabledReRegistrationSucceedsWithoutEnabling(t *testing.T) {
+	p, _ := setupSNS(t)
+	routes := p.Routes()
+	appArn := createTestApp(t, routes)
+
+	created := callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
+		"PlatformApplicationArn": appArn,
+		"Token":                  "token-1",
+	})
+	endpointArn := created["EndpointArn"].(string)
+
+	callSNS(t, routes, "SetEndpointAttributes", map[string]any{
+		"EndpointArn": endpointArn,
+		"Attributes":  map[string]any{"Enabled": "false"},
+	})
+
+	again := callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
+		"PlatformApplicationArn": appArn,
+		"Token":                  "token-1",
+	})
+	assert.Equal(t, endpointArn, again["EndpointArn"])
+
+	held := callSNS(t, routes, "GetEndpointAttributes", map[string]any{
+		"EndpointArn": endpointArn,
+	})["Attributes"].(map[string]string)
+	assert.Equal(t, "false", held["Enabled"], "a re-create must not enable a disabled endpoint")
+}
+
+// A token already registered with different requested attributes is refused and
+// the held endpoint is untouched.
 func TestCreatePlatformEndpoint_DifferentAttributesRejected(t *testing.T) {
 	p, _ := setupSNS(t)
 	routes := p.Routes()
-
-	appArn := callSNS(t, routes, "CreatePlatformApplication", map[string]any{
-		"Platform":   "GCM",
-		"Name":       "push-app",
-		"Attributes": map[string]any{"PlatformCredential": "cred"},
-	})["PlatformApplicationArn"].(string)
+	appArn := createTestApp(t, routes)
 
 	created := callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
 		"PlatformApplicationArn": appArn,
@@ -198,15 +212,20 @@ func TestCreatePlatformEndpoint_MissingApplicationNotFound(t *testing.T) {
 	assert.Equal(t, "PlatformApplication does not exist", perr.Message)
 }
 
+func TestCreatePlatformEndpoint_MalformedARNRejected(t *testing.T) {
+	p, _ := setupSNS(t)
+
+	_, err := p.Routes()["Notification.CreatePlatformEndpoint"](context.Background(), snsNR(map[string]any{
+		"PlatformApplicationArn": "not-an-arn",
+		"Token":                  "token-1",
+	}))
+	requireProviderError(t, err, "InvalidParameter", 400)
+}
+
 func TestCreatePlatformEndpoint_MissingTokenRejected(t *testing.T) {
 	p, _ := setupSNS(t)
 	routes := p.Routes()
-
-	appArn := callSNS(t, routes, "CreatePlatformApplication", map[string]any{
-		"Platform":   "GCM",
-		"Name":       "push-app",
-		"Attributes": map[string]any{"PlatformCredential": "cred"},
-	})["PlatformApplicationArn"].(string)
+	appArn := createTestApp(t, routes)
 
 	_, err := routes["Notification.CreatePlatformEndpoint"](context.Background(), snsNR(map[string]any{
 		"PlatformApplicationArn": appArn,
@@ -229,12 +248,8 @@ func TestGetPlatformApplicationAttributes_NotFound(t *testing.T) {
 func TestDeletePlatformApplication_CascadesEndpoints(t *testing.T) {
 	p, _ := setupSNS(t)
 	routes := p.Routes()
+	appArn := createTestApp(t, routes)
 
-	appArn := callSNS(t, routes, "CreatePlatformApplication", map[string]any{
-		"Platform":   "GCM",
-		"Name":       "push-app",
-		"Attributes": map[string]any{"PlatformCredential": "cred"},
-	})["PlatformApplicationArn"].(string)
 	endpointArn := callSNS(t, routes, "CreatePlatformEndpoint", map[string]any{
 		"PlatformApplicationArn": appArn,
 		"Token":                  "token-1",

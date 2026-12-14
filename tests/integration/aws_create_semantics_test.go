@@ -106,6 +106,16 @@ func snsTags(t *testing.T, c *awssns.Client, arn string) map[string]string {
 	return tags
 }
 
+func callSNSCreateEndpoint(t *testing.T, c *awssns.Client, appArn, token string) string {
+	t.Helper()
+	out, err := c.CreatePlatformEndpoint(context.Background(), &awssns.CreatePlatformEndpointInput{
+		PlatformApplicationArn: aws.String(appArn),
+		Token:                  aws.String(token),
+	})
+	require.NoError(t, err)
+	return aws.ToString(out.EndpointArn)
+}
+
 func iamTags(t *testing.T, fn func() ([]iamtypes.Tag, error)) map[string]string {
 	t.Helper()
 	out, err := fn()
@@ -350,7 +360,9 @@ func TestAWSCreateSemantics_SNS(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"env": "prod"}, snsTags(t, c, topicArn), "SetTopicAttributes preserves tags")
 
-	// Platform application: idempotent per (Platform, Name), attributes merged.
+	// Platform application: idempotent per (Platform, Name); a re-create does
+	// not rewrite held attributes (SetPlatformApplicationAttributes is the
+	// update action).
 	app, err := c.CreatePlatformApplication(ctx, &awssns.CreatePlatformApplicationInput{
 		Platform:   aws.String("GCM"),
 		Name:       aws.String("a1-app"),
@@ -370,7 +382,8 @@ func TestAWSCreateSemantics_SNS(t *testing.T) {
 		PlatformApplicationArn: aws.String(appArn),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "credential-two", appAttrs.Attributes["PlatformCredential"])
+	assert.Equal(t, "credential-one", appAttrs.Attributes["PlatformCredential"],
+		"a re-create must not overwrite the held credential")
 	assert.Equal(t, "true", appAttrs.Attributes["Enabled"])
 
 	apps, err := c.ListPlatformApplications(ctx, &awssns.ListPlatformApplicationsInput{})
@@ -404,6 +417,25 @@ func TestAWSCreateSemantics_SNS(t *testing.T) {
 	epAttrs, err := c.GetEndpointAttributes(ctx, &awssns.GetEndpointAttributesInput{EndpointArn: aws.String(epArn)})
 	require.NoError(t, err)
 	assert.Equal(t, "false", epAttrs.Attributes["Enabled"], "a refused duplicate must not mutate the endpoint")
+
+	// Re-registering a disabled endpoint with only its token succeeds and does
+	// not re-enable it (the documented mobile re-registration flow).
+	disabled := callSNSCreateEndpoint(t, c, appArn, "token-2")
+	_, err = c.SetEndpointAttributes(ctx, &awssns.SetEndpointAttributesInput{
+		EndpointArn: aws.String(disabled),
+		Attributes:  map[string]string{"Enabled": "false"},
+	})
+	require.NoError(t, err)
+	againEp, err := c.CreatePlatformEndpoint(ctx, &awssns.CreatePlatformEndpointInput{
+		PlatformApplicationArn: aws.String(appArn),
+		Token:                  aws.String("token-2"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, disabled, aws.ToString(againEp.EndpointArn))
+	reDisabled, err := c.GetEndpointAttributes(ctx, &awssns.GetEndpointAttributesInput{EndpointArn: aws.String(disabled)})
+	require.NoError(t, err)
+	assert.Equal(t, "false", reDisabled.Attributes["Enabled"],
+		"a re-registration must not enable a disabled endpoint")
 
 	// Deleting the application cascades to its endpoints, so a later read is NotFound.
 	_, err = c.DeletePlatformApplication(ctx, &awssns.DeletePlatformApplicationInput{
@@ -492,6 +524,7 @@ func TestAWSCreateSemantics_Lambda(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "first", aws.ToString(cfg.Description), "a refused duplicate must not mutate the function")
+	assert.Equal(t, wantSHA, aws.ToString(cfg.CodeSha256), "the rejected body's code must never replace the function's code")
 
 	tags, err := c.ListTags(ctx, &awslambda.ListTagsInput{Resource: created.FunctionArn})
 	require.NoError(t, err)
@@ -645,11 +678,14 @@ func TestAWSCreateSemantics_RedshiftServerless(t *testing.T) {
 		"namespaceName": "a1-ns", "dbName": "dev",
 	})
 	require.Equal(t, 200, status)
-	status, _ = rssStatus(t, "CreateWorkgroup", map[string]any{
+	status, created := rssStatus(t, "CreateWorkgroup", map[string]any{
 		"workgroupName": "a1-wg", "namespaceName": "a1-ns", "baseCapacity": 8,
+		"tags": []map[string]string{{"key": "env", "value": "prod"}},
 	})
 	require.Equal(t, 200, status)
+	wgArn := created["workgroup"].(map[string]any)["workgroupArn"].(string)
 
+	// The emulator's awsJson1.1 refusal body spells the member "Message".
 	status, out := rssStatus(t, "CreateWorkgroup", map[string]any{
 		"workgroupName": "a1-wg", "namespaceName": "a1-ns", "baseCapacity": 32,
 	})
@@ -660,4 +696,12 @@ func TestAWSCreateSemantics_RedshiftServerless(t *testing.T) {
 	held := rssCallMap(t, "GetWorkgroup", map[string]any{"workgroupName": "a1-wg"})
 	assert.Equal(t, float64(8), held["workgroup"].(map[string]any)["baseCapacity"],
 		"a refused duplicate must not mutate the workgroup")
+
+	tags := rssCallMap(t, "ListTagsForResource", map[string]any{"resourceArn": wgArn})["tags"].([]any)
+	require.Len(t, tags, 1, "tags supplied on create read back")
+	assert.Equal(t, "env", tags[0].(map[string]any)["key"])
+
+	rssCallMap(t, "UpdateWorkgroup", map[string]any{"workgroupName": "a1-wg", "baseCapacity": 16})
+	tags = rssCallMap(t, "ListTagsForResource", map[string]any{"resourceArn": wgArn})["tags"].([]any)
+	assert.Len(t, tags, 1, "UpdateWorkgroup preserves tags")
 }

@@ -106,9 +106,9 @@ func (p *ParameterProvider) PutParameter(ctx context.Context, nr *model.Normaliz
 
 	// PutParameter does not touch the tags of an existing parameter: the API
 	// reference points callers at AddTagsToResource to tag an existing
-	// parameter, so an overwrite that omits Tags must leave them in place.
-	// Without this an overwrite silently cleared them (they live on the entry).
-	if !isCreate && len(tags) == 0 && existsErr == nil {
+	// parameter, so request tags are ignored on an overwrite and the held tags
+	// survive. Without this an overwrite silently cleared them.
+	if !isCreate && existsErr == nil {
 		tags = existing.Tags
 	}
 

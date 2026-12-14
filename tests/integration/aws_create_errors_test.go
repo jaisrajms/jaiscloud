@@ -2,6 +2,9 @@ package integration_test
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -14,6 +17,7 @@ import (
 	awssns "github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,6 +67,22 @@ func TestAWSCreateErrors_MalformedAndMissing(t *testing.T) {
 			Platform:   aws.String("GCM"),
 			Name:       aws.String("push/app"),
 			Attributes: map[string]string{"PlatformCredential": "cred"},
+		})
+		assertAWSErrorStatus(t, err, "InvalidParameter", 400)
+	})
+
+	t.Run("sns platform application without attributes", func(t *testing.T) {
+		// The SDK refuses the missing required field client-side, so the
+		// server-side validation is exercised over the raw Query protocol.
+		status, body := snsQuery(t, "CreatePlatformApplication", "Platform=GCM&Name=no-attrs")
+		assert.Equal(t, 400, status)
+		assert.Contains(t, body, "<Code>InvalidParameter</Code>")
+	})
+
+	t.Run("sns malformed platform ARN", func(t *testing.T) {
+		c := newSNSClient(t)
+		_, err := c.GetPlatformApplicationAttributes(ctx, &awssns.GetPlatformApplicationAttributesInput{
+			PlatformApplicationArn: aws.String("not-an-arn"),
 		})
 		assertAWSErrorStatus(t, err, "InvalidParameter", 400)
 	})
@@ -153,4 +173,21 @@ func TestAWSCreateErrors_NotFound(t *testing.T) {
 		assertAWSError(t, err, "ResourceNotFoundException")
 	})
 
+}
+
+// snsQuery sends one unsigned-but-scoped SNS Query request and returns the
+// status and body, so server-side validation can be asserted where the SDK
+// enforces a required member before the wire.
+func snsQuery(t *testing.T, action, form string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, jaiscloudEndpoint+"/", strings.NewReader("Action="+action+"&"+form))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=test/20240101/us-east-1/sns/aws4_request, SignedHeaders=host, Signature=x")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(data)
 }

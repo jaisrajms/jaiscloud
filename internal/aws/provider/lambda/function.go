@@ -354,6 +354,18 @@ func (p *FunctionProvider) saveConfig(ctx context.Context, account, region strin
 	return p.resources.Upsert(ctx, account, region, entry)
 }
 
+// createConfig creates the function's config row without overwriting an
+// existing one, so a duplicate CreateFunction is refused by the store itself
+// rather than by a check that a concurrent create can race past.
+func (p *FunctionProvider) createConfig(ctx context.Context, account, region string, cfg functionConfig) error {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	entry := store.ResourceEntry{Type: resTypeFunction, ID: cfg.FunctionName, Data: data}
+	return p.resources.Create(ctx, account, region, entry)
+}
+
 func (p *FunctionProvider) loadConfig(ctx context.Context, account, region, name string) (functionConfig, error) {
 	entry, err := p.resources.Get(ctx, account, region, resTypeFunction, name)
 	if errors.Is(err, store.ErrNotFound) && account == "" && region == "" {
@@ -588,14 +600,6 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	}
 	name = extractFunctionName(name)
 
-	// CreateFunction is not an upsert: a second create for an existing function
-	// is the AWS ResourceConflictException and leaves the held function as it is.
-	if _, existsErr := p.loadConfig(ctx, nr.AccountID, nr.Region, name); existsErr == nil {
-		return nil, model.NewProviderError("ResourceConflictException", "Function already exists: "+name, 409)
-	} else if !errors.Is(existsErr, store.ErrNotFound) {
-		return nil, existsErr
-	}
-
 	runtime := strParam(nr.Params, "Runtime")
 	if runtime == "" {
 		runtime = "provided"
@@ -686,8 +690,14 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		cfg.BlobKey = blobKey
 	}
 
-	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
-		return nil, model.NewProviderError("ResourceConflictException", "Function already exists", 409)
+	// CreateFunction is not an upsert: the config row is created (atomically, so
+	// two racing creates cannot both win) and an existing function is the AWS
+	// ResourceConflictException, left untouched.
+	if err := p.createConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			return nil, model.NewProviderError("ResourceConflictException", "Function already exists: "+name, 409)
+		}
+		return nil, err
 	}
 
 	// CreateFunction with Publish=true atomically publishes version 1 and

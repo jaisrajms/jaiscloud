@@ -192,7 +192,7 @@ func (p *Provider) CreateNamespace(ctx context.Context, nr *model.NormalizedRequ
 	}
 	data, _ := json.Marshal(ns)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtNamespace, ID: name, Data: data}); err != nil {
-		if err == store.ErrAlreadyExists {
+		if errors.Is(err, store.ErrAlreadyExists) {
 			return nil, model.NewProviderError("ConflictException", "Namespace already exists", http.StatusConflict)
 		}
 		return nil, err
@@ -301,7 +301,7 @@ func (p *Provider) CreateWorkgroup(ctx context.Context, nr *model.NormalizedRequ
 	}
 	data, _ := json.Marshal(wg)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtWorkgroup, ID: name, Data: data}); err != nil {
-		if err == store.ErrAlreadyExists {
+		if errors.Is(err, store.ErrAlreadyExists) {
 			// AWS refuses a second workgroup with the same name; the held record
 			// is left untouched.
 			return nil, model.NewProviderError("ConflictException",

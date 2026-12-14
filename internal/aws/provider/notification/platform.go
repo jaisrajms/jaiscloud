@@ -2,8 +2,12 @@ package notification
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"regexp"
+	"strings"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -17,12 +21,27 @@ const (
 	// enabledAttribute is the delivery flag SNS sets on a platform application
 	// or endpoint as soon as it is registered.
 	enabledAttribute = "Enabled"
+
+	// maxCustomUserData is the documented CustomUserData ceiling (2048 bytes).
+	maxCustomUserData = 2048
 )
 
 // platformAppNameRe is the documented application-name rule: 1-256 characters
 // of ASCII letters, numbers, underscores, hyphens and periods. Validating it
 // also keeps a name from reshaping the app/<Platform>/<Name> ARN.
 var platformAppNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,256}$`)
+
+// supportedPlatforms is the documented push-notification catalog. A value
+// outside it names no service SNS registers an application with.
+var supportedPlatforms = map[string]bool{
+	"ADM":          true,
+	"APNS":         true,
+	"APNS_SANDBOX": true,
+	"BAIDU":        true,
+	"GCM":          true,
+	"MPNS":         true,
+	"WNS":          true,
+}
 
 // platformNotFound is the SNS NotFound shape for a platform application: the
 // API reference documents NotFoundException at 404 with this message.
@@ -33,6 +52,22 @@ func platformNotFound() error {
 func endpointNotFound() error {
 	return model.NewProviderError("NotFound", "Endpoint does not exist", 404)
 }
+
+// lookupError turns a missing record into the operation's NotFound shape and
+// leaves storage/decoding failures as server errors, so an unavailable store is
+// never reported to a client as "the resource does not exist".
+func lookupError(err, notFound error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return notFound
+	}
+	return err
+}
+
+func invalidParam(message string) error {
+	return model.NewProviderError("InvalidParameter", message, 400)
+}
+
+func isARN(s string) bool { return strings.HasPrefix(s, "arn:") }
 
 // stringAttrs flattens a string map request member. The Query codec hands over
 // map[string]string; JSON-driven tests may pass map[string]any.
@@ -53,6 +88,15 @@ func stringAttrs(raw any) map[string]string {
 	return out
 }
 
+// tokenDigest is the opaque endpoint suffix. AWS uses a UUID rather than the
+// device token in the ARN, so the token is hashed (and never echoed in an ARN);
+// it stays deterministic, which is what makes a second create address the same
+// endpoint.
+func tokenDigest(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:16])
+}
+
 type platformApp struct {
 	PlatformApplicationArn string            `json:"PlatformApplicationArn"`
 	Platform               string            `json:"Platform"`
@@ -69,40 +113,27 @@ type platformEndpoint struct {
 
 func (p *SNSProvider) CreatePlatformApplication(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	platform := strParam(nr.Params, "Platform")
-	if platform == "" {
-		return nil, model.NewProviderError("InvalidParameter", "Invalid parameter: Platform", 400)
+	if !supportedPlatforms[platform] {
+		return nil, invalidParam("Invalid parameter: Platform")
 	}
 	name := strParam(nr.Params, "Name")
 	if !platformAppNameRe.MatchString(name) {
-		return nil, model.NewProviderError("InvalidParameter", "Invalid parameter: Name", 400)
+		return nil, invalidParam("Invalid parameter: Name")
 	}
-	arn := nr.ResourceID("sns-platform-app", platform+"/"+name)
+	if _, ok := nr.Params["Attributes"]; !ok {
+		return nil, invalidParam("Invalid parameter: Attributes")
+	}
 	attrs := stringAttrs(nr.Params["Attributes"])
+	arn := nr.ResourceID("sns-platform-app", platform+"/"+name)
 
 	// CreatePlatformApplication is idempotent: the ARN is a function of
 	// (Platform, Name), so a second create addresses the application that pair
-	// already has and applies what it carries to it. The API reference lists no
-	// duplicate error for this operation (only InvalidParameter, InternalError
-	// and AuthorizationError), so the existing record is merged rather than
-	// rejected or replaced.
+	// already has. The held attributes are not rewritten — they are changed
+	// through SetPlatformApplicationAttributes, the documented update action —
+	// so a repeated create can never clobber a live application's credentials.
 	_, err := p.resources.UpsertAtomic(ctx, nr.AccountID, nr.Region, rtPlatformApp, arn,
 		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
 			if exists {
-				var app platformApp
-				if err := json.Unmarshal(current.Data, &app); err != nil {
-					return store.ResourceEntry{}, err
-				}
-				if app.Attributes == nil {
-					app.Attributes = map[string]string{}
-				}
-				for k, v := range attrs {
-					app.Attributes[k] = v
-				}
-				raw, err := json.Marshal(app)
-				if err != nil {
-					return store.ResourceEntry{}, err
-				}
-				current.Data = raw
 				return current, nil
 			}
 			appAttrs := map[string]string{enabledAttribute: "true"}
@@ -124,18 +155,24 @@ func (p *SNSProvider) CreatePlatformApplication(ctx context.Context, nr *model.N
 
 func (p *SNSProvider) GetPlatformApplicationAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PlatformApplicationArn")
+	if !isARN(arn) {
+		return nil, invalidParam("Invalid parameter: PlatformApplicationArn")
+	}
 	var app platformApp
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformApp, arn, &app); err != nil {
-		return nil, platformNotFound()
+		return nil, lookupError(err, platformNotFound())
 	}
 	return provider.OK(map[string]any{"Attributes": app.Attributes}), nil
 }
 
 func (p *SNSProvider) SetPlatformApplicationAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PlatformApplicationArn")
+	if !isARN(arn) {
+		return nil, invalidParam("Invalid parameter: PlatformApplicationArn")
+	}
 	var app platformApp
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformApp, arn, &app); err != nil {
-		return nil, platformNotFound()
+		return nil, lookupError(err, platformNotFound())
 	}
 	if app.Attributes == nil {
 		app.Attributes = map[string]string{}
@@ -148,6 +185,9 @@ func (p *SNSProvider) SetPlatformApplicationAttributes(ctx context.Context, nr *
 
 func (p *SNSProvider) DeletePlatformApplication(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PlatformApplicationArn")
+	if !isARN(arn) {
+		return nil, invalidParam("Invalid parameter: PlatformApplicationArn")
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtPlatformApp, arn)
 	// Deleting an application deletes the endpoints registered against it, as
 	// AWS does; a later read of such an endpoint is NotFound.
@@ -178,33 +218,37 @@ func (p *SNSProvider) ListPlatformApplications(ctx context.Context, nr *model.No
 
 func (p *SNSProvider) CreatePlatformEndpoint(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	appArn := strParam(nr.Params, "PlatformApplicationArn")
-	if appArn == "" {
-		return nil, model.NewProviderError("InvalidParameter", "Invalid parameter: PlatformApplicationArn", 400)
+	if !isARN(appArn) {
+		return nil, invalidParam("Invalid parameter: PlatformApplicationArn")
 	}
 	token := strParam(nr.Params, "Token")
 	if token == "" {
-		return nil, model.NewProviderError("InvalidParameter", "Invalid parameter: Token", 400)
+		return nil, invalidParam("Invalid parameter: Token")
+	}
+	customUserData, hasCustomUserData := nr.Params["CustomUserData"].(string)
+	if hasCustomUserData && len(customUserData) > maxCustomUserData {
+		return nil, invalidParam("Invalid parameter: Customer User data is too large")
 	}
 	// The application has to exist before an endpoint can register against it.
 	var app platformApp
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformApp, appArn, &app); err != nil {
-		return nil, platformNotFound()
+		return nil, lookupError(err, platformNotFound())
 	}
 
-	attrs := map[string]string{enabledAttribute: "true", "Token": token}
+	// Only the members the request carried constrain an existing endpoint. The
+	// delivery flag is not one of them: re-registering a disabled endpoint with
+	// its token succeeds and does not enable it (SNS dev guide), so Enabled is
+	// a create-time default, never a requested value.
+	requested := map[string]string{"Token": token}
 	for k, v := range stringAttrs(nr.Params["Attributes"]) {
-		attrs[k] = v
+		requested[k] = v
 	}
-	if cu, ok := nr.Params["CustomUserData"].(string); ok && cu != "" {
-		attrs["CustomUserData"] = cu
+	if hasCustomUserData && customUserData != "" {
+		requested["CustomUserData"] = customUserData
 	}
-	// AWS endpoint ARNs are endpoint/<Platform>/<AppName>/<identifier>; build
-	// from the application's own fields so the app ARN is never nested inside.
-	endpointArn := nr.ResourceID("sns-platform-endpoint", app.Platform+"/"+app.Name+"/"+token)
 
-	// CreatePlatformEndpoint is idempotent only when the existing endpoint for
-	// this token carries the same attributes. AWS answers the same ARN then and
-	// InvalidParameter when the token is registered with different attributes.
+	endpointArn := p.endpointARN(ctx, nr, app, token)
+
 	_, err := p.resources.UpsertAtomic(ctx, nr.AccountID, nr.Region, rtPlatformEndpoint, endpointArn,
 		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
 			if exists {
@@ -212,18 +256,22 @@ func (p *SNSProvider) CreatePlatformEndpoint(ctx context.Context, nr *model.Norm
 				if err := json.Unmarshal(current.Data, &ep); err != nil {
 					return store.ResourceEntry{}, err
 				}
-				if !endpointAttrsEqual(ep.Attributes, attrs) {
-					return store.ResourceEntry{}, model.NewProviderError("InvalidParameter",
-						"Invalid parameter: Token Reason: Endpoint "+endpointArn+
-							" already exists with the same Token, but different attributes.", 400)
+				if !endpointAttrsMatch(ep.Attributes, requested) {
+					return store.ResourceEntry{}, invalidParam(
+						"Invalid parameter: Token Reason: Endpoint " + endpointArn +
+							" already exists with the same Token, but different attributes.")
 				}
 				return current, nil
+			}
+			createAttrs := map[string]string{enabledAttribute: "true"}
+			for k, v := range requested {
+				createAttrs[k] = v
 			}
 			ep := platformEndpoint{
 				EndpointArn:            endpointArn,
 				PlatformApplicationArn: appArn,
 				Token:                  token,
-				Attributes:             attrs,
+				Attributes:             createAttrs,
 			}
 			raw, err := json.Marshal(ep)
 			if err != nil {
@@ -237,13 +285,28 @@ func (p *SNSProvider) CreatePlatformEndpoint(ctx context.Context, nr *model.Norm
 	return provider.OK(map[string]any{"EndpointArn": endpointArn}), nil
 }
 
-// endpointAttrsEqual reports whether two endpoint attribute maps agree over the
-// union of their keys. The token is part of the key, so callers compare what the
-// create carried (Enabled, CustomUserData, user attributes) against what is held.
-func endpointAttrsEqual(stored, requested map[string]string) bool {
-	if len(stored) != len(requested) {
-		return false
+// endpointARN keeps an endpoint already registered for (application, token)
+// under the ARN it has, so state written under an older key shape is not
+// duplicated; otherwise it mints the opaque endpoint/<Platform>/<App>/<digest>.
+func (p *SNSProvider) endpointARN(ctx context.Context, nr *model.NormalizedRequest, app platformApp, token string) string {
+	candidate := nr.ResourceID("sns-platform-endpoint", app.Platform+"/"+app.Name+"/"+tokenDigest(token))
+	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtPlatformEndpoint, candidate); err == nil {
+		return candidate
 	}
+	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtPlatformEndpoint, "")
+	for _, e := range entries {
+		var ep platformEndpoint
+		if json.Unmarshal(e.Data, &ep) == nil && ep.PlatformApplicationArn == app.PlatformApplicationArn && ep.Token == token {
+			return ep.EndpointArn
+		}
+	}
+	return candidate
+}
+
+// endpointAttrsMatch reports whether every attribute the request carried is
+// held with the same value. Attributes the request did not name (a delivery
+// flag changed later, extra user data) do not make the create a conflict.
+func endpointAttrsMatch(stored, requested map[string]string) bool {
 	for k, v := range requested {
 		if have, ok := stored[k]; !ok || have != v {
 			return false
@@ -254,18 +317,24 @@ func endpointAttrsEqual(stored, requested map[string]string) bool {
 
 func (p *SNSProvider) GetEndpointAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "EndpointArn")
+	if !isARN(arn) {
+		return nil, invalidParam("Invalid parameter: EndpointArn")
+	}
 	var ep platformEndpoint
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformEndpoint, arn, &ep); err != nil {
-		return nil, endpointNotFound()
+		return nil, lookupError(err, endpointNotFound())
 	}
 	return provider.OK(map[string]any{"Attributes": ep.Attributes}), nil
 }
 
 func (p *SNSProvider) SetEndpointAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "EndpointArn")
+	if !isARN(arn) {
+		return nil, invalidParam("Invalid parameter: EndpointArn")
+	}
 	var ep platformEndpoint
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformEndpoint, arn, &ep); err != nil {
-		return nil, endpointNotFound()
+		return nil, lookupError(err, endpointNotFound())
 	}
 	if ep.Attributes == nil {
 		ep.Attributes = map[string]string{}
@@ -278,15 +347,21 @@ func (p *SNSProvider) SetEndpointAttributes(ctx context.Context, nr *model.Norma
 
 func (p *SNSProvider) DeleteEndpoint(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "EndpointArn")
+	if !isARN(arn) {
+		return nil, invalidParam("Invalid parameter: EndpointArn")
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtPlatformEndpoint, arn)
 	return provider.OK(map[string]any{}), nil
 }
 
 func (p *SNSProvider) ListEndpointsByPlatformApplication(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	appArn := strParam(nr.Params, "PlatformApplicationArn")
+	if !isARN(appArn) {
+		return nil, invalidParam("Invalid parameter: PlatformApplicationArn")
+	}
 	var app platformApp
 	if err := loadEntry(ctx, p.resources, nr.AccountID, nr.Region, rtPlatformApp, appArn, &app); err != nil {
-		return nil, platformNotFound()
+		return nil, lookupError(err, platformNotFound())
 	}
 	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtPlatformEndpoint, "")
 	eps := make([]map[string]any, 0)
