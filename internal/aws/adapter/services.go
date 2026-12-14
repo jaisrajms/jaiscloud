@@ -211,6 +211,14 @@ var awsServices = []ServiceDescriptor{
 		},
 	},
 	{
+		SigV4Name:      "acm-pca",
+		TargetPrefix:   "ACMPrivateCA.",
+		ProviderPrefix: "ACMPrivateCA",
+		Codec: func() adapter.Codec {
+			return &services.GenericJSONTargetCodec{Service: "acm-pca", TargetPrefix: "ACMPrivateCA."}
+		},
+	},
+	{
 		SigV4Name:      "email",
 		ProviderPrefix: "SES",
 		QueryActions: []string{

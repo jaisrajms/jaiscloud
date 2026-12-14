@@ -52,6 +52,7 @@ import (
 
 	// Phase 15 providers
 	acmprovider "jaiscloud/internal/aws/provider/acm"
+	acmpcaprovider "jaiscloud/internal/aws/provider/acmpca"
 	athenaprovider "jaiscloud/internal/aws/provider/athena"
 	backupprovider "jaiscloud/internal/aws/provider/backup"
 	cloudfrontprovider "jaiscloud/internal/aws/provider/cloudfront"
@@ -1125,6 +1126,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 	reg.Register(cognitoprovider.New(res))
 	reg.Register(cognitoidentityprovider.New(res))
 	reg.Register(acmprovider.New(res))
+	reg.Register(acmpcaprovider.New(res))
 	reg.Register(cloudfrontprovider.New(res))
 	reg.Register(athenaprovider.New(res))
 	reg.Register(redshiftprovider.New(res))
@@ -1242,6 +1244,7 @@ func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 		"tagging":              &services.GenericJSONTargetCodec{Service: "tagging", TargetPrefix: "ResourceGroupsTaggingAPI_20170126."},
 		"email":                &services.SESCodec{},
 		"acm":                  &services.GenericJSONTargetCodec{Service: "acm", TargetPrefix: "CertificateManager."},
+		"acm-pca":              &services.GenericJSONTargetCodec{Service: "acm-pca", TargetPrefix: "ACMPrivateCA."},
 		"cognito-idp":          &services.GenericJSONTargetCodec{Service: "cognito-idp", TargetPrefix: "AWSCognitoIdentityProviderService."},
 		"cognito-identity":     &services.GenericJSONTargetCodec{Service: "cognito-identity", TargetPrefix: "AWSCognitoIdentityService."},
 		"firehose":             &services.GenericJSONTargetCodec{Service: "firehose", TargetPrefix: "Firehose_20150804."},
@@ -1401,6 +1404,7 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 	})
 	h.RegisterServiceResetter("apigateway", func(ctx context.Context) error { return purge(ctx, "apigw_") })
 	h.RegisterServiceResetter("acm", func(ctx context.Context) error { return purge(ctx, "acm_") })
+	h.RegisterServiceResetter("acm-pca", func(ctx context.Context) error { return purge(ctx, "acmpca_") })
 	h.RegisterServiceResetter("cloudfront", func(ctx context.Context) error { return purge(ctx, "cloudfront_") })
 	h.RegisterServiceResetter("athena", func(ctx context.Context) error { return purge(ctx, "athena_") })
 	h.RegisterServiceResetter("redshift", func(ctx context.Context) error { return purge(ctx, "redshift_") })
