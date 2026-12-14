@@ -130,18 +130,31 @@ func (p *Provider) saveCA(ctx context.Context, nr *model.NormalizedRequest, ca c
 	return p.resources.Upsert(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtCA, ID: id, Data: data})
 }
 
-func (p *Provider) loadCA(ctx context.Context, nr *model.NormalizedRequest, arn string) (caData, error) {
-	if arn == "" {
+func (p *Provider) loadCA(ctx context.Context, nr *model.NormalizedRequest, arnStr string) (caData, error) {
+	if arnStr == "" {
 		return caData{}, caErr("InvalidArnException", "CertificateAuthorityArn is required", http.StatusBadRequest)
 	}
-	id := arn[strings.LastIndex(arn, "/")+1:]
+	// The field is an ARN, not an ID: AWS rejects anything that is not a
+	// certificate-authority ARN for this account and region.
+	parsed, err := arn.Parse(arnStr)
+	if err != nil || parsed.Service != "acm-pca" ||
+		!strings.HasPrefix(parsed.Resource, "certificate-authority/") {
+		return caData{}, caErr("InvalidArnException", "Invalid certificate authority ARN: "+arnStr, http.StatusBadRequest)
+	}
+	if parsed.AccountID != "" && parsed.AccountID != nr.AccountID {
+		return caData{}, caErr("InvalidArnException", "Invalid certificate authority ARN: "+arnStr, http.StatusBadRequest)
+	}
+	if parsed.Region != "" && parsed.Region != nr.Region {
+		return caData{}, caErr("InvalidArnException", "Invalid certificate authority ARN: "+arnStr, http.StatusBadRequest)
+	}
+	id := parsed.Resource[strings.LastIndex(parsed.Resource, "/")+1:]
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtCA, id)
 	if err != nil {
-		return caData{}, notFound("The certificate authority " + arn + " does not exist")
+		return caData{}, notFound("The certificate authority " + arnStr + " does not exist")
 	}
 	var ca caData
 	if json.Unmarshal(e.Data, &ca) != nil {
-		return caData{}, notFound("The certificate authority " + arn + " does not exist")
+		return caData{}, notFound("The certificate authority " + arnStr + " does not exist")
 	}
 	return ca, nil
 }

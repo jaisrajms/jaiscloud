@@ -56,7 +56,7 @@ func (p *IAMProvider) CreatePolicyVersion(ctx context.Context, nr *model.Normali
 	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
 	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 		return nil, err

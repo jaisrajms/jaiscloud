@@ -571,8 +571,11 @@ type Secrets struct{ s *Set }
 
 func (s *Set) Secrets() *Secrets { return &Secrets{s} }
 
-func (g *Secrets) InternalGetSecretValue(ctx context.Context, accountID, secretID string) (string, error) {
-	nr := g.s.request("secretsmanager", "GetSecretValue", accountID, g.s.scope.Region,
+func (g *Secrets) InternalGetSecretValue(ctx context.Context, accountID, region, secretID string) (string, error) {
+	if region == "" {
+		region = g.s.scope.Region
+	}
+	nr := g.s.request("secretsmanager", "GetSecretValue", accountID, region,
 		map[string]any{"SecretId": secretID}, queue.SourceContext{})
 	resp, err := g.s.reg.Dispatch(ctx, g.s.key("secretsmanager", "GetSecretValue"), nr)
 	if err != nil {

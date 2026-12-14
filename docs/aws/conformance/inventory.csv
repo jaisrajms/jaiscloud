@@ -9,24 +9,24 @@ acm,ACM,ListTagsForCertificate,metadata,no,yes,no,handler=internal/aws/provider/
 acm,ACM,RemoveTagsFromCertificate,metadata,no,yes,no,handler=internal/aws/provider/acm/acm.go:306; route=internal/aws/provider/acm/acm.go:38
 acm,ACM,RenewCertificate,metadata,no,no,no,handler=internal/aws/provider/acm/acm.go:337; route=internal/aws/provider/acm/acm.go:39
 acm,ACM,RequestCertificate,metadata,no,yes,no,handler=internal/aws/provider/acm/acm.go:152; route=internal/aws/provider/acm/acm.go:31
-acm-pca,ACMPrivateCA,CreateCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:265; route=internal/aws/provider/acmpca/provider.go:54; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,DeleteCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:380; route=internal/aws/provider/acmpca/provider.go:58; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,DeletePolicy,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:668; route=internal/aws/provider/acmpca/provider.go:71
-acm-pca,ACMPrivateCA,DescribeCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:330; route=internal/aws/provider/acmpca/provider.go:55; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,GetCertificate,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:565; route=internal/aws/provider/acmpca/provider.go:64; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,GetCertificateAuthorityCertificate,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:436; route=internal/aws/provider/acmpca/provider.go:61; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,GetCertificateAuthorityCsr,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:425; route=internal/aws/provider/acmpca/provider.go:60; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,GetPolicy,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:657; route=internal/aws/provider/acmpca/provider.go:70
-acm-pca,ACMPrivateCA,ImportCertificateAuthorityCertificate,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:450; route=internal/aws/provider/acmpca/provider.go:62
-acm-pca,ACMPrivateCA,IssueCertificate,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:530; route=internal/aws/provider/acmpca/provider.go:63
-acm-pca,ACMPrivateCA,ListCertificateAuthorities,metadata,yes,no,yes,handler=internal/aws/provider/acmpca/provider.go:338; route=internal/aws/provider/acmpca/provider.go:56; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,ListTags,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:633; route=internal/aws/provider/acmpca/provider.go:68; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,PutPolicy,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:641; route=internal/aws/provider/acmpca/provider.go:69
-acm-pca,ACMPrivateCA,RestoreCertificateAuthority,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:405; route=internal/aws/provider/acmpca/provider.go:59
-acm-pca,ACMPrivateCA,RevokeCertificate,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:584; route=internal/aws/provider/acmpca/provider.go:65; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,TagCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:602; route=internal/aws/provider/acmpca/provider.go:66; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,UntagCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:619; route=internal/aws/provider/acmpca/provider.go:67; tf=aws_acmpca_certificate_authority
-acm-pca,ACMPrivateCA,UpdateCertificateAuthority,metadata,yes,no,yes,handler=internal/aws/provider/acmpca/provider.go:356; route=internal/aws/provider/acmpca/provider.go:57; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,CreateCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:278; route=internal/aws/provider/acmpca/provider.go:54; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,DeleteCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:393; route=internal/aws/provider/acmpca/provider.go:58; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,DeletePolicy,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:681; route=internal/aws/provider/acmpca/provider.go:71
+acm-pca,ACMPrivateCA,DescribeCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:343; route=internal/aws/provider/acmpca/provider.go:55; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,GetCertificate,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:578; route=internal/aws/provider/acmpca/provider.go:64; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,GetCertificateAuthorityCertificate,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:449; route=internal/aws/provider/acmpca/provider.go:61; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,GetCertificateAuthorityCsr,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:438; route=internal/aws/provider/acmpca/provider.go:60; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,GetPolicy,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:670; route=internal/aws/provider/acmpca/provider.go:70
+acm-pca,ACMPrivateCA,ImportCertificateAuthorityCertificate,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:463; route=internal/aws/provider/acmpca/provider.go:62
+acm-pca,ACMPrivateCA,IssueCertificate,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:543; route=internal/aws/provider/acmpca/provider.go:63
+acm-pca,ACMPrivateCA,ListCertificateAuthorities,metadata,yes,no,yes,handler=internal/aws/provider/acmpca/provider.go:351; route=internal/aws/provider/acmpca/provider.go:56; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,ListTags,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:646; route=internal/aws/provider/acmpca/provider.go:68; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,PutPolicy,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:654; route=internal/aws/provider/acmpca/provider.go:69
+acm-pca,ACMPrivateCA,RestoreCertificateAuthority,metadata,yes,yes,no,handler=internal/aws/provider/acmpca/provider.go:418; route=internal/aws/provider/acmpca/provider.go:59
+acm-pca,ACMPrivateCA,RevokeCertificate,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:597; route=internal/aws/provider/acmpca/provider.go:65; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,TagCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:615; route=internal/aws/provider/acmpca/provider.go:66; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,UntagCertificateAuthority,metadata,yes,yes,yes,handler=internal/aws/provider/acmpca/provider.go:632; route=internal/aws/provider/acmpca/provider.go:67; tf=aws_acmpca_certificate_authority
+acm-pca,ACMPrivateCA,UpdateCertificateAuthority,metadata,yes,no,yes,handler=internal/aws/provider/acmpca/provider.go:369; route=internal/aws/provider/acmpca/provider.go:57; tf=aws_acmpca_certificate_authority
 apigateway,Gateway,CreateApiKey,full,no,yes,no,handler=internal/aws/provider/apigw/provider.go:1160; route=internal/aws/provider/apigw/provider.go:109
 apigateway,Gateway,CreateBasePathMapping,full,no,yes,no,handler=internal/aws/provider/apigw/provider.go:986; route=internal/aws/provider/apigw/provider.go:99
 apigateway,Gateway,CreateDeployment,full,no,yes,no,handler=internal/aws/provider/apigw/provider.go:445; route=internal/aws/provider/apigw/provider.go:78
@@ -247,74 +247,74 @@ dynamodbstreams,Streams,DescribeStream,limited,no,yes,no,handler=internal/aws/pr
 dynamodbstreams,Streams,GetRecords,limited,no,yes,no,handler=internal/aws/provider/table/streams.go:118; route=internal/aws/provider/table/streams.go:28
 dynamodbstreams,Streams,GetShardIterator,limited,no,yes,no,handler=internal/aws/provider/table/streams.go:86; route=internal/aws/provider/table/streams.go:27
 dynamodbstreams,Streams,ListStreams,limited,no,yes,no,handler=internal/aws/provider/table/streams.go:33; route=internal/aws/provider/table/streams.go:25
-ec2,Compute,AssociateIamInstanceProfile,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:949; route=internal/aws/provider/compute/compute.go:230
-ec2,Compute,AssociateRouteTable,metadata,no,no,yes,handler=internal/aws/provider/compute/compute.go:2014; route=internal/aws/provider/compute/compute.go:281; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,AttachInternetGateway,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1883; route=internal/aws/provider/compute/compute.go:273
-ec2,Compute,AuthorizeSecurityGroupEgress,metadata,yes,no,yes,handler=internal/aws/provider/compute/compute.go:1201; route=internal/aws/provider/compute/compute.go:239; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,AuthorizeSecurityGroupIngress,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1197; route=internal/aws/provider/compute/compute.go:238; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateInternetGateway,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1840; route=internal/aws/provider/compute/compute.go:270
-ec2,Compute,CreateKeyPair,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1222; route=internal/aws/provider/compute/compute.go:247; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateNatGateway,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:2038; route=internal/aws/provider/compute/compute.go:283
-ec2,Compute,CreateRoute,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1973; route=internal/aws/provider/compute/compute.go:279; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateRouteTable,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1929; route=internal/aws/provider/compute/compute.go:276; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateSecurityGroup,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1053; route=internal/aws/provider/compute/compute.go:235; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateSubnet,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1600; route=internal/aws/provider/compute/compute.go:262; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateTags,metadata,no,yes,yes,handler=internal/aws/provider/compute/tags.go:114; route=internal/aws/provider/compute/compute.go:287; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateVpc,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1408; route=internal/aws/provider/compute/compute.go:256; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,CreateVpcEndpoint,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:317; route=internal/aws/provider/compute/compute.go:292; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteInternetGateway,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1877; route=internal/aws/provider/compute/compute.go:272
-ec2,Compute,DeleteKeyPair,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1267; route=internal/aws/provider/compute/compute.go:249; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteNatGateway,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:2079; route=internal/aws/provider/compute/compute.go:285
-ec2,Compute,DeleteRoute,metadata,no,no,yes,handler=internal/aws/provider/compute/compute.go:1993; route=internal/aws/provider/compute/compute.go:280; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteRouteTable,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1966; route=internal/aws/provider/compute/compute.go:278; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteSecurityGroup,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1153; route=internal/aws/provider/compute/compute.go:237; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteSubnet,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1750; route=internal/aws/provider/compute/compute.go:264; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteTags,metadata,no,no,yes,handler=internal/aws/provider/compute/tags.go:127; route=internal/aws/provider/compute/compute.go:288; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteVpc,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1490; route=internal/aws/provider/compute/compute.go:258; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DeleteVpcEndpoints,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:517; route=internal/aws/provider/compute/compute.go:295; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeAvailabilityZones,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1305; route=internal/aws/provider/compute/compute.go:252
-ec2,Compute,DescribeImages,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:1017; route=internal/aws/provider/compute/compute.go:233
-ec2,Compute,DescribeInstanceAttribute,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:898; route=internal/aws/provider/compute/compute.go:228
-ec2,Compute,DescribeInstanceStatus,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:921; route=internal/aws/provider/compute/compute.go:229
-ec2,Compute,DescribeInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:734; route=internal/aws/provider/compute/compute.go:222
-ec2,Compute,DescribeInternetGateways,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1853; route=internal/aws/provider/compute/compute.go:271
-ec2,Compute,DescribeKeyPairs,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1245; route=internal/aws/provider/compute/compute.go:248; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeNatGateways,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:2061; route=internal/aws/provider/compute/compute.go:284
-ec2,Compute,DescribeNetworkInterfaces,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:1790; route=internal/aws/provider/compute/compute.go:268
-ec2,Compute,DescribePrefixLists,metadata,no,no,no,handler=internal/aws/provider/compute/vpc_endpoints.go:552; route=internal/aws/provider/compute/compute.go:296
-ec2,Compute,DescribeRegions,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1348; route=internal/aws/provider/compute/compute.go:254
-ec2,Compute,DescribeRouteTables,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1949; route=internal/aws/provider/compute/compute.go:277; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeSecurityGroupRules,metadata,yes,yes,yes,handler=internal/aws/provider/compute/security_groups.go:687; route=internal/aws/provider/compute/compute.go:242; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeSecurityGroups,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1103; route=internal/aws/provider/compute/compute.go:236; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeSubnets,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1710; route=internal/aws/provider/compute/compute.go:263; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeTags,metadata,no,yes,yes,handler=internal/aws/provider/compute/tags.go:140; route=internal/aws/provider/compute/compute.go:289; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeVpcAttribute,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1499; route=internal/aws/provider/compute/compute.go:259; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeVpcEndpointServices,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:176; route=internal/aws/provider/compute/compute.go:291; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeVpcEndpoints,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:390; route=internal/aws/provider/compute/compute.go:293; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DescribeVpcs,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1450; route=internal/aws/provider/compute/compute.go:257; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DetachInternetGateway,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1898; route=internal/aws/provider/compute/compute.go:274
-ec2,Compute,DisableEbsEncryptionByDefault,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:87; route=internal/aws/provider/compute/compute.go:303; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,DisassociateIamInstanceProfile,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:977; route=internal/aws/provider/compute/compute.go:231
-ec2,Compute,EnableEbsEncryptionByDefault,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:78; route=internal/aws/provider/compute/compute.go:302; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,GetEbsDefaultKmsKeyId,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:46; route=internal/aws/provider/compute/compute.go:298; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,GetEbsEncryptionByDefault,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:73; route=internal/aws/provider/compute/compute.go:301; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,ImportKeyPair,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:1287; route=internal/aws/provider/compute/compute.go:250
-ec2,Compute,ModifyEbsDefaultKmsKeyId,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:51; route=internal/aws/provider/compute/compute.go:299; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,ModifyInstanceAttribute,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:874; route=internal/aws/provider/compute/compute.go:227
-ec2,Compute,ModifySecurityGroupRules,metadata,yes,yes,yes,handler=internal/aws/provider/compute/security_groups.go:761; route=internal/aws/provider/compute/compute.go:243; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,ModifySubnetAttribute,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1757; route=internal/aws/provider/compute/compute.go:265; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,ModifyVpcAttribute,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1532; route=internal/aws/provider/compute/compute.go:260; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,ModifyVpcEndpoint,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:462; route=internal/aws/provider/compute/compute.go:294; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,RebootInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:861; route=internal/aws/provider/compute/compute.go:226
-ec2,Compute,ResetEbsDefaultKmsKeyId,metadata,no,yes,no,handler=internal/aws/provider/compute/ebs_settings.go:64; route=internal/aws/provider/compute/compute.go:300
-ec2,Compute,RevokeSecurityGroupEgress,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1209; route=internal/aws/provider/compute/compute.go:241; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,RevokeSecurityGroupIngress,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1205; route=internal/aws/provider/compute/compute.go:240; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,RunInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:425; route=internal/aws/provider/compute/compute.go:221
-ec2,Compute,StartInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:812; route=internal/aws/provider/compute/compute.go:224
-ec2,Compute,StopInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:832; route=internal/aws/provider/compute/compute.go:225
-ec2,Compute,TerminateInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:779; route=internal/aws/provider/compute/compute.go:223
-ec2,Compute,UpdateSecurityGroupRuleDescriptionsEgress,metadata,no,no,yes,handler=internal/aws/provider/compute/security_groups.go:802; route=internal/aws/provider/compute/compute.go:245; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
-ec2,Compute,UpdateSecurityGroupRuleDescriptionsIngress,metadata,yes,no,yes,handler=internal/aws/provider/compute/security_groups.go:798; route=internal/aws/provider/compute/compute.go:244; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,AssociateIamInstanceProfile,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:996; route=internal/aws/provider/compute/compute.go:231
+ec2,Compute,AssociateRouteTable,metadata,yes,no,yes,handler=internal/aws/provider/compute/compute.go:2119; route=internal/aws/provider/compute/compute.go:282; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,AttachInternetGateway,metadata,yes,yes,no,handler=internal/aws/provider/compute/compute.go:1952; route=internal/aws/provider/compute/compute.go:274
+ec2,Compute,AuthorizeSecurityGroupEgress,metadata,yes,no,yes,handler=internal/aws/provider/compute/compute.go:1270; route=internal/aws/provider/compute/compute.go:240; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,AuthorizeSecurityGroupIngress,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1266; route=internal/aws/provider/compute/compute.go:239; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateInternetGateway,metadata,yes,yes,no,handler=internal/aws/provider/compute/compute.go:1909; route=internal/aws/provider/compute/compute.go:271
+ec2,Compute,CreateKeyPair,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1291; route=internal/aws/provider/compute/compute.go:248; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateNatGateway,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:2180; route=internal/aws/provider/compute/compute.go:284
+ec2,Compute,CreateRoute,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:2068; route=internal/aws/provider/compute/compute.go:280; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateRouteTable,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:2015; route=internal/aws/provider/compute/compute.go:277; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateSecurityGroup,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1100; route=internal/aws/provider/compute/compute.go:236; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateSubnet,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1669; route=internal/aws/provider/compute/compute.go:263; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateTags,metadata,no,yes,yes,handler=internal/aws/provider/compute/tags.go:114; route=internal/aws/provider/compute/compute.go:288; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateVpc,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1477; route=internal/aws/provider/compute/compute.go:257; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,CreateVpcEndpoint,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:317; route=internal/aws/provider/compute/compute.go:293; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteInternetGateway,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1946; route=internal/aws/provider/compute/compute.go:273
+ec2,Compute,DeleteKeyPair,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1336; route=internal/aws/provider/compute/compute.go:250; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteNatGateway,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:2221; route=internal/aws/provider/compute/compute.go:286
+ec2,Compute,DeleteRoute,metadata,no,no,yes,handler=internal/aws/provider/compute/compute.go:2098; route=internal/aws/provider/compute/compute.go:281; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteRouteTable,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:2061; route=internal/aws/provider/compute/compute.go:279; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteSecurityGroup,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1222; route=internal/aws/provider/compute/compute.go:238; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteSubnet,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1819; route=internal/aws/provider/compute/compute.go:265; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteTags,metadata,no,no,yes,handler=internal/aws/provider/compute/tags.go:127; route=internal/aws/provider/compute/compute.go:289; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteVpc,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1559; route=internal/aws/provider/compute/compute.go:259; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DeleteVpcEndpoints,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:517; route=internal/aws/provider/compute/compute.go:296; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeAvailabilityZones,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1374; route=internal/aws/provider/compute/compute.go:253
+ec2,Compute,DescribeImages,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:1064; route=internal/aws/provider/compute/compute.go:234
+ec2,Compute,DescribeInstanceAttribute,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:945; route=internal/aws/provider/compute/compute.go:229
+ec2,Compute,DescribeInstanceStatus,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:968; route=internal/aws/provider/compute/compute.go:230
+ec2,Compute,DescribeInstances,metadata,yes,yes,no,handler=internal/aws/provider/compute/compute.go:781; route=internal/aws/provider/compute/compute.go:223
+ec2,Compute,DescribeInternetGateways,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1922; route=internal/aws/provider/compute/compute.go:272
+ec2,Compute,DescribeKeyPairs,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1314; route=internal/aws/provider/compute/compute.go:249; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeNatGateways,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:2203; route=internal/aws/provider/compute/compute.go:285
+ec2,Compute,DescribeNetworkInterfaces,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:1859; route=internal/aws/provider/compute/compute.go:269
+ec2,Compute,DescribePrefixLists,metadata,no,no,no,handler=internal/aws/provider/compute/vpc_endpoints.go:552; route=internal/aws/provider/compute/compute.go:297
+ec2,Compute,DescribeRegions,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1417; route=internal/aws/provider/compute/compute.go:255
+ec2,Compute,DescribeRouteTables,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:2044; route=internal/aws/provider/compute/compute.go:278; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeSecurityGroupRules,metadata,yes,yes,yes,handler=internal/aws/provider/compute/security_groups.go:687; route=internal/aws/provider/compute/compute.go:243; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeSecurityGroups,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1172; route=internal/aws/provider/compute/compute.go:237; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeSubnets,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1779; route=internal/aws/provider/compute/compute.go:264; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeTags,metadata,no,yes,yes,handler=internal/aws/provider/compute/tags.go:140; route=internal/aws/provider/compute/compute.go:290; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeVpcAttribute,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1568; route=internal/aws/provider/compute/compute.go:260; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeVpcEndpointServices,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:176; route=internal/aws/provider/compute/compute.go:292; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeVpcEndpoints,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:390; route=internal/aws/provider/compute/compute.go:294; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DescribeVpcs,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1519; route=internal/aws/provider/compute/compute.go:258; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DetachInternetGateway,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:1983; route=internal/aws/provider/compute/compute.go:275
+ec2,Compute,DisableEbsEncryptionByDefault,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:87; route=internal/aws/provider/compute/compute.go:304; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,DisassociateIamInstanceProfile,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:1024; route=internal/aws/provider/compute/compute.go:232
+ec2,Compute,EnableEbsEncryptionByDefault,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:78; route=internal/aws/provider/compute/compute.go:303; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,GetEbsDefaultKmsKeyId,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:46; route=internal/aws/provider/compute/compute.go:299; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,GetEbsEncryptionByDefault,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:73; route=internal/aws/provider/compute/compute.go:302; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,ImportKeyPair,metadata,no,no,no,handler=internal/aws/provider/compute/compute.go:1356; route=internal/aws/provider/compute/compute.go:251
+ec2,Compute,ModifyEbsDefaultKmsKeyId,metadata,no,yes,yes,handler=internal/aws/provider/compute/ebs_settings.go:51; route=internal/aws/provider/compute/compute.go:300; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,ModifyInstanceAttribute,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:921; route=internal/aws/provider/compute/compute.go:228
+ec2,Compute,ModifySecurityGroupRules,metadata,yes,yes,yes,handler=internal/aws/provider/compute/security_groups.go:761; route=internal/aws/provider/compute/compute.go:244; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,ModifySubnetAttribute,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1826; route=internal/aws/provider/compute/compute.go:266; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,ModifyVpcAttribute,metadata,no,yes,yes,handler=internal/aws/provider/compute/compute.go:1601; route=internal/aws/provider/compute/compute.go:261; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,ModifyVpcEndpoint,metadata,yes,yes,yes,handler=internal/aws/provider/compute/vpc_endpoints.go:462; route=internal/aws/provider/compute/compute.go:295; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,RebootInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:908; route=internal/aws/provider/compute/compute.go:227
+ec2,Compute,ResetEbsDefaultKmsKeyId,metadata,no,yes,no,handler=internal/aws/provider/compute/ebs_settings.go:64; route=internal/aws/provider/compute/compute.go:301
+ec2,Compute,RevokeSecurityGroupEgress,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1278; route=internal/aws/provider/compute/compute.go:242; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,RevokeSecurityGroupIngress,metadata,yes,yes,yes,handler=internal/aws/provider/compute/compute.go:1274; route=internal/aws/provider/compute/compute.go:241; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,RunInstances,metadata,yes,yes,no,handler=internal/aws/provider/compute/compute.go:441; route=internal/aws/provider/compute/compute.go:222
+ec2,Compute,StartInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:859; route=internal/aws/provider/compute/compute.go:225
+ec2,Compute,StopInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:879; route=internal/aws/provider/compute/compute.go:226
+ec2,Compute,TerminateInstances,metadata,no,yes,no,handler=internal/aws/provider/compute/compute.go:826; route=internal/aws/provider/compute/compute.go:224
+ec2,Compute,UpdateSecurityGroupRuleDescriptionsEgress,metadata,no,no,yes,handler=internal/aws/provider/compute/security_groups.go:802; route=internal/aws/provider/compute/compute.go:246; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
+ec2,Compute,UpdateSecurityGroupRuleDescriptionsIngress,metadata,yes,no,yes,handler=internal/aws/provider/compute/security_groups.go:798; route=internal/aws/provider/compute/compute.go:245; tf=aws_ebs_default_kms_key|aws_ebs_encryption_by_default|aws_route_table|aws_security_group|aws_subnet|aws_vpc_endpoint|aws_vpc_security_group_egress_rule|aws_vpc_security_group_ingress_rule
 ecr,ECR,BatchCheckLayerAvailability,full,no,no,no,handler=internal/aws/provider/ecr/provider.go:468; route=internal/aws/provider/ecr/provider.go:139
 ecr,ECR,BatchDeleteImage,full,no,yes,no,handler=internal/aws/provider/ecr/provider.go:439; route=internal/aws/provider/ecr/provider.go:136
 ecr,ECR,BatchGetImage,full,no,yes,no,handler=internal/aws/provider/ecr/provider.go:403; route=internal/aws/provider/ecr/provider.go:135
@@ -502,47 +502,47 @@ emr-containers,EMRContainers,ListVirtualClusters,full,no,yes,no,handler=internal
 emr-containers,EMRContainers,StartJobRun,full,no,yes,no,handler=internal/aws/provider/emroneks/emrcontainers.go:363; route=internal/aws/provider/emroneks/emrcontainers.go:141
 emr-containers,EMRContainers,TagResource,full,no,yes,no,handler=internal/aws/provider/emroneks/emrcontainers.go:657; route=internal/aws/provider/emroneks/emrcontainers.go:151
 emr-containers,EMRContainers,UntagResource,full,no,yes,no,handler=internal/aws/provider/emroneks/emrcontainers.go:682; route=internal/aws/provider/emroneks/emrcontainers.go:152
-events,EventBridge,CancelReplay,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1425; route=internal/aws/provider/events/eventbridge.go:197
-events,EventBridge,CreateApiDestination,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1606; route=internal/aws/provider/events/eventbridge.go:205
-events,EventBridge,CreateArchive,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:1176; route=internal/aws/provider/events/eventbridge.go:189
-events,EventBridge,CreateConnection,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1480; route=internal/aws/provider/events/eventbridge.go:199
-events,EventBridge,CreateEventBus,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:963; route=internal/aws/provider/events/eventbridge.go:180
-events,EventBridge,DeauthorizeConnection,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1591; route=internal/aws/provider/events/eventbridge.go:204
-events,EventBridge,DeleteApiDestination,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1692; route=internal/aws/provider/events/eventbridge.go:208
-events,EventBridge,DeleteArchive,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1283; route=internal/aws/provider/events/eventbridge.go:193
-events,EventBridge,DeleteConnection,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1553; route=internal/aws/provider/events/eventbridge.go:202
-events,EventBridge,DeleteEventBus,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:984; route=internal/aws/provider/events/eventbridge.go:181
-events,EventBridge,DeleteRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:315; route=internal/aws/provider/events/eventbridge.go:170
-events,EventBridge,DescribeApiDestination,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1641; route=internal/aws/provider/events/eventbridge.go:206
-events,EventBridge,DescribeArchive,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1206; route=internal/aws/provider/events/eventbridge.go:190
-events,EventBridge,DescribeConnection,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1510; route=internal/aws/provider/events/eventbridge.go:200
-events,EventBridge,DescribeEventBus,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1013; route=internal/aws/provider/events/eventbridge.go:182
-events,EventBridge,DescribeReplay,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1377; route=internal/aws/provider/events/eventbridge.go:195
-events,EventBridge,DescribeRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:339; route=internal/aws/provider/events/eventbridge.go:171
-events,EventBridge,DisableRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:402; route=internal/aws/provider/events/eventbridge.go:174
-events,EventBridge,EnableRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:398; route=internal/aws/provider/events/eventbridge.go:173
-events,EventBridge,ListApiDestinations,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1701; route=internal/aws/provider/events/eventbridge.go:209
-events,EventBridge,ListArchives,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1229; route=internal/aws/provider/events/eventbridge.go:191
-events,EventBridge,ListConnections,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1565; route=internal/aws/provider/events/eventbridge.go:203
-events,EventBridge,ListEventBuses,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1033; route=internal/aws/provider/events/eventbridge.go:183
-events,EventBridge,ListReplays,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1400; route=internal/aws/provider/events/eventbridge.go:196
-events,EventBridge,ListRuleNamesByTarget,full,no,no,no,handler=internal/aws/provider/events/extras.go:27; route=internal/aws/provider/events/eventbridge.go:212
-events,EventBridge,ListRules,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:358; route=internal/aws/provider/events/eventbridge.go:172
-events,EventBridge,ListTagsForResource,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:1121; route=internal/aws/provider/events/eventbridge.go:187
-events,EventBridge,ListTargetsByRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:537; route=internal/aws/provider/events/eventbridge.go:177
-events,EventBridge,PutEvents,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:569; route=internal/aws/provider/events/eventbridge.go:178
-events,EventBridge,PutPermission,full,no,no,no,handler=internal/aws/provider/events/permissions.go:14; route=internal/aws/provider/events/eventbridge.go:214
-events,EventBridge,PutRule,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:258; route=internal/aws/provider/events/eventbridge.go:169
-events,EventBridge,PutTargets,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:439; route=internal/aws/provider/events/eventbridge.go:175
-events,EventBridge,RemovePermission,full,no,yes,no,handler=internal/aws/provider/events/permissions.go:51; route=internal/aws/provider/events/eventbridge.go:215
-events,EventBridge,RemoveTargets,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:517; route=internal/aws/provider/events/eventbridge.go:176
-events,EventBridge,StartReplay,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1292; route=internal/aws/provider/events/eventbridge.go:194
-events,EventBridge,TagResource,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1099; route=internal/aws/provider/events/eventbridge.go:185
-events,EventBridge,TestEventPattern,full,no,no,no,handler=internal/aws/provider/events/extras.go:13; route=internal/aws/provider/events/eventbridge.go:211
-events,EventBridge,UntagResource,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1109; route=internal/aws/provider/events/eventbridge.go:186
-events,EventBridge,UpdateApiDestination,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1663; route=internal/aws/provider/events/eventbridge.go:207
-events,EventBridge,UpdateArchive,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1261; route=internal/aws/provider/events/eventbridge.go:192
-events,EventBridge,UpdateConnection,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1530; route=internal/aws/provider/events/eventbridge.go:201
+events,EventBridge,CancelReplay,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1446; route=internal/aws/provider/events/eventbridge.go:198
+events,EventBridge,CreateApiDestination,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1627; route=internal/aws/provider/events/eventbridge.go:206
+events,EventBridge,CreateArchive,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:1197; route=internal/aws/provider/events/eventbridge.go:190
+events,EventBridge,CreateConnection,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1501; route=internal/aws/provider/events/eventbridge.go:200
+events,EventBridge,CreateEventBus,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:984; route=internal/aws/provider/events/eventbridge.go:181
+events,EventBridge,DeauthorizeConnection,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1612; route=internal/aws/provider/events/eventbridge.go:205
+events,EventBridge,DeleteApiDestination,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1713; route=internal/aws/provider/events/eventbridge.go:209
+events,EventBridge,DeleteArchive,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1304; route=internal/aws/provider/events/eventbridge.go:194
+events,EventBridge,DeleteConnection,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1574; route=internal/aws/provider/events/eventbridge.go:203
+events,EventBridge,DeleteEventBus,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1005; route=internal/aws/provider/events/eventbridge.go:182
+events,EventBridge,DeleteRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:336; route=internal/aws/provider/events/eventbridge.go:171
+events,EventBridge,DescribeApiDestination,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1662; route=internal/aws/provider/events/eventbridge.go:207
+events,EventBridge,DescribeArchive,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1227; route=internal/aws/provider/events/eventbridge.go:191
+events,EventBridge,DescribeConnection,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1531; route=internal/aws/provider/events/eventbridge.go:201
+events,EventBridge,DescribeEventBus,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1034; route=internal/aws/provider/events/eventbridge.go:183
+events,EventBridge,DescribeReplay,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1398; route=internal/aws/provider/events/eventbridge.go:196
+events,EventBridge,DescribeRule,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:360; route=internal/aws/provider/events/eventbridge.go:172
+events,EventBridge,DisableRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:423; route=internal/aws/provider/events/eventbridge.go:175
+events,EventBridge,EnableRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:419; route=internal/aws/provider/events/eventbridge.go:174
+events,EventBridge,ListApiDestinations,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1722; route=internal/aws/provider/events/eventbridge.go:210
+events,EventBridge,ListArchives,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1250; route=internal/aws/provider/events/eventbridge.go:192
+events,EventBridge,ListConnections,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1586; route=internal/aws/provider/events/eventbridge.go:204
+events,EventBridge,ListEventBuses,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1054; route=internal/aws/provider/events/eventbridge.go:184
+events,EventBridge,ListReplays,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1421; route=internal/aws/provider/events/eventbridge.go:197
+events,EventBridge,ListRuleNamesByTarget,full,no,no,no,handler=internal/aws/provider/events/extras.go:27; route=internal/aws/provider/events/eventbridge.go:213
+events,EventBridge,ListRules,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:379; route=internal/aws/provider/events/eventbridge.go:173
+events,EventBridge,ListTagsForResource,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:1142; route=internal/aws/provider/events/eventbridge.go:188
+events,EventBridge,ListTargetsByRule,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:558; route=internal/aws/provider/events/eventbridge.go:178
+events,EventBridge,PutEvents,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:590; route=internal/aws/provider/events/eventbridge.go:179
+events,EventBridge,PutPermission,full,no,no,no,handler=internal/aws/provider/events/permissions.go:14; route=internal/aws/provider/events/eventbridge.go:215
+events,EventBridge,PutRule,full,yes,yes,no,handler=internal/aws/provider/events/eventbridge.go:279; route=internal/aws/provider/events/eventbridge.go:170
+events,EventBridge,PutTargets,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:460; route=internal/aws/provider/events/eventbridge.go:176
+events,EventBridge,RemovePermission,full,no,yes,no,handler=internal/aws/provider/events/permissions.go:51; route=internal/aws/provider/events/eventbridge.go:216
+events,EventBridge,RemoveTargets,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:538; route=internal/aws/provider/events/eventbridge.go:177
+events,EventBridge,StartReplay,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1313; route=internal/aws/provider/events/eventbridge.go:195
+events,EventBridge,TagResource,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1120; route=internal/aws/provider/events/eventbridge.go:186
+events,EventBridge,TestEventPattern,full,no,no,no,handler=internal/aws/provider/events/extras.go:13; route=internal/aws/provider/events/eventbridge.go:212
+events,EventBridge,UntagResource,full,no,yes,no,handler=internal/aws/provider/events/eventbridge.go:1130; route=internal/aws/provider/events/eventbridge.go:187
+events,EventBridge,UpdateApiDestination,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1684; route=internal/aws/provider/events/eventbridge.go:208
+events,EventBridge,UpdateArchive,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1282; route=internal/aws/provider/events/eventbridge.go:193
+events,EventBridge,UpdateConnection,full,no,no,no,handler=internal/aws/provider/events/eventbridge.go:1551; route=internal/aws/provider/events/eventbridge.go:202
 execute-api,Gateway,Invoke,limited,no,no,no,handler=internal/aws/provider/apigw/provider.go:558; route=internal/aws/provider/apigw/provider.go:124
 firehose,Firehose,CreateDeliveryStream,metadata,no,yes,no,handler=internal/aws/provider/firehose/firehose.go:244; route=internal/aws/provider/firehose/firehose.go:133
 firehose,Firehose,DeleteDeliveryStream,metadata,no,yes,no,handler=internal/aws/provider/firehose/firehose.go:295; route=internal/aws/provider/firehose/firehose.go:134
@@ -608,90 +608,90 @@ glue,Glue,UpdateJob,full,no,no,no,handler=internal/aws/provider/catalog/jobs.go:
 glue,Glue,UpdatePartition,full,no,no,no,handler=internal/aws/provider/catalog/catalog.go:634; route=internal/aws/provider/catalog/catalog.go:53
 glue,Glue,UpdateTable,full,no,yes,no,handler=internal/aws/provider/catalog/catalog.go:440; route=internal/aws/provider/catalog/catalog.go:45
 iam,IAM,AddClientIDToOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:113; route=internal/aws/provider/iam/iam.go:143
-iam,IAM,AddRoleToInstanceProfile,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1834; route=internal/aws/provider/iam/iam.go:112
-iam,IAM,AddUserToGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1721; route=internal/aws/provider/iam/iam.go:105
-iam,IAM,AttachRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:940; route=internal/aws/provider/iam/iam.go:64; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,AttachUserPolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1427; route=internal/aws/provider/iam/iam.go:80; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,CreateAccessKey,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1256; route=internal/aws/provider/iam/iam.go:92
-iam,IAM,CreateGroup,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1634; route=internal/aws/provider/iam/iam.go:101
-iam,IAM,CreateInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1792; route=internal/aws/provider/iam/iam.go:109; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,AddRoleToInstanceProfile,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:2038; route=internal/aws/provider/iam/iam.go:112
+iam,IAM,AddUserToGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1921; route=internal/aws/provider/iam/iam.go:105
+iam,IAM,AttachRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1103; route=internal/aws/provider/iam/iam.go:64; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,AttachUserPolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1616; route=internal/aws/provider/iam/iam.go:80; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,CreateAccessKey,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1423; route=internal/aws/provider/iam/iam.go:92
+iam,IAM,CreateGroup,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1827; route=internal/aws/provider/iam/iam.go:101
+iam,IAM,CreateInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1990; route=internal/aws/provider/iam/iam.go:109; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,CreateOpenIDConnectProvider,full,yes,no,no,handler=internal/aws/provider/iam/oidc.go:47; route=internal/aws/provider/iam/iam.go:138
-iam,IAM,CreatePolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:628; route=internal/aws/provider/iam/iam.go:58
+iam,IAM,CreatePolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:784; route=internal/aws/provider/iam/iam.go:58
 iam,IAM,CreatePolicyVersion,full,yes,yes,no,handler=internal/aws/provider/iam/policy_versions.go:48; route=internal/aws/provider/iam/iam.go:132
-iam,IAM,CreateRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:284; route=internal/aws/provider/iam/iam.go:48; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,CreateServiceLinkedRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2159; route=internal/aws/provider/iam/iam.go:128; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,CreateUser,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1116; route=internal/aws/provider/iam/iam.go:72; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DeleteAccessKey,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1277; route=internal/aws/provider/iam/iam.go:93
-iam,IAM,DeleteGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1686; route=internal/aws/provider/iam/iam.go:103
-iam,IAM,DeleteInstanceProfile,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1827; route=internal/aws/provider/iam/iam.go:111; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,CreateRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:329; route=internal/aws/provider/iam/iam.go:48; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,CreateServiceLinkedRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2358; route=internal/aws/provider/iam/iam.go:128; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,CreateUser,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1279; route=internal/aws/provider/iam/iam.go:72; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteAccessKey,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1471; route=internal/aws/provider/iam/iam.go:93
+iam,IAM,DeleteGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1884; route=internal/aws/provider/iam/iam.go:103
+iam,IAM,DeleteInstanceProfile,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:2029; route=internal/aws/provider/iam/iam.go:111; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,DeleteOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:95; route=internal/aws/provider/iam/iam.go:141
-iam,IAM,DeletePolicy,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:682; route=internal/aws/provider/iam/iam.go:60
+iam,IAM,DeletePolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:845; route=internal/aws/provider/iam/iam.go:60
 iam,IAM,DeletePolicyVersion,full,no,no,no,handler=internal/aws/provider/iam/policy_versions.go:132; route=internal/aws/provider/iam/iam.go:134
-iam,IAM,DeleteRole,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:370; route=internal/aws/provider/iam/iam.go:50; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DeleteRolePermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:573; route=internal/aws/provider/iam/iam.go:56; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DeleteRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1061; route=internal/aws/provider/iam/iam.go:69; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DeleteServiceLinkedRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2235; route=internal/aws/provider/iam/iam.go:129; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DeleteUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1168; route=internal/aws/provider/iam/iam.go:74; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DeleteUserPermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1414; route=internal/aws/provider/iam/iam.go:78; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DeleteUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1504; route=internal/aws/provider/iam/iam.go:85; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DetachRolePolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:965; route=internal/aws/provider/iam/iam.go:65; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,DetachUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1436; route=internal/aws/provider/iam/iam.go:81; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,GetGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1656; route=internal/aws/provider/iam/iam.go:102
-iam,IAM,GetInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1816; route=internal/aws/provider/iam/iam.go:110; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:524; route=internal/aws/provider/iam/iam.go:50; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteRolePermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:729; route=internal/aws/provider/iam/iam.go:56; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1224; route=internal/aws/provider/iam/iam.go:69; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteServiceLinkedRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2436; route=internal/aws/provider/iam/iam.go:129; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1332; route=internal/aws/provider/iam/iam.go:74; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteUserPermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1605; route=internal/aws/provider/iam/iam.go:78; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1702; route=internal/aws/provider/iam/iam.go:85; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DetachRolePolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1128; route=internal/aws/provider/iam/iam.go:65; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DetachUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1628; route=internal/aws/provider/iam/iam.go:81; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,GetGroup,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1855; route=internal/aws/provider/iam/iam.go:102
+iam,IAM,GetInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2020; route=internal/aws/provider/iam/iam.go:110; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,GetOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:71; route=internal/aws/provider/iam/iam.go:139
-iam,IAM,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:663; route=internal/aws/provider/iam/iam.go:59
+iam,IAM,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:826; route=internal/aws/provider/iam/iam.go:59
 iam,IAM,GetPolicyVersion,full,yes,yes,no,handler=internal/aws/provider/iam/policy_versions.go:110; route=internal/aws/provider/iam/iam.go:133
-iam,IAM,GetRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:362; route=internal/aws/provider/iam/iam.go:49; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,GetRolePolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1047; route=internal/aws/provider/iam/iam.go:68; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,GetServiceLinkedRoleDeletionStatus,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2253; route=internal/aws/provider/iam/iam.go:130; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,GetUser,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1148; route=internal/aws/provider/iam/iam.go:73; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,GetUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1490; route=internal/aws/provider/iam/iam.go:84; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListAccessKeys,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1283; route=internal/aws/provider/iam/iam.go:94
-iam,IAM,ListAttachedRolePolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:985; route=internal/aws/provider/iam/iam.go:66; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListAttachedUserPolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1444; route=internal/aws/provider/iam/iam.go:82; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListEntitiesForPolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:482; route=internal/aws/provider/iam/iam.go:62
-iam,IAM,ListGroups,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1693; route=internal/aws/provider/iam/iam.go:104
-iam,IAM,ListGroupsForUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1736; route=internal/aws/provider/iam/iam.go:107; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListInstanceProfileTags,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1997; route=internal/aws/provider/iam/iam.go:126; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListInstanceProfiles,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1871; route=internal/aws/provider/iam/iam.go:114; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListInstanceProfilesForRole,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1900; route=internal/aws/provider/iam/iam.go:115; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,GetRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:516; route=internal/aws/provider/iam/iam.go:49; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,GetRolePolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1210; route=internal/aws/provider/iam/iam.go:68; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,GetServiceLinkedRoleDeletionStatus,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2454; route=internal/aws/provider/iam/iam.go:130; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,GetUser,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1313; route=internal/aws/provider/iam/iam.go:73; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,GetUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1688; route=internal/aws/provider/iam/iam.go:84; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListAccessKeys,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1477; route=internal/aws/provider/iam/iam.go:94
+iam,IAM,ListAttachedRolePolicies,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1148; route=internal/aws/provider/iam/iam.go:66; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListAttachedUserPolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1639; route=internal/aws/provider/iam/iam.go:82; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListEntitiesForPolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:638; route=internal/aws/provider/iam/iam.go:62
+iam,IAM,ListGroups,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1893; route=internal/aws/provider/iam/iam.go:104
+iam,IAM,ListGroupsForUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1936; route=internal/aws/provider/iam/iam.go:107; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListInstanceProfileTags,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2196; route=internal/aws/provider/iam/iam.go:126; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListInstanceProfiles,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2073; route=internal/aws/provider/iam/iam.go:114; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListInstanceProfilesForRole,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:2102; route=internal/aws/provider/iam/iam.go:115; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListOpenIDConnectProviderTags,full,no,no,yes,handler=internal/aws/provider/iam/oidc.go:175; route=internal/aws/provider/iam/iam.go:147; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListOpenIDConnectProviders,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:80; route=internal/aws/provider/iam/iam.go:140
-iam,IAM,ListPolicies,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:706; route=internal/aws/provider/iam/iam.go:61
-iam,IAM,ListPolicyTags,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:837; route=internal/aws/provider/iam/iam.go:122; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListPolicies,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:869; route=internal/aws/provider/iam/iam.go:61
+iam,IAM,ListPolicyTags,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1000; route=internal/aws/provider/iam/iam.go:122; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListPolicyVersions,full,no,yes,no,handler=internal/aws/provider/iam/policy_versions.go:150; route=internal/aws/provider/iam/iam.go:135
-iam,IAM,ListRolePolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1075; route=internal/aws/provider/iam/iam.go:70; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListRoleTags,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1350; route=internal/aws/provider/iam/iam.go:99; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListRoles,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:390; route=internal/aws/provider/iam/iam.go:51; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListUserPolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1511; route=internal/aws/provider/iam/iam.go:86; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListUserTags,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1573; route=internal/aws/provider/iam/iam.go:90; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,ListUsers,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1188; route=internal/aws/provider/iam/iam.go:75; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,PutRolePermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:556; route=internal/aws/provider/iam/iam.go:55; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,PutRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1028; route=internal/aws/provider/iam/iam.go:67; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,PutUserPermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1399; route=internal/aws/provider/iam/iam.go:77; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,PutUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1478; route=internal/aws/provider/iam/iam.go:83; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListRolePolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1238; route=internal/aws/provider/iam/iam.go:70; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListRoleTags,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1544; route=internal/aws/provider/iam/iam.go:99; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListRoles,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:546; route=internal/aws/provider/iam/iam.go:51; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListUserPolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1709; route=internal/aws/provider/iam/iam.go:86; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListUserTags,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1767; route=internal/aws/provider/iam/iam.go:90; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListUsers,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1355; route=internal/aws/provider/iam/iam.go:75; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,PutRolePermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:712; route=internal/aws/provider/iam/iam.go:55; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,PutRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1191; route=internal/aws/provider/iam/iam.go:67; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,PutUserPermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1592; route=internal/aws/provider/iam/iam.go:77; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,PutUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1676; route=internal/aws/provider/iam/iam.go:83; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,RemoveClientIDFromOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:129; route=internal/aws/provider/iam/iam.go:144
-iam,IAM,RemoveRoleFromInstanceProfile,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1852; route=internal/aws/provider/iam/iam.go:113
-iam,IAM,RemoveUserFromGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1729; route=internal/aws/provider/iam/iam.go:106
+iam,IAM,RemoveRoleFromInstanceProfile,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:2055; route=internal/aws/provider/iam/iam.go:113
+iam,IAM,RemoveUserFromGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1929; route=internal/aws/provider/iam/iam.go:106
 iam,IAM,SetDefaultPolicyVersion,full,no,no,no,handler=internal/aws/provider/iam/policy_versions.go:181; route=internal/aws/provider/iam/iam.go:136
-iam,IAM,SimulateCustomPolicy,full,no,no,no,handler=internal/aws/provider/iam/iam.go:2090; route=internal/aws/provider/iam/iam.go:118
-iam,IAM,SimulatePrincipalPolicy,full,no,no,no,handler=internal/aws/provider/iam/iam.go:2054; route=internal/aws/provider/iam/iam.go:117
-iam,IAM,TagInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1964; route=internal/aws/provider/iam/iam.go:124; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,SimulateCustomPolicy,full,no,no,no,handler=internal/aws/provider/iam/iam.go:2289; route=internal/aws/provider/iam/iam.go:118
+iam,IAM,SimulatePrincipalPolicy,full,no,no,no,handler=internal/aws/provider/iam/iam.go:2253; route=internal/aws/provider/iam/iam.go:117
+iam,IAM,TagInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2163; route=internal/aws/provider/iam/iam.go:124; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,TagOpenIDConnectProvider,full,no,no,yes,handler=internal/aws/provider/iam/oidc.go:146; route=internal/aws/provider/iam/iam.go:145; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,TagPolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:804; route=internal/aws/provider/iam/iam.go:120; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,TagRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1321; route=internal/aws/provider/iam/iam.go:97; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,TagUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1542; route=internal/aws/provider/iam/iam.go:88; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,UntagInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1978; route=internal/aws/provider/iam/iam.go:125; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,TagPolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:967; route=internal/aws/provider/iam/iam.go:120; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,TagRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1515; route=internal/aws/provider/iam/iam.go:97; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,TagUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1740; route=internal/aws/provider/iam/iam.go:88; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UntagInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2177; route=internal/aws/provider/iam/iam.go:125; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,UntagOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:162; route=internal/aws/provider/iam/iam.go:146
-iam,IAM,UntagPolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:818; route=internal/aws/provider/iam/iam.go:121
-iam,IAM,UntagRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1336; route=internal/aws/provider/iam/iam.go:98; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,UntagUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1558; route=internal/aws/provider/iam/iam.go:89; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,UpdateAccessKey,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1605; route=internal/aws/provider/iam/iam.go:95
-iam,IAM,UpdateAssumeRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:543; route=internal/aws/provider/iam/iam.go:54; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UntagPolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:981; route=internal/aws/provider/iam/iam.go:121
+iam,IAM,UntagRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1530; route=internal/aws/provider/iam/iam.go:98; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UntagUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1754; route=internal/aws/provider/iam/iam.go:89; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UpdateAccessKey,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1798; route=internal/aws/provider/iam/iam.go:95
+iam,IAM,UpdateAssumeRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:699; route=internal/aws/provider/iam/iam.go:54; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,UpdateOpenIDConnectProviderThumbprint,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:103; route=internal/aws/provider/iam/iam.go:142
-iam,IAM,UpdateRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:449; route=internal/aws/provider/iam/iam.go:52; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,UpdateRoleDescription,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:467; route=internal/aws/provider/iam/iam.go:53; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
-iam,IAM,UpdateUser,full,no,no,yes,handler=internal/aws/provider/iam/iam.go:1383; route=internal/aws/provider/iam/iam.go:76; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UpdateRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:605; route=internal/aws/provider/iam/iam.go:52; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UpdateRoleDescription,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:623; route=internal/aws/provider/iam/iam.go:53; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UpdateUser,full,no,no,yes,handler=internal/aws/provider/iam/iam.go:1577; route=internal/aws/provider/iam/iam.go:76; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 kinesis,Kinesis,AddTagsToStream,full,yes,yes,no,handler=internal/aws/provider/kinesis/provider.go:774; route=internal/aws/provider/kinesis/provider.go:172
 kinesis,Kinesis,CreateStream,full,yes,yes,yes,handler=internal/aws/provider/kinesis/provider.go:214; route=internal/aws/provider/kinesis/provider.go:142; tf=aws_kinesis_stream
 kinesis,Kinesis,DecreaseStreamRetentionPeriod,full,no,yes,no,handler=internal/aws/provider/kinesis/provider.go:763; route=internal/aws/provider/kinesis/provider.go:170
@@ -726,108 +726,108 @@ kinesis,Kinesis,UpdateShardCount,full,no,yes,no,handler=internal/aws/provider/ki
 kinesis,Kinesis,UpdateStreamMode,full,no,no,yes,handler=internal/aws/provider/kinesis/provider.go:405; route=internal/aws/provider/kinesis/provider.go:147; tf=aws_kinesis_stream
 kms,Key,CancelKeyDeletion,full,yes,yes,no,handler=internal/aws/key/provider.go:272; route=internal/aws/key/provider.go:57
 kms,Key,CreateAlias,full,yes,yes,no,handler=internal/aws/key/provider.go:409; route=internal/aws/key/provider.go:62
-kms,Key,CreateGrant,full,yes,yes,no,handler=internal/aws/key/provider.go:563; route=internal/aws/key/provider.go:66
+kms,Key,CreateGrant,full,yes,yes,no,handler=internal/aws/key/provider.go:582; route=internal/aws/key/provider.go:66
 kms,Key,CreateKey,full,yes,yes,yes,handler=internal/aws/key/provider.go:103; route=internal/aws/key/provider.go:52; tf=aws_kms_key
-kms,Key,Decrypt,full,yes,yes,no,handler=internal/aws/key/provider.go:812; route=internal/aws/key/provider.go:74
-kms,Key,DeleteAlias,full,yes,yes,no,handler=internal/aws/key/provider.go:437; route=internal/aws/key/provider.go:63
-kms,Key,DeleteImportedKeyMaterial,full,no,no,yes,handler=internal/aws/key/provider.go:546; route=internal/aws/key/provider.go:95; tf=aws_kms_key
-kms,Key,DeriveSharedSecret,full,no,no,no,handler=internal/aws/key/provider.go:1914; route=internal/aws/key/provider.go:72
+kms,Key,Decrypt,full,yes,yes,no,handler=internal/aws/key/provider.go:831; route=internal/aws/key/provider.go:74
+kms,Key,DeleteAlias,full,yes,yes,no,handler=internal/aws/key/provider.go:447; route=internal/aws/key/provider.go:63
+kms,Key,DeleteImportedKeyMaterial,full,no,no,yes,handler=internal/aws/key/provider.go:565; route=internal/aws/key/provider.go:95; tf=aws_kms_key
+kms,Key,DeriveSharedSecret,full,no,no,no,handler=internal/aws/key/provider.go:1933; route=internal/aws/key/provider.go:72
 kms,Key,DescribeKey,full,yes,yes,yes,handler=internal/aws/key/provider.go:180; route=internal/aws/key/provider.go:53; tf=aws_kms_key
 kms,Key,DisableKey,full,yes,yes,yes,handler=internal/aws/key/provider.go:199; route=internal/aws/key/provider.go:55; tf=aws_kms_key
-kms,Key,DisableKeyRotation,full,no,no,yes,handler=internal/aws/key/provider.go:1132; route=internal/aws/key/provider.go:82; tf=aws_kms_key
+kms,Key,DisableKeyRotation,full,no,no,yes,handler=internal/aws/key/provider.go:1151; route=internal/aws/key/provider.go:82; tf=aws_kms_key
 kms,Key,EnableKey,full,yes,yes,yes,handler=internal/aws/key/provider.go:195; route=internal/aws/key/provider.go:54; tf=aws_kms_key
-kms,Key,EnableKeyRotation,full,no,yes,yes,handler=internal/aws/key/provider.go:1108; route=internal/aws/key/provider.go:81; tf=aws_kms_key
-kms,Key,Encrypt,full,yes,yes,no,handler=internal/aws/key/provider.go:722; route=internal/aws/key/provider.go:73
-kms,Key,GenerateDataKey,full,yes,yes,no,handler=internal/aws/key/provider.go:901; route=internal/aws/key/provider.go:75
-kms,Key,GenerateDataKeyPair,full,no,yes,no,handler=internal/aws/key/provider.go:1320; route=internal/aws/key/provider.go:87
-kms,Key,GenerateDataKeyPairWithoutPlaintext,full,no,yes,no,handler=internal/aws/key/provider.go:1377; route=internal/aws/key/provider.go:88
-kms,Key,GenerateDataKeyWithoutPlaintext,full,no,no,no,handler=internal/aws/key/provider.go:954; route=internal/aws/key/provider.go:76
-kms,Key,GenerateMac,full,no,yes,no,handler=internal/aws/key/provider.go:1388; route=internal/aws/key/provider.go:89
-kms,Key,GenerateRandom,full,no,yes,no,handler=internal/aws/key/provider.go:1497; route=internal/aws/key/provider.go:91
-kms,Key,GetKeyPolicy,full,yes,yes,yes,handler=internal/aws/key/provider.go:1055; route=internal/aws/key/provider.go:78; tf=aws_kms_key
-kms,Key,GetKeyRotationStatus,full,no,yes,yes,handler=internal/aws/key/provider.go:1093; route=internal/aws/key/provider.go:80; tf=aws_kms_key
-kms,Key,GetParametersForImport,full,no,no,no,handler=internal/aws/key/provider.go:513; route=internal/aws/key/provider.go:93
-kms,Key,GetPublicKey,full,no,yes,yes,handler=internal/aws/key/provider.go:1289; route=internal/aws/key/provider.go:85; tf=aws_kms_key
-kms,Key,ImportKeyMaterial,full,no,yes,no,handler=internal/aws/key/provider.go:541; route=internal/aws/key/provider.go:94
-kms,Key,ListAliases,full,yes,yes,no,handler=internal/aws/key/provider.go:473; route=internal/aws/key/provider.go:64
-kms,Key,ListGrants,full,yes,yes,no,handler=internal/aws/key/provider.go:673; route=internal/aws/key/provider.go:69
-kms,Key,ListKeyPolicies,full,no,no,yes,handler=internal/aws/key/provider.go:1907; route=internal/aws/key/provider.go:71; tf=aws_kms_key
+kms,Key,EnableKeyRotation,full,no,yes,yes,handler=internal/aws/key/provider.go:1127; route=internal/aws/key/provider.go:81; tf=aws_kms_key
+kms,Key,Encrypt,full,yes,yes,no,handler=internal/aws/key/provider.go:741; route=internal/aws/key/provider.go:73
+kms,Key,GenerateDataKey,full,yes,yes,no,handler=internal/aws/key/provider.go:920; route=internal/aws/key/provider.go:75
+kms,Key,GenerateDataKeyPair,full,no,yes,no,handler=internal/aws/key/provider.go:1339; route=internal/aws/key/provider.go:87
+kms,Key,GenerateDataKeyPairWithoutPlaintext,full,no,yes,no,handler=internal/aws/key/provider.go:1396; route=internal/aws/key/provider.go:88
+kms,Key,GenerateDataKeyWithoutPlaintext,full,no,no,no,handler=internal/aws/key/provider.go:973; route=internal/aws/key/provider.go:76
+kms,Key,GenerateMac,full,no,yes,no,handler=internal/aws/key/provider.go:1407; route=internal/aws/key/provider.go:89
+kms,Key,GenerateRandom,full,no,yes,no,handler=internal/aws/key/provider.go:1516; route=internal/aws/key/provider.go:91
+kms,Key,GetKeyPolicy,full,yes,yes,yes,handler=internal/aws/key/provider.go:1074; route=internal/aws/key/provider.go:78; tf=aws_kms_key
+kms,Key,GetKeyRotationStatus,full,no,yes,yes,handler=internal/aws/key/provider.go:1112; route=internal/aws/key/provider.go:80; tf=aws_kms_key
+kms,Key,GetParametersForImport,full,no,no,no,handler=internal/aws/key/provider.go:532; route=internal/aws/key/provider.go:93
+kms,Key,GetPublicKey,full,no,yes,yes,handler=internal/aws/key/provider.go:1308; route=internal/aws/key/provider.go:85; tf=aws_kms_key
+kms,Key,ImportKeyMaterial,full,no,yes,no,handler=internal/aws/key/provider.go:560; route=internal/aws/key/provider.go:94
+kms,Key,ListAliases,full,yes,yes,no,handler=internal/aws/key/provider.go:492; route=internal/aws/key/provider.go:64
+kms,Key,ListGrants,full,yes,yes,no,handler=internal/aws/key/provider.go:692; route=internal/aws/key/provider.go:69
+kms,Key,ListKeyPolicies,full,no,no,yes,handler=internal/aws/key/provider.go:1926; route=internal/aws/key/provider.go:71; tf=aws_kms_key
 kms,Key,ListKeys,full,yes,yes,yes,handler=internal/aws/key/provider.go:294; route=internal/aws/key/provider.go:58; tf=aws_kms_key
 kms,Key,ListResourceTags,full,no,yes,yes,handler=internal/aws/key/provider.go:373; route=internal/aws/key/provider.go:61; tf=aws_kms_key
-kms,Key,ListRetirableGrants,full,no,no,no,handler=internal/aws/key/provider.go:1876; route=internal/aws/key/provider.go:70
-kms,Key,PutKeyPolicy,full,yes,yes,yes,handler=internal/aws/key/provider.go:1071; route=internal/aws/key/provider.go:79; tf=aws_kms_key
-kms,Key,ReEncrypt,full,no,yes,no,handler=internal/aws/key/provider.go:964; route=internal/aws/key/provider.go:77
-kms,Key,RetireGrant,full,yes,no,no,handler=internal/aws/key/provider.go:639; route=internal/aws/key/provider.go:68
-kms,Key,RevokeGrant,full,yes,yes,no,handler=internal/aws/key/provider.go:628; route=internal/aws/key/provider.go:67
-kms,Key,RotateKeyOnDemand,full,no,yes,no,handler=internal/aws/key/provider.go:1150; route=internal/aws/key/provider.go:86
+kms,Key,ListRetirableGrants,full,no,no,no,handler=internal/aws/key/provider.go:1895; route=internal/aws/key/provider.go:70
+kms,Key,PutKeyPolicy,full,yes,yes,yes,handler=internal/aws/key/provider.go:1090; route=internal/aws/key/provider.go:79; tf=aws_kms_key
+kms,Key,ReEncrypt,full,no,yes,no,handler=internal/aws/key/provider.go:983; route=internal/aws/key/provider.go:77
+kms,Key,RetireGrant,full,yes,no,no,handler=internal/aws/key/provider.go:658; route=internal/aws/key/provider.go:68
+kms,Key,RevokeGrant,full,yes,yes,no,handler=internal/aws/key/provider.go:647; route=internal/aws/key/provider.go:67
+kms,Key,RotateKeyOnDemand,full,no,yes,no,handler=internal/aws/key/provider.go:1169; route=internal/aws/key/provider.go:86
 kms,Key,ScheduleKeyDeletion,full,yes,yes,no,handler=internal/aws/key/provider.go:226; route=internal/aws/key/provider.go:56
-kms,Key,Sign,full,no,yes,no,handler=internal/aws/key/provider.go:1189; route=internal/aws/key/provider.go:83
+kms,Key,Sign,full,no,yes,no,handler=internal/aws/key/provider.go:1208; route=internal/aws/key/provider.go:83
 kms,Key,TagResource,full,no,yes,yes,handler=internal/aws/key/provider.go:325; route=internal/aws/key/provider.go:59; tf=aws_kms_key
 kms,Key,UntagResource,full,no,yes,no,handler=internal/aws/key/provider.go:350; route=internal/aws/key/provider.go:60
-kms,Key,UpdateAlias,full,no,yes,no,handler=internal/aws/key/provider.go:451; route=internal/aws/key/provider.go:65
-kms,Key,UpdateKeyDescription,full,no,yes,yes,handler=internal/aws/key/provider.go:1982; route=internal/aws/key/provider.go:97; tf=aws_kms_key
-kms,Key,Verify,full,yes,yes,no,handler=internal/aws/key/provider.go:1238; route=internal/aws/key/provider.go:84
-kms,Key,VerifyMac,full,no,yes,no,handler=internal/aws/key/provider.go:1444; route=internal/aws/key/provider.go:90
-lambda,Function,AddPermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1599; route=internal/aws/provider/lambda/function.go:129
-lambda,Function,CreateAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1223; route=internal/aws/provider/lambda/function.go:113
+kms,Key,UpdateAlias,full,yes,yes,no,handler=internal/aws/key/provider.go:464; route=internal/aws/key/provider.go:65
+kms,Key,UpdateKeyDescription,full,no,yes,yes,handler=internal/aws/key/provider.go:2001; route=internal/aws/key/provider.go:97; tf=aws_kms_key
+kms,Key,Verify,full,yes,yes,no,handler=internal/aws/key/provider.go:1257; route=internal/aws/key/provider.go:84
+kms,Key,VerifyMac,full,no,yes,no,handler=internal/aws/key/provider.go:1463; route=internal/aws/key/provider.go:90
+lambda,Function,AddPermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1657; route=internal/aws/provider/lambda/function.go:129
+lambda,Function,CreateAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1267; route=internal/aws/provider/lambda/function.go:113
 lambda,Function,CreateCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:36; route=internal/aws/provider/lambda/function.go:147
 lambda,Function,CreateEventSourceMapping,full,yes,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:152; route=internal/aws/provider/lambda/esm/esm.go:86
-lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:595; route=internal/aws/provider/lambda/function.go:101
-lambda,Function,CreateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1713; route=internal/aws/provider/lambda/function.go:133
-lambda,Function,DeleteAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1285; route=internal/aws/provider/lambda/function.go:116
+lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:642; route=internal/aws/provider/lambda/function.go:101
+lambda,Function,CreateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1767; route=internal/aws/provider/lambda/function.go:133
+lambda,Function,DeleteAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1329; route=internal/aws/provider/lambda/function.go:116
 lambda,Function,DeleteCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:88; route=internal/aws/provider/lambda/function.go:150
 lambda,Function,DeleteEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:395; route=internal/aws/provider/lambda/esm/esm.go:90
-lambda,Function,DeleteFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:767; route=internal/aws/provider/lambda/function.go:104
+lambda,Function,DeleteFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:812; route=internal/aws/provider/lambda/function.go:104
 lambda,Function,DeleteFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:126; route=internal/aws/provider/lambda/function.go:154
-lambda,Function,DeleteFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1816; route=internal/aws/provider/lambda/function.go:140
-lambda,Function,DeleteFunctionEventInvokeConfig,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:78; route=internal/aws/provider/lambda/function.go:165
-lambda,Function,DeleteFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1764; route=internal/aws/provider/lambda/function.go:136
-lambda,Function,DeleteLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1420; route=internal/aws/provider/lambda/function.go:123
-lambda,Function,DeleteProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:124; route=internal/aws/provider/lambda/function.go:159
-lambda,Function,GetAccountSettings,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1831; route=internal/aws/provider/lambda/function.go:142
-lambda,Function,GetAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1256; route=internal/aws/provider/lambda/function.go:114
+lambda,Function,DeleteFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1870; route=internal/aws/provider/lambda/function.go:140
+lambda,Function,DeleteFunctionEventInvokeConfig,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:76; route=internal/aws/provider/lambda/function.go:165
+lambda,Function,DeleteFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1818; route=internal/aws/provider/lambda/function.go:136
+lambda,Function,DeleteLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1464; route=internal/aws/provider/lambda/function.go:123
+lambda,Function,DeleteProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:120; route=internal/aws/provider/lambda/function.go:159
+lambda,Function,GetAccountSettings,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1885; route=internal/aws/provider/lambda/function.go:142
+lambda,Function,GetAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1300; route=internal/aws/provider/lambda/function.go:114
 lambda,Function,GetCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:58; route=internal/aws/provider/lambda/function.go:148
 lambda,Function,GetEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:251; route=internal/aws/provider/lambda/esm/esm.go:87
-lambda,Function,GetFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:729; route=internal/aws/provider/lambda/function.go:102
+lambda,Function,GetFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:776; route=internal/aws/provider/lambda/function.go:102
 lambda,Function,GetFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:115; route=internal/aws/provider/lambda/function.go:153
 lambda,Function,GetFunctionCodeZip,full,no,no,no,handler=internal/aws/provider/lambda/code.go:79; route=internal/aws/provider/lambda/function.go:144
-lambda,Function,GetFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1804; route=internal/aws/provider/lambda/function.go:139
-lambda,Function,GetFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:752; route=internal/aws/provider/lambda/function.go:103
-lambda,Function,GetFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:61; route=internal/aws/provider/lambda/function.go:163
-lambda,Function,GetFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1739; route=internal/aws/provider/lambda/function.go:134
+lambda,Function,GetFunctionConcurrency,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1858; route=internal/aws/provider/lambda/function.go:139
+lambda,Function,GetFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:798; route=internal/aws/provider/lambda/function.go:103
+lambda,Function,GetFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:60; route=internal/aws/provider/lambda/function.go:163
+lambda,Function,GetFunctionUrlConfig,full,yes,no,no,handler=internal/aws/provider/lambda/function.go:1793; route=internal/aws/provider/lambda/function.go:134
 lambda,Function,GetLayerCodeZip,full,no,no,no,handler=internal/aws/provider/lambda/code.go:90; route=internal/aws/provider/lambda/function.go:145
-lambda,Function,GetLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1404; route=internal/aws/provider/lambda/function.go:121
-lambda,Function,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1675; route=internal/aws/provider/lambda/function.go:131
-lambda,Function,GetProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:103; route=internal/aws/provider/lambda/function.go:158
+lambda,Function,GetLayerVersion,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1448; route=internal/aws/provider/lambda/function.go:121
+lambda,Function,GetPolicy,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1730; route=internal/aws/provider/lambda/function.go:131
+lambda,Function,GetProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:99; route=internal/aws/provider/lambda/function.go:158
 lambda,Function,InvokeAsync,full,no,no,no,handler=internal/aws/provider/lambda/asyncwrap.go:12; route=internal/aws/provider/lambda/function.go:168
-lambda,Function,InvokeFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:955; route=internal/aws/provider/lambda/function.go:108
-lambda,Function,ListAliases,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1294; route=internal/aws/provider/lambda/function.go:117
+lambda,Function,InvokeFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1000; route=internal/aws/provider/lambda/function.go:108
+lambda,Function,ListAliases,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1338; route=internal/aws/provider/lambda/function.go:117
 lambda,Function,ListCodeSigningConfigs,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:94; route=internal/aws/provider/lambda/function.go:151
 lambda,Function,ListEventSourceMappings,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:263; route=internal/aws/provider/lambda/esm/esm.go:88
-lambda,Function,ListFunctionEventInvokeConfigs,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:85; route=internal/aws/provider/lambda/function.go:166
-lambda,Function,ListFunctions,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:780; route=internal/aws/provider/lambda/function.go:105
+lambda,Function,ListFunctionEventInvokeConfigs,full,no,no,no,handler=internal/aws/provider/lambda/eventinvoke.go:82; route=internal/aws/provider/lambda/function.go:166
+lambda,Function,ListFunctions,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:825; route=internal/aws/provider/lambda/function.go:105
 lambda,Function,ListFunctionsByCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:132; route=internal/aws/provider/lambda/function.go:155
-lambda,Function,ListLayerVersions,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1431; route=internal/aws/provider/lambda/function.go:122
-lambda,Function,ListLayers,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1452; route=internal/aws/provider/lambda/function.go:119
-lambda,Function,ListProvisionedConcurrencyConfigs,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:143; route=internal/aws/provider/lambda/function.go:160
-lambda,Function,ListTags,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1548; route=internal/aws/provider/lambda/function.go:127
-lambda,Function,ListVersionsByFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1155; route=internal/aws/provider/lambda/function.go:111
-lambda,Function,PublishLayerVersion,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1359; route=internal/aws/provider/lambda/function.go:120
-lambda,Function,PublishVersion,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1123; route=internal/aws/provider/lambda/function.go:110
+lambda,Function,ListLayerVersions,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1475; route=internal/aws/provider/lambda/function.go:122
+lambda,Function,ListLayers,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1496; route=internal/aws/provider/lambda/function.go:119
+lambda,Function,ListProvisionedConcurrencyConfigs,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:139; route=internal/aws/provider/lambda/function.go:160
+lambda,Function,ListTags,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1592; route=internal/aws/provider/lambda/function.go:127
+lambda,Function,ListVersionsByFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1199; route=internal/aws/provider/lambda/function.go:111
+lambda,Function,PublishLayerVersion,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1403; route=internal/aws/provider/lambda/function.go:120
+lambda,Function,PublishVersion,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1167; route=internal/aws/provider/lambda/function.go:110
 lambda,Function,PutFunctionCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:106; route=internal/aws/provider/lambda/function.go:152
-lambda,Function,PutFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1784; route=internal/aws/provider/lambda/function.go:138
+lambda,Function,PutFunctionConcurrency,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1838; route=internal/aws/provider/lambda/function.go:138
 lambda,Function,PutFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:38; route=internal/aws/provider/lambda/function.go:162
-lambda,Function,PutProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:65; route=internal/aws/provider/lambda/function.go:157
-lambda,Function,RemovePermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1652; route=internal/aws/provider/lambda/function.go:130
-lambda,Function,TagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1505; route=internal/aws/provider/lambda/function.go:125
-lambda,Function,UntagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1526; route=internal/aws/provider/lambda/function.go:126
-lambda,Function,UpdateAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1266; route=internal/aws/provider/lambda/function.go:115
+lambda,Function,PutProvisionedConcurrencyConfig,full,yes,no,no,handler=internal/aws/provider/lambda/provisioned.go:61; route=internal/aws/provider/lambda/function.go:157
+lambda,Function,RemovePermission,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1708; route=internal/aws/provider/lambda/function.go:130
+lambda,Function,TagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1549; route=internal/aws/provider/lambda/function.go:125
+lambda,Function,UntagResource,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1570; route=internal/aws/provider/lambda/function.go:126
+lambda,Function,UpdateAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1310; route=internal/aws/provider/lambda/function.go:115
 lambda,Function,UpdateCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:67; route=internal/aws/provider/lambda/function.go:149
 lambda,Function,UpdateEventSourceMapping,full,no,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:307; route=internal/aws/provider/lambda/esm/esm.go:89
-lambda,Function,UpdateFunctionCode,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:854; route=internal/aws/provider/lambda/function.go:107
-lambda,Function,UpdateFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:809; route=internal/aws/provider/lambda/function.go:106
-lambda,Function,UpdateFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:73; route=internal/aws/provider/lambda/function.go:164
-lambda,Function,UpdateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1748; route=internal/aws/provider/lambda/function.go:135
+lambda,Function,UpdateFunctionCode,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:899; route=internal/aws/provider/lambda/function.go:107
+lambda,Function,UpdateFunctionConfiguration,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:854; route=internal/aws/provider/lambda/function.go:106
+lambda,Function,UpdateFunctionEventInvokeConfig,full,no,yes,no,handler=internal/aws/provider/lambda/eventinvoke.go:71; route=internal/aws/provider/lambda/function.go:164
+lambda,Function,UpdateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1802; route=internal/aws/provider/lambda/function.go:135
 logs,CloudWatchLogs,AssociateKmsKey,full,yes,yes,no,handler=internal/aws/provider/cloudwatch/logs/kms_policies.go:31; route=internal/aws/provider/cloudwatch/logs/logs.go:110
 logs,CloudWatchLogs,CancelExportTask,full,no,no,no,handler=internal/aws/provider/cloudwatch/logs/queries.go:242; route=internal/aws/provider/cloudwatch/logs/logs.go:134
 logs,CloudWatchLogs,CreateExportTask,full,no,yes,no,handler=internal/aws/provider/cloudwatch/logs/queries.go:175; route=internal/aws/provider/cloudwatch/logs/logs.go:132
@@ -979,30 +979,30 @@ resource-groups,ResourceGroups,ListGroups,metadata,no,yes,no,handler=internal/aw
 resource-groups,ResourceGroups,Tag,metadata,no,yes,no,handler=internal/aws/provider/resourcegroups/provider.go:177; route=internal/aws/provider/resourcegroups/provider.go:38
 resource-groups,ResourceGroups,Untag,metadata,no,yes,no,handler=internal/aws/provider/resourcegroups/provider.go:200; route=internal/aws/provider/resourcegroups/provider.go:39
 resource-groups,ResourceGroups,UpdateGroup,metadata,no,yes,no,handler=internal/aws/provider/resourcegroups/provider.go:148; route=internal/aws/provider/resourcegroups/provider.go:37
-route53,DNS,AssociateVPCWithHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/extras.go:157; route=internal/aws/provider/dns/dns.go:53; tf=aws_route53_zone
-route53,DNS,ChangeResourceRecordSets,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:278; route=internal/aws/provider/dns/dns.go:38
-route53,DNS,ChangeTagsForResource,metadata,yes,yes,no,handler=internal/aws/provider/dns/dns.go:542; route=internal/aws/provider/dns/dns.go:46
-route53,DNS,CreateHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:417; route=internal/aws/provider/dns/dns.go:40
-route53,DNS,CreateHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/dns.go:143; route=internal/aws/provider/dns/dns.go:34; tf=aws_route53_zone
-route53,DNS,CreateReusableDelegationSet,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:48; route=internal/aws/provider/dns/dns.go:55
-route53,DNS,DeleteHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:463; route=internal/aws/provider/dns/dns.go:43
-route53,DNS,DeleteHostedZone,metadata,no,yes,yes,handler=internal/aws/provider/dns/dns.go:245; route=internal/aws/provider/dns/dns.go:37; tf=aws_route53_zone
-route53,DNS,DeleteReusableDelegationSet,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:101; route=internal/aws/provider/dns/dns.go:58
-route53,DNS,DisassociateVPCFromHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/extras.go:182; route=internal/aws/provider/dns/dns.go:54; tf=aws_route53_zone
-route53,DNS,GetChange,metadata,no,no,no,handler=internal/aws/provider/dns/dns.go:471; route=internal/aws/provider/dns/dns.go:44
-route53,DNS,GetHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:435; route=internal/aws/provider/dns/dns.go:41
-route53,DNS,GetHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/dns.go:200; route=internal/aws/provider/dns/dns.go:35; tf=aws_route53_zone
-route53,DNS,GetReusableDelegationSet,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:72; route=internal/aws/provider/dns/dns.go:56
-route53,DNS,ListHealthChecks,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:449; route=internal/aws/provider/dns/dns.go:42
-route53,DNS,ListHostedZones,metadata,no,yes,yes,handler=internal/aws/provider/dns/dns.go:216; route=internal/aws/provider/dns/dns.go:36; tf=aws_route53_zone
-route53,DNS,ListHostedZonesByName,metadata,no,yes,yes,handler=internal/aws/provider/dns/extras.go:292; route=internal/aws/provider/dns/dns.go:50; tf=aws_route53_zone
-route53,DNS,ListHostedZonesByVPC,metadata,yes,yes,yes,handler=internal/aws/provider/dns/extras.go:212; route=internal/aws/provider/dns/dns.go:51; tf=aws_route53_zone
-route53,DNS,ListResourceRecordSets,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:358; route=internal/aws/provider/dns/dns.go:39
-route53,DNS,ListReusableDelegationSets,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:86; route=internal/aws/provider/dns/dns.go:57
-route53,DNS,ListTagsForResource,metadata,yes,yes,yes,handler=internal/aws/provider/dns/dns.go:584; route=internal/aws/provider/dns/dns.go:47; tf=aws_route53_zone
-route53,DNS,ListTagsForResources,metadata,no,no,yes,handler=internal/aws/provider/dns/dns.go:602; route=internal/aws/provider/dns/dns.go:48; tf=aws_route53_zone
-route53,DNS,UpdateHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:111; route=internal/aws/provider/dns/dns.go:52
-route53,DNS,UpdateHostedZoneComment,metadata,no,yes,yes,handler=internal/aws/provider/dns/extras.go:268; route=internal/aws/provider/dns/dns.go:59; tf=aws_route53_zone
+route53,DNS,AssociateVPCWithHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/extras.go:157; route=internal/aws/provider/dns/dns.go:87; tf=aws_route53_zone
+route53,DNS,ChangeResourceRecordSets,metadata,yes,yes,no,handler=internal/aws/provider/dns/dns.go:316; route=internal/aws/provider/dns/dns.go:72
+route53,DNS,ChangeTagsForResource,metadata,yes,yes,no,handler=internal/aws/provider/dns/dns.go:586; route=internal/aws/provider/dns/dns.go:80
+route53,DNS,CreateHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:461; route=internal/aws/provider/dns/dns.go:74
+route53,DNS,CreateHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/dns.go:177; route=internal/aws/provider/dns/dns.go:68; tf=aws_route53_zone
+route53,DNS,CreateReusableDelegationSet,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:48; route=internal/aws/provider/dns/dns.go:89
+route53,DNS,DeleteHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:507; route=internal/aws/provider/dns/dns.go:77
+route53,DNS,DeleteHostedZone,metadata,no,yes,yes,handler=internal/aws/provider/dns/dns.go:283; route=internal/aws/provider/dns/dns.go:71; tf=aws_route53_zone
+route53,DNS,DeleteReusableDelegationSet,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:101; route=internal/aws/provider/dns/dns.go:92
+route53,DNS,DisassociateVPCFromHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/extras.go:185; route=internal/aws/provider/dns/dns.go:88; tf=aws_route53_zone
+route53,DNS,GetChange,metadata,no,no,no,handler=internal/aws/provider/dns/dns.go:515; route=internal/aws/provider/dns/dns.go:78
+route53,DNS,GetHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:479; route=internal/aws/provider/dns/dns.go:75
+route53,DNS,GetHostedZone,metadata,yes,yes,yes,handler=internal/aws/provider/dns/dns.go:238; route=internal/aws/provider/dns/dns.go:69; tf=aws_route53_zone
+route53,DNS,GetReusableDelegationSet,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:72; route=internal/aws/provider/dns/dns.go:90
+route53,DNS,ListHealthChecks,metadata,no,yes,no,handler=internal/aws/provider/dns/dns.go:493; route=internal/aws/provider/dns/dns.go:76
+route53,DNS,ListHostedZones,metadata,no,yes,yes,handler=internal/aws/provider/dns/dns.go:254; route=internal/aws/provider/dns/dns.go:70; tf=aws_route53_zone
+route53,DNS,ListHostedZonesByName,metadata,no,yes,yes,handler=internal/aws/provider/dns/extras.go:295; route=internal/aws/provider/dns/dns.go:84; tf=aws_route53_zone
+route53,DNS,ListHostedZonesByVPC,metadata,yes,yes,yes,handler=internal/aws/provider/dns/extras.go:215; route=internal/aws/provider/dns/dns.go:85; tf=aws_route53_zone
+route53,DNS,ListResourceRecordSets,metadata,yes,yes,no,handler=internal/aws/provider/dns/dns.go:399; route=internal/aws/provider/dns/dns.go:73
+route53,DNS,ListReusableDelegationSets,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:86; route=internal/aws/provider/dns/dns.go:91
+route53,DNS,ListTagsForResource,metadata,yes,yes,yes,handler=internal/aws/provider/dns/dns.go:628; route=internal/aws/provider/dns/dns.go:81; tf=aws_route53_zone
+route53,DNS,ListTagsForResources,metadata,no,no,yes,handler=internal/aws/provider/dns/dns.go:646; route=internal/aws/provider/dns/dns.go:82; tf=aws_route53_zone
+route53,DNS,UpdateHealthCheck,metadata,no,yes,no,handler=internal/aws/provider/dns/extras.go:111; route=internal/aws/provider/dns/dns.go:86
+route53,DNS,UpdateHostedZoneComment,metadata,no,yes,yes,handler=internal/aws/provider/dns/extras.go:271; route=internal/aws/provider/dns/dns.go:93; tf=aws_route53_zone
 s3,Object,AbortMultipartUpload,full,no,yes,no,handler=internal/aws/provider/object/multipart.go:207; route=internal/aws/provider/object/object.go:79
 s3,Object,CompleteMultipartUpload,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:119; route=internal/aws/provider/object/object.go:78
 s3,Object,CopyObject,full,yes,yes,no,handler=internal/aws/provider/object/crud.go:619; route=internal/aws/provider/object/object.go:69
@@ -1109,26 +1109,26 @@ s3,Object,UpdateJobPriority,full,no,no,no,handler=internal/aws/provider/object/o
 s3,Object,UpdateJobStatus,full,no,no,no,handler=internal/aws/provider/object/object.go:184; route=internal/aws/provider/object/object.go:184; stub=notImplemented
 s3,Object,UploadPart,full,yes,yes,no,handler=internal/aws/provider/object/multipart.go:72; route=internal/aws/provider/object/object.go:76
 s3,Object,UploadPartCopy,full,yes,no,no,handler=internal/aws/provider/object/multipart.go:254; route=internal/aws/provider/object/object.go:77
-secretsmanager,Secret,BatchGetSecretValue,full,no,yes,no,handler=internal/aws/secret/provider.go:941; route=internal/aws/secret/provider.go:73
-secretsmanager,Secret,CancelRotateSecret,full,no,yes,no,handler=internal/aws/secret/provider.go:525; route=internal/aws/secret/provider.go:67
-secretsmanager,Secret,CreateSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:80; route=internal/aws/secret/provider.go:55
-secretsmanager,Secret,DeleteResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:585; route=internal/aws/secret/provider.go:70
-secretsmanager,Secret,DeleteSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:186; route=internal/aws/secret/provider.go:58
-secretsmanager,Secret,DescribeSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:130; route=internal/aws/secret/provider.go:56
-secretsmanager,Secret,GetRandomPassword,full,no,no,no,handler=internal/aws/secret/provider.go:839; route=internal/aws/secret/provider.go:72
-secretsmanager,Secret,GetResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:554; route=internal/aws/secret/provider.go:68
-secretsmanager,Secret,GetSecretValue,full,yes,yes,no,handler=internal/aws/secret/provider.go:322; route=internal/aws/secret/provider.go:62
-secretsmanager,Secret,ListSecretVersionIds,full,yes,yes,no,handler=internal/aws/secret/provider.go:375; route=internal/aws/secret/provider.go:63
-secretsmanager,Secret,ListSecrets,full,yes,yes,no,handler=internal/aws/secret/provider.go:257; route=internal/aws/secret/provider.go:60
-secretsmanager,Secret,PutResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:569; route=internal/aws/secret/provider.go:69
-secretsmanager,Secret,PutSecretValue,full,yes,yes,no,handler=internal/aws/secret/provider.go:271; route=internal/aws/secret/provider.go:61
-secretsmanager,Secret,RestoreSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:238; route=internal/aws/secret/provider.go:59
-secretsmanager,Secret,RotateSecret,full,no,yes,no,handler=internal/aws/secret/provider.go:438; route=internal/aws/secret/provider.go:66
-secretsmanager,Secret,TagResource,full,no,yes,no,handler=internal/aws/secret/provider.go:402; route=internal/aws/secret/provider.go:64
-secretsmanager,Secret,UntagResource,full,no,yes,no,handler=internal/aws/secret/provider.go:420; route=internal/aws/secret/provider.go:65
-secretsmanager,Secret,UpdateSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:139; route=internal/aws/secret/provider.go:57
-secretsmanager,Secret,UpdateSecretVersionStage,full,yes,no,no,handler=internal/aws/secret/provider.go:643; route=internal/aws/secret/provider.go:71
-secretsmanager,Secret,ValidateResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:992; route=internal/aws/secret/provider.go:74
+secretsmanager,Secret,BatchGetSecretValue,full,no,yes,no,handler=internal/aws/secret/provider.go:986; route=internal/aws/secret/provider.go:74
+secretsmanager,Secret,CancelRotateSecret,full,no,yes,no,handler=internal/aws/secret/provider.go:526; route=internal/aws/secret/provider.go:68
+secretsmanager,Secret,CreateSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:81; route=internal/aws/secret/provider.go:56
+secretsmanager,Secret,DeleteResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:586; route=internal/aws/secret/provider.go:71
+secretsmanager,Secret,DeleteSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:187; route=internal/aws/secret/provider.go:59
+secretsmanager,Secret,DescribeSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:131; route=internal/aws/secret/provider.go:57
+secretsmanager,Secret,GetRandomPassword,full,no,no,no,handler=internal/aws/secret/provider.go:884; route=internal/aws/secret/provider.go:73
+secretsmanager,Secret,GetResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:555; route=internal/aws/secret/provider.go:69
+secretsmanager,Secret,GetSecretValue,full,yes,yes,no,handler=internal/aws/secret/provider.go:323; route=internal/aws/secret/provider.go:63
+secretsmanager,Secret,ListSecretVersionIds,full,yes,yes,no,handler=internal/aws/secret/provider.go:376; route=internal/aws/secret/provider.go:64
+secretsmanager,Secret,ListSecrets,full,yes,yes,no,handler=internal/aws/secret/provider.go:258; route=internal/aws/secret/provider.go:61
+secretsmanager,Secret,PutResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:570; route=internal/aws/secret/provider.go:70
+secretsmanager,Secret,PutSecretValue,full,yes,yes,no,handler=internal/aws/secret/provider.go:272; route=internal/aws/secret/provider.go:62
+secretsmanager,Secret,RestoreSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:239; route=internal/aws/secret/provider.go:60
+secretsmanager,Secret,RotateSecret,full,no,yes,no,handler=internal/aws/secret/provider.go:439; route=internal/aws/secret/provider.go:67
+secretsmanager,Secret,TagResource,full,no,yes,no,handler=internal/aws/secret/provider.go:403; route=internal/aws/secret/provider.go:65
+secretsmanager,Secret,UntagResource,full,no,yes,no,handler=internal/aws/secret/provider.go:421; route=internal/aws/secret/provider.go:66
+secretsmanager,Secret,UpdateSecret,full,yes,yes,no,handler=internal/aws/secret/provider.go:140; route=internal/aws/secret/provider.go:58
+secretsmanager,Secret,UpdateSecretVersionStage,full,yes,no,no,handler=internal/aws/secret/provider.go:688; route=internal/aws/secret/provider.go:72
+secretsmanager,Secret,ValidateResourcePolicy,full,no,yes,no,handler=internal/aws/secret/provider.go:1037; route=internal/aws/secret/provider.go:75
 sns,Notification,AddPermission,full,yes,yes,no,handler=internal/aws/provider/notification/permissions.go:12; route=internal/aws/provider/notification/notification.go:97
 sns,Notification,CheckIfPhoneNumberIsOptedOut,full,no,no,no,handler=internal/aws/provider/notification/sms.go:47; route=internal/aws/provider/notification/notification.go:114
 sns,Notification,ConfirmSubscription,full,yes,yes,no,handler=internal/aws/provider/notification/notification.go:725; route=internal/aws/provider/notification/notification.go:86

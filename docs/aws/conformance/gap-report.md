@@ -14,7 +14,7 @@ Terraform and SDK round-trip suites.
 | Findings | 12 |
 | Terraform resource blocks / services | 52 / 16 |
 | Registered CloudFormation handlers | 45 |
-| Operations with a unit test | 317 (25%) |
+| Operations with a unit test | 341 (27%) |
 | Operations referenced by an integration test | 984 (78%) |
 | Unclassified route prefixes | 0 |
 | Duplicate route definitions | 0 |
@@ -62,7 +62,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | 6 | AC8 | medium | ec2 | Compute.CreateVpc | AWS::EC2::VPC maps 1 of the provider's request fields (3 missing) | missing: InstanceTenancy, Tags | B3 |
 | 7 | AC8 | medium | ecs | ECS.CreateCluster | AWS::ECS::Cluster maps 1 of the provider's request fields (2 missing) | missing: tags | B3 |
 | 8 | AC8 | medium | events | EventBridge.CreateEventBus | AWS::Events::EventBus maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
-| 9 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (2 missing) | missing: Tags | B3 |
+| 9 | AC8 | medium | iam | IAM.CreateInstanceProfile | AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing) | missing: Path, Tags | B3 |
 | 10 | AC8 | medium | sqs | Queue.CreateQueue | AWS::SQS::Queue maps 2 of the provider's request fields (3 missing) | missing: Tags | B3 |
 | 11 | AC8 | low | apigateway | Gateway.CreateDeployment | AWS::ApiGateway::Deployment maps 2 of the provider's request fields (3 missing) | missing: description | B3 |
 | 12 | AC8 | low | s3 | Object.CreateBucket | AWS::S3::Bucket maps 0 of the provider's request fields (1 missing) | missing: LocationConstraint | B3 |
@@ -84,7 +84,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | config | metadata | 13 | 0 | 11 | no |
 | dynamodb | full | 45 | 4 | 32 | yes |
 | dynamodbstreams | limited | 4 | 0 | 4 | no |
-| ec2 | metadata | 68 | 15 | 54 | yes |
+| ec2 | metadata | 68 | 25 | 54 | yes |
 | ecr | full | 32 | 9 | 21 | no |
 | ecs | metadata | 39 | 0 | 20 | no |
 | eks | metadata | 15 | 0 | 0 | no |
@@ -93,14 +93,14 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | email | limited | 10 | 0 | 9 | no |
 | emr | full | 31 | 0 | 27 | no |
 | emr-containers | full | 24 | 1 | 19 | no |
-| events | full | 41 | 4 | 25 | no |
+| events | full | 41 | 5 | 25 | no |
 | execute-api | limited | 1 | 0 | 0 | no |
 | firehose | metadata | 12 | 0 | 10 | no |
 | glue | full | 51 | 0 | 32 | no |
-| iam | full | 85 | 40 | 70 | yes |
+| iam | full | 85 | 47 | 70 | yes |
 | kinesis | full | 32 | 14 | 27 | yes |
-| kms | full | 44 | 20 | 36 | yes |
-| lambda | full | 60 | 19 | 34 | no |
+| kms | full | 44 | 21 | 36 | yes |
+| lambda | full | 60 | 22 | 34 | no |
 | logs | full | 38 | 13 | 34 | yes |
 | monitoring | full | 29 | 0 | 14 | no |
 | rds | metadata | 43 | 13 | 35 | yes |
@@ -108,7 +108,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 | redshift-data | metadata | 6 | 6 | 6 | yes |
 | redshift-serverless | metadata | 13 | 3 | 12 | no |
 | resource-groups | metadata | 8 | 0 | 8 | no |
-| route53 | metadata | 24 | 7 | 22 | yes |
+| route53 | metadata | 24 | 9 | 22 | yes |
 | s3 | full | 106 | 55 | 87 | yes |
 | secretsmanager | full | 20 | 10 | 18 | no |
 | sns | full | 37 | 21 | 29 | yes |
@@ -173,7 +173,7 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 - Services with no unit test: 24: account, acm, apigateway, backup, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecs, eks, elasticache, elasticloadbalancing, email, emr, execute-api, firehose, glue, monitoring, … (+4)
 - Services with no integration test: 2: eks, execute-api
 - Services with no Terraform case: 30: account, acm, apigateway, cloudformation, cloudfront, cognito-identity, cognito-idp, config, dynamodbstreams, ecr, ecs, eks, elasticache, elasticloadbalancing, email, emr, emr-containers, events, execute-api, firehose, … (+10)
-- Operations with neither unit nor integration coverage: 243: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+218)
+- Operations with neither unit nor integration coverage: 241: ACM.RenewCertificate, Athena.StopQueryExecution, Athena.UpdateWorkGroup, CloudFormation.DeleteChangeSet, CloudFormation.DescribeStackEvents, CloudFormation.ListChangeSets, CloudWatch.DeleteAnomalyDetector, CloudWatch.DeleteDashboards, CloudWatch.DeleteMetricStream, CloudWatch.DescribeAnomalyDetectors, CloudWatch.GetDashboard, CloudWatch.GetMetricData, CloudWatch.GetMetricStream, CloudWatch.ListDashboards, CloudWatch.ListMetricStreams, CloudWatch.PutAnomalyDetector, CloudWatch.PutCompositeAlarm, CloudWatch.PutDashboard, CloudWatch.PutMetricStream, CloudWatch.StartMetricStreams, CloudWatch.StopMetricStreams, CloudWatchLogs.CancelExportTask, CloudWatchLogs.DeleteLogStream, CloudWatchLogs.StopQuery, CloudWatchLogs.TestMetricFilter, … (+216)
 
 ## Findings by AC ID
 
@@ -209,8 +209,8 @@ Ranking: severity, then confidence, then AC ID. The full per-AC list follows.
 - **EventBridge.CreateEventBus** `internal/aws/provider/stack/handlers/events_eventbus.go:11` (medium, medium confidence) — AWS::Events::EventBus maps 1 of the provider's request fields (2 missing)  
   evidence: missing: Tags  
   recommended wave: B3
-- **IAM.CreateInstanceProfile** `internal/aws/provider/stack/handlers/iam_instanceprofile.go:11` (medium, medium confidence) — AWS::IAM::InstanceProfile maps 1 of the provider's request fields (2 missing)  
-  evidence: missing: Tags  
+- **IAM.CreateInstanceProfile** `internal/aws/provider/stack/handlers/iam_instanceprofile.go:11` (medium, medium confidence) — AWS::IAM::InstanceProfile maps 1 of the provider's request fields (3 missing)  
+  evidence: missing: Path, Tags  
   recommended wave: B3
 - **Object.CreateBucket** `internal/aws/provider/stack/handlers/s3_bucket.go:12` (low, low confidence) — AWS::S3::Bucket maps 0 of the provider's request fields (1 missing)  
   evidence: missing: LocationConstraint  

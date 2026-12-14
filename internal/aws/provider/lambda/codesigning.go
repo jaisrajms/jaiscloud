@@ -59,7 +59,7 @@ func (p *FunctionProvider) GetCodeSigningConfig(ctx context.Context, nr *model.N
 	arn := strParam(nr.Params, "CodeSigningConfigArn")
 	var csc codeSigningConfig
 	if err := p.loadCSC(ctx, nr.AccountID, nr.Region, arn, &csc); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Code signing config not found: "+arn)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Code signing config not found: "+arn, 404)
 	}
 	return provider.OK(map[string]any{"CodeSigningConfig": cscToWire(csc)}), nil
 }
@@ -68,7 +68,7 @@ func (p *FunctionProvider) UpdateCodeSigningConfig(ctx context.Context, nr *mode
 	arn := strParam(nr.Params, "CodeSigningConfigArn")
 	var csc codeSigningConfig
 	if err := p.loadCSC(ctx, nr.AccountID, nr.Region, arn, &csc); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "Code signing config not found: "+arn)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Code signing config not found: "+arn, 404)
 	}
 	if d := strParam(nr.Params, "Description"); d != "" {
 		csc.Description = d

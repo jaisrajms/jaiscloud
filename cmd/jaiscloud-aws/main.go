@@ -1015,6 +1015,8 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(sesP).
 		Register(firehoseP)
 	dnsP, rdsP, cacheP, eksP, elbv2P := registerStatelessProviders(registry, s.resources)
+	// Route53 validates a VPC association against EC2, as AWS does.
+	dnsP.SetVPCValidator(computeP.VPCExists)
 
 	// Second-pass cross-service wiring.
 	objectP.SetFanout(objectprovider.S3FanoutConfig{

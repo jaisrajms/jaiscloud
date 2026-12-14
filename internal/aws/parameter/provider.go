@@ -23,7 +23,7 @@ type ParameterEventPublisher interface {
 // SecretValueGetter is the narrow interface used to resolve
 // /aws/reference/secretsmanager/ references without creating an import cycle.
 type SecretValueGetter interface {
-	InternalGetSecretValue(ctx context.Context, accountID, secretID string) (string, error)
+	InternalGetSecretValue(ctx context.Context, accountID, region, secretID string) (string, error)
 }
 
 // ─── Provider ─────────────────────────────────────────────────────────────────
@@ -160,7 +160,7 @@ func (p *ParameterProvider) GetParameter(ctx context.Context, nr *model.Normaliz
 	const smPrefix = "/aws/reference/secretsmanager/"
 	if strings.HasPrefix(normalized, smPrefix) && p.secretGetter != nil {
 		secretName := strings.TrimPrefix(normalized, smPrefix)
-		val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, secretName)
+		val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, nr.Region, secretName)
 		if err != nil {
 			return nil, model.NewProviderError("ParameterNotFound", "secret reference not found: "+secretName, 400)
 		}
@@ -208,7 +208,7 @@ func (p *ParameterProvider) GetParameters(ctx context.Context, nr *model.Normali
 		// /aws/reference/secretsmanager/ bridge.
 		if strings.HasPrefix(normalized, smPrefix) && p.secretGetter != nil {
 			secretName := strings.TrimPrefix(normalized, smPrefix)
-			val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, secretName)
+			val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, nr.Region, secretName)
 			if err != nil {
 				invalid = append(invalid, rawName)
 				continue

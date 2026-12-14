@@ -255,7 +255,7 @@ func (p *Provider) handleGetESM(ctx context.Context, nr *model.NormalizedRequest
 	}
 	esm, err := p.loadESM(ctx, id)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "event source mapping not found: "+id)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "event source mapping not found: "+id, 404)
 	}
 	return provider.OK(p.esmToWireJSON(esm)), nil
 }
@@ -311,7 +311,7 @@ func (p *Provider) handleUpdateESM(ctx context.Context, nr *model.NormalizedRequ
 	}
 	esm, err := p.loadESM(ctx, id)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "event source mapping not found: "+id)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "event source mapping not found: "+id, 404)
 	}
 
 	// AWS allows moving a mapping to another function/qualifier.
@@ -399,14 +399,14 @@ func (p *Provider) handleDeleteESM(ctx context.Context, nr *model.NormalizedRequ
 	}
 	esm, err := p.loadESM(ctx, id)
 	if err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "event source mapping not found: "+id)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "event source mapping not found: "+id, 404)
 	}
 
 	// Stop poller before deletion
 	p.stopPollerForMapping(id)
 
 	if err := p.resources.Delete(ctx, esm.AccountID, esm.Region, esmResourceType, id); err != nil {
-		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "event source mapping not found: "+id)
+		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "event source mapping not found: "+id, 404)
 	}
 
 	esm.State = ESMStateDeleting
@@ -463,6 +463,7 @@ func (p *Provider) esmDuplicateExists(ctx context.Context, functionArn, eventSou
 func (p *Provider) esmToWireJSON(esm EventSourceMapping) map[string]any {
 	m := map[string]any{
 		"UUID":                           esm.UUID,
+		"EventSourceMappingArn":          awsarn.ResourceID(esm.Region, esm.AccountID)("lambda-event-source-mapping", esm.UUID),
 		"FunctionArn":                    esm.FunctionArn,
 		"EventSourceArn":                 esm.EventSourceArn,
 		"BatchSize":                      esm.BatchSize,

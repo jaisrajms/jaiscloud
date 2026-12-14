@@ -281,6 +281,51 @@ type roleData struct {
 	CreateDate               time.Time         `json:"CreateDate"`
 }
 
+// iamPath normalizes the Path request parameter the way AWS does: a leading
+// and trailing "/" ("" and "/" both mean the root path).
+func iamPath(nr *model.NormalizedRequest) string {
+	path, _ := nr.Params["Path"].(string)
+	if path == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	if !strings.HasSuffix(path, "/") {
+		path += "/"
+	}
+	return path
+}
+
+// iamEntityARN returns the ARN AWS would return for an IAM entity: the format
+// ARN including the entity's path ("role/engineering/deploy").
+func iamEntityARN(nr *model.NormalizedRequest, resourceType, path, name string) string {
+	if path == "" || path == "/" {
+		return nr.ResourceID(resourceType, name)
+	}
+	return nr.ResourceID(resourceType, strings.TrimPrefix(path, "/")+name)
+}
+
+// nameInUse reports whether an entity of resType already uses name. IAM names
+// are unique per account regardless of the path the entity lives under, so a
+// create under a different path is still EntityAlreadyExists.
+func (p *IAMProvider) nameInUse(ctx context.Context, account, resType, field, name string) (bool, error) {
+	entries, err := p.resources.List(ctx, account, store.GlobalRegion, resType, "")
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		var m map[string]any
+		if json.Unmarshal(e.Data, &m) != nil {
+			continue
+		}
+		if s, _ := m[field].(string); s == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "RoleName")
 	if name == "" {
@@ -290,18 +335,15 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 	if err := ValidatePolicyDocument(assumeDoc); err != nil {
 		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
 	}
-	arn := nr.ResourceID("iam-role", name)
-	path := strParam(nr.Params, "Path")
-	if path == "" {
-		path = "/"
-	}
+	path := iamPath(nr)
+	arn := iamEntityARN(nr, "iam-role", path, name)
 	maxDur := 3600
 	if v, ok := intParam(nr.Params, "MaxSessionDuration"); ok && v > 0 {
 		maxDur = v
 	}
 	boundary := strParam(nr.Params, "PermissionsBoundary")
 	if boundary != "" && !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
-		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusNotFound)
 	}
 	r := roleData{
 		RoleName:                 name,
@@ -314,6 +356,11 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 		PermissionsBoundaryArn:   boundary,
 		Tags:                     tagsFromParam(nr.Params["Tags"]),
 		CreateDate:               clock.Now(),
+	}
+	if used, err := p.nameInUse(ctx, nr.AccountID, "iam_roles", "RoleName", name); err != nil {
+		return nil, err
+	} else if used {
+		return nil, model.NewProviderError("EntityAlreadyExists", "Role with name "+name+" already exists.", 409)
 	}
 	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -334,10 +381,25 @@ func (p *IAMProvider) findRole(ctx context.Context, nr *model.NormalizedRequest,
 	}
 	var r roleData
 	if strings.HasPrefix(nameOrArn, "arn:") {
-		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", nameOrArn, &r); err != nil {
-			return roleData{}, "", provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", nameOrArn, &r); err == nil {
+			return r, nameOrArn, nil
 		}
-		return r, nameOrArn, nil
+		// A role created with a Path returns a path-bearing ARN while the
+		// storage key stays the bare-name ARN; resolve it by scanning.
+		entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", "")
+		if err != nil {
+			return roleData{}, "", err
+		}
+		for _, e := range entries {
+			var candidate roleData
+			if json.Unmarshal(e.Data, &candidate) != nil {
+				continue
+			}
+			if candidate.Arn == nameOrArn {
+				return candidate, e.ID, nil
+			}
+		}
+		return roleData{}, "", model.NewProviderError("NoSuchEntity", "Role not found: "+nameOrArn, http.StatusNotFound)
 	}
 	arn := nr.ResourceID("iam-role", nameOrArn)
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, &r); err == nil {
@@ -356,7 +418,99 @@ func (p *IAMProvider) findRole(ctx context.Context, nr *model.NormalizedRequest,
 			return candidate, e.ID, nil
 		}
 	}
-	return roleData{}, "", model.NewProviderError("NoSuchEntity", "Role not found: "+nameOrArn, 400)
+	return roleData{}, "", model.NewProviderError("NoSuchEntity", "Role not found: "+nameOrArn, http.StatusNotFound)
+}
+
+// findUser resolves a user by bare name or ARN. Users created with a Path are
+// stored under their path-bearing ARN, so a bare-name lookup falls back to a
+// scan by UserName.
+func (p *IAMProvider) findUser(ctx context.Context, nr *model.NormalizedRequest, nameOrArn string) (userData, string, error) {
+	if nameOrArn == "" {
+		return userData{}, "", model.NewProviderError("ValidationError", "UserName is required", http.StatusBadRequest)
+	}
+	var u userData
+	key := nameOrArn
+	if !strings.HasPrefix(key, "arn:") {
+		key = nr.ResourceID("iam-user", nameOrArn)
+	}
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", key, &u); err == nil {
+		return u, key, nil
+	}
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_users", "")
+	if err != nil {
+		return userData{}, "", err
+	}
+	for _, e := range entries {
+		var candidate userData
+		if json.Unmarshal(e.Data, &candidate) != nil {
+			continue
+		}
+		if candidate.UserName == nameOrArn || candidate.Arn == nameOrArn {
+			return candidate, e.ID, nil
+		}
+	}
+	return userData{}, "", model.NewProviderError("NoSuchEntity", "User not found: "+nameOrArn, http.StatusNotFound)
+}
+
+// findGroup resolves a group by bare name, path-qualified name or ARN.
+func (p *IAMProvider) findGroup(ctx context.Context, nr *model.NormalizedRequest, nameOrArn string) (groupData, string, error) {
+	if nameOrArn == "" {
+		return groupData{}, "", model.NewProviderError("ValidationError", "GroupName is required", http.StatusBadRequest)
+	}
+	var g groupData
+	if strings.HasPrefix(nameOrArn, "arn:") {
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_groups", nameOrArn, &g); err == nil {
+			return g, nameOrArn, nil
+		}
+	} else {
+		key := nr.ResourceID("iam-group", nameOrArn)
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_groups", key, &g); err == nil {
+			return g, key, nil
+		}
+	}
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_groups", "")
+	if err != nil {
+		return groupData{}, "", err
+	}
+	for _, e := range entries {
+		var candidate groupData
+		if json.Unmarshal(e.Data, &candidate) != nil {
+			continue
+		}
+		if candidate.GroupName == nameOrArn || candidate.Arn == nameOrArn {
+			return candidate, e.ID, nil
+		}
+	}
+	return groupData{}, "", model.NewProviderError("NoSuchEntity", "Group not found: "+nameOrArn, http.StatusNotFound)
+}
+
+// findInstanceProfile resolves an instance profile by bare name or ARN.
+func (p *IAMProvider) findInstanceProfile(ctx context.Context, nr *model.NormalizedRequest, nameOrArn string) (instanceProfileData, string, error) {
+	if nameOrArn == "" {
+		return instanceProfileData{}, "", model.NewProviderError("ValidationError", "InstanceProfileName is required", http.StatusBadRequest)
+	}
+	var ip instanceProfileData
+	key := nameOrArn
+	if !strings.HasPrefix(key, "arn:") {
+		key = nr.ResourceID("iam-instance-profile", nameOrArn)
+	}
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", key, &ip); err == nil {
+		return ip, key, nil
+	}
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_instance_profiles", "")
+	if err != nil {
+		return instanceProfileData{}, "", err
+	}
+	for _, e := range entries {
+		var candidate instanceProfileData
+		if json.Unmarshal(e.Data, &candidate) != nil {
+			continue
+		}
+		if candidate.InstanceProfileName == nameOrArn || candidate.Arn == nameOrArn {
+			return candidate, e.ID, nil
+		}
+	}
+	return instanceProfileData{}, "", model.NewProviderError("NoSuchEntity", "InstanceProfile not found: "+nameOrArn, http.StatusNotFound)
 }
 
 func (p *IAMProvider) GetRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -368,8 +522,10 @@ func (p *IAMProvider) GetRole(ctx context.Context, nr *model.NormalizedRequest) 
 }
 
 func (p *IAMProvider) DeleteRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-role", name)
+	_, arn, err := p.findRole(ctx, nr, strParam(nr.Params, "RoleName"))
+	if err != nil {
+		return nil, err
+	}
 	// Check for attached managed policies.
 	attachments, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", arn)
 	for _, e := range attachments {
@@ -380,7 +536,7 @@ func (p *IAMProvider) DeleteRole(ctx context.Context, nr *model.NormalizedReques
 	}
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", arn); err != nil {
 		if err == store.ErrNotFound {
-			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+			return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Role not found", http.StatusNotFound)
 		}
 		return nil, err
 	}
@@ -487,7 +643,7 @@ func (p *IAMProvider) ListEntitiesForPolicy(ctx context.Context, nr *model.Norma
 	if _, ok := lookupManagedPolicy(policyArn); !ok {
 		var pol policyData
 		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", policyArn, &pol); err != nil {
-			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+			return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 		}
 	}
 	entityFilter := strParam(nr.Params, "EntityFilter")
@@ -564,7 +720,7 @@ func (p *IAMProvider) PutRolePermissionsBoundary(ctx context.Context, nr *model.
 	}
 	boundary := strParam(nr.Params, "PermissionsBoundary")
 	if !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
-		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusNotFound)
 	}
 	r.PermissionsBoundaryArn = boundary
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
@@ -634,18 +790,25 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 	if err := ValidatePolicyDocument(doc); err != nil {
 		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
 	}
-	arn := nr.ResourceID("iam-policy", name)
+	path := iamPath(nr)
+	arn := iamEntityARN(nr, "iam-policy", path, name)
 	now := clock.Now()
 	pol := policyData{
 		PolicyName:  name,
 		PolicyID:    "ANPA" + randID(16),
 		Arn:         arn,
-		Path:        "/",
+		Path:        path,
 		Description: strParam(nr.Params, "Description"),
 		Document:    doc,
 		Tags:        tagsFromParam(nr.Params["Tags"]),
 		CreateDate:  now,
 		UpdateDate:  now,
+	}
+	if used, err := p.nameInUse(ctx, nr.AccountID, "iam_policies", "PolicyName", name); err != nil {
+		return nil, err
+	} else if used {
+		return nil, model.NewProviderError("EntityAlreadyExists",
+			"A policy called "+name+" already exists. Duplicate names are not allowed.", 409)
 	}
 	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, pol); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -669,7 +832,7 @@ func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest
 	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
 	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 		return nil, err
@@ -686,13 +849,13 @@ func (p *IAMProvider) DeletePolicy(ctx context.Context, nr *model.NormalizedRequ
 	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
 	if p.attachmentCount(ctx, nr.AccountID, arn) > 0 {
 		return nil, model.NewProviderError("DeleteConflict", "Cannot delete a default version of a policy. To delete a policy, delete all versions of the policy and then delete the policy", 409)
 	}
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", arn); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
 	versions, _ := p.resources.List(ctx, "", "", rtPolicyVersion, "")
 	for _, e := range versions {
@@ -796,7 +959,7 @@ func (p *IAMProvider) loadPolicyForTags(ctx context.Context, nr *model.Normalize
 	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
-		return policyData{}, "", provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		return policyData{}, "", provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
 	return pol, arn, nil
 }
@@ -954,7 +1117,7 @@ func (p *IAMProvider) AttachRolePolicy(ctx context.Context, nr *model.Normalized
 	} else {
 		var pol policyData
 		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", policyArn, &pol); err != nil {
-			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+			return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 		}
 	}
 	d := attachmentData{RoleArn: roleArn, PolicyArn: policyArn}
@@ -975,7 +1138,7 @@ func (p *IAMProvider) DetachRolePolicy(ctx context.Context, nr *model.Normalized
 	if _, ok := lookupManagedPolicy(policyArn); !ok {
 		var pol policyData
 		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", policyArn, &pol); err != nil {
-			return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+			return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 		}
 	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", attachKey(roleArn, policyArn))
@@ -984,9 +1147,9 @@ func (p *IAMProvider) DetachRolePolicy(ctx context.Context, nr *model.Normalized
 
 func (p *IAMProvider) ListAttachedRolePolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
-	roleArn := nr.ResourceID("iam-role", roleName)
-	if !p.roleExists(ctx, nr.AccountID, roleArn) {
-		return nil, model.NewProviderError("NoSuchEntity", "Role not found: "+roleName, 400)
+	_, roleArn, err := p.findRole(ctx, nr, roleName)
+	if err != nil {
+		return nil, err
 	}
 	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", roleArn)
 	var attached []map[string]any
@@ -1049,7 +1212,7 @@ func (p *IAMProvider) GetRolePolicy(ctx context.Context, nr *model.NormalizedReq
 	policyName := strParam(nr.Params, "PolicyName")
 	var d inlinePolicyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_inline_policies", roleName+"::"+policyName, &d); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
 	return provider.OK(map[string]any{
 		"RoleName":       roleName,
@@ -1118,14 +1281,11 @@ func (p *IAMProvider) CreateUser(ctx context.Context, nr *model.NormalizedReques
 	if name == "" {
 		return nil, model.NewProviderError("ValidationError", "UserName is required", 400)
 	}
-	arn := nr.ResourceID("iam-user", name)
-	path := strParam(nr.Params, "Path")
-	if path == "" {
-		path = "/"
-	}
+	path := iamPath(nr)
+	arn := iamEntityARN(nr, "iam-user", path, name)
 	boundary := strParam(nr.Params, "PermissionsBoundary")
 	if boundary != "" && !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
-		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusNotFound)
 	}
 	u := userData{
 		UserName:               name,
@@ -1135,6 +1295,11 @@ func (p *IAMProvider) CreateUser(ctx context.Context, nr *model.NormalizedReques
 		PermissionsBoundaryArn: boundary,
 		Tags:                   tagsFromParam(nr.Params["Tags"]),
 		CreateDate:             clock.Now(),
+	}
+	if used, err := p.nameInUse(ctx, nr.AccountID, "iam_users", "UserName", name); err != nil {
+		return nil, err
+	} else if used {
+		return nil, model.NewProviderError("EntityAlreadyExists", "User with name "+name+" already exists.", 409)
 	}
 	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -1157,17 +1322,19 @@ func (p *IAMProvider) GetUser(ctx context.Context, nr *model.NormalizedRequest) 
 			"CreateDate": clock.Now().UTC().Format(time.RFC3339),
 		}}), nil
 	}
-	arn := nr.ResourceID("iam-user", name)
-	var u userData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	u, _, err := p.findUser(ctx, nr, name)
+	if err != nil {
+		return nil, err
 	}
 	return provider.OK(map[string]any{"User": userMap(u, true)}), nil
 }
 
 func (p *IAMProvider) DeleteUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "UserName")
-	arn := nr.ResourceID("iam-user", name)
+	_, arn, err := p.findUser(ctx, nr, name)
+	if err != nil {
+		return nil, err
+	}
 	// Check for attached managed policies
 	attachments, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", arn)
 	if len(attachments) > 0 {
@@ -1255,6 +1422,33 @@ type accessKeyData struct {
 
 func (p *IAMProvider) CreateAccessKey(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	userName := strParam(nr.Params, "UserName")
+	if userName == "" {
+		// AWS infers the calling principal when UserName is omitted. The
+		// emulator's default identity is the account root, which always exists.
+		userName = "root"
+	} else {
+		if _, _, err := p.findUser(ctx, nr, userName); err != nil {
+			return nil, model.NewProviderError("NoSuchEntity",
+				"The user with name "+userName+" cannot be found.", http.StatusNotFound)
+		}
+	}
+	// AWS allows at most two access keys per user (AccessKeysPerUser quota); a
+	// third CreateAccessKey is LimitExceeded, not a silently larger set.
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_access_keys", "")
+	if err != nil {
+		return nil, err
+	}
+	count := 0
+	for _, e := range entries {
+		var ak accessKeyData
+		if json.Unmarshal(e.Data, &ak) == nil && ak.UserName == userName {
+			count++
+		}
+	}
+	if count >= 2 {
+		return nil, model.NewProviderError("LimitExceeded",
+			"Cannot exceed quota for AccessKeysPerUser: 2", http.StatusConflict)
+	}
 	keyID := randAccessKeyID()
 	secret := randID(20)
 	ak := accessKeyData{
@@ -1382,41 +1576,36 @@ func (p *IAMProvider) ListRoleTags(ctx context.Context, nr *model.NormalizedRequ
 
 func (p *IAMProvider) UpdateUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "UserName")
-	arn := nr.ResourceID("iam-user", name)
-	var u userData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	u, arn, err := p.findUser(ctx, nr, name)
+	if err != nil {
+		return nil, err
 	}
 	if newName := strParam(nr.Params, "NewUserName"); newName != "" {
 		_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_users", arn)
 		u.UserName = newName
-		u.Arn = nr.ResourceID("iam-user", newName)
+		u.Arn = iamEntityARN(nr, "iam-user", u.Path, newName)
 		_ = saveEntry(ctx, p.resources, nr.AccountID, "iam_users", u.Arn, u)
 	}
 	return provider.OK(nil), nil
 }
 
 func (p *IAMProvider) PutUserPermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "UserName")
-	arn := nr.ResourceID("iam-user", name)
-	var u userData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	u, arn, err := p.findUser(ctx, nr, strParam(nr.Params, "UserName"))
+	if err != nil {
+		return nil, err
 	}
 	boundary := strParam(nr.Params, "PermissionsBoundary")
 	if !p.permissionsBoundaryExists(ctx, nr.AccountID, boundary) {
-		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusBadRequest)
+		return nil, model.NewProviderError("NoSuchEntity", "Policy "+boundary+" was not found", http.StatusNotFound)
 	}
 	u.PermissionsBoundaryArn = boundary
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u)
 }
 
 func (p *IAMProvider) DeleteUserPermissionsBoundary(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "UserName")
-	arn := nr.ResourceID("iam-user", name)
-	var u userData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	u, arn, err := p.findUser(ctx, nr, strParam(nr.Params, "UserName"))
+	if err != nil {
+		return nil, err
 	}
 	u.PermissionsBoundaryArn = ""
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u)
@@ -1427,7 +1616,10 @@ func (p *IAMProvider) DeleteUserPermissionsBoundary(ctx context.Context, nr *mod
 func (p *IAMProvider) AttachUserPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	userName := strParam(nr.Params, "UserName")
 	policyArn := strParam(nr.Params, "PolicyArn")
-	userArn := nr.ResourceID("iam-user", userName)
+	_, userArn, err := p.findUser(ctx, nr, userName)
+	if err != nil {
+		return nil, err
+	}
 	d := attachmentData{RoleArn: userArn, PolicyArn: policyArn}
 	_ = saveEntry(ctx, p.resources, nr.AccountID, "iam_user_attachments", attachKey(userArn, policyArn), d)
 	return provider.OK(nil), nil
@@ -1436,14 +1628,20 @@ func (p *IAMProvider) AttachUserPolicy(ctx context.Context, nr *model.Normalized
 func (p *IAMProvider) DetachUserPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	userName := strParam(nr.Params, "UserName")
 	policyArn := strParam(nr.Params, "PolicyArn")
-	userArn := nr.ResourceID("iam-user", userName)
+	_, userArn, err := p.findUser(ctx, nr, userName)
+	if err != nil {
+		return nil, err
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", attachKey(userArn, policyArn))
 	return provider.OK(nil), nil
 }
 
 func (p *IAMProvider) ListAttachedUserPolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	userName := strParam(nr.Params, "UserName")
-	userArn := nr.ResourceID("iam-user", userName)
+	_, userArn, err := p.findUser(ctx, nr, userName)
+	if err != nil {
+		return nil, err
+	}
 	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", userArn)
 	var attached []map[string]any
 	for _, e := range entries {
@@ -1492,7 +1690,7 @@ func (p *IAMProvider) GetUserPolicy(ctx context.Context, nr *model.NormalizedReq
 	policyName := strParam(nr.Params, "PolicyName")
 	var d inlinePolicyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_user_inline_policies", userName+"::"+policyName, &d); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Policy not found")
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
 	return provider.OK(map[string]any{
 		"UserName":       userName,
@@ -1540,11 +1738,9 @@ func (p *IAMProvider) ListUserPolicies(ctx context.Context, nr *model.Normalized
 // ─── User tags ────────────────────────────────────────────────────────────────
 
 func (p *IAMProvider) TagUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	userName := strParam(nr.Params, "UserName")
-	arn := nr.ResourceID("iam-user", userName)
-	var u userData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	u, arn, err := p.findUser(ctx, nr, strParam(nr.Params, "UserName"))
+	if err != nil {
+		return nil, err
 	}
 	if u.Tags == nil {
 		u.Tags = map[string]string{}
@@ -1556,11 +1752,9 @@ func (p *IAMProvider) TagUser(ctx context.Context, nr *model.NormalizedRequest) 
 }
 
 func (p *IAMProvider) UntagUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	userName := strParam(nr.Params, "UserName")
-	arn := nr.ResourceID("iam-user", userName)
-	var u userData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	u, arn, err := p.findUser(ctx, nr, strParam(nr.Params, "UserName"))
+	if err != nil {
+		return nil, err
 	}
 	if keys, ok := nr.Params["TagKeys"].([]any); ok {
 		for _, k := range keys {
@@ -1572,10 +1766,9 @@ func (p *IAMProvider) UntagUser(ctx context.Context, nr *model.NormalizedRequest
 
 func (p *IAMProvider) ListUserTags(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	userName := strParam(nr.Params, "UserName")
-	arn := nr.ResourceID("iam-user", userName)
-	var u userData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, &u); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "User not found")
+	u, _, err := p.findUser(ctx, nr, userName)
+	if err != nil {
+		return nil, err
 	}
 	var tags []map[string]any
 	for k, v := range u.Tags {
@@ -1607,7 +1800,7 @@ func (p *IAMProvider) UpdateAccessKey(ctx context.Context, nr *model.NormalizedR
 	status := strParam(nr.Params, "Status")
 	var ak accessKeyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_access_keys", keyID, &ak); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "AccessKey not found")
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "AccessKey not found", http.StatusNotFound)
 	}
 	if status != "" {
 		ak.Status = status
@@ -1636,13 +1829,19 @@ func (p *IAMProvider) CreateGroup(ctx context.Context, nr *model.NormalizedReque
 	if name == "" {
 		return nil, model.NewProviderError("ValidationError", "GroupName is required", 400)
 	}
-	arn := nr.ResourceID("iam-group", name)
+	path := iamPath(nr)
+	arn := iamEntityARN(nr, "iam-group", path, name)
 	g := groupData{
 		GroupName:  name,
 		GroupID:    "AGPA" + randID(16),
 		Arn:        arn,
-		Path:       "/",
+		Path:       path,
 		CreateDate: clock.Now(),
+	}
+	if used, err := p.nameInUse(ctx, nr.AccountID, "iam_groups", "GroupName", name); err != nil {
+		return nil, err
+	} else if used {
+		return nil, model.NewProviderError("EntityAlreadyExists", "Group with name "+name+" already exists.", 409)
 	}
 	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_groups", arn, g); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -1655,10 +1854,9 @@ func (p *IAMProvider) CreateGroup(ctx context.Context, nr *model.NormalizedReque
 
 func (p *IAMProvider) GetGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "GroupName")
-	arn := nr.ResourceID("iam-group", name)
-	var g groupData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_groups", arn, &g); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Group not found")
+	g, _, err := p.findGroup(ctx, nr, name)
+	if err != nil {
+		return nil, err
 	}
 	// List members
 	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_members", name+"::")
@@ -1684,8 +1882,10 @@ func (p *IAMProvider) GetGroup(ctx context.Context, nr *model.NormalizedRequest)
 }
 
 func (p *IAMProvider) DeleteGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "GroupName")
-	arn := nr.ResourceID("iam-group", name)
+	_, arn, err := p.findGroup(ctx, nr, strParam(nr.Params, "GroupName"))
+	if err != nil {
+		return nil, err
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_groups", arn)
 	return provider.OK(nil), nil
 }
@@ -1741,9 +1941,7 @@ func (p *IAMProvider) ListGroupsForUser(ctx context.Context, nr *model.Normalize
 	for _, e := range allEntries {
 		var m groupMembershipData
 		if err := json.Unmarshal(e.Data, &m); err == nil && m.UserName == userName {
-			groupArn := nr.ResourceID("iam-group", m.GroupName)
-			var g groupData
-			if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_groups", groupArn, &g); err == nil {
+			if g, _, err := p.findGroup(ctx, nr, m.GroupName); err == nil {
 				groups = append(groups, groupMap(g))
 			}
 		}
@@ -1794,15 +1992,21 @@ func (p *IAMProvider) CreateInstanceProfile(ctx context.Context, nr *model.Norma
 	if name == "" {
 		return nil, model.NewProviderError("ValidationError", "InstanceProfileName is required", 400)
 	}
-	arn := nr.ResourceID("iam-instance-profile", name)
+	path := iamPath(nr)
+	arn := iamEntityARN(nr, "iam-instance-profile", path, name)
 	ip := instanceProfileData{
 		InstanceProfileName: name,
 		InstanceProfileID:   "AIPA" + randID(16),
 		Arn:                 arn,
-		Path:                "/",
+		Path:                path,
 		RoleNames:           []string{},
 		Tags:                tagsFromParam(nr.Params["Tags"]),
 		CreateDate:          clock.Now(),
+	}
+	if used, err := p.nameInUse(ctx, nr.AccountID, "iam_instance_profiles", "InstanceProfileName", name); err != nil {
+		return nil, err
+	} else if used {
+		return nil, model.NewProviderError("EntityAlreadyExists", "Instance Profile "+name+" already exists.", 409)
 	}
 	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, ip); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -1814,19 +2018,19 @@ func (p *IAMProvider) CreateInstanceProfile(ctx context.Context, nr *model.Norma
 }
 
 func (p *IAMProvider) GetInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "InstanceProfileName")
-	arn := nr.ResourceID("iam-instance-profile", name)
-	var ip instanceProfileData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, &ip); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "InstanceProfile not found")
+	ip, _, err := p.findInstanceProfile(ctx, nr, strParam(nr.Params, "InstanceProfileName"))
+	if err != nil {
+		return nil, err
 	}
 	roles := p.loadProfileRoles(ctx, nr.AccountID, ip, nr.ResourceID)
 	return provider.OK(map[string]any{"InstanceProfile": instanceProfileMap(ip, roles, true)}), nil
 }
 
 func (p *IAMProvider) DeleteInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "InstanceProfileName")
-	arn := nr.ResourceID("iam-instance-profile", name)
+	_, arn, err := p.findInstanceProfile(ctx, nr, strParam(nr.Params, "InstanceProfileName"))
+	if err != nil {
+		return nil, err
+	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_instance_profiles", arn)
 	return provider.OK(nil), nil
 }
@@ -1834,10 +2038,9 @@ func (p *IAMProvider) DeleteInstanceProfile(ctx context.Context, nr *model.Norma
 func (p *IAMProvider) AddRoleToInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	profileName := strParam(nr.Params, "InstanceProfileName")
 	roleName := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-instance-profile", profileName)
-	var ip instanceProfileData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, &ip); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "InstanceProfile not found")
+	ip, arn, err := p.findInstanceProfile(ctx, nr, profileName)
+	if err != nil {
+		return nil, err
 	}
 	for _, r := range ip.RoleNames {
 		if r == roleName {
@@ -1852,10 +2055,9 @@ func (p *IAMProvider) AddRoleToInstanceProfile(ctx context.Context, nr *model.No
 func (p *IAMProvider) RemoveRoleFromInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	profileName := strParam(nr.Params, "InstanceProfileName")
 	roleName := strParam(nr.Params, "RoleName")
-	arn := nr.ResourceID("iam-instance-profile", profileName)
-	var ip instanceProfileData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, &ip); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "InstanceProfile not found")
+	ip, arn, err := p.findInstanceProfile(ctx, nr, profileName)
+	if err != nil {
+		return nil, err
 	}
 	filtered := ip.RoleNames[:0]
 	for _, r := range ip.RoleNames {
@@ -1903,10 +2105,8 @@ func (p *IAMProvider) ListInstanceProfilesForRole(ctx context.Context, nr *model
 		return nil, model.NewProviderError("ValidationError", "RoleName is required", 400)
 	}
 	// Match AWS: an unknown role is NoSuchEntity, not an empty list.
-	roleArn := nr.ResourceID("iam-role", roleName)
-	var role roleData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", roleArn, &role); err != nil {
-		return nil, provider.StoreNotFoundError(err, "NoSuchEntity", "Role not found")
+	if _, _, err := p.findRole(ctx, nr, roleName); err != nil {
+		return nil, err
 	}
 
 	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_instance_profiles", "")
@@ -1953,10 +2153,9 @@ func (p *IAMProvider) loadInstanceProfileForTags(ctx context.Context, nr *model.
 	if name == "" {
 		return instanceProfileData{}, "", model.NewProviderError("ValidationError", "InstanceProfileName is required", 400)
 	}
-	arn := nr.ResourceID("iam-instance-profile", name)
-	var ip instanceProfileData
-	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, &ip); err != nil {
-		return instanceProfileData{}, "", provider.StoreNotFoundError(err, "NoSuchEntity", "InstanceProfile not found")
+	ip, arn, err := p.findInstanceProfile(ctx, nr, name)
+	if err != nil {
+		return instanceProfileData{}, "", err
 	}
 	return ip, arn, nil
 }
@@ -2070,7 +2269,7 @@ func (p *IAMProvider) SimulatePrincipalPolicy(ctx context.Context, nr *model.Nor
 			}
 		}
 		// Attached managed policies.
-		roleArn := nr.ResourceID("iam-role", roleName)
+		_, roleArn, _ := p.findRole(ctx, nr, roleName)
 		attachEntries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", roleArn)
 		for _, e := range attachEntries {
 			var att attachmentData
@@ -2159,20 +2358,15 @@ func evalSimulation(params map[string]any, policyDocs []string) *model.ProviderR
 func (p *IAMProvider) CreateServiceLinkedRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	serviceName := strParam(nr.Params, "AWSServiceName")
 	if serviceName == "" {
-		serviceName = strParam(nr.Params, "ServiceName")
-	}
-	if serviceName == "" {
 		return nil, model.NewProviderError("ValidationError", "AWSServiceName is required", 400)
 	}
 
+	// AWS only creates a service-linked role for a principal it knows; an
+	// unknown AWSServiceName is InvalidInput, not an invented role.
 	entry, ok := slrCatalog[serviceName]
 	if !ok {
-		// Unknown service — create a generic SLR.
-		entry = slrEntry{
-			RoleName:    "AWSServiceRoleFor" + strings.Title(strings.Split(serviceName, ".")[0]),
-			PolicyARN:   "",
-			Description: "Service-linked role for " + serviceName,
-		}
+		return nil, model.NewProviderError("InvalidInput",
+			"The request contains a service name that is not valid: "+serviceName, http.StatusBadRequest)
 	}
 
 	customSuffix := strParam(nr.Params, "CustomSuffix")
@@ -2227,6 +2421,13 @@ func (p *IAMProvider) CreateServiceLinkedRole(ctx context.Context, nr *model.Nor
 
 	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
 		return nil, err
+	}
+
+	// A service-linked role always carries its AWS service-role policy. Attach
+	// it so ListAttachedRolePolicies returns what AWS returns.
+	if entry.PolicyARN != "" {
+		d := attachmentData{RoleArn: arn, PolicyArn: entry.PolicyARN}
+		_ = saveEntry(ctx, p.resources, nr.AccountID, "iam_attachments", attachKey(arn, entry.PolicyARN), d)
 	}
 
 	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil

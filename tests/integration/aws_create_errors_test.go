@@ -22,10 +22,9 @@ import (
 )
 
 // AC9: duplicate, missing, malformed, conflict and not-found cases return the
-// AWS code (and, where the emulator sets it explicitly, the AWS HTTP status) for
-// the services A1 touches. Not-found paths that still funnel through the shared
-// 400 StoreNotFoundError helper assert the code only; those are recorded as a
-// residual AC9 status gap in the conformance README rather than changed here.
+// AWS code and HTTP status for the services A1/A2 touch. A2 moved IAM
+// NoSuchEntity and Lambda ResourceNotFoundException onto the service status
+// (404) instead of the shared 400 helper.
 
 func TestAWSCreateErrors_MalformedAndMissing(t *testing.T) {
 	resetState(t)
@@ -160,9 +159,7 @@ func TestAWSCreateErrors_NotFound(t *testing.T) {
 	t.Run("iam role", func(t *testing.T) {
 		c := newIAMClient(t)
 		_, err := c.GetRole(ctx, &awsiam.GetRoleInput{RoleName: aws.String("absent-role")})
-		// IAM NoSuchEntity still rides the shared 400 not-found helper in this
-		// tree; the code is pinned here and the status gap is recorded for A2.
-		assertAWSError(t, err, "NoSuchEntity")
+		assertAWSErrorStatus(t, err, "NoSuchEntity", 404)
 	})
 
 	t.Run("lambda function", func(t *testing.T) {
@@ -170,7 +167,7 @@ func TestAWSCreateErrors_NotFound(t *testing.T) {
 		_, err := c.GetFunction(ctx, &awslambda.GetFunctionInput{
 			FunctionName: aws.String("absent-fn"), Qualifier: aws.String("$LATEST"),
 		})
-		assertAWSError(t, err, "ResourceNotFoundException")
+		assertAWSErrorStatus(t, err, "ResourceNotFoundException", 404)
 	})
 
 }

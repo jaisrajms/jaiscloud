@@ -42,8 +42,17 @@ func OK(data map[string]any) *model.ProviderResponse {
 //	    return nil, provider.StoreNotFoundError(err, "NotFound", "thing does not exist")
 //	}
 func StoreNotFoundError(err error, code, message string) error {
+	return StoreNotFoundStatusError(err, code, message, 400)
+}
+
+// StoreNotFoundStatusError is StoreNotFoundError with an explicit HTTP status.
+// AWS does not use one status for every missing-resource code: Secrets Manager
+// and CloudWatch Logs answer 400, while IAM (NoSuchEntity) and Lambda
+// (ResourceNotFoundException) answer 404. Callers that know the service's
+// contract pass the status instead of inheriting the shared 400.
+func StoreNotFoundStatusError(err error, code, message string, status int) error {
 	if errors.Is(err, store.ErrNotFound) {
-		return model.NewProviderError(code, message, 400)
+		return model.NewProviderError(code, message, status)
 	}
 	return err // non-NotFound errors (e.g. ErrStorageUnavailable) become 500 at the gateway
 }

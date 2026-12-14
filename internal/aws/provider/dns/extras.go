@@ -164,6 +164,9 @@ func (p *DNSProvider) AssociateVPCWithHostedZone(ctx context.Context, nr *model.
 	if vpc.VPCId == "" {
 		return nil, &model.ProviderError{Code: "InvalidInput", Message: "VPCId is required", HTTPStatus: http.StatusBadRequest}
 	}
+	if err := p.requireVPC(ctx, nr.AccountID, vpcRegionOr(nr, vpc.VPCRegion), vpc.VPCId); err != nil {
+		return nil, err
+	}
 	for _, existing := range hz.VPCs {
 		if existing.VPCId == vpc.VPCId && existing.VPCRegion == vpc.VPCRegion {
 			return provider.OK(map[string]any{"ChangeInfo": changeInfo()}), nil

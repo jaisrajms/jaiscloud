@@ -18,6 +18,7 @@ func TestRoute53_PrivateHostedZone(t *testing.T) {
 	resetState(t)
 	ctx := context.Background()
 	client := newRoute53Client(t)
+	createVPCWithID(t, newEC2Client(t), "vpc-12345")
 
 	out, err := client.CreateHostedZone(ctx, &awsroute53.CreateHostedZoneInput{
 		Name:            aws.String("private.example.com"),

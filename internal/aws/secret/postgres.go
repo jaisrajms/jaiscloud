@@ -46,10 +46,10 @@ func (s *PostgresSecretStore) GetSecret(ctx context.Context, secretID string) (S
 		FROM jc_sm_secrets WHERE secret_id=$1`, secretID)
 }
 
-func (s *PostgresSecretStore) GetSecretByName(ctx context.Context, accountID, name string) (SecretEntry, error) {
+func (s *PostgresSecretStore) GetSecretByName(ctx context.Context, accountID, region, name string) (SecretEntry, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT account_id, region, secret_id, name, secret_data, deleted_at, created_at, updated_at
-		FROM jc_sm_secrets WHERE account_id=$1 AND name=$2`, accountID, name)
+		FROM jc_sm_secrets WHERE account_id=$1 AND region=$2 AND name=$3`, accountID, region, name)
 	e, err := scanSecretRow(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SecretEntry{}, ErrSecretNotFound
@@ -303,6 +303,7 @@ func scanSecretRow(row pgScanner) (SecretEntry, error) {
 		NextRotationDate    *time.Time        `json:"next_rotation_date"`
 		LastAccessedDate    *time.Time        `json:"last_accessed_date"`
 		ResourcePolicy      string            `json:"resource_policy"`
+		RandomSuffix        string            `json:"random_suffix"`
 	}
 	_ = json.Unmarshal(data, &meta)
 	e.Description = meta.Description
@@ -315,6 +316,7 @@ func scanSecretRow(row pgScanner) (SecretEntry, error) {
 	e.NextRotationDate = meta.NextRotationDate
 	e.LastAccessedDate = meta.LastAccessedDate
 	e.ResourcePolicy = meta.ResourcePolicy
+	e.RandomSuffix = meta.RandomSuffix
 	return e, nil
 }
 
@@ -330,6 +332,7 @@ func secretMeta(e SecretEntry) map[string]any {
 		"next_rotation_date":     e.NextRotationDate,
 		"last_accessed_date":     e.LastAccessedDate,
 		"resource_policy":        e.ResourcePolicy,
+		"random_suffix":          e.RandomSuffix,
 	}
 }
 

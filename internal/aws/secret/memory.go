@@ -26,12 +26,16 @@ func NewMemorySecretStore() *MemorySecretStore {
 	}
 }
 
-func secretNameKey(accountID, name string) string { return accountID + ":" + name }
+// secretNameKey scopes names by account and region: AWS allows the same
+// secret name in two regions of one account.
+func secretNameKey(accountID, region, name string) string {
+	return accountID + ":" + region + ":" + name
+}
 
 func (s *MemorySecretStore) CreateSecret(_ context.Context, e SecretEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := secretNameKey(e.AccountID, e.Name)
+	key := secretNameKey(e.AccountID, e.Region, e.Name)
 	if _, ok := s.byName[key]; ok {
 		return ErrAlreadyExists
 	}
@@ -53,10 +57,10 @@ func (s *MemorySecretStore) GetSecret(_ context.Context, secretID string) (Secre
 	return e, nil
 }
 
-func (s *MemorySecretStore) GetSecretByName(_ context.Context, accountID, name string) (SecretEntry, error) {
+func (s *MemorySecretStore) GetSecretByName(_ context.Context, accountID, region, name string) (SecretEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	id, ok := s.byName[secretNameKey(accountID, name)]
+	id, ok := s.byName[secretNameKey(accountID, region, name)]
 	if !ok {
 		return SecretEntry{}, ErrSecretNotFound
 	}
@@ -81,7 +85,7 @@ func (s *MemorySecretStore) DeleteSecret(_ context.Context, secretID string) err
 	if !ok {
 		return ErrSecretNotFound
 	}
-	delete(s.byName, secretNameKey(e.AccountID, e.Name))
+	delete(s.byName, secretNameKey(e.AccountID, e.Region, e.Name))
 	delete(s.secrets, secretID)
 	delete(s.versions, secretID)
 	return nil
@@ -274,7 +278,7 @@ func (s *MemorySecretStore) Restore(_ context.Context, r io.Reader) error {
 		// Rebuild byName index with account-scoped keys.
 		s.byName = make(map[string]string, len(snap.Secrets))
 		for _, e := range snap.Secrets {
-			s.byName[secretNameKey(e.AccountID, e.Name)] = e.SecretID
+			s.byName[secretNameKey(e.AccountID, e.Region, e.Name)] = e.SecretID
 		}
 	}
 	if snap.Versions != nil {
