@@ -254,6 +254,18 @@ func loadEntry(ctx context.Context, rs store.ResourceStore, account, resType, id
 	return json.Unmarshal(e.Data, out)
 }
 
+// createEntry inserts a new IAM entity. Unlike saveEntry it uses Create, so a
+// duplicate name (the store key is the entity ARN) surfaces as
+// store.ErrAlreadyExists instead of silently overwriting the first entity.
+func createEntry(ctx context.Context, rs store.ResourceStore, account, resType, id string, data any) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	entry := store.ResourceEntry{Type: resType, ID: id, Data: json.RawMessage(raw)}
+	return rs.Create(ctx, account, store.GlobalRegion, entry)
+}
+
 // ─── Roles ───────────────────────────────────────────────────────────────────
 
 type roleData struct {
@@ -303,9 +315,9 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 		Tags:                     tagsFromParam(nr.Params["Tags"]),
 		CreateDate:               clock.Now(),
 	}
-	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
+	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r); err != nil {
 		if err == store.ErrAlreadyExists {
-			return nil, model.NewProviderError("EntityAlreadyExists", "Role already exists", 409)
+			return nil, model.NewProviderError("EntityAlreadyExists", "Role with name "+name+" already exists.", 409)
 		}
 		return nil, err
 	}
@@ -635,9 +647,10 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 		CreateDate:  now,
 		UpdateDate:  now,
 	}
-	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, pol); err != nil {
+	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, pol); err != nil {
 		if err == store.ErrAlreadyExists {
-			return nil, model.NewProviderError("EntityAlreadyExists", "Policy already exists", 409)
+			return nil, model.NewProviderError("EntityAlreadyExists",
+				"A policy called "+name+" already exists. Duplicate names are not allowed.", 409)
 		}
 		return nil, err
 	}
@@ -1123,9 +1136,9 @@ func (p *IAMProvider) CreateUser(ctx context.Context, nr *model.NormalizedReques
 		Tags:                   tagsFromParam(nr.Params["Tags"]),
 		CreateDate:             clock.Now(),
 	}
-	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u); err != nil {
+	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_users", arn, u); err != nil {
 		if err == store.ErrAlreadyExists {
-			return nil, model.NewProviderError("EntityAlreadyExists", "User already exists", 409)
+			return nil, model.NewProviderError("EntityAlreadyExists", "User with name "+name+" already exists.", 409)
 		}
 		return nil, err
 	}
@@ -1631,9 +1644,9 @@ func (p *IAMProvider) CreateGroup(ctx context.Context, nr *model.NormalizedReque
 		Path:       "/",
 		CreateDate: clock.Now(),
 	}
-	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_groups", arn, g); err != nil {
+	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_groups", arn, g); err != nil {
 		if err == store.ErrAlreadyExists {
-			return nil, model.NewProviderError("EntityAlreadyExists", "Group already exists", 409)
+			return nil, model.NewProviderError("EntityAlreadyExists", "Group with name "+name+" already exists.", 409)
 		}
 		return nil, err
 	}
@@ -1791,9 +1804,9 @@ func (p *IAMProvider) CreateInstanceProfile(ctx context.Context, nr *model.Norma
 		Tags:                tagsFromParam(nr.Params["Tags"]),
 		CreateDate:          clock.Now(),
 	}
-	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, ip); err != nil {
+	if err := createEntry(ctx, p.resources, nr.AccountID, "iam_instance_profiles", arn, ip); err != nil {
 		if err == store.ErrAlreadyExists {
-			return nil, model.NewProviderError("EntityAlreadyExists", "InstanceProfile already exists", 409)
+			return nil, model.NewProviderError("EntityAlreadyExists", "Instance Profile "+name+" already exists.", 409)
 		}
 		return nil, err
 	}

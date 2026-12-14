@@ -287,10 +287,19 @@ func (p *EventBridgeProvider) PutRule(ctx context.Context, nr *model.NormalizedR
 		State:        state,
 		Description:  strParam(nr.Params, "Description"),
 	}
+	_, getErr := p.resources.Get(ctx, nr.AccountID, nr.Region, resTypeRule, ruleKey(busName, name))
+	isNew := getErr != nil
 	raw, _ := json.Marshal(rule)
 	entry := store.ResourceEntry{Type: resTypeRule, ID: ruleKey(busName, name), Data: raw}
 	if err := p.resources.Upsert(ctx, nr.AccountID, nr.Region, entry); err != nil {
 		return nil, err
+	}
+	// AWS stores Tags only when the rule is created; PutRule on an existing rule
+	// leaves its tags unchanged.
+	if isNew {
+		if tags := parseTagList(nr.Params["Tags"]); len(tags) > 0 {
+			p.saveTags(ctx, nr.AccountID, nr.Region, arn, tags)
+		}
 	}
 
 	// Wire scheduler if ScheduleExpression is set and scheduler is available.
@@ -966,6 +975,9 @@ func (p *EventBridgeProvider) CreateEventBus(ctx context.Context, nr *model.Norm
 		}
 		return nil, err
 	}
+	if tags := parseTagList(nr.Params["Tags"]); len(tags) > 0 {
+		p.saveTags(ctx, nr.AccountID, nr.Region, arn, tags)
+	}
 	return provider.OK(map[string]any{"EventBusArn": arn}), nil
 }
 
@@ -1053,19 +1065,42 @@ func (p *EventBridgeProvider) ListEventBuses(ctx context.Context, nr *model.Norm
 
 // ─── Tags ─────────────────────────────────────────────────────────────────────
 
+// parseTagList converts the JSON/target Tag list ([{Key,Value}, ...]) into the
+// internal map used by the tag store.
+func parseTagList(v any) map[string]string {
+	var rawTags []any
+	switch list := v.(type) {
+	case []any:
+		rawTags = list
+	case []map[string]any:
+		rawTags = make([]any, len(list))
+		for i, m := range list {
+			rawTags[i] = m
+		}
+	default:
+		return nil
+	}
+	tags := make(map[string]string, len(rawTags))
+	for _, t := range rawTags {
+		m, ok := t.(map[string]any)
+		if !ok {
+			continue
+		}
+		k, _ := m["Key"].(string)
+		if k == "" {
+			continue
+		}
+		val, _ := m["Value"].(string)
+		tags[k] = val
+	}
+	return tags
+}
+
 func (p *EventBridgeProvider) TagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "ResourceARN")
 	tags := p.loadTags(ctx, nr.AccountID, nr.Region, arn)
-	if rawTags, ok := nr.Params["Tags"].([]any); ok {
-		for _, t := range rawTags {
-			if m, ok := t.(map[string]any); ok {
-				k, _ := m["Key"].(string)
-				v, _ := m["Value"].(string)
-				if k != "" {
-					tags[k] = v
-				}
-			}
-		}
+	for k, v := range parseTagList(nr.Params["Tags"]) {
+		tags[k] = v
 	}
 	p.saveTags(ctx, nr.AccountID, nr.Region, arn, tags)
 	return provider.OK(map[string]any{}), nil
@@ -1161,6 +1196,9 @@ func (p *EventBridgeProvider) CreateArchive(ctx context.Context, nr *model.Norma
 	data, _ := json.Marshal(arch)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: resTypeArchive, ID: name, Data: data}); err != nil {
 		return nil, err
+	}
+	if tags := parseTagList(nr.Params["Tags"]); len(tags) > 0 {
+		p.saveTags(ctx, nr.AccountID, nr.Region, arch.ARN, tags)
 	}
 	return provider.OK(map[string]any{"ArchiveArn": arch.ARN, "CreationTime": arch.CreationTime.Unix(), "State": arch.State}), nil
 }

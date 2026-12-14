@@ -164,19 +164,21 @@ func (p *Provider) handleCreateESM(ctx context.Context, nr *model.NormalizedRequ
 		return nil, model.NewProviderError("InvalidParameterValueException", err.Error(), 400)
 	}
 
-	// Validate function exists (strip ARN to plain name for lookup).
-	lookupName := functionName
-	if strings.HasPrefix(lookupName, "arn:") {
-		parts := strings.Split(lookupName, ":")
-		lookupName = parts[len(parts)-1]
+	// Validate function exists and resolve the name/qualifier forms AWS accepts:
+	// a bare name, a name:qualifier, a partial ARN (account:function:name) or a
+	// full function ARN.
+	functionNameOnly, qualifier, err := parseFunctionReference(functionName)
+	if err != nil {
+		return nil, model.NewProviderError("InvalidParameterValueException", err.Error(), 400)
 	}
-	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "lambda_functions", lookupName); err != nil {
+	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "lambda_functions", functionNameOnly); err != nil {
 		return nil, model.NewProviderError("ResourceNotFoundException",
 			"Function not found: "+functionName, 404)
 	}
+	functionArn := lambdaFunctionARN(nr, functionNameOnly, qualifier)
 
 	// Check for duplicate: same function + same event source
-	if p.esmDuplicateExists(ctx, functionName, eventSourceArn) {
+	if p.esmDuplicateExists(ctx, functionArn, eventSourceArn) {
 		return nil, model.NewProviderError("ResourceConflictException",
 			"An event source mapping with the same event source and function is already in progress or exists", 409)
 	}
@@ -192,12 +194,6 @@ func (p *Provider) handleCreateESM(ctx context.Context, nr *model.NormalizedRequ
 		if b, ok := v.(bool); ok {
 			enabled = b
 		}
-	}
-
-	// Resolve function ARN
-	functionArn := functionName
-	if nr.ResourceID != nil {
-		functionArn = nr.ResourceID(model.RTLambdaFunction, functionName)
 	}
 
 	now := clock.Now()
@@ -216,7 +212,7 @@ func (p *Provider) handleCreateESM(ctx context.Context, nr *model.NormalizedRequ
 
 	esm := EventSourceMapping{
 		UUID:                           id,
-		FunctionName:                   functionName,
+		FunctionName:                   functionNameOnly,
 		FunctionArn:                    functionArn,
 		EventSourceArn:                 eventSourceArn,
 		BatchSize:                      batchSize,
@@ -278,7 +274,7 @@ func (p *Provider) handleListESMs(ctx context.Context, nr *model.NormalizedReque
 		if err := json.Unmarshal(entry.Data, &esm); err != nil {
 			continue
 		}
-		if filterFunctionName != "" && esm.FunctionName != filterFunctionName {
+		if filterFunctionName != "" && !esmMatchesFunction(esm, filterFunctionName) {
 			continue
 		}
 		if filterEventSourceArn != "" && esm.EventSourceArn != filterEventSourceArn {
@@ -315,6 +311,28 @@ func (p *Provider) handleUpdateESM(ctx context.Context, nr *model.NormalizedRequ
 	esm, err := p.loadESM(ctx, id)
 	if err != nil {
 		return nil, provider.StoreNotFoundError(err, "ResourceNotFoundException", "event source mapping not found: "+id)
+	}
+
+	// AWS allows moving a mapping to another function/qualifier.
+	functionChanged := false
+	if fn := strParam(nr.Params, "FunctionName"); fn != "" {
+		name, qualifier, perr := parseFunctionReference(fn)
+		if perr != nil {
+			return nil, model.NewProviderError("InvalidParameterValueException", perr.Error(), 400)
+		}
+		if _, gerr := p.resources.Get(ctx, nr.AccountID, nr.Region, "lambda_functions", name); gerr != nil {
+			return nil, model.NewProviderError("ResourceNotFoundException", "Function not found: "+fn, 404)
+		}
+		arn := lambdaFunctionARN(nr, name, qualifier)
+		if arn != esm.FunctionArn {
+			if p.esmDuplicateExists(ctx, arn, esm.EventSourceArn) {
+				return nil, model.NewProviderError("ResourceConflictException",
+					"An event source mapping with the same event source and function is already in progress or exists", 409)
+			}
+			esm.FunctionName = name
+			esm.FunctionArn = arn
+			functionChanged = true
+		}
 	}
 
 	// Apply updates
@@ -362,7 +380,9 @@ func (p *Provider) handleUpdateESM(ctx context.Context, nr *model.NormalizedRequ
 	}
 
 	// Manage poller lifecycle
-	if esm.Enabled && !wasEnabled {
+	if functionChanged && esm.Enabled {
+		p.startPollerForMapping(esm)
+	} else if esm.Enabled && !wasEnabled {
 		p.startPollerForMapping(esm)
 	} else if !esm.Enabled && wasEnabled {
 		p.stopPollerForMapping(id)
@@ -422,7 +442,7 @@ func (p *Provider) persistESM(ctx context.Context, esm EventSourceMapping) error
 	return p.resources.Upsert(ctx, esm.AccountID, esm.Region, entry)
 }
 
-func (p *Provider) esmDuplicateExists(ctx context.Context, functionName, eventSourceArn string) bool {
+func (p *Provider) esmDuplicateExists(ctx context.Context, functionArn, eventSourceArn string) bool {
 	entries, err := p.resources.List(ctx, "", "", esmResourceType, "")
 	if err != nil {
 		return false
@@ -432,7 +452,7 @@ func (p *Provider) esmDuplicateExists(ctx context.Context, functionName, eventSo
 		if json.Unmarshal(entry.Data, &esm) != nil {
 			continue
 		}
-		if esm.FunctionName == functionName && esm.EventSourceArn == eventSourceArn {
+		if esm.FunctionArn == functionArn && esm.EventSourceArn == eventSourceArn {
 			return true
 		}
 	}
@@ -544,6 +564,71 @@ func (p *Provider) cancelPollerForMapping(uuid string) {
 }
 
 // ─── Helper functions ─────────────────────────────────────────────────────────
+
+// parseFunctionReference splits the forms Lambda accepts for a function
+// reference into a bare name and an optional qualifier.
+func parseFunctionReference(ref string) (name, qualifier string, err error) {
+	if ref == "" {
+		return "", "", model.NewProviderError("InvalidParameterValueException", "FunctionName is required", 400)
+	}
+	if strings.HasPrefix(ref, "arn:") {
+		parts := strings.Split(ref, ":")
+		if len(parts) < 7 || parts[2] != "lambda" || parts[5] != "function" || parts[6] == "" {
+			return "", "", model.NewProviderError("InvalidParameterValueException", "invalid FunctionName ARN: "+ref, 400)
+		}
+		name = parts[6]
+		if len(parts) > 7 && parts[7] != "" {
+			qualifier = parts[7]
+		}
+		return name, qualifier, nil
+	}
+	parts := strings.Split(ref, ":")
+	// Partial ARN form: account-id:function:function-name[:qualifier]
+	if len(parts) >= 3 && parts[1] == "function" {
+		if parts[2] == "" {
+			return "", "", model.NewProviderError("InvalidParameterValueException", "invalid FunctionName ARN: "+ref, 400)
+		}
+		name = parts[2]
+		if len(parts) > 3 && parts[3] != "" {
+			qualifier = parts[3]
+		}
+		return name, qualifier, nil
+	}
+	name = parts[0]
+	if name == "" {
+		return "", "", model.NewProviderError("InvalidParameterValueException", "invalid FunctionName: "+ref, 400)
+	}
+	if len(parts) > 1 && parts[1] != "" {
+		qualifier = parts[1]
+	}
+	return name, qualifier, nil
+}
+
+// lambdaFunctionARN builds the full function ARN, keeping the qualifier the
+// caller supplied instead of nesting an ARN inside another ARN.
+func lambdaFunctionARN(nr *model.NormalizedRequest, name, qualifier string) string {
+	var arn string
+	if nr.ResourceID != nil {
+		arn = nr.ResourceID(model.RTLambdaFunction, name)
+	} else {
+		arn = "arn:aws:lambda:" + nr.Region + ":" + nr.AccountID + ":function:" + name
+	}
+	if qualifier != "" {
+		arn += ":" + qualifier
+	}
+	return arn
+}
+
+func esmMatchesFunction(esm EventSourceMapping, filter string) bool {
+	name, qualifier, err := parseFunctionReference(filter)
+	if err != nil || esm.FunctionName != name {
+		return false
+	}
+	if qualifier != "" && !strings.HasSuffix(esm.FunctionArn, ":"+qualifier) {
+		return false
+	}
+	return true
+}
 
 func generateUUID() string {
 	return uuid.New().String()
