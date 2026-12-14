@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,7 @@ func (p *DNSProvider) Routes() map[string]provider.HandlerFunc {
 		"DNS.ListTagsForResources":  p.ListTagsForResources,
 		// Extras
 		"DNS.ListHostedZonesByName":         p.ListHostedZonesByName,
+		"DNS.ListHostedZonesByVPC":          p.ListHostedZonesByVPC,
 		"DNS.UpdateHealthCheck":             p.UpdateHealthCheck,
 		"DNS.AssociateVPCWithHostedZone":    p.AssociateVPCWithHostedZone,
 		"DNS.DisassociateVPCFromHostedZone": p.DisassociateVPCFromHostedZone,
@@ -82,11 +84,17 @@ func newChangeID() string {
 
 // ─── Hosted Zone metadata ─────────────────────────────────────────────────────
 
+type vpcRef struct {
+	VPCRegion string `json:"VPCRegion"`
+	VPCId     string `json:"VPCId"`
+}
+
 type hostedZone struct {
 	Id                     string    `json:"Id"`
 	Name                   string    `json:"Name"`
 	Comment                string    `json:"Comment"`
 	PrivateZone            bool      `json:"PrivateZone"`
+	VPCs                   []vpcRef  `json:"VPCs,omitempty"`
 	ResourceRecordSetCount int       `json:"ResourceRecordSetCount"`
 	CreatedAt              time.Time `json:"CreatedAt"`
 }
@@ -105,6 +113,31 @@ func zoneToWire(hz hostedZone) map[string]any {
 	}
 }
 
+// seedZoneRecords creates the SOA and NS record sets every hosted zone has.
+// The NS values are also what a private-zone client reads through
+// ListResourceRecordSets (Terraform's zone read path).
+func (p *DNSProvider) seedZoneRecords(ctx context.Context, nr *model.NormalizedRequest, hz hostedZone) {
+	nameServers := defaultNameServers()
+	nsRecords := make([]string, 0, len(nameServers))
+	for _, ns := range nameServers {
+		if !strings.HasSuffix(ns, ".") {
+			ns += "."
+		}
+		nsRecords = append(nsRecords, ns)
+	}
+	soa := fmt.Sprintf("%s awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400", nsRecords[0])
+	records := []rrSet{
+		{ZoneId: hz.Id, Name: hz.Name, Type: "NS", TTL: 172800, Records: nsRecords},
+		{ZoneId: hz.Id, Name: hz.Name, Type: "SOA", TTL: 900, Records: []string{soa}},
+	}
+	for _, rr := range records {
+		data, _ := json.Marshal(rr)
+		_ = p.resources.Upsert(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{
+			Type: rtRRSet, ID: rrID(hz.Id, rr.Name, rr.Type), Data: data,
+		})
+	}
+}
+
 // ─── Hosted Zone operations ───────────────────────────────────────────────────
 
 func (p *DNSProvider) CreateHostedZone(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -118,11 +151,17 @@ func (p *DNSProvider) CreateHostedZone(ctx context.Context, nr *model.Normalized
 	}
 	id := newShortID()
 	privateZone := strParam(nr.Params, "PrivateZone") == "true"
+	vpcs := []vpcRef{}
+	if vpcID := strParam(nr.Params, "VPCId"); vpcID != "" {
+		vpcs = append(vpcs, vpcRef{VPCRegion: strParam(nr.Params, "VPCRegion"), VPCId: vpcID})
+		privateZone = true
+	}
 	hz := hostedZone{
 		Id:                     id,
 		Name:                   name,
 		Comment:                strParam(nr.Params, "Comment"),
 		PrivateZone:            privateZone,
+		VPCs:                   vpcs,
 		CreatedAt:              clock.Now(),
 		ResourceRecordSetCount: 2, // default SOA + NS
 	}
@@ -131,15 +170,31 @@ func (p *DNSProvider) CreateHostedZone(ctx context.Context, nr *model.Normalized
 		return nil, err
 	}
 	loc := fmt.Sprintf("https://route53.amazonaws.com/2013-04-01/hostedzone/%s", id)
-	return &model.ProviderResponse{
-		HTTPStatus: http.StatusCreated,
-		Data: map[string]any{
-			"CreateHostedZoneResponse": true,
-			"HostedZoneCreated":        zoneToWire(hz),
-			"Location":                 loc,
-			"ChangeId":                 newChangeID(),
-		},
-	}, nil
+	p.seedZoneRecords(ctx, nr, hz)
+	respData := map[string]any{
+		"CreateHostedZoneResponse": true,
+		"HostedZoneCreated":        zoneToWire(hz),
+		"Location":                 loc,
+		"ChangeId":                 newChangeID(),
+	}
+	addZoneAssociations(respData, hz)
+	return &model.ProviderResponse{HTTPStatus: http.StatusCreated, Data: respData}, nil
+}
+
+// addZoneAssociations adds the DelegationSet (public zones) and VPC(s) (private
+// zones) a client reads back after CreateHostedZone or GetHostedZone.
+func addZoneAssociations(data map[string]any, hz hostedZone) {
+	if len(hz.VPCs) > 0 {
+		vpcs := make([]map[string]any, 0, len(hz.VPCs))
+		for _, v := range hz.VPCs {
+			vpcs = append(vpcs, map[string]any{"VPCRegion": v.VPCRegion, "VPCId": v.VPCId})
+		}
+		data["VPCs"] = vpcs
+		data["VPC"] = vpcs[0]
+	}
+	if !hz.PrivateZone {
+		data["DelegationSet"] = map[string]any{"NameServers": defaultNameServers()}
+	}
 }
 
 func (p *DNSProvider) GetHostedZone(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -153,7 +208,9 @@ func (p *DNSProvider) GetHostedZone(ctx context.Context, nr *model.NormalizedReq
 	}
 	var hz hostedZone
 	json.Unmarshal(e.Data, &hz)
-	return provider.OK(map[string]any{"HostedZone": zoneToWire(hz)}), nil
+	data := map[string]any{"HostedZone": zoneToWire(hz)}
+	addZoneAssociations(data, hz)
+	return provider.OK(data), nil
 }
 
 func (p *DNSProvider) ListHostedZones(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -189,6 +246,12 @@ func (p *DNSProvider) DeleteHostedZone(ctx context.Context, nr *model.Normalized
 	id := cleanZoneID(strParam(nr.Params, "Id"))
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, rtHostedZone, id); err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "NoSuchHostedZone", Message: "Hosted zone not found", HTTPStatus: http.StatusNotFound}
+	}
+	// Remove the SOA/NS records and any other record sets owned by the zone.
+	if sets, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, rtRRSet, id); err == nil {
+		for _, e := range sets {
+			_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, rtRRSet, e.ID)
+		}
 	}
 	return provider.OK(map[string]any{
 		"DeleteHostedZoneResponse": true,
@@ -298,12 +361,22 @@ func (p *DNSProvider) ListResourceRecordSets(ctx context.Context, nr *model.Norm
 	if err != nil {
 		return nil, err
 	}
+	startName := strParam(nr.Params, "StartRecordName")
+	startType := strParam(nr.Params, "StartRecordType")
 	sets := []map[string]any{}
 	for _, e := range entries {
 		var rr rrSet
 		json.Unmarshal(e.Data, &rr)
 		if rr.ZoneId != zoneId {
 			continue
+		}
+		if startName != "" {
+			if rr.Name < startName {
+				continue
+			}
+			if rr.Name == startName && startType != "" && rr.Type < startType {
+				continue
+			}
 		}
 		sets = append(sets, map[string]any{
 			"Name":            rr.Name,
@@ -312,6 +385,13 @@ func (p *DNSProvider) ListResourceRecordSets(ctx context.Context, nr *model.Norm
 			"ResourceRecords": rr.Records,
 		})
 	}
+	sort.Slice(sets, func(i, j int) bool {
+		ni, nj := fmt.Sprint(sets[i]["Name"]), fmt.Sprint(sets[j]["Name"])
+		if ni != nj {
+			return ni < nj
+		}
+		return fmt.Sprint(sets[i]["Type"]) < fmt.Sprint(sets[j]["Type"])
+	})
 	return provider.OK(map[string]any{"ResourceRecordSets": sets}), nil
 }
 
