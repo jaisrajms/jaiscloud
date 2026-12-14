@@ -425,6 +425,9 @@ func encodeDBInstance(v any) string {
 	if sg, ok := m["DBSubnetGroup"]; ok {
 		sb.WriteString(encodeDBSubnetGroup(sg))
 	}
+	if roles, ok := m["AssociatedRoles"]; ok {
+		sb.WriteString(encodeRDSRoles("DBInstanceRole", roles))
+	}
 	if tags, ok := m["TagList"]; ok {
 		sb.WriteString(encodeRDSTagList(tags))
 	}
@@ -432,6 +435,35 @@ func encodeDBInstance(v any) string {
 		sb.WriteString(`<PendingModifiedValues>` + encodePendingModifiedValues(pmv) + `</PendingModifiedValues>`)
 	}
 	sb.WriteString(`</DBInstance>`)
+	return sb.String()
+}
+
+func encodeRDSRoles(member string, v any) string {
+	var roles []map[string]any
+	switch list := v.(type) {
+	case []map[string]any:
+		roles = list
+	case []any:
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok {
+				roles = append(roles, m)
+			}
+		}
+	}
+	var sb strings.Builder
+	if len(roles) == 0 {
+		sb.WriteString("<AssociatedRoles/>")
+		return sb.String()
+	}
+	sb.WriteString("<AssociatedRoles>")
+	for _, r := range roles {
+		sb.WriteString("<" + member + ">")
+		sb.WriteString(xmlTag("RoleArn", str(r["RoleArn"])))
+		sb.WriteString(xmlTag("FeatureName", str(r["FeatureName"])))
+		sb.WriteString(xmlTag("Status", str(r["Status"])))
+		sb.WriteString("</" + member + ">")
+	}
+	sb.WriteString("</AssociatedRoles>")
 	return sb.String()
 }
 
@@ -575,6 +607,9 @@ func encodeDBCluster(v any) string {
 	sb.WriteString(encodeStringList("EnabledCloudwatchLogsExports", m["EnabledCloudwatchLogsExports"]))
 	if sg := str(m["DBSubnetGroup"]); sg != "" {
 		sb.WriteString(xmlTag("DBSubnetGroup", sg))
+	}
+	if roles, ok := m["AssociatedRoles"]; ok {
+		sb.WriteString(encodeRDSRoles("DBClusterRole", roles))
 	}
 	if tags, ok := m["TagList"]; ok {
 		sb.WriteString(encodeRDSTagList(tags))

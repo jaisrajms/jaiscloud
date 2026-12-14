@@ -376,39 +376,52 @@ func (p *TableProvider) UpdateTable(ctx context.Context, nr *model.NormalizedReq
 			p.streams.Disable(name)
 		}
 	}
-	// Handle GlobalSecondaryIndexUpdates.
-	if updates, ok := nr.Params["GlobalSecondaryIndexUpdates"].([]any); ok {
-		for _, u := range updates {
-			m, ok := u.(map[string]any)
-			if !ok {
-				continue
-			}
+	// Handle GlobalSecondaryIndexUpdates. Validate the whole request before
+	// applying anything so a rejected update cannot leave a partial change.
+	updates := indexUpdates(nr.Params["GlobalSecondaryIndexUpdates"])
+	if len(updates) > 0 {
+		present := make(map[string]bool, len(ts.GlobalSecondaryIndexes))
+		for _, g := range ts.GlobalSecondaryIndexes {
+			present[fmt.Sprintf("%v", g["IndexName"])] = true
+		}
+		for _, m := range updates {
 			if create, ok := m["Create"].(map[string]any); ok {
-				if len(ts.GlobalSecondaryIndexes) >= 20 {
+				indexName := strParam(create, "IndexName")
+				if present[indexName] {
+					return nil, model.NewProviderError("ValidationException", "Attempting to create an index which already exists", 400)
+				}
+				if len(present) >= 20 {
 					return nil, model.NewProviderError("ValidationException", "Number of GlobalSecondaryIndexes exceeds the limit of 20", 400)
 				}
-				newGSIWire := map[string]any{
-					"IndexName":   create["IndexName"],
-					"KeySchema":   create["KeySchema"],
-					"Projection":  create["Projection"],
-					"IndexStatus": "ACTIVE",
+				present[indexName] = true
+			}
+			if del, ok := m["Delete"].(map[string]any); ok {
+				indexName := strParam(del, "IndexName")
+				if !present[indexName] {
+					return nil, model.NewProviderError("ValidationException", "Attempting to delete an index that does not exist", 400)
 				}
+				delete(present, indexName)
+			}
+			if upd, ok := m["Update"].(map[string]any); ok {
+				indexName := strParam(upd, "IndexName")
+				if !present[indexName] {
+					return nil, model.NewProviderError("ValidationException", "Attempting to update an index that does not exist", 400)
+				}
+			}
+		}
+		for _, m := range updates {
+			if create, ok := m["Create"].(map[string]any); ok {
+				newGSIWire := parseGSI(create)
 				ts.GlobalSecondaryIndexes = append(ts.GlobalSecondaryIndexes, newGSIWire)
 				schema := toStoreSchema(ts, ts.AttributeDefinitions)
-				idx := indexDefFromWire(newGSIWire, func() map[string]string {
-					m := make(map[string]string)
-					for _, a := range ts.AttributeDefinitions {
-						m[a["AttributeName"]] = a["AttributeType"]
-					}
-					return m
-				}(), false)
+				idx := indexDefFromWire(newGSIWire, attributeTypeMap(ts.AttributeDefinitions), false)
 				if err := p.items.AddGSI(ctx, nr.AccountID, nr.Region, name, schema, idx); err != nil {
 					return nil, err
 				}
 			}
 			if del, ok := m["Delete"].(map[string]any); ok {
 				indexName := strParam(del, "IndexName")
-				newGSIs := ts.GlobalSecondaryIndexes[:0]
+				newGSIs := make([]map[string]any, 0, len(ts.GlobalSecondaryIndexes))
 				for _, g := range ts.GlobalSecondaryIndexes {
 					if fmt.Sprintf("%v", g["IndexName"]) != indexName {
 						newGSIs = append(newGSIs, g)
@@ -418,6 +431,19 @@ func (p *TableProvider) UpdateTable(ctx context.Context, nr *model.NormalizedReq
 				schema := toStoreSchema(ts, ts.AttributeDefinitions)
 				if err := p.items.DeleteGSI(ctx, nr.AccountID, nr.Region, name, schema, indexName); err != nil {
 					return nil, err
+				}
+			}
+			if upd, ok := m["Update"].(map[string]any); ok {
+				indexName := strParam(upd, "IndexName")
+				for i, g := range ts.GlobalSecondaryIndexes {
+					if fmt.Sprintf("%v", g["IndexName"]) != indexName {
+						continue
+					}
+					if pt, ok := upd["ProvisionedThroughput"].(map[string]any); ok {
+						rcu, wcu := parseProvisionedThroughput(pt)
+						g["ProvisionedThroughput"] = map[string]any{"ReadCapacityUnits": rcu, "WriteCapacityUnits": wcu}
+						ts.GlobalSecondaryIndexes[i] = g
+					}
 				}
 			}
 		}
@@ -1278,14 +1304,30 @@ func (p *TableProvider) saveTable(ctx context.Context, account, region string, t
 }
 
 func tableDesc(ts tableSchema) map[string]any {
+	gsis := ts.GlobalSecondaryIndexes
+	if len(gsis) > 0 {
+		normalized := make([]map[string]any, 0, len(gsis))
+		for _, g := range gsis {
+			normalized = append(normalized, indexDescription(ts, g, false))
+		}
+		gsis = normalized
+	}
+	lsis := ts.LocalSecondaryIndexes
+	if len(lsis) > 0 {
+		normalized := make([]map[string]any, 0, len(lsis))
+		for _, l := range lsis {
+			normalized = append(normalized, indexDescription(ts, l, true))
+		}
+		lsis = normalized
+	}
 	d := map[string]any{
 		"TableName":              ts.TableName,
 		"TableArn":               ts.TableArn,
 		"TableStatus":            ts.TableStatus,
 		"KeySchema":              ts.KeySchema,
 		"AttributeDefinitions":   ts.AttributeDefinitions,
-		"GlobalSecondaryIndexes": ts.GlobalSecondaryIndexes,
-		"LocalSecondaryIndexes":  ts.LocalSecondaryIndexes,
+		"GlobalSecondaryIndexes": gsis,
+		"LocalSecondaryIndexes":  lsis,
 		"BillingModeSummary":     map[string]any{"BillingMode": ts.BillingMode},
 		"ItemCount":              ts.ItemCount,
 		"TableSizeBytes":         ts.TableSizeBytes,
@@ -1377,6 +1419,77 @@ func parseAttrDefs(v any) []map[string]string {
 	return result
 }
 
+func attributeTypeMap(defs []map[string]string) map[string]string {
+	m := make(map[string]string, len(defs))
+	for _, a := range defs {
+		m[a["AttributeName"]] = a["AttributeType"]
+	}
+	return m
+}
+
+func indexUpdates(v any) []map[string]any {
+	switch u := v.(type) {
+	case []any:
+		out := make([]map[string]any, 0, len(u))
+		for _, item := range u {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	case []map[string]any:
+		return u
+	}
+	return nil
+}
+
+// projectionDescription copies a projection, preserving the submitted
+// NonKeyAttributes order (a JSON array, never a set).
+func projectionDescription(raw any) map[string]any {
+	out := map[string]any{}
+	p, ok := raw.(map[string]any)
+	if !ok {
+		return out
+	}
+	if pt, ok := p["ProjectionType"]; ok {
+		out["ProjectionType"] = pt
+	}
+	switch na := p["NonKeyAttributes"].(type) {
+	case []string:
+		out["NonKeyAttributes"] = append([]string(nil), na...)
+	case []any:
+		values := make([]string, 0, len(na))
+		for _, a := range na {
+			if s, ok := a.(string); ok {
+				values = append(values, s)
+			}
+		}
+		out["NonKeyAttributes"] = values
+	default:
+		if v, present := p["NonKeyAttributes"]; present && v == nil {
+			out["NonKeyAttributes"] = nil
+		}
+	}
+	return out
+}
+
+func parseGSI(m map[string]any) map[string]any {
+	gsi := map[string]any{
+		"IndexName":   m["IndexName"],
+		"KeySchema":   parseKeySchema(m["KeySchema"]),
+		"Projection":  projectionDescription(m["Projection"]),
+		"IndexStatus": "ACTIVE",
+	}
+	if pt, ok := m["ProvisionedThroughput"].(map[string]any); ok {
+		rcu, wcu := parseProvisionedThroughput(pt)
+		gsi["ProvisionedThroughput"] = map[string]any{
+			"ReadCapacityUnits":  rcu,
+			"WriteCapacityUnits": wcu,
+		}
+	}
+	return gsi
+}
+
 func parseGSIs(v any) []map[string]any {
 	if v == nil {
 		return nil
@@ -1386,18 +1499,66 @@ func parseGSIs(v any) []map[string]any {
 		var result []map[string]any
 		for _, gi := range g {
 			if m, ok := gi.(map[string]any); ok {
-				gsi := map[string]any{
-					"IndexName":   m["IndexName"],
-					"KeySchema":   parseKeySchema(m["KeySchema"]),
-					"Projection":  m["Projection"],
-					"IndexStatus": "ACTIVE",
-				}
-				result = append(result, gsi)
+				result = append(result, parseGSI(m))
 			}
+		}
+		return result
+	case []map[string]any:
+		result := make([]map[string]any, 0, len(g))
+		for _, m := range g {
+			result = append(result, parseGSI(m))
 		}
 		return result
 	}
 	return nil
+}
+
+func indexDescription(ts tableSchema, g map[string]any, isLSI bool) map[string]any {
+	name := fmt.Sprintf("%v", g["IndexName"])
+	status := "ACTIVE"
+	if s, ok := g["IndexStatus"].(string); ok && s != "" {
+		status = s
+	}
+	out := map[string]any{
+		"IndexName":      g["IndexName"],
+		"KeySchema":      parseKeySchema(g["KeySchema"]),
+		"Projection":     projectionDescription(g["Projection"]),
+		"IndexArn":       ts.TableArn + "/index/" + name,
+		"IndexSizeBytes": int64(0),
+		"ItemCount":      int64(0),
+	}
+	if isLSI {
+		return out
+	}
+	out["IndexStatus"] = status
+	var rcu, wcu int64
+	if ts.BillingMode != "PAY_PER_REQUEST" {
+		if pt, ok := g["ProvisionedThroughput"].(map[string]any); ok {
+			rcu = anyToInt64(pt["ReadCapacityUnits"])
+			wcu = anyToInt64(pt["WriteCapacityUnits"])
+		}
+	}
+	out["ProvisionedThroughput"] = map[string]any{
+		"NumberOfDecreasesToday": int64(0),
+		"ReadCapacityUnits":      rcu,
+		"WriteCapacityUnits":     wcu,
+	}
+	return out
+}
+
+func anyToInt64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	}
+	return 0
 }
 
 // buildItemSchema converts a loaded tableSchema into a *dynamostore.TableSchema for index maintenance.
@@ -1481,21 +1642,27 @@ func parseLSIs(v any) []map[string]any {
 	if v == nil {
 		return nil
 	}
-	ls, ok := v.([]any)
-	if !ok {
+	var items []map[string]any
+	switch ls := v.(type) {
+	case []any:
+		for _, li := range ls {
+			if m, ok := li.(map[string]any); ok {
+				items = append(items, m)
+			}
+		}
+	case []map[string]any:
+		items = ls
+	default:
 		return nil
 	}
 	var result []map[string]any
-	for _, li := range ls {
-		if m, ok := li.(map[string]any); ok {
-			lsi := map[string]any{
-				"IndexName":   m["IndexName"],
-				"KeySchema":   parseKeySchema(m["KeySchema"]),
-				"Projection":  m["Projection"],
-				"IndexStatus": "ACTIVE",
-			}
-			result = append(result, lsi)
-		}
+	for _, m := range items {
+		result = append(result, map[string]any{
+			"IndexName":   m["IndexName"],
+			"KeySchema":   parseKeySchema(m["KeySchema"]),
+			"Projection":  projectionDescription(m["Projection"]),
+			"IndexStatus": "ACTIVE",
+		})
 	}
 	return result
 }
@@ -1558,7 +1725,10 @@ func indexDefFromWire(m map[string]any, attrTypes map[string]string, isLSI bool)
 	var proj dynamostore.ProjectionDef
 	if p, ok := m["Projection"].(map[string]any); ok {
 		proj.Type, _ = p["ProjectionType"].(string)
-		if na, ok := p["NonKeyAttributes"].([]any); ok {
+		switch na := p["NonKeyAttributes"].(type) {
+		case []string:
+			proj.NonKeyAttrs = append(proj.NonKeyAttrs, na...)
+		case []any:
 			for _, a := range na {
 				if s, ok := a.(string); ok {
 					proj.NonKeyAttrs = append(proj.NonKeyAttrs, s)
@@ -1867,7 +2037,12 @@ func filterByGSIProjection(items []map[string]any, gsi map[string]any, tableKeyS
 		allowed[k["AttributeName"]] = true
 	}
 	if projType == "INCLUDE" {
-		if nonKey, ok := proj["NonKeyAttributes"].([]any); ok {
+		switch nonKey := proj["NonKeyAttributes"].(type) {
+		case []string:
+			for _, s := range nonKey {
+				allowed[s] = true
+			}
+		case []any:
 			for _, a := range nonKey {
 				if s, ok := a.(string); ok {
 					allowed[s] = true

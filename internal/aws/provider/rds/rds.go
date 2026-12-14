@@ -82,6 +82,11 @@ func (p *RelationalProvider) Routes() map[string]provider.HandlerFunc {
 		"RDS.StopDBInstance":              p.StopDBInstance,
 		"RDS.PromoteReadReplica":          p.PromoteReadReplica,
 		"RDS.CreateDBInstanceReadReplica": p.CreateDBInstanceReadReplica,
+		// IAM role associations
+		"RDS.AddRoleToDBInstance":      p.AddRoleToDBInstance,
+		"RDS.RemoveRoleFromDBInstance": p.RemoveRoleFromDBInstance,
+		"RDS.AddRoleToDBCluster":       p.AddRoleToDBCluster,
+		"RDS.RemoveRoleFromDBCluster":  p.RemoveRoleFromDBCluster,
 	}
 }
 
@@ -173,61 +178,85 @@ func tagsToList(tags map[string]string) []map[string]any {
 	return list
 }
 
+// rdsRole is an IAM role association on a DB instance or DB cluster.
+type rdsRole struct {
+	RoleArn     string `json:"RoleArn"`
+	FeatureName string `json:"FeatureName"`
+	Status      string `json:"Status"`
+}
+
+func rolesToWire(roles []rdsRole) []map[string]any {
+	out := make([]map[string]any, 0, len(roles))
+	for _, r := range roles {
+		status := r.Status
+		if status == "" {
+			status = "ACTIVE"
+		}
+		out = append(out, map[string]any{
+			"RoleArn":     r.RoleArn,
+			"FeatureName": r.FeatureName,
+			"Status":      status,
+		})
+	}
+	return out
+}
+
 // ─── DB Instances ─────────────────────────────────────────────────────────────
 
 type dbInstance struct {
-	DBInstanceIdentifier                  string   `json:"DBInstanceIdentifier"`
-	DBInstanceClass                       string   `json:"DBInstanceClass"`
-	Engine                                string   `json:"Engine"`
-	DBInstanceStatus                      string   `json:"DBInstanceStatus"`
-	MasterUsername                        string   `json:"MasterUsername"`
-	MasterUserPassword                    string   `json:"MasterUserPassword,omitempty"`
-	DBName                                string   `json:"DBName"`
-	AllocatedStorage                      int      `json:"AllocatedStorage"`
-	MultiAZ                               bool     `json:"MultiAZ"`
-	EngineVersion                         string   `json:"EngineVersion"`
-	PubliclyAccessible                    bool     `json:"PubliclyAccessible"`
-	Port                                  int      `json:"Port"`
-	DBInstanceArn                         string   `json:"DBInstanceArn"`
-	DbiResourceId                         string   `json:"DbiResourceId"`
-	AvailabilityZone                      string   `json:"AvailabilityZone"`
-	BackupRetentionPeriod                 int      `json:"BackupRetentionPeriod"`
-	PreferredBackupWindow                 string   `json:"PreferredBackupWindow"`
-	PreferredMaintenanceWindow            string   `json:"PreferredMaintenanceWindow"`
-	LicenseModel                          string   `json:"LicenseModel"`
-	CharacterSetName                      string   `json:"CharacterSetName"`
-	NcharCharacterSetName                 string   `json:"NcharCharacterSetName"`
-	Timezone                              string   `json:"Timezone"`
-	StorageType                           string   `json:"StorageType"`
-	Iops                                  int      `json:"Iops"`
-	StorageThroughput                     int      `json:"StorageThroughput"`
-	MaxAllocatedStorage                   int      `json:"MaxAllocatedStorage"`
-	StorageEncrypted                      bool     `json:"StorageEncrypted"`
-	KmsKeyId                              string   `json:"KmsKeyId"`
-	CACertificateIdentifier               string   `json:"CACertificateIdentifier"`
-	MonitoringInterval                    int      `json:"MonitoringInterval"`
-	MonitoringRoleArn                     string   `json:"MonitoringRoleArn"`
-	PerformanceInsightsEnabled            bool     `json:"PerformanceInsightsEnabled"`
-	PerformanceInsightsKMSKeyId           string   `json:"PerformanceInsightsKMSKeyId"`
-	PerformanceInsightsRetentionPeriod    int      `json:"PerformanceInsightsRetentionPeriod"`
-	IAMDatabaseAuthenticationEnabled      bool     `json:"IAMDatabaseAuthenticationEnabled"`
-	AutoMinorVersionUpgrade               bool     `json:"AutoMinorVersionUpgrade"`
-	EnabledCloudwatchLogsExports          []string `json:"EnabledCloudwatchLogsExports,omitempty"`
-	CopyTagsToSnapshot                    bool     `json:"CopyTagsToSnapshot"`
-	DeletionProtection                    bool     `json:"DeletionProtection"`
-	OptionGroupName                       string   `json:"OptionGroupName"`
-	DBSubnetGroupName                     string   `json:"DBSubnetGroupName"`
-	DBParameterGroupName                  string   `json:"DBParameterGroupName"`
-	DBClusterIdentifier                   string   `json:"DBClusterIdentifier,omitempty"`
-	VpcSecurityGroupIds                   []string `json:"VpcSecurityGroupIds,omitempty"`
-	NetworkType                           string   `json:"NetworkType"`
-	CustomerOwnedIpEnabled                bool     `json:"CustomerOwnedIpEnabled"`
-	DedicatedLogVolume                    bool     `json:"DedicatedLogVolume"`
-	EngineLifecycleSupport                string   `json:"EngineLifecycleSupport"`
-	DatabaseInsightsMode                  string   `json:"DatabaseInsightsMode"`
-	CustomIamInstanceProfile              string   `json:"CustomIamInstanceProfile"`
-	BackupTarget                          string   `json:"BackupTarget"`
-	ReadReplicaSourceDBInstanceIdentifier string   `json:"ReadReplicaSourceDBInstanceIdentifier,omitempty"`
+	DBInstanceIdentifier                  string    `json:"DBInstanceIdentifier"`
+	DBInstanceClass                       string    `json:"DBInstanceClass"`
+	Engine                                string    `json:"Engine"`
+	DBInstanceStatus                      string    `json:"DBInstanceStatus"`
+	MasterUsername                        string    `json:"MasterUsername"`
+	MasterUserPassword                    string    `json:"MasterUserPassword,omitempty"`
+	DBName                                string    `json:"DBName"`
+	AllocatedStorage                      int       `json:"AllocatedStorage"`
+	MultiAZ                               bool      `json:"MultiAZ"`
+	EngineVersion                         string    `json:"EngineVersion"`
+	PubliclyAccessible                    bool      `json:"PubliclyAccessible"`
+	Port                                  int       `json:"Port"`
+	DBInstanceArn                         string    `json:"DBInstanceArn"`
+	DbiResourceId                         string    `json:"DbiResourceId"`
+	AvailabilityZone                      string    `json:"AvailabilityZone"`
+	BackupRetentionPeriod                 int       `json:"BackupRetentionPeriod"`
+	PreferredBackupWindow                 string    `json:"PreferredBackupWindow"`
+	PreferredMaintenanceWindow            string    `json:"PreferredMaintenanceWindow"`
+	LicenseModel                          string    `json:"LicenseModel"`
+	CharacterSetName                      string    `json:"CharacterSetName"`
+	NcharCharacterSetName                 string    `json:"NcharCharacterSetName"`
+	Timezone                              string    `json:"Timezone"`
+	StorageType                           string    `json:"StorageType"`
+	Iops                                  int       `json:"Iops"`
+	StorageThroughput                     int       `json:"StorageThroughput"`
+	MaxAllocatedStorage                   int       `json:"MaxAllocatedStorage"`
+	StorageEncrypted                      bool      `json:"StorageEncrypted"`
+	KmsKeyId                              string    `json:"KmsKeyId"`
+	CACertificateIdentifier               string    `json:"CACertificateIdentifier"`
+	MonitoringInterval                    int       `json:"MonitoringInterval"`
+	MonitoringRoleArn                     string    `json:"MonitoringRoleArn"`
+	PerformanceInsightsEnabled            bool      `json:"PerformanceInsightsEnabled"`
+	PerformanceInsightsKMSKeyId           string    `json:"PerformanceInsightsKMSKeyId"`
+	PerformanceInsightsRetentionPeriod    int       `json:"PerformanceInsightsRetentionPeriod"`
+	IAMDatabaseAuthenticationEnabled      bool      `json:"IAMDatabaseAuthenticationEnabled"`
+	AutoMinorVersionUpgrade               bool      `json:"AutoMinorVersionUpgrade"`
+	EnabledCloudwatchLogsExports          []string  `json:"EnabledCloudwatchLogsExports,omitempty"`
+	CopyTagsToSnapshot                    bool      `json:"CopyTagsToSnapshot"`
+	DeletionProtection                    bool      `json:"DeletionProtection"`
+	OptionGroupName                       string    `json:"OptionGroupName"`
+	DBSubnetGroupName                     string    `json:"DBSubnetGroupName"`
+	DBParameterGroupName                  string    `json:"DBParameterGroupName"`
+	DBClusterIdentifier                   string    `json:"DBClusterIdentifier,omitempty"`
+	VpcSecurityGroupIds                   []string  `json:"VpcSecurityGroupIds,omitempty"`
+	NetworkType                           string    `json:"NetworkType"`
+	CustomerOwnedIpEnabled                bool      `json:"CustomerOwnedIpEnabled"`
+	DedicatedLogVolume                    bool      `json:"DedicatedLogVolume"`
+	EngineLifecycleSupport                string    `json:"EngineLifecycleSupport"`
+	DatabaseInsightsMode                  string    `json:"DatabaseInsightsMode"`
+	CustomIamInstanceProfile              string    `json:"CustomIamInstanceProfile"`
+	BackupTarget                          string    `json:"BackupTarget"`
+	ReadReplicaSourceDBInstanceIdentifier string    `json:"ReadReplicaSourceDBInstanceIdentifier,omitempty"`
+	AssociatedRoles                       []rdsRole `json:"AssociatedRoles,omitempty"`
 }
 
 func (d dbInstance) toWire() map[string]any {
@@ -314,6 +343,7 @@ func (d dbInstance) toWire() map[string]any {
 			"Address": d.endpointAddress(),
 			"Port":    fmt.Sprintf("%d", port),
 		},
+		"AssociatedRoles": rolesToWire(d.AssociatedRoles),
 	}
 	if d.DBSubnetGroupName != "" {
 		w["DBSubnetGroup"] = map[string]any{
@@ -904,43 +934,172 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// ─── IAM role associations ────────────────────────────────────────────────────
+
+func roleKeyMatch(r rdsRole, roleArn, featureName string) bool {
+	return r.RoleArn == roleArn && r.FeatureName == featureName
+}
+
+func (p *RelationalProvider) AddRoleToDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "DBInstanceIdentifier")
+	roleArn := strParam(nr.Params, "RoleArn")
+	featureName := strParam(nr.Params, "FeatureName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var inst dbInstance
+	if err := json.Unmarshal(e.Data, &inst); err != nil {
+		return nil, err
+	}
+	for _, r := range inst.AssociatedRoles {
+		if roleKeyMatch(r, roleArn, featureName) {
+			return nil, &model.ProviderError{Code: "DBInstanceRoleAlreadyExists", Message: "The IAM role is already associated with the DB instance with the same feature name", HTTPStatus: http.StatusBadRequest}
+		}
+	}
+	inst.AssociatedRoles = append(inst.AssociatedRoles, rdsRole{RoleArn: roleArn, FeatureName: featureName, Status: "ACTIVE"})
+	data, _ := json.Marshal(inst)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{}), nil
+}
+
+func (p *RelationalProvider) RemoveRoleFromDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "DBInstanceIdentifier")
+	roleArn := strParam(nr.Params, "RoleArn")
+	featureName := strParam(nr.Params, "FeatureName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBInstanceNotFound", Message: "DB instance not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var inst dbInstance
+	if err := json.Unmarshal(e.Data, &inst); err != nil {
+		return nil, err
+	}
+	idx := -1
+	for i, r := range inst.AssociatedRoles {
+		if roleKeyMatch(r, roleArn, featureName) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, &model.ProviderError{Code: "DBInstanceRoleNotFound", Message: "The IAM role is not associated with the DB instance for the given feature name", HTTPStatus: http.StatusBadRequest}
+	}
+	inst.AssociatedRoles = append(inst.AssociatedRoles[:idx], inst.AssociatedRoles[idx+1:]...)
+	data, _ := json.Marshal(inst)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBInstance, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{}), nil
+}
+
+func (p *RelationalProvider) AddRoleToDBCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "DBClusterIdentifier")
+	roleArn := strParam(nr.Params, "RoleArn")
+	featureName := strParam(nr.Params, "FeatureName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBCluster, id)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBClusterNotFoundFault", Message: "DB cluster not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c dbCluster
+	if err := json.Unmarshal(e.Data, &c); err != nil {
+		return nil, err
+	}
+	for _, r := range c.AssociatedRoles {
+		if roleKeyMatch(r, roleArn, featureName) {
+			return nil, &model.ProviderError{Code: "DBClusterRoleAlreadyExists", Message: "The IAM role is already associated with the DB cluster with the same feature name", HTTPStatus: http.StatusBadRequest}
+		}
+	}
+	c.AssociatedRoles = append(c.AssociatedRoles, rdsRole{RoleArn: roleArn, FeatureName: featureName, Status: "ACTIVE"})
+	data, _ := json.Marshal(c)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{}), nil
+}
+
+func (p *RelationalProvider) RemoveRoleFromDBCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "DBClusterIdentifier")
+	roleArn := strParam(nr.Params, "RoleArn")
+	featureName := strParam(nr.Params, "FeatureName")
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDBCluster, id)
+	if err == store.ErrNotFound {
+		return nil, &model.ProviderError{Code: "DBClusterNotFoundFault", Message: "DB cluster not found", HTTPStatus: http.StatusNotFound}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c dbCluster
+	if err := json.Unmarshal(e.Data, &c); err != nil {
+		return nil, err
+	}
+	idx := -1
+	for i, r := range c.AssociatedRoles {
+		if roleKeyMatch(r, roleArn, featureName) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, &model.ProviderError{Code: "DBClusterRoleNotFound", Message: "The IAM role is not associated with the DB cluster for the given feature name", HTTPStatus: http.StatusBadRequest}
+	}
+	c.AssociatedRoles = append(c.AssociatedRoles[:idx], c.AssociatedRoles[idx+1:]...)
+	data, _ := json.Marshal(c)
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtDBCluster, ID: id, Data: data}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{}), nil
+}
+
 // ─── DB Clusters ──────────────────────────────────────────────────────────────
 
 type dbCluster struct {
-	DBClusterIdentifier                string   `json:"DBClusterIdentifier"`
-	DBClusterArn                       string   `json:"DBClusterArn"`
-	DbClusterResourceId                string   `json:"DbClusterResourceId"`
-	Status                             string   `json:"Status"`
-	Engine                             string   `json:"Engine"`
-	EngineVersion                      string   `json:"EngineVersion"`
-	EngineMode                         string   `json:"EngineMode"`
-	MasterUsername                     string   `json:"MasterUsername"`
-	MasterUserPassword                 string   `json:"MasterUserPassword,omitempty"`
-	DatabaseName                       string   `json:"DatabaseName"`
-	Port                               int      `json:"Port"`
-	DBClusterParameterGroupName        string   `json:"DBClusterParameterGroupName"`
-	DBSubnetGroupName                  string   `json:"DBSubnetGroupName"`
-	VpcSecurityGroupIds                []string `json:"VpcSecurityGroupIds,omitempty"`
-	AvailabilityZones                  []string `json:"AvailabilityZones,omitempty"`
-	BackupRetentionPeriod              int      `json:"BackupRetentionPeriod"`
-	PreferredBackupWindow              string   `json:"PreferredBackupWindow"`
-	PreferredMaintenanceWindow         string   `json:"PreferredMaintenanceWindow"`
-	StorageEncrypted                   bool     `json:"StorageEncrypted"`
-	KmsKeyId                           string   `json:"KmsKeyId"`
-	DeletionProtection                 bool     `json:"DeletionProtection"`
-	CopyTagsToSnapshot                 bool     `json:"CopyTagsToSnapshot"`
-	EnabledCloudwatchLogsExports       []string `json:"EnabledCloudwatchLogsExports,omitempty"`
-	MultiAZ                            bool     `json:"MultiAZ"`
-	StorageType                        string   `json:"StorageType"`
-	Iops                               int      `json:"Iops"`
-	AllocatedStorage                   int      `json:"AllocatedStorage"`
-	PerformanceInsightsEnabled         bool     `json:"PerformanceInsightsEnabled"`
-	PerformanceInsightsKMSKeyId        string   `json:"PerformanceInsightsKMSKeyId"`
-	PerformanceInsightsRetentionPeriod int      `json:"PerformanceInsightsRetentionPeriod"`
-	IAMDatabaseAuthenticationEnabled   bool     `json:"IAMDatabaseAuthenticationEnabled"`
-	AutoMinorVersionUpgrade            bool     `json:"AutoMinorVersionUpgrade"`
-	MonitoringInterval                 int      `json:"MonitoringInterval"`
-	MonitoringRoleArn                  string   `json:"MonitoringRoleArn"`
+	DBClusterIdentifier                string    `json:"DBClusterIdentifier"`
+	DBClusterArn                       string    `json:"DBClusterArn"`
+	DbClusterResourceId                string    `json:"DbClusterResourceId"`
+	Status                             string    `json:"Status"`
+	Engine                             string    `json:"Engine"`
+	EngineVersion                      string    `json:"EngineVersion"`
+	EngineMode                         string    `json:"EngineMode"`
+	MasterUsername                     string    `json:"MasterUsername"`
+	MasterUserPassword                 string    `json:"MasterUserPassword,omitempty"`
+	DatabaseName                       string    `json:"DatabaseName"`
+	Port                               int       `json:"Port"`
+	DBClusterParameterGroupName        string    `json:"DBClusterParameterGroupName"`
+	DBSubnetGroupName                  string    `json:"DBSubnetGroupName"`
+	VpcSecurityGroupIds                []string  `json:"VpcSecurityGroupIds,omitempty"`
+	AvailabilityZones                  []string  `json:"AvailabilityZones,omitempty"`
+	BackupRetentionPeriod              int       `json:"BackupRetentionPeriod"`
+	PreferredBackupWindow              string    `json:"PreferredBackupWindow"`
+	PreferredMaintenanceWindow         string    `json:"PreferredMaintenanceWindow"`
+	StorageEncrypted                   bool      `json:"StorageEncrypted"`
+	KmsKeyId                           string    `json:"KmsKeyId"`
+	DeletionProtection                 bool      `json:"DeletionProtection"`
+	CopyTagsToSnapshot                 bool      `json:"CopyTagsToSnapshot"`
+	EnabledCloudwatchLogsExports       []string  `json:"EnabledCloudwatchLogsExports,omitempty"`
+	MultiAZ                            bool      `json:"MultiAZ"`
+	StorageType                        string    `json:"StorageType"`
+	Iops                               int       `json:"Iops"`
+	AllocatedStorage                   int       `json:"AllocatedStorage"`
+	PerformanceInsightsEnabled         bool      `json:"PerformanceInsightsEnabled"`
+	PerformanceInsightsKMSKeyId        string    `json:"PerformanceInsightsKMSKeyId"`
+	PerformanceInsightsRetentionPeriod int       `json:"PerformanceInsightsRetentionPeriod"`
+	IAMDatabaseAuthenticationEnabled   bool      `json:"IAMDatabaseAuthenticationEnabled"`
+	AutoMinorVersionUpgrade            bool      `json:"AutoMinorVersionUpgrade"`
+	MonitoringInterval                 int       `json:"MonitoringInterval"`
+	MonitoringRoleArn                  string    `json:"MonitoringRoleArn"`
+	AssociatedRoles                    []rdsRole `json:"AssociatedRoles,omitempty"`
 }
 
 func (c dbCluster) endpointAddress() string {
@@ -1016,6 +1175,7 @@ func (c dbCluster) toWire() map[string]any {
 		"ReaderEndpoint":                     c.readerEndpointAddress(),
 		"DBClusterMembers":                   []map[string]any{},
 		"DBClusterOptionGroupMemberships":    []map[string]any{},
+		"AssociatedRoles":                    rolesToWire(c.AssociatedRoles),
 	}
 	if c.DBSubnetGroupName != "" {
 		w["DBSubnetGroup"] = c.DBSubnetGroupName

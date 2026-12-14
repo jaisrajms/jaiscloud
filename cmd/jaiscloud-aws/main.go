@@ -28,6 +28,7 @@ import (
 	"jaiscloud/internal/aws/provider/events/targets"
 	iamprovider "jaiscloud/internal/aws/provider/iam"
 	kinesisprovider "jaiscloud/internal/aws/provider/kinesis"
+	lakeformationprovider "jaiscloud/internal/aws/provider/lakeformation"
 	functionprovider "jaiscloud/internal/aws/provider/lambda"
 	lambdaesm "jaiscloud/internal/aws/provider/lambda/esm"
 	"jaiscloud/internal/aws/provider/notification"
@@ -1143,6 +1144,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 	reg.Register(awsconfigprovider.New(res))
 	reg.Register(resourcegroupsprovider.New(res))
 	reg.Register(taggingprovider.New(res))
+	reg.Register(lakeformationprovider.New(res))
 	return
 }
 
@@ -1224,6 +1226,7 @@ func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 		"ec2":                 services.NewEC2Codec("ec2"),
 		"route53":             &services.Route53Codec{},
 		"rds":                 &services.RDSCodec{},
+		"lakeformation":       &services.LakeFormationCodec{},
 		"elasticache":         &services.ElastiCacheCodec{},
 		"ecs":                 &services.ECSCodec{},
 		"dynamodbstreams":     &services.DynamoDBStreamsCodec{},
@@ -1390,6 +1393,7 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 	})
 	h.RegisterServiceResetter("glue", func(ctx context.Context) error { return purge(ctx, "glue_") })
 	h.RegisterServiceResetter("rds", func(ctx context.Context) error { return purge(ctx, "rds_") })
+	h.RegisterServiceResetter("lakeformation", func(ctx context.Context) error { return purge(ctx, "lakeformation_") })
 	h.RegisterServiceResetter("route53", func(ctx context.Context) error { return purge(ctx, "route53_") })
 	h.RegisterServiceResetter("elasticache", func(ctx context.Context) error { return purge(ctx, "elasticache_") })
 	h.RegisterServiceResetter("elbv2", func(ctx context.Context) error { return purge(ctx, "elbv2_") })
