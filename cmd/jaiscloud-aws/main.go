@@ -947,7 +947,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	eventsP := eventsprovider.New(s.resources, s.messages, bus).WithPort(cfg.Port)
 	apigwP := apigwprovider.New(s.resources)
 	cwP := cloudwatchprovider.New(s.resources, bus)
-	logsProvider := cwlogs.New()
+	logsProvider := cwlogs.NewWithStore(s.resources)
 	logsProvider.SetKMSResolver(seamSet.KMS())
 	sesP := sesprovider.New(s.resources)
 	firehoseP := firehoseprovider.New(s.resources).WithS3Meta(seamSet.S3()).WithS3Writer(s3Seam)
@@ -1524,22 +1524,12 @@ func effectiveLambdaMode(mode string, ping func(context.Context) error) string {
 	return "docker"
 }
 
-func buildKinesisProvider(ctx context.Context, cfg *config.Config, s appStores) *kinesisprovider.Provider {
-	if cfg.DSN != "" {
-		dataDir := filepath.Join(cfg.BlobDir, "kinesis")
-		mock, err := kinesisprovider.NewMockServer(cfg.AccountID, dataDir)
-		if err != nil {
-			slog.Warn("kinesis-mock unavailable, falling back to memory mode", "err", err)
-			return kinesisprovider.New(s.kinesis)
-		}
-		if err := mock.Start(ctx); err != nil {
-			slog.Warn("kinesis-mock failed to start, falling back to memory mode", "err", err)
-			return kinesisprovider.New(s.kinesis)
-		}
-		slog.Info("kinesis persistent mode: using kinesis-mock subprocess", "port", mock.Port())
-		return kinesisprovider.NewFull(s.kinesis, mock)
-	}
-	return kinesisprovider.New(s.kinesis)
+func buildKinesisProvider(_ context.Context, _ *config.Config, s appStores) *kinesisprovider.Provider {
+	// Kinesis stream metadata is persisted through the ResourceStore, the same
+	// store IAM, SNS and DynamoDB use, so streams survive a restart in both
+	// memory+snapshot and Postgres modes. The kinesis-mock subprocess is not
+	// used: it keeps its state outside the ResourceStore.
+	return kinesisprovider.New(s.kinesis).WithResourceStore(s.resources)
 }
 
 // ─── version ──────────────────────────────────────────────────────────────────

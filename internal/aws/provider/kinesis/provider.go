@@ -10,12 +10,14 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sync"
 	"time"
 
 	kinesisstore "jaiscloud/internal/aws/store/kinesis"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
+	"jaiscloud/internal/store"
 )
 
 var streamNameRE = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
@@ -23,10 +25,13 @@ var streamNameRE = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
 // Provider handles Kinesis API operations.
 // In memory mode it uses the in-memory store; in persistent mode it proxies to kinesis-mock.
 type Provider struct {
-	store      *kinesisstore.MemoryKinesisStore
-	mockServer *MockServer
-	httpClient *http.Client
-	fullMode   bool
+	store        *kinesisstore.MemoryKinesisStore
+	mockServer   *MockServer
+	httpClient   *http.Client
+	fullMode     bool
+	resources    store.ResourceStore
+	loadMu       sync.Mutex
+	loadedScopes map[string]bool
 }
 
 // New constructs a Provider in memory mode.
@@ -35,6 +40,16 @@ func New(store *kinesisstore.MemoryKinesisStore) *Provider {
 }
 
 // NewFull constructs a Provider in persistent mode backed by a kinesis-mock subprocess.
+// WithResourceStore wires the ResourceStore used to persist stream metadata
+// (the same store IAM, SNS and DynamoDB use). It is a no-op in mock mode.
+func (p *Provider) WithResourceStore(resources store.ResourceStore) *Provider {
+	if !p.fullMode {
+		p.resources = resources
+		p.loadedScopes = make(map[string]bool)
+	}
+	return p
+}
+
 func NewFull(store *kinesisstore.MemoryKinesisStore, mock *MockServer) *Provider {
 	return &Provider{
 		store:      store,
@@ -95,6 +110,27 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 			}
 		}
 		return wrapped
+	}
+	if p.resources == nil {
+		return routes
+	}
+	for action, handler := range routes {
+		action, handler := action, handler
+		if kinesisReadOnly[action] {
+			routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+				p.ensureLoaded(ctx, nr)
+				return handler(ctx, nr)
+			}
+			continue
+		}
+		routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+			p.ensureLoaded(ctx, nr)
+			resp, err := handler(ctx, nr)
+			if err == nil {
+				p.persist(ctx, nr)
+			}
+			return resp, err
+		}
 	}
 	return routes
 }
@@ -158,6 +194,12 @@ func (p *Provider) Reset(ctx context.Context) {
 		return
 	}
 	p.store.Reset(ctx)
+	if p.resources != nil {
+		_ = p.resources.DeleteByTypePrefix(ctx, rtKinesisState)
+		p.loadMu.Lock()
+		p.loadedScopes = make(map[string]bool)
+		p.loadMu.Unlock()
+	}
 }
 
 // Shutdown stops the kinesis-mock subprocess if running.
@@ -763,31 +805,59 @@ func (p *Provider) ListTagsForStream(_ context.Context, nr *model.NormalizedRequ
 // ─── Monitoring (stubs) ───────────────────────────────────────────────────────
 
 func (p *Provider) EnableEnhancedMonitoring(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "StreamName")
-	streamARN := ""
-	if st, err := p.store.GetStreamInScope(nr.AccountID, nr.Region, name); err == nil {
-		streamARN = st.ARN
-	}
-	return provider.OK(map[string]any{
-		"StreamName":               name,
-		"CurrentShardLevelMetrics": []string{},
-		"DesiredShardLevelMetrics": []string{},
-		"StreamARN":                streamARN,
-	}), nil
+	return p.setEnhancedMonitoring(nr, true)
 }
 
 func (p *Provider) DisableEnhancedMonitoring(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.setEnhancedMonitoring(nr, false)
+}
+
+func (p *Provider) setEnhancedMonitoring(nr *model.NormalizedRequest, enable bool) (*model.ProviderResponse, error) {
 	name := strParam(nr.Params, "StreamName")
-	streamARN := ""
-	if st, err := p.store.GetStreamInScope(nr.AccountID, nr.Region, name); err == nil {
-		streamARN = st.ARN
+	stream, err := p.store.GetStreamInScope(nr.AccountID, nr.Region, name)
+	if err != nil {
+		return nil, providerErr(err)
+	}
+	current := append([]string(nil), stream.EnhancedMonitoring...)
+	desired := parseStringList(nr.Params, "ShardLevelMetrics")
+	next := current
+	if enable {
+		seen := map[string]bool{}
+		for _, m := range current {
+			seen[m] = true
+		}
+		for _, m := range desired {
+			if !seen[m] {
+				next = append(next, m)
+				seen[m] = true
+			}
+		}
+	} else {
+		next = nil
+		for _, m := range current {
+			if !containsString(desired, m) {
+				next = append(next, m)
+			}
+		}
+	}
+	if err := p.store.SetEnhancedMonitoringInScope(nr.AccountID, nr.Region, name, next); err != nil {
+		return nil, providerErr(err)
 	}
 	return provider.OK(map[string]any{
 		"StreamName":               name,
-		"CurrentShardLevelMetrics": []string{},
-		"DesiredShardLevelMetrics": []string{},
-		"StreamARN":                streamARN,
+		"CurrentShardLevelMetrics": current,
+		"DesiredShardLevelMetrics": next,
+		"StreamARN":                stream.ARN,
 	}), nil
+}
+
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 // ─── Resource Policy ──────────────────────────────────────────────────────────
@@ -889,6 +959,7 @@ func buildStreamDescription(stream *kinesisstore.Stream, shards []kinesisstore.S
 		"RetentionPeriodHours":    stream.RetentionPeriodHours,
 		"StreamCreationTimestamp": stream.CreatedAt.Unix(),
 		"EncryptionType":          stream.EncryptionType,
+		"EnhancedMonitoring":      enhancedMonitoringWire(stream.EnhancedMonitoring),
 		"HasMoreShards":           false,
 		"OpenShardCount":          openCount,
 	}
@@ -899,6 +970,13 @@ func buildStreamDescription(stream *kinesisstore.Stream, shards []kinesisstore.S
 		d["Shards"] = buildShardList(shards)
 	}
 	return d
+}
+
+func enhancedMonitoringWire(metrics []string) []map[string]any {
+	if len(metrics) == 0 {
+		return []map[string]any{}
+	}
+	return []map[string]any{{"ShardLevelMetrics": metrics}}
 }
 
 func buildShardList(shards []kinesisstore.Shard) []map[string]any {

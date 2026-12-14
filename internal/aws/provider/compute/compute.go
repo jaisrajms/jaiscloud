@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jaiscloud/internal/aws/identity"
@@ -25,6 +26,11 @@ type ComputeProvider struct {
 	resources store.ResourceStore
 	accountID string
 	region    string
+	// sgMu serialises security-group read-modify-write cycles. Terraform
+	// applies a security group and its standalone rule resources concurrently;
+	// without this, a revoke of the default egress rule can overwrite a rule
+	// added by the standalone resource (a lost update).
+	sgMu sync.Mutex
 }
 
 func New(resources store.ResourceStore, accountID, region string) *ComputeProvider {

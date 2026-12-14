@@ -514,6 +514,18 @@ func (s *MemoryKinesisStore) SetEncryptionInScope(account, region, name, encrypt
 	return nil
 }
 
+// SetEnhancedMonitoringInScope replaces the stream's enhanced-monitoring metrics.
+func (s *MemoryKinesisStore) SetEnhancedMonitoringInScope(account, region, name string, metrics []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	arn, ok := s.nameScope[scopeKey(account, region, name)]
+	if !ok {
+		return &KinesisError{Code: "ResourceNotFoundException", Message: "Stream " + name + " not found", Status: 400}
+	}
+	s.streams[arn].Stream.EnhancedMonitoring = metrics
+	return nil
+}
+
 // AddTagsInScope merges tags onto the stream, scoped by account+region+name.
 func (s *MemoryKinesisStore) AddTagsInScope(account, region, name string, tags map[string]string) error {
 	s.mu.Lock()
@@ -866,6 +878,70 @@ func (s *MemoryKinesisStore) Restore(_ context.Context, r io.Reader) error {
 		s.iterators = make(map[string]*IteratorEntry)
 	}
 	s.mu.Unlock()
+	return nil
+}
+
+// HasStreamsInScope reports whether the store already holds a stream in the
+// given account and region.
+func (s *MemoryKinesisStore) HasStreamsInScope(account, region string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for arn := range s.streams {
+		a, r := arnScope(arn)
+		if a == account && r == region {
+			return true
+		}
+	}
+	return false
+}
+
+// SnapshotScope serialises only the streams (and iterators) owned by one
+// account and region, so a PersistentStore can keep each scope separately.
+func (s *MemoryKinesisStore) SnapshotScope(_ context.Context, account, region string, w io.Writer) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	snap := snapshotData{
+		Streams:   map[string]*streamState{},
+		NameScope: map[string]string{},
+		Iterators: map[string]*IteratorEntry{},
+	}
+	for arn, st := range s.streams {
+		a, r := arnScope(arn)
+		if a == account && r == region {
+			snap.Streams[arn] = st
+		}
+	}
+	for key, arn := range s.nameScope {
+		if _, ok := snap.Streams[arn]; ok {
+			snap.NameScope[key] = arn
+		}
+	}
+	for id, it := range s.iterators {
+		if _, ok := snap.Streams[it.StreamARN]; ok {
+			snap.Iterators[id] = it
+		}
+	}
+	return json.NewEncoder(w).Encode(snap)
+}
+
+// RestoreMerge adds the streams, name-scope entries and iterators from a
+// scoped snapshot without disturbing other accounts or regions.
+func (s *MemoryKinesisStore) RestoreMerge(_ context.Context, r io.Reader) error {
+	var snap snapshotData
+	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for arn, st := range snap.Streams {
+		s.streams[arn] = st
+	}
+	for key, arn := range snap.NameScope {
+		s.nameScope[key] = arn
+	}
+	for id, it := range snap.Iterators {
+		s.iterators[id] = it
+	}
 	return nil
 }
 
