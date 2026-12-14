@@ -557,14 +557,17 @@ func (p *SecretProvider) GetResourcePolicy(ctx context.Context, nr *model.Normal
 	if err != nil {
 		return nil, err
 	}
-	if e.ResourcePolicy == "" {
-		return nil, model.NewProviderError("ResourceNotFoundException", "resource policy not found for secret: "+e.Name, 400)
+	// A secret with no resource policy is a success with an empty policy, not a
+	// missing secret: ResourceNotFoundException means the secret is gone, and a
+	// client (Terraform's read) treats that as "delete me from state".
+	resp := map[string]any{
+		"ARN":  nr.ResourceID(model.RTSecretsManagerSecret, e.arnName()),
+		"Name": e.Name,
 	}
-	return provider.OK(map[string]any{
-		"ARN":            nr.ResourceID(model.RTSecretsManagerSecret, e.arnName()),
-		"Name":           e.Name,
-		"ResourcePolicy": e.ResourcePolicy,
-	}), nil
+	if e.ResourcePolicy != "" {
+		resp["ResourcePolicy"] = e.ResourcePolicy
+	}
+	return provider.OK(resp), nil
 }
 
 func (p *SecretProvider) PutResourcePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

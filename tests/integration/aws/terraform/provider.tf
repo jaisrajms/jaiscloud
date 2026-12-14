@@ -46,21 +46,29 @@ provider "aws" {
 
   endpoints {
     acmpca       = var.endpoint
+    apigateway   = var.endpoint
     athena       = var.endpoint
     backup       = var.endpoint
+    cloudformation = var.endpoint
+    cloudwatch     = var.endpoint
     dynamodb     = var.endpoint
     ec2          = var.endpoint
+    ecr          = var.endpoint
+    events       = var.endpoint
     iam          = var.endpoint
     kinesis      = var.endpoint
+    lambda       = var.endpoint
     kms          = var.endpoint
     logs         = var.endpoint
     rds          = var.endpoint
     redshiftdata = var.endpoint
     route53      = var.endpoint
     s3           = var.endpoint
+    secretsmanager = var.endpoint
     sfn          = var.endpoint
     sns          = var.endpoint
     sqs          = var.endpoint
+    ssm          = var.endpoint
     sts          = var.endpoint
   }
 }

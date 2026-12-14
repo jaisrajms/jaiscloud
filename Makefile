@@ -1346,17 +1346,28 @@ test-aws-terraform: ## Opt-in AWS Terraform compat suite (requires terraform; sk
 	  tmpdir=$$(mktemp -d); \
 	  bin="$$tmpdir/jaiscloud-aws"; \
 	  log="/tmp/jaiscloud-aws-terraform-$(AWS_TF_PORT).log"; \
-	  cleanup() { echo "Stopping jaiscloud-aws..."; kill "$$pid" 2>/dev/null || true; wait "$$pid" 2>/dev/null || true; rm -rf "$$tmpdir"; }; \
+	  state="$$tmpdir/state"; mkdir -p "$$state"; \
+	  stop_server() { lsof -ti tcp:$(AWS_TF_PORT) 2>/dev/null | xargs -r kill 2>/dev/null || true; }; \
+	  cleanup() { echo "Stopping jaiscloud-aws..."; stop_server; sleep 1; stop_server; rm -rf "$$tmpdir"; }; \
 	  trap cleanup EXIT INT TERM; \
 	  echo "Building jaiscloud-aws..."; \
 	  go build -o "$$bin" ./cmd/jaiscloud-aws/; \
-	  echo "Starting jaiscloud-aws (ephemeral)..."; \
-	  "$$bin" start --port $(AWS_TF_PORT) --ephemeral > "$$log" 2>&1 & \
-	  pid=$$!; \
+	  echo "Starting jaiscloud-aws (memory + state saves)..."; \
+	  JAISCLOUD_DATA_DIR="$$state" JAISCLOUD_STATE_DIR="$$state" \
+	    "$$bin" start --port $(AWS_TF_PORT) > "$$log" 2>&1 & \
 	  n=0; until curl -sf http://localhost:$(AWS_TF_PORT)/_jaiscloud/health >/dev/null 2>&1; do \
 	    n=$$((n+1)); if [ $$n -ge 30 ]; then echo "ERROR: jaiscloud-aws not healthy"; cat "$$log"; exit 1; fi; sleep 1; \
 	  done; echo "  ready (REST :$(AWS_TF_PORT))"; \
-	  TF_BIN=terraform tests/integration/aws/terraform/run.sh http://localhost:$(AWS_TF_PORT)
+	  printf '%s\n' \
+	    '#!/bin/sh' \
+	    'pids=$$(lsof -ti tcp:$(AWS_TF_PORT) 2>/dev/null || true)' \
+	    'if [ -n "$$pids" ]; then kill $$pids 2>/dev/null || true; fi' \
+	    'i=0; while [ $$i -lt 30 ] && lsof -ti tcp:$(AWS_TF_PORT) >/dev/null 2>&1; do sleep 1; i=$$((i+1)); done' \
+	    > "$$tmpdir/restart.sh"; \
+	  printf 'JAISCLOUD_DATA_DIR="%s" JAISCLOUD_STATE_DIR="%s" "%s" start --port %s >> "%s" 2>&1 &\n' \
+	    "$$state" "$$state" "$$bin" "$(AWS_TF_PORT)" "$$log" >> "$$tmpdir/restart.sh"; \
+	  chmod +x "$$tmpdir/restart.sh"; \
+	  TF_BIN=terraform TF_RESTART_CMD="$$tmpdir/restart.sh" tests/integration/aws/terraform/run.sh http://localhost:$(AWS_TF_PORT)
 
 # Opt-in Terraform / OpenTofu compatibility suites — drive the real
 # hashicorp/google provider against the emulator (tests/integration/gcp/terraform/).

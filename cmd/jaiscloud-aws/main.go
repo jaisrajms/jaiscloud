@@ -721,13 +721,23 @@ func initStores(ctx context.Context, cfg *config.Config, instanceID string) (app
 }
 
 // bootstrapDEK loads or creates the server data-encryption key.
-// With a DSN (Postgres backend) the DEK is persisted in PostgreSQL, wrapped by KMSMasterKey if set.
-// Otherwise a fresh ephemeral key is generated each startup.
+// With a DSN (Postgres backend) the DEK is persisted in PostgreSQL, wrapped by
+// KMSMasterKey if set. With a data directory it is persisted to
+// <data-dir>/kms-dek so state.json can be restored and decrypted after a
+// restart. Only --ephemeral generates a fresh key on every startup.
 func bootstrapDEK(ctx context.Context, cfg *config.Config, s appStores) ([]byte, error) {
 	if cfg.DSN != "" {
 		pgStore := s.resources.(*store.PostgresResourceStore)
 		keyStore := keyprovider.NewPostgresKeyStore(pgStore.Pool(), nil)
 		dek, err := keyprovider.LoadOrCreateDEK(ctx, keyStore, cfg.KMSMasterKey)
+		if err != nil {
+			return nil, fmt.Errorf("kms bootstrap: %w", err)
+		}
+		return dek, nil
+	}
+	if !cfg.Ephemeral && cfg.DataDir != "" {
+		fileStore := &keyprovider.FileDEKStore{Path: filepath.Join(cfg.DataDir, "kms-dek")}
+		dek, err := keyprovider.LoadOrCreateDEK(ctx, fileStore, cfg.KMSMasterKey)
 		if err != nil {
 			return nil, fmt.Errorf("kms bootstrap: %w", err)
 		}

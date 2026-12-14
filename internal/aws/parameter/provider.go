@@ -367,13 +367,23 @@ func (p *ParameterProvider) DescribeParameters(ctx context.Context, nr *model.No
 
 	items := make([]map[string]any, 0, len(page))
 	for _, e := range page {
-		items = append(items, map[string]any{
-			"Name":        e.Name,
-			"Type":        e.Type,
-			"Description": e.Description,
-			"Version":     e.Version,
-			"Tier":        e.Tier,
-		})
+		item := map[string]any{
+			"Name":             e.Name,
+			"Type":             e.Type,
+			"Description":      e.Description,
+			"Version":          e.Version,
+			"Tier":             e.Tier,
+			"ARN":              nr.ResourceID(model.RTSSMParameter, strings.TrimPrefix(e.Name, "/")),
+			"LastModifiedDate": e.UpdatedAt.Unix(),
+			"LastModifiedUser": "arn:aws:iam::000000000000:root",
+		}
+		if e.KMSKeyID != "" {
+			item["KeyId"] = e.KMSKeyID
+		}
+		if e.Type == "SecureString" {
+			item["DataType"] = "text"
+		}
+		items = append(items, item)
 	}
 	resp := map[string]any{"Parameters": items}
 	if newToken != "" {
