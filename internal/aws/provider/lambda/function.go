@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jaiscloud/internal/aws/authz"
 	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
 	lambdaexec "jaiscloud/internal/executor/awslambda"
@@ -93,6 +94,21 @@ func (p *FunctionProvider) AsyncQueue() *AsyncQueue {
 // SetAsyncSQSSend wires the SQS DLQ sender into the async queue.
 func (p *FunctionProvider) SetAsyncSQSSend(fn asyncQueueSQSSend) {
 	p.asyncQueue.sqsSend = fn
+}
+
+// fieldAllowed evaluates a returnedOnlyIf response-field gate. With IAM
+// enforcement off (no authorizer attached by the adapter) the field is kept,
+// preserving default-off parity. The authorizer travels on the raw request
+// context, never in serialized Params.
+func (p *FunctionProvider) fieldAllowed(ctx context.Context, nr *model.NormalizedRequest, action, resource string) bool {
+	if nr == nil || nr.Raw == nil {
+		return true
+	}
+	fa := authz.FieldAuthorizerFromContext(nr.Raw.Context())
+	if fa == nil {
+		return true
+	}
+	return fa.AllowsField(ctx, action, resource)
 }
 
 func (p *FunctionProvider) Routes() map[string]provider.HandlerFunc {
@@ -788,11 +804,16 @@ func (p *FunctionProvider) GetFunction(ctx context.Context, nr *model.Normalized
 	if tags == nil {
 		tags = map[string]string{}
 	}
-	return provider.OK(map[string]any{
+	resp := map[string]any{
 		"Configuration": wire,
 		"Code":          map[string]any{"Location": ""},
 		"Tags":          tags,
-	}), nil
+	}
+	if !p.fieldAllowed(ctx, nr, "lambda:ListTags", cfg.FunctionArn) {
+		delete(resp, "Tags")
+		delete(wire, "Tags")
+	}
+	return provider.OK(resp), nil
 }
 
 func (p *FunctionProvider) GetFunctionConfiguration(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -806,6 +827,9 @@ func (p *FunctionProvider) GetFunctionConfiguration(ctx context.Context, nr *mod
 	}
 	wire := cfgToWire(cfg)
 	wire["Version"] = resolvedVersion
+	if !p.fieldAllowed(ctx, nr, "lambda:ListTags", cfg.FunctionArn) {
+		delete(wire, "Tags")
+	}
 	return provider.OK(wire), nil
 }
 

@@ -48,6 +48,23 @@ type Request struct {
 	Context              ConditionContext
 	ResourceOwnerAccount string
 	CrossAccount         bool
+	// Service is the IAM namespace of the request (for example "kms").
+	Service string
+	// Params carries the decoded request parameters for service-specific
+	// resource-policy providers (for example KMS grant constraints).
+	Params map[string]any
+	// Body is the raw request body when available, used as a fallback for
+	// service-specific policy providers.
+	Body []byte
+	// RequireResourceAllow requires a matching resource-based policy allow in
+	// addition to the normal evaluation, for services such as KMS whose key
+	// policy must permit the caller.
+	RequireResourceAllow bool
+	// RequireIdentityForAccountDelegation requires an identity-based grant
+	// when a same-account resource policy only delegates to the caller's
+	// account/root (as KMS key policies do), rather than naming the caller
+	// directly.
+	RequireIdentityForAccountDelegation bool
 }
 
 // IdentityPolicies holds the policies collected for an IAM principal. Group
@@ -314,13 +331,21 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 		return explicitDenyDecision(identityRes.deny, matched, missingKeys(missing))
 	}
 
-	boundaryRes := scan(input.Identity.PermissionsBoundary, ClassPermissionsBoundary, false)
-	if d, failed := handleError(boundaryRes); failed {
-		return d
-	}
-	addMatches(boundaryRes.match)
-	if boundaryRes.deny != nil {
-		return explicitDenyDecision(boundaryRes.deny, matched, missingKeys(missing))
+	// Each distinct permissions-boundary policy is an independent ceiling:
+	// a role boundary and a session boundary must both allow the action.
+	boundaryAllowedAll := true
+	for i := range input.Identity.PermissionsBoundary {
+		boundaryRes := scan(input.Identity.PermissionsBoundary[i:i+1], ClassPermissionsBoundary, false)
+		if d, failed := handleError(boundaryRes); failed {
+			return d
+		}
+		addMatches(boundaryRes.match)
+		if boundaryRes.deny != nil {
+			return explicitDenyDecision(boundaryRes.deny, matched, missingKeys(missing))
+		}
+		if boundaryRes.allow == nil {
+			boundaryAllowedAll = false
+		}
 	}
 
 	sessionRes := scan(input.Identity.Session, ClassSession, false)
@@ -342,13 +367,20 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 	}
 	identityAllowed := identityRes.allow != nil
 	resourceAllowed := resourceRes.allow != nil
+	if req.RequireResourceAllow && !resourceAllowed {
+		return implicitDeny(fmt.Sprintf("no resource-based policy allows the %s action", req.Action), nil, nil, matched, missingKeys(missing))
+	}
+	// KMS grants are represented as resource policies whose identity name is
+	// prefixed "Grant:"; they grant like a direct principal grant.
+	grantAllow := resourceAllowed && resourceRes.allow != nil &&
+		strings.HasPrefix(resourceRes.allow.PolicyIdentity.Name, "Grant:")
 	// Same-account resource-policy grants made directly to an IAM user ARN,
 	// role/federated session ARN, wildcard, or service/federated/canonical
 	// principal are not limited by boundary/session implicit denies. Explicit
 	// denies were already applied above. Grants to a role ARN remain limited.
-	directResourceGrant := !crossAccount && resourceAllowed && resourceRes.allowDirect
+	directResourceGrant := (!crossAccount && resourceAllowed && resourceRes.allowDirect) || grantAllow
 	if !directResourceGrant {
-		if boundaryPresent && boundaryRes.allow == nil {
+		if boundaryPresent && !boundaryAllowedAll {
 			return implicitDeny("permissions boundary does not allow the request", nil, nil, matched, missingKeys(missing))
 		}
 		if sessionPresent && sessionRes.allow == nil {
@@ -360,22 +392,27 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 		if !identityAllowed && !resourceAllowed {
 			return implicitDeny("cross-account request has no identity or resource-based policy allow", nil, nil, matched, missingKeys(missing))
 		}
-		if !identityAllowed {
+		if !identityAllowed && !grantAllow {
 			return implicitDeny("cross-account request requires an identity-based policy allow", resourceRes.allow.PolicyIdentityPtr(), resourceRes.allow, matched, missingKeys(missing))
 		}
 		if !resourceAllowed {
 			return implicitDeny("cross-account request requires a resource-based policy allow", identityRes.allow.PolicyIdentityPtr(), identityRes.allow, matched, missingKeys(missing))
 		}
-		d := Decision{
+		deciding := resourceRes.allow
+		reason := fmt.Sprintf("allowed by %s for cross-account request", resourceRes.allow.PolicyIdentity.Describe())
+		if identityAllowed {
+			deciding = identityRes.allow
+			reason = fmt.Sprintf("allowed by %s and %s for cross-account request", identityRes.allow.PolicyIdentity.Describe(), resourceRes.allow.PolicyIdentity.Describe())
+		}
+		return Decision{
 			Allowed:            true,
 			EvalDecision:       "allowed",
-			Reason:             fmt.Sprintf("allowed by %s and %s for cross-account request", identityRes.allow.PolicyIdentity.Describe(), resourceRes.allow.PolicyIdentity.Describe()),
-			DecidingPolicy:     identityRes.allow.PolicyIdentityPtr(),
-			DecidingStatement:  identityRes.allow,
+			Reason:             reason,
+			DecidingPolicy:     deciding.PolicyIdentityPtr(),
+			DecidingStatement:  deciding,
 			MatchedStatements:  matched,
 			MissingContextKeys: missingKeys(missing),
 		}
-		return d
 	}
 
 	if identityAllowed {
@@ -389,7 +426,7 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 			MissingContextKeys: missingKeys(missing),
 		}
 	}
-	if resourceAllowed {
+	if resourceAllowed && !(req.RequireIdentityForAccountDelegation && !resourceRes.allowDirect && !grantAllow) {
 		return Decision{
 			Allowed:            true,
 			EvalDecision:       "allowed",
@@ -529,7 +566,7 @@ func statementResourceMatches(stmt Statement, resource string, ctx ConditionCont
 	}
 	if len(stmt.Resource) > 0 {
 		for _, pattern := range stmt.Resource {
-			if globMatch(expand(pattern), resource) {
+			if resourcePatternMatches(expand(pattern), resource) {
 				return true
 			}
 		}
@@ -537,11 +574,42 @@ func statementResourceMatches(stmt Statement, resource string, ctx ConditionCont
 	}
 	if len(stmt.NotResource) > 0 {
 		for _, pattern := range stmt.NotResource {
-			if globMatch(expand(pattern), resource) {
+			if resourcePatternMatches(expand(pattern), resource) {
 				return false
 			}
 		}
 		return true
 	}
 	return true
+}
+
+// resourcePatternMatches applies AWS resource pattern matching with the one
+// documented CloudWatch Logs ARN equivalence: a log group ARN with or without
+// the trailing ":*" suffix names the same log group.
+func resourcePatternMatches(pattern, resource string) bool {
+	if globMatch(pattern, resource) {
+		return true
+	}
+	if logsGroupEquivalent(pattern, resource) {
+		return true
+	}
+	return false
+}
+
+func logsGroupEquivalent(a, b string) bool {
+	na, okA := normalizeLogsGroupARN(a)
+	nb, okB := normalizeLogsGroupARN(b)
+	return okA && okB && na == nb
+}
+
+func normalizeLogsGroupARN(value string) (string, bool) {
+	const marker = ":logs:"
+	if !strings.Contains(value, marker) || !strings.Contains(value, ":log-group:") {
+		return "", false
+	}
+	if strings.Contains(value, ":log-stream:") {
+		return "", false
+	}
+	value = strings.TrimSuffix(value, ":*")
+	return value, true
 }

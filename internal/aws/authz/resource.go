@@ -28,14 +28,48 @@ type ResourceContext struct {
 	Mapping      data.OperationMapping
 	MatchedRoute *data.RestRouteMatch
 
-	KMSKeyResolver KMSKeyResolver
-	SecretResolver SecretARNResolver
+	KMSKeyResolver        KMSKeyResolver
+	CiphertextKeyResolver CiphertextKeyResolver
+	KMSGrantKeyResolver   KMSGrantKeyResolver
+	SecretResolver        SecretARNResolver
+	IAMResolver           IAMEntityResolver
+	IAMSLRResolver        IAMServiceLinkedRoleResolver
+	IAMDeletionResolver   IAMDeletionTaskResolver
 }
 
 // KMSKeyResolver resolves a KMS key ID, ARN or alias to its key ARN. The KMS
 // provider implements ResolveKeyARN; tests may provide a fake.
 type KMSKeyResolver interface {
 	ResolveKeyARN(ctx context.Context, accountID, region, keyID string) (string, error)
+}
+
+// CiphertextKeyResolver resolves a base64 KMS ciphertext blob to the key ARN
+// that encrypted it (Decrypt/ReEncrypt without a KeyId).
+type CiphertextKeyResolver interface {
+	ResolveCiphertextKeyARN(ctx context.Context, accountID, region, ciphertextBlob string) (string, error)
+}
+
+// KMSGrantKeyResolver resolves a KMS grant ID or token to the key ARN it
+// belongs to (RetireGrant without a KeyId).
+type KMSGrantKeyResolver interface {
+	ResolveGrantKeyARN(ctx context.Context, accountID, region, grantID, grantToken string) (string, error)
+}
+
+// IAMEntityResolver resolves an IAM entity name/path to its stored ARN.
+type IAMEntityResolver interface {
+	ResolveEntityARN(ctx context.Context, accountID, entityType, identifier string) (string, error)
+}
+
+// IAMServiceLinkedRoleResolver derives/returns the ARN of a service-linked role
+// before it is created.
+type IAMServiceLinkedRoleResolver interface {
+	ResolveServiceLinkedRoleARN(ctx context.Context, accountID, partition, serviceName, customSuffix string) (string, error)
+}
+
+// IAMDeletionTaskResolver resolves a service-linked-role deletion task id to
+// the role ARN it belongs to.
+type IAMDeletionTaskResolver interface {
+	ResolveDeletionTaskARN(ctx context.Context, accountID, taskID string) (string, error)
 }
 
 // SecretARNResolver resolves a secret ID/name/partial ARN to the existing

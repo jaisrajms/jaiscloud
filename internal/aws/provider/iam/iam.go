@@ -561,7 +561,7 @@ func (p *IAMProvider) GetRole(ctx context.Context, nr *model.NormalizedRequest) 
 }
 
 func (p *IAMProvider) DeleteRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	_, arn, err := p.findRole(ctx, nr, strParam(nr.Params, "RoleName"))
+	role, arn, err := p.findRole(ctx, nr, strParam(nr.Params, "RoleName"))
 	if err != nil {
 		return nil, err
 	}
@@ -574,6 +574,40 @@ func (p *IAMProvider) DeleteRole(ctx context.Context, nr *model.NormalizedReques
 		var d attachmentData
 		if json.Unmarshal(e.Data, &d) == nil && d.RoleArn == arn {
 			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must detach all policies first", 409)
+		}
+	}
+	// Inline role policies must be deleted first.
+	inlinePrefix := role.RoleName + "::"
+	inlines, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_inline_policies", inlinePrefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range inlines {
+		if !strings.HasPrefix(e.ID, inlinePrefix) {
+			continue
+		}
+		var d inlinePolicyData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return nil, fmt.Errorf("corrupt role inline policy record %s: %w", e.ID, err)
+		}
+		if d.RoleName == "" || d.RoleName == role.RoleName {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must delete policies first.", 409)
+		}
+	}
+	// A role still attached to an instance profile must be removed first.
+	profiles, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_instance_profiles", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range profiles {
+		var profile instanceProfileData
+		if err := json.Unmarshal(e.Data, &profile); err != nil {
+			return nil, fmt.Errorf("corrupt instance profile record %s: %w", e.ID, err)
+		}
+		for _, roleName := range profile.RoleNames {
+			if roleName == role.RoleName {
+				return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must remove roles from instance profile first.", 409)
+			}
 		}
 	}
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_roles", arn); err != nil {
@@ -993,6 +1027,22 @@ func (p *IAMProvider) DeletePolicy(ctx context.Context, nr *model.NormalizedRequ
 	}
 	if count > 0 {
 		return nil, model.NewProviderError("DeleteConflict", "Cannot delete a policy attached to entities.", 409)
+	}
+	versionsBefore, err := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range versionsBefore {
+		if !strings.HasPrefix(e.ID, arn+"|") {
+			continue
+		}
+		var v policyVersionData
+		if err := json.Unmarshal(e.Data, &v); err != nil {
+			return nil, fmt.Errorf("corrupt policy version record %s: %w", e.ID, err)
+		}
+		if !v.IsDefaultVersion {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete the policy because it has non-default versions.", 409)
+		}
 	}
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", arn); err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
@@ -1517,6 +1567,35 @@ func (p *IAMProvider) DeleteUser(ctx context.Context, nr *model.NormalizedReques
 	}
 	if len(attachments) > 0 {
 		return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must detach all policies first", 409)
+	}
+	// Inline user policies must be deleted first.
+	inlinePrefix := name + "::"
+	inlines, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_inline_policies", inlinePrefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range inlines {
+		if !strings.HasPrefix(e.ID, inlinePrefix) {
+			continue
+		}
+		var d inlinePolicyData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return nil, fmt.Errorf("corrupt user inline policy record %s: %w", e.ID, err)
+		}
+		if d.RoleName == "" || d.RoleName == name {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must delete policies first.", 409)
+		}
+	}
+	// Group memberships must be removed first.
+	memberships, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_members", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range memberships {
+		var m groupMembershipData
+		if json.Unmarshal(e.Data, &m) == nil && m.UserName == name {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must remove user from all groups first.", 409)
+		}
 	}
 	// Check for access keys
 	allKeys, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_access_keys", "")
@@ -2502,9 +2581,12 @@ func (p *IAMProvider) GetInstanceProfile(ctx context.Context, nr *model.Normaliz
 }
 
 func (p *IAMProvider) DeleteInstanceProfile(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	_, arn, err := p.findInstanceProfile(ctx, nr, strParam(nr.Params, "InstanceProfileName"))
+	ip, arn, err := p.findInstanceProfile(ctx, nr, strParam(nr.Params, "InstanceProfileName"))
 	if err != nil {
 		return nil, err
+	}
+	if len(ip.RoleNames) > 0 {
+		return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must remove roles from instance profile first.", 409)
 	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_instance_profiles", arn)
 	return provider.OK(nil), nil
@@ -2816,8 +2898,12 @@ func (p *IAMProvider) DeleteServiceLinkedRole(ctx context.Context, nr *model.Nor
 		return nil, err
 	}
 	// The deletion task ID is derived from the role name (simplified — the
-	// emulator deletes synchronously and reports SUCCEEDED on status).
+	// emulator deletes synchronously and reports SUCCEEDED on status). Persist
+	// the task-to-role mapping so authorization can resolve the target role
+	// after the role row is gone.
 	deletionTaskID := "task/" + roleName
+	rec, _ := json.Marshal(map[string]string{"role_arn": arn})
+	_ = saveEntry(ctx, p.resources, nr.AccountID, rtSLRDeletionTask, deletionTaskID, json.RawMessage(rec))
 	return provider.OK(map[string]any{"DeletionTaskId": deletionTaskID}), nil
 }
 

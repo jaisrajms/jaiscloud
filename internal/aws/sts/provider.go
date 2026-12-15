@@ -217,12 +217,24 @@ func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedReques
 	if err := validateMFARequest(nr); err != nil {
 		return nil, err
 	}
+	callerKey := nr.AccessKey
+	existing, hasExisting := p.store.GetSession(callerKey)
+	requestSourceIdentity := strings.TrimSpace(strParam(nr.Params, "SourceIdentity"))
+	sourceIdentity := requestSourceIdentity
+	if hasExisting && existing.SourceIdentity != "" {
+		if requestSourceIdentity != "" && requestSourceIdentity != existing.SourceIdentity {
+			return nil, stsErr("AccessDenied",
+				"Source identity can't be changed by assuming a role with a different source identity.", 403)
+		}
+		sourceIdentity = existing.SourceIdentity
+	}
 	callerCI, hasCaller := p.resolveCallerForTrust(ctx, nr)
 	if err := p.checkTrustPolicy(ctx, nr, trustEvaluation{
-		Action:    "sts:AssumeRole",
-		RoleArn:   roleArn,
-		Caller:    callerCI,
-		HasCaller: hasCaller,
+		Action:         "sts:AssumeRole",
+		RoleArn:        roleArn,
+		SourceIdentity: sourceIdentity,
+		Caller:         callerCI,
+		HasCaller:      hasCaller,
 	}); err != nil {
 		return nil, err
 	}
@@ -238,10 +250,6 @@ func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedReques
 	policy := strParam(nr.Params, "Policy")
 	policyArns := stringListParam(nr.Params, "PolicyArns")
 	permissionsBoundary := strParam(nr.Params, "PermissionsBoundary")
-
-	// Resolve transitive tags from the caller's existing session.
-	callerKey := nr.AccessKey
-	existing, hasExisting := p.store.GetSession(callerKey)
 
 	// Validate tags.
 	tags := parseTags(nr.Params, "Tags")
@@ -310,6 +318,7 @@ func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedReques
 		Policy:              policy,
 		PolicyArns:          policyArns,
 		PermissionsBoundary: permissionsBoundary,
+		SourceIdentity:      sourceIdentity,
 	}
 	if err := p.persistSession(accessKey, sessionCfg); err != nil {
 		return nil, err
@@ -390,6 +399,7 @@ func (p *STSProvider) AssumeRoleWithWebIdentity(ctx context.Context, nr *model.N
 		Policy:              strParam(nr.Params, "Policy"),
 		PolicyArns:          stringListParam(nr.Params, "PolicyArns"),
 		PermissionsBoundary: strParam(nr.Params, "PermissionsBoundary"),
+		SourceIdentity:      strings.TrimSpace(strParam(nr.Params, "SourceIdentity")),
 	}); err != nil {
 		return nil, err
 	}
@@ -463,6 +473,7 @@ func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.Normaliz
 		Policy:              strParam(nr.Params, "Policy"),
 		PolicyArns:          stringListParam(nr.Params, "PolicyArns"),
 		PermissionsBoundary: strParam(nr.Params, "PermissionsBoundary"),
+		SourceIdentity:      strings.TrimSpace(strParam(nr.Params, "SourceIdentity")),
 	}); err != nil {
 		return nil, err
 	}
@@ -707,6 +718,7 @@ func inheritSession(dst *SessionConfig, src SessionConfig) {
 	dst.Policy = src.Policy
 	dst.PolicyArns = append([]string(nil), src.PolicyArns...)
 	dst.PermissionsBoundary = src.PermissionsBoundary
+	dst.SourceIdentity = src.SourceIdentity
 	if src.Tags != nil {
 		dst.Tags = make(map[string]Tag, len(src.Tags))
 		for k, v := range src.Tags {
@@ -748,6 +760,7 @@ func applyCallerToSession(cfg *SessionConfig, caller CallerIdentity) {
 	cfg.Policy = caller.Policy
 	cfg.PolicyArns = append([]string(nil), caller.PolicyArns...)
 	cfg.PermissionsBoundary = caller.PermissionsBoundary
+	cfg.SourceIdentity = caller.SourceIdentity
 	if caller.MFAKnown {
 		cfg.MFAKnown = true
 		cfg.MFAPresent = caller.MFAPresent

@@ -246,7 +246,7 @@ func (p *KeyProvider) createAWSManagedKey(ctx context.Context, accountID, region
 		KeyManager:           keyManagerAWS,
 		RotationEnabled:      true,
 		RotationPeriodInDays: 365,
-		Policy:               defaultKeyPolicy,
+		Policy:               defaultKeyPolicyFor(accountID, "aws"),
 		CreatedAt:            clock.Now(),
 		KeyMaterial:          encMaterial,
 	}
