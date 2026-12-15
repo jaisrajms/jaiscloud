@@ -452,6 +452,64 @@ refusal, root-caller check). `GenerateDataKeyWithoutPlaintext` enforces its own
 full alias ARN while `kms:ReEncryptOnSameKey` resolves source/destination key
 aliases and ciphertext blobs.
 
+### Internal KMS authorization for SSM and Secrets Manager (IAM17)
+
+When SSM Parameter Store or Secrets Manager call AWS KMS on behalf of the
+caller, the enforcement filter evaluates the caller's permission for the
+forwarded KMS operation against the caller's identity policies, the key policy
+or a matching grant, and the service-forwarded KMS condition context.
+
+- **SSM Parameter Store.** Reading a `SecureString` with `WithDecryption=true`
+  (`GetParameter`, `GetParameters`, `GetParametersByPath`,
+  `GetParameterHistory`) evaluates `kms:Decrypt` for each decrypted parameter;
+  reads with `WithDecryption=false` return ciphertext and require no KMS
+  permission. `PutParameter` for a `SecureString` evaluates `kms:Encrypt` for
+  Standard tier and `kms:GenerateDataKey` for Advanced tier.
+- **Secrets Manager.** `CreateSecret`/`PutSecretValue`/`UpdateSecret` that
+  write a secret value evaluate `kms:GenerateDataKey`. Establishing a KMS key
+  on `CreateSecret` or changing it on `UpdateSecret` (including combined
+  `KmsKeyId` + `SecretString` requests) also performs the AWS validation calls:
+  both `kms:GenerateDataKey` and `kms:Decrypt` with encryption context
+  `SecretARN=<secret ARN>` and `SecretVersionId=RequestToValidateKeyAccess`.
+  Changing the key decrypts every existing version with the key that actually
+  protected it (authorizing `kms:Decrypt` on the old key), re-encrypts the
+  versions and new values with the new key (`kms:GenerateDataKey`), records the
+  per-version key, and only persists the change after all authorization and
+  cryptographic work succeeds. `GetSecretValue`, `BatchGetSecretValue` and the
+  SSM `/aws/reference/secretsmanager/` bridge decrypting a secret value
+  evaluate `kms:Decrypt` against the version's actual key. Duplicate-name
+  validation on `CreateSecret` returns `ResourceExistsException` before KMS
+  authorization is evaluated.
+- **Condition context.** Forwarded calls supply
+  `aws:ViaAWSService=true`, `kms:ViaService=ssm.<region>.<partition-suffix>`
+  or `secretsmanager.<region>.<partition-suffix>` (for example
+  `ssm.us-east-1.amazonaws.com`, `secretsmanager.us-east-1.amazonaws.com`,
+  `amazonaws.com.cn` in `aws-cn`, and the gov/iso suffixes),
+  `kms:CallerAccount`, the service encryption context
+  (`kms:EncryptionContext:PARAMETER_ARN=<parameter ARN>` for SSM;
+  `kms:EncryptionContext:SecretARN=<secret ARN>` and
+  `kms:EncryptionContext:SecretVersionId=<version id>` for Secrets Manager),
+  `kms:EncryptionContextKeys`, and KMS key resource tags
+  (`aws:ResourceTag/*`/`kms:ResourceTag/*`). Grants are evaluated with their
+  operation and encryption-context constraints; key policies always require a
+  matching allow, and explicit denies in identity or key policies always win.
+- **Errors and parity.** KMS permission denials return `400
+  AccessDeniedException` in the service's JSON envelope. SSM maps missing,
+  disabled, pending-deletion or invalid-usage keys to `400 InvalidKeyId`.
+  Secrets Manager maps missing/disabled/pending-deletion/invalid-usage keys to
+  `400 DecryptionFailure` for reads and `400 EncryptionFailure` for writes,
+  preserving the AWS error message and KMS error detail. With enforcement
+  disabled no internal KMS authorizer is attached and existing plaintext /
+  KMS behavior and error handling are unchanged. The account-root stand-in
+  bypasses policy evaluation but still receives key lifecycle errors. Key
+  lifecycle/usage rejections emit structured warning logs and still fail in
+  soft mode (soft mode only turns policy denials into logged allows).
+  Encryption contexts use partition-, region- and account-aware service ARNs
+  derived from the request scope (including `aws-cn`, `aws-us-gov` and ISO
+  partitions). Decryption keeps a legacy context fallback for values stored by
+  earlier versions, but re-runs the KMS authorization check with the legacy
+  encryption context before attempting the fallback decrypt.
+
 ### Lambda PassRole and returned-only fields
 
 `iam:PassRole` is checked with `iam:PassedToService=lambda.amazonaws.com` for
@@ -522,7 +580,8 @@ control-service resource resolution, and the KMS/Lambda/EventBridge
 resource-policy providers — is implemented. The data services (SQS, SNS,
 DynamoDB, Kinesis, Secrets Manager and SSM Parameter Store) also have resource
 resolvers, resource-policy providers, companion actions and service-to-service
-authorization. The remaining-service sweep (IAM12, see the coverage matrix
+authorization, including caller KMS authorization for SSM SecureString
+encryption/decryption and Secrets Manager envelope encryption/decryption. The remaining-service sweep (IAM12, see the coverage matrix
 below) adds resource hooks, service condition keys, companion actions and
 tag-on-create checks across the registered services. Provider tag lookups cover
 EC2, ECS, Glue, RDS, ElastiCache, ELBv2, ECR, CloudFront distributions,
@@ -761,7 +820,9 @@ resource policies with cross-account and service-principal rules:
   `BatchGetSecretValue` filters (`ListSecrets`), and
   `ValidateResourcePolicy` (`PutResourcePolicy`). `BatchGetSecretValue` checks
   `secretsmanager:GetSecretValue` per secret and returns denied secrets in the
-  response's `Errors` beside the readable values.
+  response's `Errors` beside the readable values. Secret encryption/decryption
+  via KMS evaluates `kms:GenerateDataKey`/`kms:Decrypt` with the Secrets Manager
+  service encryption context and `kms:ViaService`.
 - **SSM Parameter Store**: parameter names (with or without a leading slash
   and with version/label selectors), full parameter ARNs, `Names` lists,
   `ResourceArn` resource-policy calls, `ResourceId` tag calls, and
@@ -775,7 +836,10 @@ resource policies with cross-account and service-principal rules:
   `ssm:AddTagsToResource`, and `/aws/reference/secretsmanager/` requires
   `WithDecryption=true` regardless of whether enforcement is enabled and checks
   the caller's `secretsmanager:GetSecretValue` permission on the referenced
-  secret (returning the dependency error when denied).
+  secret (returning the dependency error when denied). SecureString
+  encryption/decryption evaluates `kms:Encrypt`/`kms:GenerateDataKey` and
+  `kms:Decrypt` with `kms:EncryptionContext:PARAMETER_ARN` and the SSM
+  `kms:ViaService`; missing/disabled keys return `InvalidKeyId`.
 
 Resource-policy providers implement one shared registry consumed by the policy
 evaluator (`authz.ResourcePolicyRegistry`, with the namespaced
@@ -871,10 +935,10 @@ and scoped by account/region and optional `policyScope=RESOURCE`/`resourceArn`
 with same-name isolation across accounts/regions; service-call authorization
 for targets with no resource-policy model (CloudWatch metrics,
 Step Functions/Glue/ECS targets) uses their prior service-specific behavior;
-KMS calls made internally by Secrets Manager/SSM encrypt/decrypt are not
-forwarded through the service-call authorizer (S3 SSE-KMS forwarded requests
-evaluate the key policy, grants, and KMS key `aws:ResourceTag/*` tags through
-the S3 filter); Lambda and ESM async destinations support
+S3 SSE-KMS forwarded requests and the internally forwarded
+Secrets Manager/SSM KMS encrypt/decrypt calls evaluate key policies/grants and
+KMS key `aws:ResourceTag/*` tags through the enforcement filter; Lambda and ESM
+async destinations support
 SQS/SNS/EventBridge/Lambda routing where wired, with S3 destinations not
 modelled; and CloudWatch Logs destinations (`PutDestination`/destination
 access policies) are not modelled.
@@ -1342,9 +1406,10 @@ not be read as covering them:
   resource-policy/iterator resolution only sees the in-process store;
   CloudWatch Logs log-group/stream/tag state remains in the provider's global
   in-memory store (a pre-existing limitation) though its resource policies are
-  account/region scoped; KMS calls made internally by Secrets Manager/SSM
-  encrypt/decrypt are not forwarded through the service-call authorizer;
-  service-call authorization targets with no resource-policy model retain
+  account/region scoped; internal Secrets Manager/SSM KMS calls evaluate the
+  caller identity, key policy/grants and service condition context through the
+  enforcement filter; service-call authorization targets with no
+  resource-policy model retain
   their prior service-specific behavior while resource-policy targets without a
   policy deny; Lambda/ESM async destinations support SQS/SNS/EventBridge/Lambda
   routing where wired but S3 destinations are not modelled; CloudWatch Logs
