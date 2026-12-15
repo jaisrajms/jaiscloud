@@ -184,8 +184,27 @@ func (c *MapContext) Get(key string) (ContextValue, bool) {
 	return ContextValue{Values: append([]string(nil), cv.Values...)}, true
 }
 
+var tagConditionKeyPrefixes = []string{
+	"aws:resourcetag/",
+	"aws:principaltag/",
+	"aws:requesttag/",
+	"s3:requestobjecttag/",
+	"s3:existingobjecttag/",
+	"s3:buckettag/",
+	"s3:accesspointtag/",
+}
+
+// normalizeKey lowercases condition key names (which are case-insensitive)
+// while preserving the case-sensitive tag-key suffix of tag condition keys.
 func normalizeKey(key string) string {
-	return strings.ToLower(strings.TrimSpace(key))
+	key = strings.TrimSpace(key)
+	lower := strings.ToLower(key)
+	for _, prefix := range tagConditionKeyPrefixes {
+		if strings.HasPrefix(lower, prefix) && len(key) >= len(prefix) {
+			return prefix + key[len(prefix):]
+		}
+	}
+	return lower
 }
 
 func lookupContext(ctx ConditionContext, key string) (ContextValue, bool) {

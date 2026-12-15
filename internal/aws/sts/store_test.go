@@ -10,6 +10,7 @@ import (
 func TestMemorySessionStorePersistsCredentialFieldsAcrossSnapshot(t *testing.T) {
 	store := NewMemorySessionStore()
 	expiry := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	mfaAt := time.Date(2026, 12, 14, 12, 55, 0, 0, time.UTC)
 	want := SessionConfig{
 		Tags:                map[string]Tag{"env": {Key: "Env", Value: "prod"}},
 		TransitiveTags:      []string{"env"},
@@ -28,6 +29,9 @@ func TestMemorySessionStorePersistsCredentialFieldsAcrossSnapshot(t *testing.T) 
 		Policy:              `{"Version":"2012-10-17"}`,
 		PolicyArns:          []string{"arn:aws:iam::111111111111:policy/p"},
 		PermissionsBoundary: "arn:aws:iam::111111111111:policy/b",
+		MFAKnown:            true,
+		MFAPresent:          true,
+		MFAAuthenticatedAt:  mfaAt,
 	}
 	if err := store.StoreSession("ASIAEXAMPLE000000001", want); err != nil {
 		t.Fatalf("StoreSession: %v", err)
@@ -60,7 +64,8 @@ func TestMemorySessionStorePersistsCredentialFieldsAcrossSnapshot(t *testing.T) 
 		got.UserName != want.UserName ||
 		got.UserID != want.UserID ||
 		got.PrincipalArn != want.PrincipalArn ||
-		got.Tags["env"].Value != "prod" {
+		got.Tags["env"].Value != "prod" ||
+		!got.MFAKnown || !got.MFAPresent || !got.MFAAuthenticatedAt.Equal(mfaAt) {
 		t.Fatalf("restored session = %+v, want %+v", got, want)
 	}
 }

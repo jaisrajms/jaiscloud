@@ -1,6 +1,9 @@
 package sts
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // CallerIdentity describes a resolved caller principal for GetCallerIdentity
 // and GetSessionToken inheritance.
@@ -17,6 +20,10 @@ type CallerIdentity struct {
 	Policy              string
 	PolicyArns          []string
 	PermissionsBoundary string
+	Tags                map[string]string
+	MFAKnown            bool
+	MFAPresent          bool
+	MFAAuthenticatedAt  time.Time
 }
 
 // CallerResolver resolves an access key (and optional session token) to a

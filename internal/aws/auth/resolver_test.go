@@ -161,16 +161,19 @@ func TestResolverSTSSessionsAndSnapshotRestore(t *testing.T) {
 	sessions := sts.NewMemorySessionStore()
 	expiry := now.Add(time.Hour)
 	err := sessions.StoreSession("ASIAASSUMED00000001", sts.SessionConfig{
-		Account:         "222222222222",
-		RoleName:        "AppRole",
-		RoleSessionName: "deploy",
-		SecretAccessKey: "assumed-secret",
-		SessionToken:    "assumed-token",
-		Expiration:      expiry,
-		SessionKind:     "assumed-role",
-		RoleArn:         "arn:aws:iam::222222222222:role/team/AppRole",
-		Policy:          `{"Version":"2012-10-17","Statement":[]}`,
-		PolicyArns:      []string{"arn:aws:iam::222222222222:policy/p"},
+		Account:            "222222222222",
+		RoleName:           "AppRole",
+		RoleSessionName:    "deploy",
+		SecretAccessKey:    "assumed-secret",
+		SessionToken:       "assumed-token",
+		Expiration:         expiry,
+		SessionKind:        "assumed-role",
+		RoleArn:            "arn:aws:iam::222222222222:role/team/AppRole",
+		Policy:             `{"Version":"2012-10-17","Statement":[]}`,
+		PolicyArns:         []string{"arn:aws:iam::222222222222:policy/p"},
+		MFAKnown:           true,
+		MFAPresent:         true,
+		MFAAuthenticatedAt: now.Add(-time.Minute),
 		Tags: map[string]sts.Tag{
 			"env": {Key: "env", Value: "prod"},
 		},
@@ -201,7 +204,8 @@ func TestResolverSTSSessionsAndSnapshotRestore(t *testing.T) {
 		cred.RoleSessionName != "deploy" || cred.RoleARN != "arn:aws:iam::222222222222:role/team/AppRole" ||
 		cred.Policy != `{"Version":"2012-10-17","Statement":[]}` ||
 		len(cred.PolicyArns) != 1 || cred.Tags["env"] != "prod" ||
-		cred.ARN != "arn:aws:sts::222222222222:assumed-role/AppRole/deploy" {
+		cred.ARN != "arn:aws:sts::222222222222:assumed-role/AppRole/deploy" ||
+		!cred.MFAKnown || !cred.MFAPresent || !cred.MFAAuthenticatedAt.Equal(now.Add(-time.Minute)) {
 		t.Fatalf("restored credential = %+v", cred)
 	}
 
