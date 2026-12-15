@@ -23,6 +23,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	awsapigateway "github.com/aws/aws-sdk-go-v2/service/apigateway"
 	awscwl "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	awscognitoidentity "github.com/aws/aws-sdk-go-v2/service/cognitoidentity"
 	awsdynamo "github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -472,6 +473,9 @@ func (c *sdkClients) ECS() *awsecs.Client {
 }
 func (c *sdkClients) CognitoIdentity() *awscognitoidentity.Client {
 	return awscognitoidentity.NewFromConfig(c.cfg, func(o *awscognitoidentity.Options) { o.BaseEndpoint = aws.String(c.base) })
+}
+func (c *sdkClients) APIGW() *awsapigateway.Client {
+	return awsapigateway.NewFromConfig(c.cfg, func(o *awsapigateway.Options) { o.BaseEndpoint = aws.String(c.base) })
 }
 
 func (e *emulator) root(t *testing.T) *sdkClients {
