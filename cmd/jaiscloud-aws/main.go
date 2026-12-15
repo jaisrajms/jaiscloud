@@ -8,6 +8,7 @@ import (
 	"io"
 	awsadapter "jaiscloud/internal/aws/adapter"
 	"jaiscloud/internal/aws/adapter/services"
+	awsauth "jaiscloud/internal/aws/auth"
 	keyprovider "jaiscloud/internal/aws/key"
 	paramprovider "jaiscloud/internal/aws/parameter"
 	accountprovider "jaiscloud/internal/aws/provider/account"
@@ -196,7 +197,13 @@ func startCmd() *cobra.Command {
 			// One adapter for the whole process: the seams resolve registry prefixes
 			// through the same instance plugins register services on.
 			cloudAdapter := buildAWSAdapter(cfg.S3VirtualHostBases)
-			app := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider)
+			resolver := awsauth.NewResolver(s.resources, s.stsSession, cfg.AccountID)
+			if cfg.AWSValidateSignatures {
+				verifier := awsauth.NewVerifier(resolver)
+				verifier.ExpectedRegion = cfg.Region
+				cloudAdapter.SetSignatureValidator(verifier)
+			}
+			app := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider, resolver)
 			cleanup := app.Cleanup
 			defer func() { cleanup() }()
 
@@ -650,7 +657,7 @@ type appStores struct {
 	localBlobs *blobfs.LocalFSBlobStore
 	secrets    secretprovider.SecretStore
 	parameters paramprovider.ParameterStore
-	stsSession *stsprovider.MemorySessionStore
+	stsSession stsprovider.SessionStore
 	kinesis    *kinesisstore.MemoryKinesisStore
 	ecr        *ecrstore.MemoryECRStore
 	sfn        *sfnstore.MemoryStepFunctionsStore
@@ -688,7 +695,7 @@ func initStores(ctx context.Context, cfg *config.Config, instanceID string) (app
 			localBlobs: blobs,
 			secrets:    secretprovider.NewPostgresSecretStore(pool),
 			parameters: paramprovider.NewPostgresParameterStore(pool),
-			stsSession: stsprovider.NewMemorySessionStore(),
+			stsSession: stsprovider.NewPostgresSessionStore(pool),
 			kinesis:    kinesisstore.NewMemoryKinesisStore(),
 			ecr:        ecrstore.NewMemoryECRStore(),
 			sfn:        sfnstore.NewMemoryStepFunctionsStore(),
@@ -770,7 +777,7 @@ func bootstrapDEK(ctx context.Context, cfg *config.Config, s appStores) ([]byte,
 
 // buildRegistry wires all providers and returns an AppContext holding the
 // populated registry, all provider references, and a cleanup func.
-func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string) *AppContext {
+func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string, callerResolver stsprovider.CallerResolver) *AppContext {
 	bus := events.NewEventBus()
 	streams := streamstore.NewMemoryStreamStore()
 
@@ -953,6 +960,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	iamP := iamprovider.New(s.resources)
 	accountP := accountprovider.New()
 	stsP := stsprovider.NewWithOIDC(s.stsSession, cfg.OIDCIssuers)
+	stsP.SetCallerResolver(callerResolver)
 	kinesisP := buildKinesisProvider(ctx, cfg, s)
 	notifP := notification.New(s.resources, s.messages, bus)
 	notifP.SetLambdaInvoker(lambdaSeam)

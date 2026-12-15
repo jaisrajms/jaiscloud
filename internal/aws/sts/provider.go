@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/aws/identity"
+	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 )
@@ -31,9 +31,16 @@ var (
 
 // STSProvider handles STS API operations.
 type STSProvider struct {
-	store       SessionStore
-	oidcIssuers map[string]string // issuer URL → JWKS URL (nil = skip verification)
-	jwksCache   *JWKSCache
+	store          SessionStore
+	oidcIssuers    map[string]string // issuer URL → JWKS URL (nil = skip verification)
+	jwksCache      *JWKSCache
+	callerResolver CallerResolver
+}
+
+// SetCallerResolver wires the credential resolver used by GetCallerIdentity
+// and GetSessionToken inheritance for long-term IAM-user/root callers.
+func (p *STSProvider) SetCallerResolver(resolver CallerResolver) {
+	p.callerResolver = resolver
 }
 
 // New constructs an STSProvider.
@@ -71,19 +78,21 @@ func (p *STSProvider) Reset(ctx context.Context) {
 
 // ─── handlers ─────────────────────────────────────────────────────────────────
 
-func (p *STSProvider) GetCallerIdentity(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	// nr.AccountID is already decoded correctly by IdentityEnricher (LSIA → account).
-	// Use it as-is for the Account field.
-
-	// Check if we have a stored session for this access key (LSIA/ASIA assumed-role creds).
+func (p *STSProvider) GetCallerIdentity(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	if nr.AccessKey != "" {
-		if sess, ok := p.store.GetSession(nr.AccessKey); ok && sess.RoleName != "" {
-			arnStr := awsarn.ResourceID("", nr.AccountID)("sts-assumed-role", sess.RoleName+"/"+sess.RoleSessionName)
-			return provider.OK(map[string]any{
-				"Account": nr.AccountID,
-				"Arn":     arnStr,
-				"UserId":  sess.RoleName + ":" + sess.RoleSessionName,
-			}), nil
+		if p.callerResolver != nil {
+			if caller, ok := p.callerResolver.ResolveCaller(ctx, nr.AccessKey, requestSessionToken(nr)); ok {
+				return provider.OK(map[string]any{
+					"Account": caller.Account,
+					"Arn":     caller.ARN,
+					"UserId":  caller.UserID,
+				}), nil
+			}
+		}
+		if sess, ok := p.store.GetSession(nr.AccessKey); ok {
+			if identity := sessionCallerIdentity(nr, sess); identity != nil {
+				return provider.OK(identity), nil
+			}
 		}
 	}
 
@@ -93,6 +102,80 @@ func (p *STSProvider) GetCallerIdentity(_ context.Context, nr *model.NormalizedR
 		"Arn":     nr.ResourceID("iam-root", ""),
 		"UserId":  nr.AccountID,
 	}), nil
+}
+
+func requestSessionToken(nr *model.NormalizedRequest) string {
+	if nr == nil || nr.Raw == nil {
+		return ""
+	}
+	if token := nr.Raw.Header.Get("X-Amz-Security-Token"); token != "" {
+		return token
+	}
+	return nr.Raw.URL.Query().Get("X-Amz-Security-Token")
+}
+
+func sessionCallerIdentity(nr *model.NormalizedRequest, sess SessionConfig) map[string]any {
+	account := sess.Account
+	if account == "" {
+		account = nr.AccountID
+	}
+	switch {
+	case sess.SessionKind == "assumed-role" || (sess.SessionKind == "" && (sess.RoleName != "" || sess.RoleArn != "")):
+		roleName := sess.RoleName
+		if roleName == "" {
+			roleName = roleNameFromARN(sess.RoleArn)
+		}
+		if roleName == "" {
+			return nil
+		}
+		arnStr := awsarn.ResourceID("", account)("sts-assumed-role", roleName+"/"+sess.RoleSessionName)
+		return map[string]any{
+			"Account": account,
+			"Arn":     arnStr,
+			"UserId":  roleName + ":" + sess.RoleSessionName,
+		}
+	case sess.SessionKind == "federated-user" || sess.FederatedUserName != "":
+		arnStr := awsarn.ResourceID("", account)("sts-federated-user", sess.FederatedUserName)
+		return map[string]any{
+			"Account": account,
+			"Arn":     arnStr,
+			"UserId":  account + ":" + sess.FederatedUserName,
+		}
+	case (sess.UserName != "" || sess.PrincipalArn != "") && !strings.HasSuffix(sess.PrincipalArn, ":root"):
+		arnStr := sess.PrincipalArn
+		if arnStr == "" {
+			arnStr = awsarn.ResourceID("", account)("iam-user", sess.UserName)
+		}
+		userID := sess.UserID
+		if userID == "" {
+			userID = sess.UserName
+		}
+		return map[string]any{
+			"Account": account,
+			"Arn":     arnStr,
+			"UserId":  userID,
+		}
+	case sess.SessionKind == "session-token" || strings.HasSuffix(sess.PrincipalArn, ":root"):
+		return map[string]any{
+			"Account": account,
+			"Arn":     awsarn.ResourceID("", account)("iam-root", ""),
+			"UserId":  account,
+		}
+	}
+	return nil
+}
+
+func roleNameFromARN(roleARN string) string {
+	if parsed, err := awsarn.Parse(roleARN); err == nil {
+		resource := parsed.Resource
+		if i := strings.Index(resource, "role/"); i >= 0 {
+			resource = resource[i+len("role/"):]
+		}
+		parts := strings.Split(resource, "/")
+		return parts[len(parts)-1]
+	}
+	parts := strings.Split(roleARN, "/")
+	return parts[len(parts)-1]
 }
 
 func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -136,6 +219,9 @@ func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest)
 	secretKey := randBase64(30)
 	sessionToken := randBase64(36)
 	expiry := clock.Now().Add(time.Duration(durationSecs) * time.Second)
+	policy := strParam(nr.Params, "Policy")
+	policyArns := stringListParam(nr.Params, "PolicyArns")
+	permissionsBoundary := strParam(nr.Params, "PermissionsBoundary")
 
 	// Resolve transitive tags from the caller's existing session.
 	callerKey := nr.AccessKey
@@ -192,15 +278,25 @@ func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest)
 		mergedTransitive = append(mergedTransitive, strings.ToLower(tk))
 	}
 
-	// Store session with identity and tag info.
-	_ = p.store.StoreSession(accessKey, SessionConfig{
-		Tags:            merged,
-		TransitiveTags:  mergedTransitive,
-		IAMContext:      map[string]any{},
-		Account:         targetAccount,
-		RoleName:        roleName,
-		RoleSessionName: sessionName,
-	})
+	// Store session with identity, credential material and tag info.
+	if err := p.persistSession(accessKey, SessionConfig{
+		Tags:                merged,
+		TransitiveTags:      mergedTransitive,
+		IAMContext:          map[string]any{},
+		Account:             targetAccount,
+		RoleName:            roleName,
+		RoleSessionName:     sessionName,
+		SecretAccessKey:     secretKey,
+		SessionToken:        sessionToken,
+		Expiration:          expiry,
+		SessionKind:         "assumed-role",
+		RoleArn:             roleArn,
+		Policy:              policy,
+		PolicyArns:          policyArns,
+		PermissionsBoundary: permissionsBoundary,
+	}); err != nil {
+		return nil, err
+	}
 
 	// AssumedRoleUser.Arn uses the TARGET account (fix for §11.1.2).
 	assumedArn := awsarn.ResourceID("", targetAccount)("sts-assumed-role", roleName+"/"+sessionName)
@@ -246,18 +342,30 @@ func (p *STSProvider) AssumeRoleWithWebIdentity(_ context.Context, nr *model.Nor
 		return nil, stsErr("InternalError", "credential mint failed: "+err.Error(), 500)
 	}
 	expiry := clock.Now().Add(time.Duration(durationSecs) * time.Second)
+	secretKey := randBase64(30)
+	sessionToken := randBase64(36)
 	assumedArn := awsarn.ResourceID("", targetAccount)("sts-assumed-role", roleName+"/"+sessionName)
-	_ = p.store.StoreSession(accessKey, SessionConfig{
-		Account:         targetAccount,
-		RoleName:        roleName,
-		RoleSessionName: sessionName,
-	})
+	if err := p.persistSession(accessKey, SessionConfig{
+		Account:             targetAccount,
+		RoleName:            roleName,
+		RoleSessionName:     sessionName,
+		SecretAccessKey:     secretKey,
+		SessionToken:        sessionToken,
+		Expiration:          expiry,
+		SessionKind:         "assumed-role",
+		RoleArn:             roleArn,
+		Policy:              strParam(nr.Params, "Policy"),
+		PolicyArns:          stringListParam(nr.Params, "PolicyArns"),
+		PermissionsBoundary: strParam(nr.Params, "PermissionsBoundary"),
+	}); err != nil {
+		return nil, err
+	}
 
 	return provider.OK(map[string]any{
 		"Credentials": map[string]any{
 			"AccessKeyId":     accessKey,
-			"SecretAccessKey": randBase64(30),
-			"SessionToken":    randBase64(36),
+			"SecretAccessKey": secretKey,
+			"SessionToken":    sessionToken,
 			"Expiration":      expiry.Format(time.RFC3339),
 		},
 		"AssumedRoleUser": map[string]any{
@@ -283,18 +391,30 @@ func (p *STSProvider) AssumeRoleWithSAML(_ context.Context, nr *model.Normalized
 		return nil, stsErr("InternalError", "credential mint failed: "+err.Error(), 500)
 	}
 	expiry := clock.Now().Add(time.Duration(durationSecs) * time.Second)
+	secretKey := randBase64(30)
+	sessionToken := randBase64(36)
 	assumedArn := awsarn.ResourceID("", targetAccount)("sts-assumed-role", roleName+"/saml-session")
-	_ = p.store.StoreSession(accessKey, SessionConfig{
-		Account:         targetAccount,
-		RoleName:        roleName,
-		RoleSessionName: "saml-session",
-	})
+	if err := p.persistSession(accessKey, SessionConfig{
+		Account:             targetAccount,
+		RoleName:            roleName,
+		RoleSessionName:     "saml-session",
+		SecretAccessKey:     secretKey,
+		SessionToken:        sessionToken,
+		Expiration:          expiry,
+		SessionKind:         "assumed-role",
+		RoleArn:             roleArn,
+		Policy:              strParam(nr.Params, "Policy"),
+		PolicyArns:          stringListParam(nr.Params, "PolicyArns"),
+		PermissionsBoundary: strParam(nr.Params, "PermissionsBoundary"),
+	}); err != nil {
+		return nil, err
+	}
 
 	return provider.OK(map[string]any{
 		"Credentials": map[string]any{
 			"AccessKeyId":     accessKey,
-			"SecretAccessKey": randBase64(30),
-			"SessionToken":    randBase64(36),
+			"SecretAccessKey": secretKey,
+			"SessionToken":    sessionToken,
 			"Expiration":      expiry.Format(time.RFC3339),
 		},
 		"AssumedRoleUser": map[string]any{
@@ -310,13 +430,38 @@ func (p *STSProvider) AssumeRoleWithSAML(_ context.Context, nr *model.Normalized
 	}), nil
 }
 
-func (p *STSProvider) GetSessionToken(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *STSProvider) GetSessionToken(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	durationSecs := intParam(nr.Params, "DurationSeconds", 43200)
 	if durationSecs < 900 || durationSecs > 129600 {
 		return nil, stsErr("ValidationError",
 			"1 validation error detected: Value at 'durationSeconds' failed to satisfy constraint: Member must have value greater than or equal to 900", 400)
 	}
 	creds := generateCredentials(durationSecs)
+	sessionCfg := SessionConfig{
+		Account:         nr.AccountID,
+		SecretAccessKey: creds.SecretAccessKey,
+		SessionToken:    creds.SessionToken,
+		Expiration:      creds.Expiration,
+		SessionKind:     "session-token",
+	}
+	if nr.AccessKey != "" {
+		if existing, ok := p.store.GetSession(nr.AccessKey); ok {
+			inheritSession(&sessionCfg, existing)
+			if sessionCfg.Account == "" {
+				sessionCfg.Account = nr.AccountID
+			}
+		} else if p.callerResolver != nil {
+			if caller, ok := p.callerResolver.ResolveCaller(ctx, nr.AccessKey, requestSessionToken(nr)); ok {
+				applyCallerToSession(&sessionCfg, caller)
+			}
+		}
+	}
+	if sessionCfg.Account == "" {
+		sessionCfg.Account = nr.AccountID
+	}
+	if err := p.persistSession(creds.AccessKeyId, sessionCfg); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{"Credentials": credMap(creds)}), nil
 }
 
@@ -328,9 +473,22 @@ func (p *STSProvider) GetFederationToken(_ context.Context, nr *model.Normalized
 	}
 	durationSecs := intParam(nr.Params, "DurationSeconds", 43200)
 	creds := generateCredentials(durationSecs)
+	policy := strParam(nr.Params, "Policy")
+	if err := p.persistSession(creds.AccessKeyId, SessionConfig{
+		Account:           nr.AccountID,
+		SecretAccessKey:   creds.SecretAccessKey,
+		SessionToken:      creds.SessionToken,
+		Expiration:        creds.Expiration,
+		SessionKind:       "federated-user",
+		FederatedUserName: name,
+		Policy:            policy,
+		PolicyArns:        stringListParam(nr.Params, "PolicyArns"),
+	}); err != nil {
+		return nil, err
+	}
 
 	policySize := 0
-	if policy := strParam(nr.Params, "Policy"); policy != "" {
+	if policy != "" {
 		policySize = (len(policy) * 100) / 2048
 		if policySize < 1 {
 			policySize = 1
@@ -463,6 +621,105 @@ func parseTags(params map[string]any, prefix string) []Tag {
 		tags = append(tags, Tag{Key: k, Value: v})
 	}
 	return tags
+}
+
+func (p *STSProvider) persistSession(accessKeyID string, cfg SessionConfig) error {
+	if p.store == nil {
+		return stsErr("InternalError", "session store unavailable", 500)
+	}
+	if err := p.store.StoreSession(accessKeyID, cfg); err != nil {
+		return stsErr("InternalError", "failed to persist session credentials", 500)
+	}
+	return nil
+}
+
+func inheritSession(dst *SessionConfig, src SessionConfig) {
+	if src.Account != "" {
+		dst.Account = src.Account
+	}
+	dst.RoleName = src.RoleName
+	dst.RoleSessionName = src.RoleSessionName
+	dst.RoleArn = src.RoleArn
+	dst.FederatedUserName = src.FederatedUserName
+	dst.UserName = src.UserName
+	dst.UserID = src.UserID
+	dst.PrincipalArn = src.PrincipalArn
+	dst.Policy = src.Policy
+	dst.PolicyArns = append([]string(nil), src.PolicyArns...)
+	dst.PermissionsBoundary = src.PermissionsBoundary
+	if src.Tags != nil {
+		dst.Tags = make(map[string]Tag, len(src.Tags))
+		for k, v := range src.Tags {
+			dst.Tags[k] = v
+		}
+	}
+	dst.TransitiveTags = append([]string(nil), src.TransitiveTags...)
+	if src.IAMContext != nil {
+		dst.IAMContext = make(map[string]any, len(src.IAMContext))
+		for k, v := range src.IAMContext {
+			dst.IAMContext[k] = v
+		}
+	}
+	if src.SessionKind != "" {
+		dst.SessionKind = src.SessionKind
+	}
+}
+
+func applyCallerToSession(cfg *SessionConfig, caller CallerIdentity) {
+	if caller.Account != "" {
+		cfg.Account = caller.Account
+	}
+	if caller.Kind == "root" {
+		cfg.SessionKind = "session-token"
+		return
+	}
+	cfg.UserName = caller.UserName
+	cfg.UserID = caller.UserID
+	cfg.PrincipalArn = caller.ARN
+	cfg.RoleName = caller.RoleName
+	cfg.RoleSessionName = caller.RoleSessionName
+	cfg.RoleArn = caller.RoleArn
+	cfg.FederatedUserName = caller.FederatedUserName
+	cfg.Policy = caller.Policy
+	cfg.PolicyArns = append([]string(nil), caller.PolicyArns...)
+	cfg.PermissionsBoundary = caller.PermissionsBoundary
+	switch caller.Kind {
+	case "assumed-role":
+		cfg.SessionKind = "assumed-role"
+	case "federated-user":
+		cfg.SessionKind = "federated-user"
+	default:
+		cfg.SessionKind = "session-token"
+	}
+}
+
+// stringListParam reads a JSON []any of strings or a simple string slice
+// parameter (for example PolicyArns) into []string.
+func stringListParam(params map[string]any, key string) []string {
+	raw, ok := params[key]
+	if !ok {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return append([]string(nil), v...)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			switch s := item.(type) {
+			case string:
+				if s != "" {
+					out = append(out, s)
+				}
+			case map[string]any:
+				if s, ok := s["arn"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // parseStringList reads TransitiveTagKeys.member.N from Query params or a JSON []string.

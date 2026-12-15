@@ -8,6 +8,7 @@ import (
 
 	"jaiscloud/internal/adapter"
 	"jaiscloud/internal/aws/arn"
+	"jaiscloud/internal/aws/auth"
 	"jaiscloud/internal/aws/identity"
 	"jaiscloud/internal/model"
 )
@@ -15,11 +16,18 @@ import (
 // AWSAdapter routes incoming HTTP requests to the appropriate service codec.
 // Implements adapter.CloudAdapter.
 type AWSAdapter struct {
-	codecs map[string]adapter.Codec // keyed by service name, e.g. "sqs"
+	codecs   map[string]adapter.Codec // keyed by service name, e.g. "sqs"
+	verifier *auth.Verifier           // nil while signature validation is disabled
 }
 
 func NewAdapter(codecs map[string]adapter.Codec) *AWSAdapter {
 	return &AWSAdapter{codecs: codecs}
+}
+
+// SetSignatureValidator enables opt-in AWS SigV4 authentication. A nil
+// verifier leaves request servicing byte-for-byte unchanged.
+func (a *AWSAdapter) SetSignatureValidator(v *auth.Verifier) {
+	a.verifier = v
 }
 
 // Cloud implements adapter.CloudAdapter.
@@ -67,6 +75,42 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 		slog.Error("aws: no codec for service", "service", service, "err", err)
 		return nil, nil, err
 	}
+	if a.verifier != nil && !s3ChunkedUpload(service, r) {
+		opts := auth.VerifyOptions{ExpectedService: service, Body: body}
+		if service == "s3" && body == nil && r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") == "" {
+			// The gateway left this streaming PUT body unread. Verify the
+			// signature from the signed declared payload hash when present; an
+			// ordinary non-chunked upload without one cannot be authenticated
+			// without consuming the stream, so fail closed.
+			declared := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256"))
+			if declared != "" {
+				opts.BodyHash = declared
+			} else if r.ContentLength != 0 {
+				aerr := &auth.Error{
+					Kind:    auth.KindIncomplete,
+					Message: "Streaming S3 upload requires a signed X-Amz-Content-Sha256 payload hash.",
+					Reason:  "missing_declared_payload_hash",
+				}
+				pe := authErrorToProviderError(aerr, service, r)
+				logAuthFailure(r, service, aerr, pe)
+				return nil, wrapAuthErrorCodec(codec, r, body, service), pe
+			}
+		}
+		cred, aerr := a.verifier.VerifyRequest(r.Context(), r, opts)
+		if aerr != nil {
+			pe := authErrorToProviderError(aerr, service, r)
+			logAuthFailure(r, service, aerr, pe)
+			return nil, wrapAuthErrorCodec(codec, r, body, service), pe
+		}
+		if cred != nil {
+			*r = *r.WithContext(auth.ContextWithCredential(r.Context(), cred))
+			slog.Debug("aws: request authenticated",
+				"service", service,
+				"principal_kind", string(cred.Kind),
+				"account", cred.AccountID,
+			)
+		}
+	}
 	nr, err := codec.Decode(r, body)
 	if err != nil {
 		slog.Error("aws: decode failed", "service", service, "err", err,
@@ -83,7 +127,34 @@ func (a *AWSAdapter) EnrichRequest(r *http.Request, defaultRegion, defaultAccoun
 	accountID = ident.AccountID
 	region = identity.NormaliseRegion(ident.Region, defaultRegion)
 	accessKey = ident.AccessKey
+	// With signature validation enabled a request that authenticated as an IAM
+	// access key or STS session routes to that credential's account. This only
+	// applies to SigV4 requests; unsigned/legacy routing keeps its exact
+	// pre-validation behavior.
+	if a.verifier != nil {
+		if cred, ok := auth.CredentialFromContext(r.Context()); ok {
+			if cred.AccountID != "" {
+				accountID = cred.AccountID
+			}
+		} else if a.verifier.Resolver != nil && accessKey != "" && isSigV4Request(r) {
+			token := r.Header.Get("X-Amz-Security-Token")
+			if token == "" {
+				token = r.URL.Query().Get("X-Amz-Security-Token")
+			}
+			if cred, aerr := a.verifier.Resolver.Resolve(r.Context(), accessKey, token); aerr == nil && cred.AccountID != "" {
+				accountID = cred.AccountID
+			}
+		}
+	}
 	return
+}
+
+func isSigV4Request(r *http.Request) bool {
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(r.Header.Get("Authorization"))), auth.AlgorithmSigV4) {
+		return true
+	}
+	q := r.URL.Query()
+	return q.Get("X-Amz-Credential") != "" || q.Get("X-Amz-Signature") != ""
 }
 
 // AuthorizeRequest implements gateway.RequestAuthorizer as a no-op until the
