@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 
 	awsarn "jaiscloud/internal/aws/arn"
@@ -407,9 +408,44 @@ func (p *ParameterProvider) GetParametersByPath(ctx context.Context, nr *model.N
 	}
 	nextToken, _ := nr.Params["NextToken"].(string)
 
+	filters, ferr := parseGetParametersByPathFilters(nr.Params)
+	if ferr != nil {
+		return nil, ferr
+	}
+
 	entries, err := p.store.ListParameters(ctx, nr.AccountID, path, recursive)
 	if err != nil {
 		return nil, fmt.Errorf("ssm: get parameters by path: %w", err)
+	}
+	entries, err = p.applyGetParametersByPathFilters(ctx, nr.AccountID, entries, filters)
+	if err != nil {
+		return nil, err
+	}
+	// AWS returns a stable hierarchy order; deterministic ordering is also
+	// required for pagination over per-parameter authorization filtering.
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Name != entries[j].Name {
+			return entries[i].Name < entries[j].Name
+		}
+		return entries[i].Version < entries[j].Version
+	})
+
+	// The request-level filter authorizes ssm:GetParametersByPath on the
+	// path/subtree wildcard ARN. Re-check each returned parameter against its
+	// own ARN so a parameter-level explicit deny, identity policy or resource
+	// policy applies during listing. Denied entries are omitted (the response
+	// has no per-entry error member) and are never decrypted. Flag-off keeps
+	// AuthorizeResource nil and preserves prior behavior.
+	if nr != nil && nr.AuthorizeResource != nil {
+		authorized := make([]ParameterEntry, 0, len(entries))
+		for _, e := range entries {
+			arn := parameterARN(nr, e.Name)
+			if allowed, _ := nr.AuthorizeResource(ctx, "ssm:GetParametersByPath", arn); !allowed {
+				continue
+			}
+			authorized = append(authorized, e)
+		}
+		entries = authorized
 	}
 
 	page, newToken, err := pagination.Paginate(entries, maxResults, nextToken, "GetParametersByPath")
@@ -417,7 +453,7 @@ func (p *ParameterProvider) GetParametersByPath(ctx context.Context, nr *model.N
 		return nil, model.NewProviderError("InvalidNextToken", err.Error(), 400)
 	}
 
-	var items []map[string]any
+	items := make([]map[string]any, 0, len(page))
 	for _, e := range page {
 		value, err := p.decryptValue(ctx, nr, e, withDecryption)
 		if err != nil {
@@ -430,6 +466,159 @@ func (p *ParameterProvider) GetParametersByPath(ctx context.Context, nr *model.N
 		resp["NextToken"] = newToken
 	}
 	return provider.OK(resp), nil
+}
+
+const getParametersByPathFilterOptionMessage = "The specified filter option isn't valid. Valid options are Equals and BeginsWith. For Path filter, valid options are Recursive and OneLevel."
+const getParametersByPathFilterValueMessage = "The filter value isn't valid. Verify the value and try again."
+
+// parseGetParametersByPathFilters validates ParameterFilters for
+// GetParametersByPath. AWS accepts only Type, KeyId and Label for this
+// operation (Name, Path, Tier, tag:* and DataType are rejected with
+// InvalidFilterKey), Equals/BeginsWith options (Label only Equals), and at
+// least one value.
+func parseGetParametersByPathFilters(params map[string]any) ([]ParameterFilter, error) {
+	raw := parseParameterFilters(params)
+	out := make([]ParameterFilter, 0, len(raw))
+	for _, f := range raw {
+		switch f.Key {
+		case "Type", "KeyId", "Label":
+		default:
+			return nil, model.NewProviderError("InvalidFilterKey", "The specified key isn't valid.", 400)
+		}
+		opt := f.Option
+		if opt == "" {
+			opt = "Equals"
+		}
+		if f.Key == "Label" {
+			if opt != "Equals" {
+				return nil, model.NewProviderError("InvalidFilterOption", getParametersByPathFilterOptionMessage, 400)
+			}
+		} else if opt != "Equals" && opt != "BeginsWith" {
+			return nil, model.NewProviderError("InvalidFilterOption", getParametersByPathFilterOptionMessage, 400)
+		}
+		if len(f.Values) == 0 {
+			return nil, model.NewProviderError("InvalidFilterValue", getParametersByPathFilterValueMessage, 400)
+		}
+		f.Option = opt
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+func (p *ParameterProvider) applyGetParametersByPathFilters(ctx context.Context, accountID string, entries []ParameterEntry, filters []ParameterFilter) ([]ParameterEntry, error) {
+	if len(filters) == 0 {
+		return entries, nil
+	}
+	var labelFilters, fieldFilters []ParameterFilter
+	for _, f := range filters {
+		if f.Key == "Label" {
+			labelFilters = append(labelFilters, f)
+		} else {
+			fieldFilters = append(fieldFilters, f)
+		}
+	}
+	if len(labelFilters) == 0 {
+		out := make([]ParameterEntry, 0, len(entries))
+		for _, e := range entries {
+			if matchesGetParametersByPathFieldFilters(e, fieldFilters) {
+				out = append(out, e)
+			}
+		}
+		return out, nil
+	}
+	// Label filters select versions, including historical versions whose
+	// labels still match. Non-label filters apply to the selected version's
+	// metadata.
+	out := make([]ParameterEntry, 0, len(entries))
+	for _, e := range entries {
+		if matchesGetParametersByPathFieldFilters(e, fieldFilters) {
+			labels, err := p.store.GetLabelsByVersion(ctx, accountID, e.Name, e.Version)
+			if err != nil {
+				return nil, fmt.Errorf("ssm: list parameter labels: %w", err)
+			}
+			if matchesGetParametersByPathLabelFilters(labels, labelFilters) {
+				out = append(out, e)
+			}
+		}
+		history, err := p.store.GetParameterHistory(ctx, accountID, e.Name)
+		if err != nil && !errors.Is(err, ErrParameterNotFound) {
+			return nil, fmt.Errorf("ssm: list parameter history: %w", err)
+		}
+		for i := len(history) - 1; i >= 0; i-- {
+			h := history[i]
+			cand := e
+			cand.Version = h.Version
+			cand.Type = h.Type
+			cand.KMSKeyID = h.KMSKeyID
+			cand.Value = h.Value
+			if !matchesGetParametersByPathFieldFilters(cand, fieldFilters) {
+				continue
+			}
+			labels, err := p.store.GetLabelsByVersion(ctx, accountID, e.Name, h.Version)
+			if err != nil {
+				return nil, fmt.Errorf("ssm: list parameter labels: %w", err)
+			}
+			if matchesGetParametersByPathLabelFilters(labels, labelFilters) {
+				out = append(out, cand)
+			}
+		}
+	}
+	return out, nil
+}
+
+func matchesGetParametersByPathFieldFilters(e ParameterEntry, filters []ParameterFilter) bool {
+	for _, f := range filters {
+		var field string
+		switch f.Key {
+		case "Type":
+			field = e.Type
+		case "KeyId":
+			field = e.KMSKeyID
+		default:
+			continue
+		}
+		matched := false
+		for _, want := range f.Values {
+			switch f.Option {
+			case "BeginsWith":
+				if strings.HasPrefix(field, want) {
+					matched = true
+				}
+			default:
+				if field == want {
+					matched = true
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesGetParametersByPathLabelFilters(labels []string, filters []ParameterFilter) bool {
+	for _, f := range filters {
+		matched := false
+		for _, want := range f.Values {
+			for _, got := range labels {
+				if got == want {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *ParameterProvider) DeleteParameter(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

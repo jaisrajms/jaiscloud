@@ -1154,6 +1154,28 @@ resource policies with cross-account and service-principal rules:
   encryption/decryption evaluates `kms:Encrypt`/`kms:GenerateDataKey` and
   `kms:Decrypt` with `kms:EncryptionContext:PARAMETER_ARN` and the SSM
   `kms:ViaService`; missing/disabled keys return `InvalidKeyId`.
+  `GetParametersByPath` first authorizes `ssm:GetParametersByPath` on the
+  path/subtree wildcard ARN, then re-checks each returned parameter against its
+  own exact parameter ARN (identity/session/boundary policies, the parameter's
+  resource policy, tags and conditions, with explicit deny winning). Denied
+  parameters are omitted from `Parameters` (the response has no per-entry error
+  member) and are never decrypted, so denied values do not leak or trigger KMS
+  calls; a path-level explicit deny still fails the whole request with
+  `AccessDeniedException`, and allowed SecureStrings still require
+  `kms:Decrypt`. `MaxResults`/`NextToken` paginate the deterministic
+  name-sorted, filtered, authorized result set. `ParameterFilters` supports the
+  AWS GetParametersByPath keys `Type`, `KeyId` and `Label` (`Equals`/
+  `BeginsWith`; `Label` only `Equals`; OR within values, AND across filters,
+  including historical labeled versions for `Label`); unsupported keys
+  including `Tier`, `Name`, `Path`, `tag:*` and `DataType` return
+  `InvalidFilterKey`, invalid options return `InvalidFilterOption`, and missing
+  filter values return `InvalidFilterValue`. AWS documents
+  `GetParametersByPath` as path-level authorization only (a parameter-level
+  deny for another action does not filter path results); jaiscloud additionally
+  evaluates each returned parameter's own `ssm:GetParametersByPath`
+  ARN/resource policy and omits entries denied at that level. Parameter
+  resource-policy updates and deletions are read from the store on each
+  listing, so they take effect immediately.
 
 Resource-policy providers implement one shared registry consumed by the policy
 evaluator (`authz.ResourcePolicyRegistry`, with the namespaced
@@ -1246,9 +1268,7 @@ names an account.
 Known gaps in this wave: `returnedOnlyIf` response-field filtering is not
 implemented for data services; DynamoDB PartiQL and fine-grained
 `dynamodb:LeadingKeys` condition extraction are partial; SSM document
-resource policies are not implemented and `GetParametersByPath` authorizes the
-subtree wildcard ARN rather than evaluating per-parameter resource policies
-during listing; Kinesis provider full mode (`NewFull`, backed by kinesis-mock)
+resource policies are not implemented; Kinesis provider full mode (`NewFull`, backed by kinesis-mock)
 proxies stream state to the external backend, while its local resource-policy
 store and iterator resolver only see the in-process store; CloudWatch Logs
 log-group/stream/tag state remains in the provider's single global in-memory
@@ -1801,9 +1821,8 @@ not be read as covering them:
 - **Condition/resource-resolution limitations:** API Gateway
   `apigateway:Resource/*` keys are not resolved from stored state; DynamoDB
   PartiQL and fine-grained `dynamodb:LeadingKeys` extraction are partial; SSM
-  document resource policies are not implemented and `GetParametersByPath`
-  authorizes the subtree wildcard ARN rather than evaluating per-parameter
-  resource policies during listing; `ssm` `/aws/reference/secretsmanager/`
+  document resource policies are not implemented; `ssm`
+  `/aws/reference/secretsmanager/`
   fetches check caller permission on the resolved secret; Kinesis full mode
   (`NewFull`) proxies stream state to its external backend while local
   resource-policy/iterator resolution only sees the in-process store;

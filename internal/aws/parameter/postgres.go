@@ -215,10 +215,12 @@ func (s *PostgresParameterStore) GetParameterHistory(ctx context.Context, accoun
 			return nil, err
 		}
 		var meta struct {
-			Type string `json:"type"`
+			Type     string `json:"type"`
+			KMSKeyID string `json:"kms_key_id"`
 		}
 		_ = json.Unmarshal(data, &meta)
 		h.Type = meta.Type
+		h.KMSKeyID = meta.KMSKeyID
 		out = append(out, h)
 	}
 	return out, rows.Err()
@@ -461,8 +463,8 @@ func (s *PostgresParameterStore) UnlabelParameterVersion(ctx context.Context, ac
 	}
 	_, err := s.pool.Exec(ctx,
 		`DELETE FROM jc_ssm_parameter_labels
-		 WHERE parameter_name=$1 AND version=$2 AND label=ANY($3)`,
-		name, version, labels,
+		 WHERE account_id=$1 AND parameter_name=$2 AND version=$3 AND label=ANY($4)`,
+		accountID, name, version, labels,
 	)
 	return err
 }
@@ -470,9 +472,9 @@ func (s *PostgresParameterStore) UnlabelParameterVersion(ctx context.Context, ac
 func (s *PostgresParameterStore) GetLabelsByVersion(ctx context.Context, accountID, name string, version int64) ([]string, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT label FROM jc_ssm_parameter_labels
-		 WHERE parameter_name=$1 AND version=$2
+		 WHERE account_id=$1 AND parameter_name=$2 AND version=$3
 		 ORDER BY label`,
-		name, version,
+		accountID, name, version,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("ssm postgres: get labels: %w", err)
