@@ -216,7 +216,7 @@ JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
         demo-sdk-tour-streaming \
         test-gcp-differential record-gcp-differential record-gcp-differential-grpc \
         test-gcp-differential-bigquery record-gcp-differential-bigquery \
-        test-aws-terraform \
+        test-aws-terraform aws-iamdata aws-iamdata-check \
         test-gcp-terraform test-gcp-terraform-all test-gcp-terraform-lifecycle test-gcp-terraform-patterns test-gcp-terraform-pattern test-gcp-opentofu test-gcp-terraform-pubsub test-gcp-terraform-pubsub-topic test-gcp-terraform-storage test-gcp-terraform-memorystore test-gcp-terraform-functions test-gcp-terraform-clouddns test-gcp-terraform-cloud-operations test-gcp-terraform-kms test-gcp-terraform-firestore test-gcp-terraform-cloudrun test-gcp-terraform-bigquery test-gcp-terraform-secret-manager test-gcp-terraform-workflows test-gcp-terraform-scheduler test-gcp-terraform-tasks test-gcp-terraform-dataproc test-gcp-terraform-service-accounts test-gcp-terraform-iam test-gcp-terraform-sql-db test-gcp-terraform-gke test-gcp-terraform-datastore test-gcp-terraform-plan-only \
         gen-gcp-fidelity-matrix check-gcp-fidelity-matrix ga-check \
         gen-gcp-field-coverage gen-gcp-reference-coverage check-gcp-field-coverage \
@@ -494,6 +494,14 @@ aws-conformance: ## Regenerate docs/aws/conformance/{inventory.csv,gap-report.md
 
 test-aws-conformance: ## Run the AWS conformance scanner unit tests
 	go test -race ./tools/awsconformance/
+
+aws-iamdata: ## Regenerate embedded AWS IAM data tables from pinned AWS sources (network)
+	python3 tools/aws/iamdata/generate.py
+
+aws-iamdata-check: ## Validate embedded AWS IAM data tables, generator tests and Go loader tests (offline)
+	python3 -B tools/aws/iamdata/generate.py --check
+	python3 -B -m unittest discover -s tools/aws/iamdata -p 'test_*.py'
+	go test ./internal/aws/authz/data/ -count=1
 
 test-sdk: ## Plugin SDK (nested module sdk/): vet + race tests
 	cd sdk && go vet ./... && go test -race -count=1 ./...

@@ -1,0 +1,3462 @@
+{
+  "_source": {
+    "botocoreSource": "pinned-wheel",
+    "botocoreVersion": "1.44.22",
+    "botocoreWheel": "https://files.pythonhosted.org/packages/86/20/8221d03c7af7a8f8a6f323858938fdcd63ec81cbff7de9409a360f3b1834/botocore-1.44.22-py3-none-any.whl",
+    "botocoreWheelSha256": "fa327eefd8859c23fd0c0bc9868044f7ae60c180044c88fca077f54d37679d54",
+    "generator": "tools/aws/iamdata/generate.py",
+    "note": "Service condition keys whose value is read from a request member, matched by member name against the botocore request shape. Service-documentation-specific formats (aliases, formatted values, maps and ARNs given by name) are deferred; see the package README.",
+    "retrieved": "2026-12-15",
+    "serviceReference": "https://servicereference.us-east-1.amazonaws.com/"
+  },
+  "actions": {
+    "acm-pca:CreateCertificateAuthorityReplica": [
+      "acm-pca:ReplicaRegion"
+    ],
+    "acm-pca:IssueCertificate": [
+      "acm-pca:TemplateArn"
+    ],
+    "acm:RequestCertificate": [
+      "acm:Export",
+      "acm:KeyAlgorithm",
+      "acm:ValidationMethod"
+    ],
+    "acm:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "acm:UpdateCertificateOptions": [
+      "acm:ValidationMethod"
+    ],
+    "apigateway:DELETE": [
+      "aws:TagKeys"
+    ],
+    "apigateway:PATCH": [
+      "aws:TagKeys"
+    ],
+    "athena:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "backup:AssociateBackupVaultMpaApprovalTeam": [
+      "backup:MpaApprovalTeamArn"
+    ],
+    "backup:CreateLogicallyAirGappedBackupVault": [
+      "backup:MaxRetentionDays",
+      "backup:MinRetentionDays"
+    ],
+    "backup:CreateReportPlan": [
+      "backup:FrameworkArns"
+    ],
+    "backup:PutBackupVaultLockConfiguration": [
+      "backup:ChangeableForDays",
+      "backup:MaxRetentionDays",
+      "backup:MinRetentionDays"
+    ],
+    "backup:UpdateRecoveryPointIndexSettings": [
+      "backup:Index"
+    ],
+    "backup:UpdateReportPlan": [
+      "backup:FrameworkArns"
+    ],
+    "cloudformation:ContinueUpdateRollback": [
+      "cloudformation:RoleArn"
+    ],
+    "cloudformation:CreateChangeSet": [
+      "cloudformation:ChangeSetName",
+      "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
+      "cloudformation:RoleArn",
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:CreateStack": [
+      "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
+      "cloudformation:RoleArn",
+      "cloudformation:StackPolicyUrl",
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:CreateStackSet": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:DeleteChangeSet": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:DeleteStack": [
+      "cloudformation:RoleArn"
+    ],
+    "cloudformation:DescribeChangeSet": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:DescribeChangeSetHooks": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:EstimateTemplateCost": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:ExecuteChangeSet": [
+      "cloudformation:ChangeSetName"
+    ],
+    "cloudformation:GetTemplateSummary": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:ListAllHookResults": [
+      "cloudformation:TypeArn"
+    ],
+    "cloudformation:RollbackStack": [
+      "cloudformation:RoleArn"
+    ],
+    "cloudformation:SetStackPolicy": [
+      "cloudformation:StackPolicyUrl"
+    ],
+    "cloudformation:UpdateStack": [
+      "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
+      "cloudformation:RoleArn",
+      "cloudformation:StackPolicyUrl",
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:UpdateStackSet": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudformation:ValidateTemplate": [
+      "cloudformation:TemplateUrl"
+    ],
+    "cloudwatch:CreateResourceMetricsConfiguration": [
+      "cloudwatch:ResourceArn"
+    ],
+    "cloudwatch:DeleteResourceMetricsConfiguration": [
+      "cloudwatch:ResourceArn"
+    ],
+    "cloudwatch:GetResourceMetricsConfiguration": [
+      "cloudwatch:ResourceArn"
+    ],
+    "cloudwatch:PutCompositeAlarm": [
+      "cloudwatch:AlarmActions"
+    ],
+    "cloudwatch:PutLogAlarm": [
+      "cloudwatch:AlarmActions"
+    ],
+    "cloudwatch:PutMetricAlarm": [
+      "cloudwatch:AlarmActions"
+    ],
+    "cloudwatch:PutMetricData": [
+      "cloudwatch:namespace"
+    ],
+    "cloudwatch:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cloudwatch:UpdateResourceMetricsConfiguration": [
+      "cloudwatch:ResourceArn"
+    ],
+    "cognito-identity:GetId": [
+      "cognito-identity-auth:AccountId",
+      "cognito-identity-unauth:AccountId"
+    ],
+    "cognito-identity:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "cognito-idp:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "config:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "dynamodb:BatchGetItem": [
+      "dynamodb:ReturnConsumedCapacity"
+    ],
+    "dynamodb:BatchWriteItem": [
+      "dynamodb:ReturnConsumedCapacity"
+    ],
+    "dynamodb:ConditionCheckItem": [
+      "dynamodb:ReturnConsumedCapacity"
+    ],
+    "dynamodb:DeleteItem": [
+      "dynamodb:ReturnConsumedCapacity",
+      "dynamodb:ReturnValues"
+    ],
+    "dynamodb:GetItem": [
+      "dynamodb:ReturnConsumedCapacity"
+    ],
+    "dynamodb:PutItem": [
+      "dynamodb:ReturnConsumedCapacity",
+      "dynamodb:ReturnValues"
+    ],
+    "dynamodb:Query": [
+      "dynamodb:ReturnConsumedCapacity",
+      "dynamodb:Select"
+    ],
+    "dynamodb:Scan": [
+      "dynamodb:ReturnConsumedCapacity",
+      "dynamodb:Select"
+    ],
+    "dynamodb:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "dynamodb:UpdateItem": [
+      "dynamodb:ReturnConsumedCapacity",
+      "dynamodb:ReturnValues"
+    ],
+    "ecr:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "ecs:CreateCapacityProvider": [
+      "ecs:instance-metadata-tags-propagation",
+      "ecs:propagate-tags"
+    ],
+    "ecs:CreateCluster": [
+      "ecs:capacity-provider"
+    ],
+    "ecs:CreateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:propagate-tags"
+    ],
+    "ecs:CreateGateway": [
+      "ecs:propagate-tags"
+    ],
+    "ecs:CreateService": [
+      "ecs:capacity-provider",
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:namespace",
+      "ecs:propagate-tags",
+      "ecs:task-definition"
+    ],
+    "ecs:CreateTaskSet": [
+      "ecs:capacity-provider",
+      "ecs:cluster",
+      "ecs:service",
+      "ecs:task-definition"
+    ],
+    "ecs:DeleteAttributes": [
+      "ecs:cluster"
+    ],
+    "ecs:DeleteService": [
+      "ecs:cluster"
+    ],
+    "ecs:DeleteTaskSet": [
+      "ecs:cluster",
+      "ecs:service"
+    ],
+    "ecs:DescribeContainerInstances": [
+      "ecs:cluster"
+    ],
+    "ecs:DescribeServices": [
+      "ecs:cluster"
+    ],
+    "ecs:DescribeTaskSets": [
+      "ecs:cluster",
+      "ecs:service"
+    ],
+    "ecs:DescribeTasks": [
+      "ecs:cluster"
+    ],
+    "ecs:ExecuteCommand": [
+      "ecs:cluster",
+      "ecs:task"
+    ],
+    "ecs:GetTaskProtection": [
+      "ecs:cluster"
+    ],
+    "ecs:ListServices": [
+      "ecs:cluster"
+    ],
+    "ecs:ListServicesByNamespace": [
+      "ecs:namespace"
+    ],
+    "ecs:ListTasks": [
+      "ecs:cluster"
+    ],
+    "ecs:PutAttributes": [
+      "ecs:cluster"
+    ],
+    "ecs:PutClusterCapacityProviders": [
+      "ecs:capacity-provider"
+    ],
+    "ecs:RegisterDaemonTaskDefinition": [
+      "ecs:privileged"
+    ],
+    "ecs:RegisterTaskDefinition": [
+      "ecs:privileged"
+    ],
+    "ecs:RunTask": [
+      "ecs:capacity-provider",
+      "ecs:cluster",
+      "ecs:enable-execute-command"
+    ],
+    "ecs:StartTask": [
+      "ecs:cluster",
+      "ecs:container-instances",
+      "ecs:enable-execute-command"
+    ],
+    "ecs:StopTask": [
+      "ecs:cluster"
+    ],
+    "ecs:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "ecs:UpdateCapacityProvider": [
+      "ecs:instance-metadata-tags-propagation",
+      "ecs:propagate-tags"
+    ],
+    "ecs:UpdateContainerAgent": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateContainerInstancesState": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateDaemon": [
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:propagate-tags"
+    ],
+    "ecs:UpdateGateway": [
+      "ecs:propagate-tags"
+    ],
+    "ecs:UpdateService": [
+      "ecs:capacity-provider",
+      "ecs:enable-ecs-managed-tags",
+      "ecs:enable-execute-command",
+      "ecs:namespace",
+      "ecs:propagate-tags",
+      "ecs:task-definition"
+    ],
+    "ecs:UpdateServicePrimaryTaskSet": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateTaskProtection": [
+      "ecs:cluster"
+    ],
+    "ecs:UpdateTaskSet": [
+      "ecs:cluster",
+      "ecs:service"
+    ],
+    "eks:AssociateAccessPolicy": [
+      "eks:namespaces",
+      "eks:policyArn"
+    ],
+    "eks:AssociateIdentityProviderConfig": [
+      "eks:clientId",
+      "eks:issuerUrl"
+    ],
+    "eks:CreateAccessEntry": [
+      "eks:kubernetesGroups",
+      "eks:principalArn",
+      "eks:username"
+    ],
+    "eks:CreateCluster": [
+      "eks:authenticationMode",
+      "eks:bootstrapClusterCreatorAdminPermissions",
+      "eks:bootstrapSelfManagedAddons",
+      "eks:controlPlaneEgressMode",
+      "eks:deletionProtection",
+      "eks:endpointPrivateAccess",
+      "eks:endpointPublicAccess",
+      "eks:supportType"
+    ],
+    "eks:DisassociateAccessPolicy": [
+      "eks:policyArn"
+    ],
+    "eks:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "eks:UpdateClusterConfig": [
+      "eks:authenticationMode",
+      "eks:controlPlaneEgressMode",
+      "eks:deletionProtection",
+      "eks:endpointPrivateAccess",
+      "eks:endpointPublicAccess",
+      "eks:supportType"
+    ],
+    "elasticache:CopySnapshot": [
+      "elasticache:KmsKeyId"
+    ],
+    "elasticache:CreateCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:DeleteCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:ModifyCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticache:ModifyGlobalReplicationGroup": [
+      "elasticache:AutomaticFailoverEnabled",
+      "elasticache:CacheNodeType",
+      "elasticache:EngineVersion"
+    ],
+    "elasticache:RemoveTagsFromResource": [
+      "aws:TagKeys"
+    ],
+    "elasticache:ResetCacheParameterGroup": [
+      "elasticache:CacheParameterGroupName"
+    ],
+    "elasticloadbalancing:CreateLoadBalancer": [
+      "elasticloadbalancing:Scheme"
+    ],
+    "elasticloadbalancing:RemoveTags": [
+      "aws:TagKeys"
+    ],
+    "elasticmapreduce:AddJobFlowSteps": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "elasticmapreduce:GetClusterSessionCredentials": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "elasticmapreduce:RemoveTags": [
+      "aws:TagKeys"
+    ],
+    "elasticmapreduce:StartSession": [
+      "elasticmapreduce:ExecutionRoleArn"
+    ],
+    "emr-containers:CreateManagedEndpoint": [
+      "emr-containers:ExecutionRoleArn"
+    ],
+    "emr-containers:StartJobRun": [
+      "emr-containers:ExecutionRoleArn"
+    ],
+    "emr-containers:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "events:CreateEndpoint": [
+      "events:EventBusArn"
+    ],
+    "events:PutEvents": [
+      "events:detail-type",
+      "events:source"
+    ],
+    "events:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "events:UpdateEndpoint": [
+      "events:EventBusArn"
+    ],
+    "firehose:UntagDeliveryStream": [
+      "aws:TagKeys"
+    ],
+    "glue:CreateConnection": [
+      "glue:ConnectionType"
+    ],
+    "glue:UpdateConnection": [
+      "glue:ConnectionType"
+    ],
+    "iam:AttachGroupPolicy": [
+      "iam:PolicyARN"
+    ],
+    "iam:AttachRolePolicy": [
+      "iam:PolicyARN"
+    ],
+    "iam:AttachUserPolicy": [
+      "iam:PolicyARN"
+    ],
+    "iam:CreateDelegationRequest": [
+      "iam:NotificationChannel"
+    ],
+    "iam:CreateRole": [
+      "iam:PermissionsBoundary"
+    ],
+    "iam:CreateServiceLinkedRole": [
+      "iam:AWSServiceName"
+    ],
+    "iam:CreateUser": [
+      "iam:PermissionsBoundary"
+    ],
+    "iam:DetachGroupPolicy": [
+      "iam:PolicyARN"
+    ],
+    "iam:DetachRolePolicy": [
+      "iam:PolicyARN"
+    ],
+    "iam:DetachUserPolicy": [
+      "iam:PolicyARN"
+    ],
+    "iam:GenerateOrganizationsAccessReport": [
+      "iam:OrganizationsPolicyId"
+    ],
+    "iam:PutRolePermissionsBoundary": [
+      "iam:PermissionsBoundary"
+    ],
+    "iam:PutUserPermissionsBoundary": [
+      "iam:PermissionsBoundary"
+    ],
+    "iam:UntagInstanceProfile": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagMFADevice": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagOpenIDConnectProvider": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagPolicy": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagRole": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagSAMLProvider": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagServerCertificate": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagUser": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagWorkloadIdentityProvider": [
+      "aws:TagKeys"
+    ],
+    "iam:UntagWorkloadIdentityTemplate": [
+      "aws:TagKeys"
+    ],
+    "kms:CreateGrant": [
+      "kms:GranteePrincipal",
+      "kms:GranteeServicePrincipal",
+      "kms:RetiringPrincipal",
+      "kms:RetiringServicePrincipal"
+    ],
+    "kms:CreateKey": [
+      "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:KeySpec",
+      "kms:KeyUsage",
+      "kms:MultiRegion"
+    ],
+    "kms:Decapsulate": [
+      "kms:EncapsulationAlgorithm"
+    ],
+    "kms:Decrypt": [
+      "kms:EncryptionAlgorithm"
+    ],
+    "kms:DeriveSharedSecret": [
+      "kms:KeyAgreementAlgorithm"
+    ],
+    "kms:EnableKeyRotation": [
+      "kms:RotationPeriodInDays"
+    ],
+    "kms:Encapsulate": [
+      "kms:EncapsulationAlgorithm"
+    ],
+    "kms:Encrypt": [
+      "kms:EncryptionAlgorithm"
+    ],
+    "kms:GenerateMac": [
+      "kms:MacAlgorithm"
+    ],
+    "kms:GetKeyPolicy": [
+      "kms:PolicyName"
+    ],
+    "kms:GetParametersForImport": [
+      "kms:WrappingAlgorithm",
+      "kms:WrappingKeySpec"
+    ],
+    "kms:ImportKeyMaterial": [
+      "kms:ExpirationModel"
+    ],
+    "kms:PutKeyPolicy": [
+      "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:PolicyName"
+    ],
+    "kms:ReplicateKey": [
+      "kms:ReplicaRegion"
+    ],
+    "kms:Sign": [
+      "kms:MessageType",
+      "kms:SigningAlgorithm"
+    ],
+    "kms:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "kms:UpdatePrimaryRegion": [
+      "kms:PrimaryRegion"
+    ],
+    "kms:Verify": [
+      "kms:MessageType",
+      "kms:SigningAlgorithm"
+    ],
+    "kms:VerifyMac": [
+      "kms:MacAlgorithm"
+    ],
+    "lambda:AddPermission": [
+      "lambda:FunctionUrlAuthType",
+      "lambda:Principal"
+    ],
+    "lambda:CreateCapacityProvider": [
+      "lambda:SecurityGroupIds",
+      "lambda:SubnetIds"
+    ],
+    "lambda:CreateFunction": [
+      "lambda:CodeSigningConfigArn",
+      "lambda:SecurityGroupIds",
+      "lambda:SubnetIds"
+    ],
+    "lambda:PutFunctionCodeSigningConfig": [
+      "lambda:CodeSigningConfigArn"
+    ],
+    "lambda:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "lambda:UpdateFunctionConfiguration": [
+      "lambda:SecurityGroupIds",
+      "lambda:SubnetIds"
+    ],
+    "logs:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "rds:CopyDBSnapshot": [
+      "rds:CopyOptionGroup"
+    ],
+    "rds:CreateDBCluster": [
+      "rds:DatabaseName",
+      "rds:ManageMasterUserPassword",
+      "rds:StorageEncrypted"
+    ],
+    "rds:CreateDBClusterEndpoint": [
+      "rds:EndpointType"
+    ],
+    "rds:CreateDBClusterGroup": [
+      "rds:BackupRetentionPeriod",
+      "rds:DeletionProtection"
+    ],
+    "rds:CreateDBInstance": [
+      "rds:BackupTarget",
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "rds:CreateDBInstanceReadReplica": [
+      "rds:PubliclyAccessible"
+    ],
+    "rds:CreateDBShardGroup": [
+      "rds:PubliclyAccessible"
+    ],
+    "rds:CreateTenantDatabase": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:ModifyDBCluster": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:ModifyDBClusterGroup": [
+      "rds:BackupRetentionPeriod",
+      "rds:DeletionProtection",
+      "rds:EngineVersion"
+    ],
+    "rds:ModifyDBInstance": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:ModifyTenantDatabase": [
+      "rds:ManageMasterUserPassword"
+    ],
+    "rds:RemoveTagsFromResource": [
+      "aws:TagKeys"
+    ],
+    "rds:RestoreDBClusterFromS3": [
+      "rds:DatabaseName",
+      "rds:ManageMasterUserPassword",
+      "rds:StorageEncrypted"
+    ],
+    "rds:RestoreDBClusterGroupFromSnapshot": [
+      "rds:DeletionProtection"
+    ],
+    "rds:RestoreDBClusterGroupToPointInTime": [
+      "rds:DeletionProtection"
+    ],
+    "rds:RestoreDBInstanceFromDBSnapshot": [
+      "rds:BackupTarget",
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "rds:RestoreDBInstanceFromS3": [
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "rds:RestoreDBInstanceToPointInTime": [
+      "rds:BackupTarget",
+      "rds:ManageMasterUserPassword",
+      "rds:PubliclyAccessible"
+    ],
+    "redshift-serverless:CreateRoleAssociation": [
+      "redshift-serverless:roleType"
+    ],
+    "redshift-serverless:DeleteRoleAssociation": [
+      "redshift-serverless:roleType"
+    ],
+    "redshift-serverless:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "redshift:AssociateDataShareConsumer": [
+      "redshift:AllowWrites",
+      "redshift:ConsumerArn"
+    ],
+    "redshift:AuthorizeDataShare": [
+      "redshift:AllowWrites",
+      "redshift:ConsumerIdentifier"
+    ],
+    "redshift:CreateClusterUser": [
+      "redshift:DbUser"
+    ],
+    "redshift:DeauthorizeDataShare": [
+      "redshift:ConsumerIdentifier"
+    ],
+    "redshift:DeleteTags": [
+      "aws:TagKeys"
+    ],
+    "redshift:DisassociateDataShareConsumer": [
+      "redshift:ConsumerArn"
+    ],
+    "redshift:GetClusterCredentials": [
+      "redshift:DbName",
+      "redshift:DbUser",
+      "redshift:DurationSeconds"
+    ],
+    "redshift:GetClusterCredentialsWithIAM": [
+      "redshift:DbName",
+      "redshift:DurationSeconds"
+    ],
+    "s3:CreateBucket": [
+      "s3:locationconstraint"
+    ],
+    "s3:DeleteObject": [
+      "s3:if-match"
+    ],
+    "s3:DeleteObjectVersion": [
+      "s3:versionid"
+    ],
+    "s3:DeleteObjectVersionTagging": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersion": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionAcl": [
+      "s3:versionid"
+    ],
+    "s3:GetObjectVersionTagging": [
+      "s3:versionid"
+    ],
+    "s3:ListBucket": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListBucketVersions": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListObjectAnnotations": [
+      "s3:annotation-prefix",
+      "s3:max-annotation-results"
+    ],
+    "s3:PutObject": [
+      "s3:if-match",
+      "s3:if-none-match",
+      "s3:object-lock-event-hold",
+      "s3:object-lock-event-hold-duration-days",
+      "s3:object-lock-mode"
+    ],
+    "s3:PutObjectRetention": [
+      "s3:object-lock-event-hold",
+      "s3:object-lock-event-hold-duration-days",
+      "s3:object-lock-mode"
+    ],
+    "s3:PutObjectVersionAcl": [
+      "s3:versionid"
+    ],
+    "s3:PutObjectVersionTagging": [
+      "s3:versionid"
+    ],
+    "s3:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "secretsmanager:AssociateCrossAccountReplica": [
+      "secretsmanager:CrossAccountReplicaARN",
+      "secretsmanager:ReplicaRestriction",
+      "secretsmanager:ReplicationRoleARN",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:CancelRotateSecret": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:CreateSecret": [
+      "secretsmanager:CrossAccountPrimaryARN",
+      "secretsmanager:Description",
+      "secretsmanager:ForceOverwriteReplicaSecret",
+      "secretsmanager:KmsKeyId",
+      "secretsmanager:Name",
+      "secretsmanager:Type"
+    ],
+    "secretsmanager:DeleteResourcePolicy": [
+      "secretsmanager:PolicyName",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:DeleteSecret": [
+      "secretsmanager:ForceDeleteWithoutRecovery",
+      "secretsmanager:RecoveryWindowInDays",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:DescribeSecret": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:DisassociateCrossAccountReplica": [
+      "secretsmanager:CrossAccountReplicaARN",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:GetResourcePolicy": [
+      "secretsmanager:PolicyName",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:GetSecretValue": [
+      "secretsmanager:SecretId",
+      "secretsmanager:VersionId",
+      "secretsmanager:VersionStage"
+    ],
+    "secretsmanager:ListResourcePolicies": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:ListSecretVersionIds": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:PutResourcePolicy": [
+      "secretsmanager:BlockPublicPolicy",
+      "secretsmanager:PolicyName",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:PutSecretValue": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:RemoveRegionsFromReplication": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:ReplicateSecretToRegions": [
+      "secretsmanager:ForceOverwriteReplicaSecret",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:RestoreSecret": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:RotateSecret": [
+      "secretsmanager:ExternalSecretRotationRoleArn",
+      "secretsmanager:RotateImmediately",
+      "secretsmanager:RotationLambdaARN",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:StopReplicationToReplica": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:TagResource": [
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:UntagResource": [
+      "aws:TagKeys",
+      "secretsmanager:SecretId"
+    ],
+    "secretsmanager:UpdateSecret": [
+      "secretsmanager:Description",
+      "secretsmanager:KmsKeyId",
+      "secretsmanager:SecretId",
+      "secretsmanager:Type"
+    ],
+    "secretsmanager:UpdateSecretVersionStage": [
+      "secretsmanager:SecretId",
+      "secretsmanager:VersionStage"
+    ],
+    "secretsmanager:ValidateResourcePolicy": [
+      "secretsmanager:SecretId"
+    ],
+    "sns:Subscribe": [
+      "sns:Endpoint",
+      "sns:Protocol"
+    ],
+    "sns:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "sqs:UntagQueue": [
+      "aws:TagKeys"
+    ],
+    "ssm:CreateDocument": [
+      "ssm:DocumentType"
+    ],
+    "ssm:CreateResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "ssm:DeleteResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "ssm:GetDocument": [
+      "ssm:DocumentType"
+    ],
+    "ssm:GetParametersByPath": [
+      "ssm:Recursive"
+    ],
+    "ssm:ListResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "ssm:PutParameter": [
+      "ssm:Overwrite",
+      "ssm:Policies"
+    ],
+    "ssm:RemoveTagsFromResource": [
+      "aws:TagKeys"
+    ],
+    "ssm:StartAutomationExecution": [
+      "ssm:DocumentVersion"
+    ],
+    "ssm:StartChangeRequestExecution": [
+      "ssm:AutoApprove",
+      "ssm:DocumentVersion"
+    ],
+    "ssm:UpdateResourceDataSync": [
+      "ssm:SyncType"
+    ],
+    "states:UntagResource": [
+      "aws:TagKeys"
+    ],
+    "sts:AssumeRole": [
+      "sts:ExternalId",
+      "sts:RoleSessionName",
+      "sts:SourceIdentity",
+      "sts:TransitiveTagKeys"
+    ],
+    "sts:AssumeRoleWithWebIdentity": [
+      "sts:RoleSessionName"
+    ],
+    "sts:GetScopedCredentials": [
+      "sts:DurationSeconds"
+    ],
+    "sts:GetWebIdentityToken": [
+      "sts:DurationSeconds",
+      "sts:SigningAlgorithm",
+      "sts:SubjectMode",
+      "sts:TokenType"
+    ],
+    "sts:SetSourceIdentity": [
+      "sts:SourceIdentity"
+    ],
+    "sts:SetWebIdentityTokenScope": [
+      "sts:DurationSeconds",
+      "sts:SigningAlgorithm",
+      "sts:SubjectMode"
+    ],
+    "sts:TagSession": [
+      "sts:TransitiveTagKeys"
+    ]
+  },
+  "keyTypes": {
+    "acm-pca:ReplicaRegion": [
+      "String"
+    ],
+    "acm-pca:TemplateArn": [
+      "ARN"
+    ],
+    "acm:Export": [
+      "String"
+    ],
+    "acm:KeyAlgorithm": [
+      "String"
+    ],
+    "acm:ValidationMethod": [
+      "String"
+    ],
+    "aws:TagKeys": [
+      "ArrayOfString"
+    ],
+    "backup:ChangeableForDays": [
+      "Numeric"
+    ],
+    "backup:FrameworkArns": [
+      "ArrayOfARN"
+    ],
+    "backup:Index": [
+      "String"
+    ],
+    "backup:MaxRetentionDays": [
+      "Numeric"
+    ],
+    "backup:MinRetentionDays": [
+      "Numeric"
+    ],
+    "backup:MpaApprovalTeamArn": [
+      "ARN"
+    ],
+    "cloudformation:ChangeSetName": [
+      "String"
+    ],
+    "cloudformation:DisableValidation": [
+      "Bool"
+    ],
+    "cloudformation:ResourceTypes": [
+      "ArrayOfString"
+    ],
+    "cloudformation:RoleArn": [
+      "ARN"
+    ],
+    "cloudformation:StackPolicyUrl": [
+      "String"
+    ],
+    "cloudformation:TemplateUrl": [
+      "String"
+    ],
+    "cloudformation:TypeArn": [
+      "ARN"
+    ],
+    "cloudwatch:AlarmActions": [
+      "ArrayOfString"
+    ],
+    "cloudwatch:ResourceArn": [
+      "ARN"
+    ],
+    "cloudwatch:namespace": [
+      "String"
+    ],
+    "cognito-identity-auth:AccountId": [
+      "String"
+    ],
+    "cognito-identity-unauth:AccountId": [
+      "String"
+    ],
+    "dynamodb:ReturnConsumedCapacity": [
+      "String"
+    ],
+    "dynamodb:ReturnValues": [
+      "String"
+    ],
+    "dynamodb:Select": [
+      "String"
+    ],
+    "ecs:capacity-provider": [
+      "ArrayOfARN"
+    ],
+    "ecs:cluster": [
+      "ARN"
+    ],
+    "ecs:container-instances": [
+      "ARN"
+    ],
+    "ecs:enable-ecs-managed-tags": [
+      "Bool"
+    ],
+    "ecs:enable-execute-command": [
+      "String"
+    ],
+    "ecs:instance-metadata-tags-propagation": [
+      "Bool"
+    ],
+    "ecs:namespace": [
+      "ARN"
+    ],
+    "ecs:privileged": [
+      "String"
+    ],
+    "ecs:propagate-tags": [
+      "String"
+    ],
+    "ecs:service": [
+      "ARN"
+    ],
+    "ecs:task": [
+      "ARN"
+    ],
+    "ecs:task-definition": [
+      "ARN"
+    ],
+    "eks:authenticationMode": [
+      "String"
+    ],
+    "eks:bootstrapClusterCreatorAdminPermissions": [
+      "Bool"
+    ],
+    "eks:bootstrapSelfManagedAddons": [
+      "Bool"
+    ],
+    "eks:clientId": [
+      "String"
+    ],
+    "eks:controlPlaneEgressMode": [
+      "String"
+    ],
+    "eks:deletionProtection": [
+      "Bool"
+    ],
+    "eks:endpointPrivateAccess": [
+      "Bool"
+    ],
+    "eks:endpointPublicAccess": [
+      "Bool"
+    ],
+    "eks:issuerUrl": [
+      "String"
+    ],
+    "eks:kubernetesGroups": [
+      "ArrayOfString"
+    ],
+    "eks:namespaces": [
+      "ArrayOfString"
+    ],
+    "eks:policyArn": [
+      "ARN"
+    ],
+    "eks:principalArn": [
+      "ARN"
+    ],
+    "eks:supportType": [
+      "String"
+    ],
+    "eks:username": [
+      "String"
+    ],
+    "elasticache:AutomaticFailoverEnabled": [
+      "Bool"
+    ],
+    "elasticache:CacheNodeType": [
+      "String"
+    ],
+    "elasticache:CacheParameterGroupName": [
+      "String"
+    ],
+    "elasticache:EngineVersion": [
+      "String"
+    ],
+    "elasticache:KmsKeyId": [
+      "String"
+    ],
+    "elasticloadbalancing:Scheme": [
+      "String"
+    ],
+    "elasticmapreduce:ExecutionRoleArn": [
+      "ARN"
+    ],
+    "emr-containers:ExecutionRoleArn": [
+      "ARN"
+    ],
+    "events:EventBusArn": [
+      "ArrayOfARN"
+    ],
+    "events:detail-type": [
+      "ArrayOfString"
+    ],
+    "events:source": [
+      "ArrayOfString"
+    ],
+    "glue:ConnectionType": [
+      "String"
+    ],
+    "iam:AWSServiceName": [
+      "String"
+    ],
+    "iam:NotificationChannel": [
+      "String"
+    ],
+    "iam:OrganizationsPolicyId": [
+      "String"
+    ],
+    "iam:PermissionsBoundary": [
+      "ARN"
+    ],
+    "iam:PolicyARN": [
+      "ARN"
+    ],
+    "kms:BypassPolicyLockoutSafetyCheck": [
+      "Bool"
+    ],
+    "kms:EncapsulationAlgorithm": [
+      "String"
+    ],
+    "kms:EncryptionAlgorithm": [
+      "String"
+    ],
+    "kms:ExpirationModel": [
+      "String"
+    ],
+    "kms:GranteePrincipal": [
+      "String"
+    ],
+    "kms:GranteeServicePrincipal": [
+      "String"
+    ],
+    "kms:KeyAgreementAlgorithm": [
+      "String"
+    ],
+    "kms:KeySpec": [
+      "String"
+    ],
+    "kms:KeyUsage": [
+      "String"
+    ],
+    "kms:MacAlgorithm": [
+      "String"
+    ],
+    "kms:MessageType": [
+      "String"
+    ],
+    "kms:MultiRegion": [
+      "Bool"
+    ],
+    "kms:PolicyName": [
+      "String"
+    ],
+    "kms:PrimaryRegion": [
+      "String"
+    ],
+    "kms:ReplicaRegion": [
+      "String"
+    ],
+    "kms:RetiringPrincipal": [
+      "String"
+    ],
+    "kms:RetiringServicePrincipal": [
+      "String"
+    ],
+    "kms:RotationPeriodInDays": [
+      "Numeric"
+    ],
+    "kms:SigningAlgorithm": [
+      "String"
+    ],
+    "kms:WrappingAlgorithm": [
+      "String"
+    ],
+    "kms:WrappingKeySpec": [
+      "String"
+    ],
+    "lambda:CodeSigningConfigArn": [
+      "ARN"
+    ],
+    "lambda:FunctionUrlAuthType": [
+      "String"
+    ],
+    "lambda:Principal": [
+      "String"
+    ],
+    "lambda:SecurityGroupIds": [
+      "ArrayOfString"
+    ],
+    "lambda:SubnetIds": [
+      "ArrayOfString"
+    ],
+    "rds:BackupRetentionPeriod": [
+      "Numeric"
+    ],
+    "rds:BackupTarget": [
+      "String"
+    ],
+    "rds:CopyOptionGroup": [
+      "Bool"
+    ],
+    "rds:DatabaseName": [
+      "String"
+    ],
+    "rds:DeletionProtection": [
+      "Bool"
+    ],
+    "rds:EndpointType": [
+      "String"
+    ],
+    "rds:EngineVersion": [
+      "String"
+    ],
+    "rds:ManageMasterUserPassword": [
+      "Bool"
+    ],
+    "rds:PubliclyAccessible": [
+      "Bool"
+    ],
+    "rds:StorageEncrypted": [
+      "Bool"
+    ],
+    "redshift-serverless:roleType": [
+      "String"
+    ],
+    "redshift:AllowWrites": [
+      "Bool"
+    ],
+    "redshift:ConsumerArn": [
+      "ARN"
+    ],
+    "redshift:ConsumerIdentifier": [
+      "String"
+    ],
+    "redshift:DbName": [
+      "String"
+    ],
+    "redshift:DbUser": [
+      "String"
+    ],
+    "redshift:DurationSeconds": [
+      "String"
+    ],
+    "s3:annotation-prefix": [
+      "String"
+    ],
+    "s3:delimiter": [
+      "String"
+    ],
+    "s3:if-match": [
+      "String"
+    ],
+    "s3:if-none-match": [
+      "String"
+    ],
+    "s3:locationconstraint": [
+      "String"
+    ],
+    "s3:max-annotation-results": [
+      "Numeric"
+    ],
+    "s3:max-keys": [
+      "Numeric"
+    ],
+    "s3:object-lock-event-hold": [
+      "String"
+    ],
+    "s3:object-lock-event-hold-duration-days": [
+      "Numeric"
+    ],
+    "s3:object-lock-mode": [
+      "String"
+    ],
+    "s3:prefix": [
+      "String"
+    ],
+    "s3:versionid": [
+      "String"
+    ],
+    "secretsmanager:BlockPublicPolicy": [
+      "Bool"
+    ],
+    "secretsmanager:CrossAccountPrimaryARN": [
+      "ARN"
+    ],
+    "secretsmanager:CrossAccountReplicaARN": [
+      "ARN"
+    ],
+    "secretsmanager:Description": [
+      "String"
+    ],
+    "secretsmanager:ExternalSecretRotationRoleArn": [
+      "ARN"
+    ],
+    "secretsmanager:ForceDeleteWithoutRecovery": [
+      "Bool"
+    ],
+    "secretsmanager:ForceOverwriteReplicaSecret": [
+      "Bool"
+    ],
+    "secretsmanager:KmsKeyId": [
+      "String"
+    ],
+    "secretsmanager:Name": [
+      "String"
+    ],
+    "secretsmanager:PolicyName": [
+      "String"
+    ],
+    "secretsmanager:RecoveryWindowInDays": [
+      "Numeric"
+    ],
+    "secretsmanager:ReplicaRestriction": [
+      "String"
+    ],
+    "secretsmanager:ReplicationRoleARN": [
+      "ARN"
+    ],
+    "secretsmanager:RotateImmediately": [
+      "Bool"
+    ],
+    "secretsmanager:RotationLambdaARN": [
+      "ARN"
+    ],
+    "secretsmanager:SecretId": [
+      "ARN"
+    ],
+    "secretsmanager:Type": [
+      "String"
+    ],
+    "secretsmanager:VersionId": [
+      "String"
+    ],
+    "secretsmanager:VersionStage": [
+      "String"
+    ],
+    "sns:Endpoint": [
+      "String"
+    ],
+    "sns:Protocol": [
+      "String"
+    ],
+    "ssm:AutoApprove": [
+      "Bool"
+    ],
+    "ssm:DocumentType": [
+      "String"
+    ],
+    "ssm:DocumentVersion": [
+      "ArrayOfString"
+    ],
+    "ssm:Overwrite": [
+      "String"
+    ],
+    "ssm:Policies": [
+      "String"
+    ],
+    "ssm:Recursive": [
+      "String"
+    ],
+    "ssm:SyncType": [
+      "String"
+    ],
+    "sts:DurationSeconds": [
+      "Numeric"
+    ],
+    "sts:ExternalId": [
+      "String"
+    ],
+    "sts:RoleSessionName": [
+      "String"
+    ],
+    "sts:SigningAlgorithm": [
+      "String"
+    ],
+    "sts:SourceIdentity": [
+      "String"
+    ],
+    "sts:SubjectMode": [
+      "String"
+    ],
+    "sts:TokenType": [
+      "String"
+    ],
+    "sts:TransitiveTagKeys": [
+      "ArrayOfString"
+    ]
+  },
+  "members": {
+    "acm-pca:CreateCertificateAuthorityReplica": {
+      "acm-pca:ReplicaRegion": [
+        "ReplicaRegion",
+        "Replicas[].ReplicaRegion"
+      ]
+    },
+    "acm-pca:IssueCertificate": {
+      "acm-pca:TemplateArn": [
+        "TemplateArn"
+      ]
+    },
+    "acm:RequestCertificate": {
+      "acm:Export": [
+        "Options.Export"
+      ],
+      "acm:KeyAlgorithm": [
+        "KeyAlgorithm"
+      ],
+      "acm:ValidationMethod": [
+        "Options.ValidationMethod",
+        "ValidationMethod"
+      ]
+    },
+    "acm:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "acm:UpdateCertificateOptions": {
+      "acm:ValidationMethod": [
+        "Options.ValidationMethod"
+      ]
+    },
+    "apigateway:DELETE": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "apigateway:PATCH": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "athena:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "backup:AssociateBackupVaultMpaApprovalTeam": {
+      "backup:MpaApprovalTeamArn": [
+        "MpaApprovalTeamArn"
+      ]
+    },
+    "backup:CreateLogicallyAirGappedBackupVault": {
+      "backup:MaxRetentionDays": [
+        "MaxRetentionDays"
+      ],
+      "backup:MinRetentionDays": [
+        "MinRetentionDays"
+      ]
+    },
+    "backup:CreateReportPlan": {
+      "backup:FrameworkArns": [
+        "ReportSetting.FrameworkArns[]"
+      ]
+    },
+    "backup:PutBackupVaultLockConfiguration": {
+      "backup:ChangeableForDays": [
+        "ChangeableForDays"
+      ],
+      "backup:MaxRetentionDays": [
+        "MaxRetentionDays"
+      ],
+      "backup:MinRetentionDays": [
+        "MinRetentionDays"
+      ]
+    },
+    "backup:UpdateRecoveryPointIndexSettings": {
+      "backup:Index": [
+        "Index"
+      ]
+    },
+    "backup:UpdateReportPlan": {
+      "backup:FrameworkArns": [
+        "ReportSetting.FrameworkArns[]"
+      ]
+    },
+    "cloudformation:ContinueUpdateRollback": {
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ]
+    },
+    "cloudformation:CreateChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ],
+      "cloudformation:DisableValidation": [
+        "DisableValidation"
+      ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes[]"
+      ],
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ],
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:CreateStack": {
+      "cloudformation:DisableValidation": [
+        "DisableValidation"
+      ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes[]"
+      ],
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ],
+      "cloudformation:StackPolicyUrl": [
+        "StackPolicyURL"
+      ],
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:CreateStackSet": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:DeleteChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:DeleteStack": {
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ]
+    },
+    "cloudformation:DescribeChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:DescribeChangeSetHooks": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:EstimateTemplateCost": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:ExecuteChangeSet": {
+      "cloudformation:ChangeSetName": [
+        "ChangeSetName"
+      ]
+    },
+    "cloudformation:GetTemplateSummary": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:ListAllHookResults": {
+      "cloudformation:TypeArn": [
+        "TypeArn"
+      ]
+    },
+    "cloudformation:RollbackStack": {
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ]
+    },
+    "cloudformation:SetStackPolicy": {
+      "cloudformation:StackPolicyUrl": [
+        "StackPolicyURL"
+      ]
+    },
+    "cloudformation:UpdateStack": {
+      "cloudformation:DisableValidation": [
+        "DisableValidation"
+      ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes[]"
+      ],
+      "cloudformation:RoleArn": [
+        "RoleARN"
+      ],
+      "cloudformation:StackPolicyUrl": [
+        "StackPolicyURL"
+      ],
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:UpdateStackSet": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudformation:ValidateTemplate": {
+      "cloudformation:TemplateUrl": [
+        "TemplateURL"
+      ]
+    },
+    "cloudwatch:CreateResourceMetricsConfiguration": {
+      "cloudwatch:ResourceArn": [
+        "ResourceArn"
+      ]
+    },
+    "cloudwatch:DeleteResourceMetricsConfiguration": {
+      "cloudwatch:ResourceArn": [
+        "ResourceArn"
+      ]
+    },
+    "cloudwatch:GetResourceMetricsConfiguration": {
+      "cloudwatch:ResourceArn": [
+        "ResourceArn"
+      ]
+    },
+    "cloudwatch:PutCompositeAlarm": {
+      "cloudwatch:AlarmActions": [
+        "AlarmActions[]"
+      ]
+    },
+    "cloudwatch:PutLogAlarm": {
+      "cloudwatch:AlarmActions": [
+        "AlarmActions[]"
+      ]
+    },
+    "cloudwatch:PutMetricAlarm": {
+      "cloudwatch:AlarmActions": [
+        "AlarmActions[]"
+      ]
+    },
+    "cloudwatch:PutMetricData": {
+      "cloudwatch:namespace": [
+        "Namespace"
+      ]
+    },
+    "cloudwatch:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "cloudwatch:UpdateResourceMetricsConfiguration": {
+      "cloudwatch:ResourceArn": [
+        "ResourceArn"
+      ]
+    },
+    "cognito-identity:GetId": {
+      "cognito-identity-auth:AccountId": [
+        "AccountId"
+      ],
+      "cognito-identity-unauth:AccountId": [
+        "AccountId"
+      ]
+    },
+    "cognito-identity:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "cognito-idp:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "config:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "dynamodb:BatchGetItem": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ]
+    },
+    "dynamodb:BatchWriteItem": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ]
+    },
+    "dynamodb:ConditionCheckItem": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ]
+    },
+    "dynamodb:DeleteItem": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ],
+      "dynamodb:ReturnValues": [
+        "ReturnValues"
+      ]
+    },
+    "dynamodb:GetItem": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ]
+    },
+    "dynamodb:PutItem": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ],
+      "dynamodb:ReturnValues": [
+        "ReturnValues"
+      ]
+    },
+    "dynamodb:Query": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ],
+      "dynamodb:Select": [
+        "Select"
+      ]
+    },
+    "dynamodb:Scan": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ],
+      "dynamodb:Select": [
+        "Select"
+      ]
+    },
+    "dynamodb:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "dynamodb:UpdateItem": {
+      "dynamodb:ReturnConsumedCapacity": [
+        "ReturnConsumedCapacity"
+      ],
+      "dynamodb:ReturnValues": [
+        "ReturnValues"
+      ]
+    },
+    "ecr:UntagResource": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "ecs:CreateCapacityProvider": {
+      "ecs:instance-metadata-tags-propagation": [
+        "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation"
+      ],
+      "ecs:propagate-tags": [
+        "managedInstancesProvider.propagateTags"
+      ]
+    },
+    "ecs:CreateCluster": {
+      "ecs:capacity-provider": [
+        "defaultCapacityProviderStrategy[].capacityProvider"
+      ]
+    },
+    "ecs:CreateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
+    "ecs:CreateGateway": {
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
+    "ecs:CreateService": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy[].capacityProvider"
+      ],
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:namespace": [
+        "serviceConnectConfiguration.namespace"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags",
+        "volumeConfigurations[].managedEBSVolume.tagSpecifications[].propagateTags"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
+      ]
+    },
+    "ecs:CreateTaskSet": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy[].capacityProvider"
+      ],
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
+      ]
+    },
+    "ecs:DeleteAttributes": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DeleteService": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DeleteTaskSet": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
+      ]
+    },
+    "ecs:DescribeContainerInstances": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DescribeServices": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:DescribeTaskSets": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
+      ]
+    },
+    "ecs:DescribeTasks": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:ExecuteCommand": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:task": [
+        "task"
+      ]
+    },
+    "ecs:GetTaskProtection": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:ListServices": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:ListServicesByNamespace": {
+      "ecs:namespace": [
+        "namespace"
+      ]
+    },
+    "ecs:ListTasks": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:PutAttributes": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:PutClusterCapacityProviders": {
+      "ecs:capacity-provider": [
+        "capacityProvider",
+        "defaultCapacityProviderStrategy[].capacityProvider"
+      ]
+    },
+    "ecs:RegisterDaemonTaskDefinition": {
+      "ecs:privileged": [
+        "containerDefinitions[].privileged"
+      ]
+    },
+    "ecs:RegisterTaskDefinition": {
+      "ecs:privileged": [
+        "containerDefinitions[].privileged"
+      ]
+    },
+    "ecs:RunTask": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy[].capacityProvider"
+      ],
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ]
+    },
+    "ecs:StartTask": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:container-instances": [
+        "containerInstances[]"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ]
+    },
+    "ecs:StopTask": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UntagResource": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "ecs:UpdateCapacityProvider": {
+      "ecs:instance-metadata-tags-propagation": [
+        "managedInstancesProvider.instanceLaunchTemplate.instanceMetadataTagsPropagation"
+      ],
+      "ecs:propagate-tags": [
+        "managedInstancesProvider.propagateTags"
+      ]
+    },
+    "ecs:UpdateContainerAgent": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateContainerInstancesState": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateDaemon": {
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
+    "ecs:UpdateGateway": {
+      "ecs:propagate-tags": [
+        "propagateTags"
+      ]
+    },
+    "ecs:UpdateService": {
+      "ecs:capacity-provider": [
+        "capacityProviderStrategy[].capacityProvider"
+      ],
+      "ecs:enable-ecs-managed-tags": [
+        "enableECSManagedTags"
+      ],
+      "ecs:enable-execute-command": [
+        "enableExecuteCommand"
+      ],
+      "ecs:namespace": [
+        "serviceConnectConfiguration.namespace"
+      ],
+      "ecs:propagate-tags": [
+        "propagateTags",
+        "volumeConfigurations[].managedEBSVolume.tagSpecifications[].propagateTags"
+      ],
+      "ecs:task-definition": [
+        "taskDefinition"
+      ]
+    },
+    "ecs:UpdateServicePrimaryTaskSet": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateTaskProtection": {
+      "ecs:cluster": [
+        "cluster"
+      ]
+    },
+    "ecs:UpdateTaskSet": {
+      "ecs:cluster": [
+        "cluster"
+      ],
+      "ecs:service": [
+        "service"
+      ]
+    },
+    "eks:AssociateAccessPolicy": {
+      "eks:namespaces": [
+        "accessScope.namespaces[]"
+      ],
+      "eks:policyArn": [
+        "policyArn"
+      ]
+    },
+    "eks:AssociateIdentityProviderConfig": {
+      "eks:clientId": [
+        "oidc.clientId"
+      ],
+      "eks:issuerUrl": [
+        "oidc.issuerUrl"
+      ]
+    },
+    "eks:CreateAccessEntry": {
+      "eks:kubernetesGroups": [
+        "kubernetesGroups[]"
+      ],
+      "eks:principalArn": [
+        "principalArn"
+      ],
+      "eks:username": [
+        "username"
+      ]
+    },
+    "eks:CreateCluster": {
+      "eks:authenticationMode": [
+        "accessConfig.authenticationMode"
+      ],
+      "eks:bootstrapClusterCreatorAdminPermissions": [
+        "accessConfig.bootstrapClusterCreatorAdminPermissions"
+      ],
+      "eks:bootstrapSelfManagedAddons": [
+        "bootstrapSelfManagedAddons"
+      ],
+      "eks:controlPlaneEgressMode": [
+        "resourcesVpcConfig.controlPlaneEgressMode"
+      ],
+      "eks:deletionProtection": [
+        "deletionProtection"
+      ],
+      "eks:endpointPrivateAccess": [
+        "resourcesVpcConfig.endpointPrivateAccess"
+      ],
+      "eks:endpointPublicAccess": [
+        "resourcesVpcConfig.endpointPublicAccess"
+      ],
+      "eks:supportType": [
+        "upgradePolicy.supportType"
+      ]
+    },
+    "eks:DisassociateAccessPolicy": {
+      "eks:policyArn": [
+        "policyArn"
+      ]
+    },
+    "eks:UntagResource": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "eks:UpdateClusterConfig": {
+      "eks:authenticationMode": [
+        "accessConfig.authenticationMode"
+      ],
+      "eks:controlPlaneEgressMode": [
+        "resourcesVpcConfig.controlPlaneEgressMode"
+      ],
+      "eks:deletionProtection": [
+        "deletionProtection"
+      ],
+      "eks:endpointPrivateAccess": [
+        "resourcesVpcConfig.endpointPrivateAccess"
+      ],
+      "eks:endpointPublicAccess": [
+        "resourcesVpcConfig.endpointPublicAccess"
+      ],
+      "eks:supportType": [
+        "upgradePolicy.supportType"
+      ]
+    },
+    "elasticache:CopySnapshot": {
+      "elasticache:KmsKeyId": [
+        "KmsKeyId"
+      ]
+    },
+    "elasticache:CreateCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:DeleteCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:ModifyCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticache:ModifyGlobalReplicationGroup": {
+      "elasticache:AutomaticFailoverEnabled": [
+        "AutomaticFailoverEnabled"
+      ],
+      "elasticache:CacheNodeType": [
+        "CacheNodeType"
+      ],
+      "elasticache:EngineVersion": [
+        "EngineVersion"
+      ]
+    },
+    "elasticache:RemoveTagsFromResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "elasticache:ResetCacheParameterGroup": {
+      "elasticache:CacheParameterGroupName": [
+        "CacheParameterGroupName"
+      ]
+    },
+    "elasticloadbalancing:CreateLoadBalancer": {
+      "elasticloadbalancing:Scheme": [
+        "Scheme"
+      ]
+    },
+    "elasticloadbalancing:RemoveTags": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "elasticmapreduce:AddJobFlowSteps": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "elasticmapreduce:GetClusterSessionCredentials": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "elasticmapreduce:RemoveTags": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "elasticmapreduce:StartSession": {
+      "elasticmapreduce:ExecutionRoleArn": [
+        "ExecutionRoleArn"
+      ]
+    },
+    "emr-containers:CreateManagedEndpoint": {
+      "emr-containers:ExecutionRoleArn": [
+        "executionRoleArn"
+      ]
+    },
+    "emr-containers:StartJobRun": {
+      "emr-containers:ExecutionRoleArn": [
+        "executionRoleArn"
+      ]
+    },
+    "emr-containers:UntagResource": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "events:CreateEndpoint": {
+      "events:EventBusArn": [
+        "EventBuses[].EventBusArn"
+      ]
+    },
+    "events:PutEvents": {
+      "events:detail-type": [
+        "Entries[].DetailType"
+      ],
+      "events:source": [
+        "Entries[].Source"
+      ]
+    },
+    "events:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "events:UpdateEndpoint": {
+      "events:EventBusArn": [
+        "EventBuses[].EventBusArn"
+      ]
+    },
+    "firehose:UntagDeliveryStream": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "glue:CreateConnection": {
+      "glue:ConnectionType": [
+        "ConnectionInput.ConnectionType"
+      ]
+    },
+    "glue:UpdateConnection": {
+      "glue:ConnectionType": [
+        "ConnectionInput.ConnectionType"
+      ]
+    },
+    "iam:AttachGroupPolicy": {
+      "iam:PolicyARN": [
+        "PolicyArn"
+      ]
+    },
+    "iam:AttachRolePolicy": {
+      "iam:PolicyARN": [
+        "PolicyArn"
+      ]
+    },
+    "iam:AttachUserPolicy": {
+      "iam:PolicyARN": [
+        "PolicyArn"
+      ]
+    },
+    "iam:CreateDelegationRequest": {
+      "iam:NotificationChannel": [
+        "NotificationChannel"
+      ]
+    },
+    "iam:CreateRole": {
+      "iam:PermissionsBoundary": [
+        "PermissionsBoundary"
+      ]
+    },
+    "iam:CreateServiceLinkedRole": {
+      "iam:AWSServiceName": [
+        "AWSServiceName"
+      ]
+    },
+    "iam:CreateUser": {
+      "iam:PermissionsBoundary": [
+        "PermissionsBoundary"
+      ]
+    },
+    "iam:DetachGroupPolicy": {
+      "iam:PolicyARN": [
+        "PolicyArn"
+      ]
+    },
+    "iam:DetachRolePolicy": {
+      "iam:PolicyARN": [
+        "PolicyArn"
+      ]
+    },
+    "iam:DetachUserPolicy": {
+      "iam:PolicyARN": [
+        "PolicyArn"
+      ]
+    },
+    "iam:GenerateOrganizationsAccessReport": {
+      "iam:OrganizationsPolicyId": [
+        "OrganizationsPolicyId"
+      ]
+    },
+    "iam:PutRolePermissionsBoundary": {
+      "iam:PermissionsBoundary": [
+        "PermissionsBoundary"
+      ]
+    },
+    "iam:PutUserPermissionsBoundary": {
+      "iam:PermissionsBoundary": [
+        "PermissionsBoundary"
+      ]
+    },
+    "iam:UntagInstanceProfile": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagMFADevice": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagOpenIDConnectProvider": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagPolicy": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagRole": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagSAMLProvider": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagServerCertificate": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagUser": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagWorkloadIdentityProvider": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "iam:UntagWorkloadIdentityTemplate": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "kms:CreateGrant": {
+      "kms:GranteePrincipal": [
+        "GranteePrincipal"
+      ],
+      "kms:GranteeServicePrincipal": [
+        "GranteeServicePrincipal"
+      ],
+      "kms:RetiringPrincipal": [
+        "RetiringPrincipal"
+      ],
+      "kms:RetiringServicePrincipal": [
+        "RetiringServicePrincipal"
+      ]
+    },
+    "kms:CreateKey": {
+      "kms:BypassPolicyLockoutSafetyCheck": [
+        "BypassPolicyLockoutSafetyCheck"
+      ],
+      "kms:KeySpec": [
+        "KeySpec"
+      ],
+      "kms:KeyUsage": [
+        "KeyUsage"
+      ],
+      "kms:MultiRegion": [
+        "MultiRegion"
+      ]
+    },
+    "kms:Decapsulate": {
+      "kms:EncapsulationAlgorithm": [
+        "EncapsulationAlgorithm"
+      ]
+    },
+    "kms:Decrypt": {
+      "kms:EncryptionAlgorithm": [
+        "EncryptionAlgorithm"
+      ]
+    },
+    "kms:DeriveSharedSecret": {
+      "kms:KeyAgreementAlgorithm": [
+        "KeyAgreementAlgorithm"
+      ]
+    },
+    "kms:EnableKeyRotation": {
+      "kms:RotationPeriodInDays": [
+        "RotationPeriodInDays"
+      ]
+    },
+    "kms:Encapsulate": {
+      "kms:EncapsulationAlgorithm": [
+        "EncapsulationAlgorithm"
+      ]
+    },
+    "kms:Encrypt": {
+      "kms:EncryptionAlgorithm": [
+        "EncryptionAlgorithm"
+      ]
+    },
+    "kms:GenerateMac": {
+      "kms:MacAlgorithm": [
+        "MacAlgorithm"
+      ]
+    },
+    "kms:GetKeyPolicy": {
+      "kms:PolicyName": [
+        "PolicyName"
+      ]
+    },
+    "kms:GetParametersForImport": {
+      "kms:WrappingAlgorithm": [
+        "WrappingAlgorithm"
+      ],
+      "kms:WrappingKeySpec": [
+        "WrappingKeySpec"
+      ]
+    },
+    "kms:ImportKeyMaterial": {
+      "kms:ExpirationModel": [
+        "ExpirationModel"
+      ]
+    },
+    "kms:PutKeyPolicy": {
+      "kms:BypassPolicyLockoutSafetyCheck": [
+        "BypassPolicyLockoutSafetyCheck"
+      ],
+      "kms:PolicyName": [
+        "PolicyName"
+      ]
+    },
+    "kms:ReplicateKey": {
+      "kms:ReplicaRegion": [
+        "ReplicaRegion"
+      ]
+    },
+    "kms:Sign": {
+      "kms:MessageType": [
+        "MessageType"
+      ],
+      "kms:SigningAlgorithm": [
+        "SigningAlgorithm"
+      ]
+    },
+    "kms:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "kms:UpdatePrimaryRegion": {
+      "kms:PrimaryRegion": [
+        "PrimaryRegion"
+      ]
+    },
+    "kms:Verify": {
+      "kms:MessageType": [
+        "MessageType"
+      ],
+      "kms:SigningAlgorithm": [
+        "SigningAlgorithm"
+      ]
+    },
+    "kms:VerifyMac": {
+      "kms:MacAlgorithm": [
+        "MacAlgorithm"
+      ]
+    },
+    "lambda:AddPermission": {
+      "lambda:FunctionUrlAuthType": [
+        "FunctionUrlAuthType"
+      ],
+      "lambda:Principal": [
+        "Principal"
+      ]
+    },
+    "lambda:CreateCapacityProvider": {
+      "lambda:SecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds[]"
+      ],
+      "lambda:SubnetIds": [
+        "VpcConfig.SubnetIds[]"
+      ]
+    },
+    "lambda:CreateFunction": {
+      "lambda:CodeSigningConfigArn": [
+        "CodeSigningConfigArn"
+      ],
+      "lambda:SecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds[]"
+      ],
+      "lambda:SubnetIds": [
+        "VpcConfig.SubnetIds[]"
+      ]
+    },
+    "lambda:PutFunctionCodeSigningConfig": {
+      "lambda:CodeSigningConfigArn": [
+        "CodeSigningConfigArn"
+      ]
+    },
+    "lambda:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "lambda:UpdateFunctionConfiguration": {
+      "lambda:SecurityGroupIds": [
+        "VpcConfig.SecurityGroupIds[]"
+      ],
+      "lambda:SubnetIds": [
+        "VpcConfig.SubnetIds[]"
+      ]
+    },
+    "logs:UntagResource": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "rds:CopyDBSnapshot": {
+      "rds:CopyOptionGroup": [
+        "CopyOptionGroup"
+      ]
+    },
+    "rds:CreateDBCluster": {
+      "rds:DatabaseName": [
+        "DatabaseName"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ]
+    },
+    "rds:CreateDBClusterEndpoint": {
+      "rds:EndpointType": [
+        "EndpointType"
+      ]
+    },
+    "rds:CreateDBClusterGroup": {
+      "rds:BackupRetentionPeriod": [
+        "BackupRetentionPeriod"
+      ],
+      "rds:DeletionProtection": [
+        "DeletionProtection"
+      ]
+    },
+    "rds:CreateDBInstance": {
+      "rds:BackupTarget": [
+        "BackupTarget"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:CreateDBShardGroup": {
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:CreateTenantDatabase": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:ModifyDBCluster": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:ModifyDBClusterGroup": {
+      "rds:BackupRetentionPeriod": [
+        "BackupRetentionPeriod"
+      ],
+      "rds:DeletionProtection": [
+        "DeletionProtection"
+      ],
+      "rds:EngineVersion": [
+        "EngineVersion"
+      ]
+    },
+    "rds:ModifyDBInstance": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:ModifyTenantDatabase": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ]
+    },
+    "rds:RemoveTagsFromResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "rds:RestoreDBClusterFromS3": {
+      "rds:DatabaseName": [
+        "DatabaseName"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:StorageEncrypted": [
+        "StorageEncrypted"
+      ]
+    },
+    "rds:RestoreDBClusterGroupFromSnapshot": {
+      "rds:DeletionProtection": [
+        "DeletionProtection",
+        "MemberClusterOverrides[].ProvisioningConfiguration.DeletionProtection",
+        "MemberClusterProvisioningConfiguration.DeletionProtection"
+      ]
+    },
+    "rds:RestoreDBClusterGroupToPointInTime": {
+      "rds:DeletionProtection": [
+        "DeletionProtection",
+        "MemberClusterOverrides[].ProvisioningConfiguration.DeletionProtection",
+        "MemberClusterProvisioningConfiguration.DeletionProtection"
+      ]
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:BackupTarget": [
+        "BackupTarget"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "rds:BackupTarget": [
+        "BackupTarget"
+      ],
+      "rds:ManageMasterUserPassword": [
+        "ManageMasterUserPassword"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
+      ]
+    },
+    "redshift-serverless:CreateRoleAssociation": {
+      "redshift-serverless:roleType": [
+        "roleType"
+      ]
+    },
+    "redshift-serverless:DeleteRoleAssociation": {
+      "redshift-serverless:roleType": [
+        "roleType"
+      ]
+    },
+    "redshift-serverless:UntagResource": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "redshift:AssociateDataShareConsumer": {
+      "redshift:AllowWrites": [
+        "AllowWrites"
+      ],
+      "redshift:ConsumerArn": [
+        "ConsumerArn"
+      ]
+    },
+    "redshift:AuthorizeDataShare": {
+      "redshift:AllowWrites": [
+        "AllowWrites"
+      ],
+      "redshift:ConsumerIdentifier": [
+        "ConsumerIdentifier"
+      ]
+    },
+    "redshift:CreateClusterUser": {
+      "redshift:DbUser": [
+        "DbUser"
+      ]
+    },
+    "redshift:DeauthorizeDataShare": {
+      "redshift:ConsumerIdentifier": [
+        "ConsumerIdentifier"
+      ]
+    },
+    "redshift:DeleteTags": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "redshift:DisassociateDataShareConsumer": {
+      "redshift:ConsumerArn": [
+        "ConsumerArn"
+      ]
+    },
+    "redshift:GetClusterCredentials": {
+      "redshift:DbName": [
+        "DbName"
+      ],
+      "redshift:DbUser": [
+        "DbUser"
+      ],
+      "redshift:DurationSeconds": [
+        "DurationSeconds"
+      ]
+    },
+    "redshift:GetClusterCredentialsWithIAM": {
+      "redshift:DbName": [
+        "DbName"
+      ],
+      "redshift:DurationSeconds": [
+        "DurationSeconds"
+      ]
+    },
+    "s3:CreateBucket": {
+      "s3:locationconstraint": [
+        "CreateBucketConfiguration.LocationConstraint"
+      ]
+    },
+    "s3:DeleteObject": {
+      "s3:if-match": [
+        "IfMatch"
+      ]
+    },
+    "s3:DeleteObjectVersion": {
+      "s3:versionid": [
+        "Delete.Objects[].VersionId",
+        "VersionId"
+      ]
+    },
+    "s3:DeleteObjectVersionTagging": {
+      "s3:versionid": [
+        "VersionId"
+      ]
+    },
+    "s3:GetObjectVersion": {
+      "s3:versionid": [
+        "VersionId"
+      ]
+    },
+    "s3:GetObjectVersionAcl": {
+      "s3:versionid": [
+        "VersionId"
+      ]
+    },
+    "s3:GetObjectVersionTagging": {
+      "s3:versionid": [
+        "VersionId"
+      ]
+    },
+    "s3:ListBucket": {
+      "s3:delimiter": [
+        "Delimiter"
+      ],
+      "s3:max-keys": [
+        "MaxKeys"
+      ],
+      "s3:prefix": [
+        "Prefix"
+      ]
+    },
+    "s3:ListBucketVersions": {
+      "s3:delimiter": [
+        "Delimiter"
+      ],
+      "s3:max-keys": [
+        "MaxKeys"
+      ],
+      "s3:prefix": [
+        "Prefix"
+      ]
+    },
+    "s3:ListObjectAnnotations": {
+      "s3:annotation-prefix": [
+        "AnnotationPrefix"
+      ],
+      "s3:max-annotation-results": [
+        "MaxAnnotationResults"
+      ]
+    },
+    "s3:PutObject": {
+      "s3:if-match": [
+        "IfMatch"
+      ],
+      "s3:if-none-match": [
+        "IfNoneMatch"
+      ],
+      "s3:object-lock-event-hold": [
+        "ObjectLockEventHold"
+      ],
+      "s3:object-lock-event-hold-duration-days": [
+        "ObjectLockEventHoldDurationDays"
+      ],
+      "s3:object-lock-mode": [
+        "ObjectLockMode"
+      ]
+    },
+    "s3:PutObjectRetention": {
+      "s3:object-lock-event-hold": [
+        "ObjectLockEventHold"
+      ],
+      "s3:object-lock-event-hold-duration-days": [
+        "ObjectLockEventHoldDurationDays"
+      ],
+      "s3:object-lock-mode": [
+        "ObjectLockMode"
+      ]
+    },
+    "s3:PutObjectVersionAcl": {
+      "s3:versionid": [
+        "VersionId"
+      ]
+    },
+    "s3:PutObjectVersionTagging": {
+      "s3:versionid": [
+        "VersionId"
+      ]
+    },
+    "s3:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "secretsmanager:AssociateCrossAccountReplica": {
+      "secretsmanager:CrossAccountReplicaARN": [
+        "CrossAccountReplicaARN"
+      ],
+      "secretsmanager:ReplicaRestriction": [
+        "ReplicaRestriction"
+      ],
+      "secretsmanager:ReplicationRoleARN": [
+        "ReplicationRoleARN"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:CancelRotateSecret": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:CreateSecret": {
+      "secretsmanager:CrossAccountPrimaryARN": [
+        "CrossAccountPrimaryARN"
+      ],
+      "secretsmanager:Description": [
+        "Description"
+      ],
+      "secretsmanager:ForceOverwriteReplicaSecret": [
+        "ForceOverwriteReplicaSecret"
+      ],
+      "secretsmanager:KmsKeyId": [
+        "AddReplicaRegions[].KmsKeyId",
+        "KmsKeyId"
+      ],
+      "secretsmanager:Name": [
+        "Name"
+      ],
+      "secretsmanager:Type": [
+        "Type"
+      ]
+    },
+    "secretsmanager:DeleteResourcePolicy": {
+      "secretsmanager:PolicyName": [
+        "PolicyName"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:DeleteSecret": {
+      "secretsmanager:ForceDeleteWithoutRecovery": [
+        "ForceDeleteWithoutRecovery"
+      ],
+      "secretsmanager:RecoveryWindowInDays": [
+        "RecoveryWindowInDays"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:DescribeSecret": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:DisassociateCrossAccountReplica": {
+      "secretsmanager:CrossAccountReplicaARN": [
+        "CrossAccountReplicaARN"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:GetResourcePolicy": {
+      "secretsmanager:PolicyName": [
+        "PolicyName"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:GetSecretValue": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ],
+      "secretsmanager:VersionId": [
+        "VersionId"
+      ],
+      "secretsmanager:VersionStage": [
+        "VersionStage"
+      ]
+    },
+    "secretsmanager:ListResourcePolicies": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:ListSecretVersionIds": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:PutResourcePolicy": {
+      "secretsmanager:BlockPublicPolicy": [
+        "BlockPublicPolicy"
+      ],
+      "secretsmanager:PolicyName": [
+        "PolicyName"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:PutSecretValue": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:RemoveRegionsFromReplication": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:ReplicateSecretToRegions": {
+      "secretsmanager:ForceOverwriteReplicaSecret": [
+        "ForceOverwriteReplicaSecret"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:RestoreSecret": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:RotateSecret": {
+      "secretsmanager:ExternalSecretRotationRoleArn": [
+        "ExternalSecretRotationRoleArn"
+      ],
+      "secretsmanager:RotateImmediately": [
+        "RotateImmediately"
+      ],
+      "secretsmanager:RotationLambdaARN": [
+        "RotationLambdaARN"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:StopReplicationToReplica": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:TagResource": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "secretsmanager:UpdateSecret": {
+      "secretsmanager:Description": [
+        "Description"
+      ],
+      "secretsmanager:KmsKeyId": [
+        "KmsKeyId"
+      ],
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ],
+      "secretsmanager:Type": [
+        "Type"
+      ]
+    },
+    "secretsmanager:UpdateSecretVersionStage": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ],
+      "secretsmanager:VersionStage": [
+        "VersionStage"
+      ]
+    },
+    "secretsmanager:ValidateResourcePolicy": {
+      "secretsmanager:SecretId": [
+        "SecretId"
+      ]
+    },
+    "sns:Subscribe": {
+      "sns:Endpoint": [
+        "Endpoint"
+      ],
+      "sns:Protocol": [
+        "Protocol"
+      ]
+    },
+    "sns:UntagResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "sqs:UntagQueue": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "ssm:CreateDocument": {
+      "ssm:DocumentType": [
+        "DocumentType"
+      ]
+    },
+    "ssm:CreateResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "ssm:DeleteResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "ssm:GetDocument": {
+      "ssm:DocumentType": [
+        "DocumentType"
+      ]
+    },
+    "ssm:GetParametersByPath": {
+      "ssm:Recursive": [
+        "Recursive"
+      ]
+    },
+    "ssm:ListResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "ssm:PutParameter": {
+      "ssm:Overwrite": [
+        "Overwrite"
+      ],
+      "ssm:Policies": [
+        "Policies"
+      ]
+    },
+    "ssm:RemoveTagsFromResource": {
+      "aws:TagKeys": [
+        "TagKeys[]"
+      ]
+    },
+    "ssm:StartAutomationExecution": {
+      "ssm:DocumentVersion": [
+        "DocumentVersion"
+      ]
+    },
+    "ssm:StartChangeRequestExecution": {
+      "ssm:AutoApprove": [
+        "AutoApprove"
+      ],
+      "ssm:DocumentVersion": [
+        "DocumentVersion",
+        "Runbooks[].DocumentVersion"
+      ]
+    },
+    "ssm:UpdateResourceDataSync": {
+      "ssm:SyncType": [
+        "SyncType"
+      ]
+    },
+    "states:UntagResource": {
+      "aws:TagKeys": [
+        "tagKeys[]"
+      ]
+    },
+    "sts:AssumeRole": {
+      "sts:ExternalId": [
+        "ExternalId"
+      ],
+      "sts:RoleSessionName": [
+        "RoleSessionName"
+      ],
+      "sts:SourceIdentity": [
+        "SourceIdentity"
+      ],
+      "sts:TransitiveTagKeys": [
+        "TransitiveTagKeys[]"
+      ]
+    },
+    "sts:AssumeRoleWithWebIdentity": {
+      "sts:RoleSessionName": [
+        "RoleSessionName"
+      ]
+    },
+    "sts:GetScopedCredentials": {
+      "sts:DurationSeconds": [
+        "DurationSeconds"
+      ]
+    },
+    "sts:GetWebIdentityToken": {
+      "sts:DurationSeconds": [
+        "DurationSeconds"
+      ],
+      "sts:SigningAlgorithm": [
+        "SigningAlgorithm"
+      ],
+      "sts:SubjectMode": [
+        "SubjectMode"
+      ],
+      "sts:TokenType": [
+        "TokenType"
+      ]
+    },
+    "sts:SetSourceIdentity": {
+      "sts:SourceIdentity": [
+        "SourceIdentity"
+      ]
+    },
+    "sts:SetWebIdentityTokenScope": {
+      "sts:DurationSeconds": [
+        "DurationSeconds"
+      ],
+      "sts:SigningAlgorithm": [
+        "SigningAlgorithm"
+      ],
+      "sts:SubjectMode": [
+        "SubjectMode"
+      ]
+    },
+    "sts:TagSession": {
+      "sts:TransitiveTagKeys": [
+        "TransitiveTagKeys[]"
+      ]
+    }
+  },
+  "protocols": {
+    "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
+    "acm-pca:IssueCertificate": "smithy-rpc-v2-cbor",
+    "acm:RequestCertificate": "json",
+    "acm:UntagResource": "json",
+    "acm:UpdateCertificateOptions": "json",
+    "apigateway:DELETE": "rest-json",
+    "apigateway:PATCH": "rest-json",
+    "athena:UntagResource": "rest-json",
+    "backup:AssociateBackupVaultMpaApprovalTeam": "rest-json",
+    "backup:CreateLogicallyAirGappedBackupVault": "rest-json",
+    "backup:CreateReportPlan": "rest-json",
+    "backup:PutBackupVaultLockConfiguration": "rest-json",
+    "backup:UpdateRecoveryPointIndexSettings": "rest-json",
+    "backup:UpdateReportPlan": "rest-json",
+    "cloudformation:ContinueUpdateRollback": "query",
+    "cloudformation:CreateChangeSet": "query",
+    "cloudformation:CreateStack": "query",
+    "cloudformation:CreateStackSet": "query",
+    "cloudformation:DeleteChangeSet": "query",
+    "cloudformation:DeleteStack": "query",
+    "cloudformation:DescribeChangeSet": "query",
+    "cloudformation:DescribeChangeSetHooks": "query",
+    "cloudformation:EstimateTemplateCost": "query",
+    "cloudformation:ExecuteChangeSet": "query",
+    "cloudformation:GetTemplateSummary": "query",
+    "cloudformation:ListAllHookResults": "query",
+    "cloudformation:RollbackStack": "query",
+    "cloudformation:SetStackPolicy": "query",
+    "cloudformation:UpdateStack": "query",
+    "cloudformation:UpdateStackSet": "query",
+    "cloudformation:ValidateTemplate": "query",
+    "cloudwatch:CreateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cloudwatch:DeleteResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cloudwatch:GetResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutCompositeAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutLogAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutMetricAlarm": "smithy-rpc-v2-cbor",
+    "cloudwatch:PutMetricData": "smithy-rpc-v2-cbor",
+    "cloudwatch:UntagResource": "smithy-rpc-v2-cbor",
+    "cloudwatch:UpdateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
+    "cognito-identity:GetId": "json",
+    "cognito-identity:UntagResource": "json",
+    "cognito-idp:UntagResource": "json",
+    "config:UntagResource": "json",
+    "dynamodb:BatchGetItem": "json",
+    "dynamodb:BatchWriteItem": "json",
+    "dynamodb:ConditionCheckItem": "json",
+    "dynamodb:DeleteItem": "json",
+    "dynamodb:GetItem": "json",
+    "dynamodb:PutItem": "json",
+    "dynamodb:Query": "json",
+    "dynamodb:Scan": "json",
+    "dynamodb:UntagResource": "json",
+    "dynamodb:UpdateItem": "json",
+    "ecr:UntagResource": "json",
+    "ecs:CreateCapacityProvider": "json",
+    "ecs:CreateCluster": "json",
+    "ecs:CreateDaemon": "json",
+    "ecs:CreateGateway": "json",
+    "ecs:CreateService": "json",
+    "ecs:CreateTaskSet": "json",
+    "ecs:DeleteAttributes": "json",
+    "ecs:DeleteService": "json",
+    "ecs:DeleteTaskSet": "json",
+    "ecs:DescribeContainerInstances": "json",
+    "ecs:DescribeServices": "json",
+    "ecs:DescribeTaskSets": "json",
+    "ecs:DescribeTasks": "json",
+    "ecs:ExecuteCommand": "json",
+    "ecs:GetTaskProtection": "json",
+    "ecs:ListServices": "json",
+    "ecs:ListServicesByNamespace": "json",
+    "ecs:ListTasks": "json",
+    "ecs:PutAttributes": "json",
+    "ecs:PutClusterCapacityProviders": "json",
+    "ecs:RegisterDaemonTaskDefinition": "json",
+    "ecs:RegisterTaskDefinition": "json",
+    "ecs:RunTask": "json",
+    "ecs:StartTask": "json",
+    "ecs:StopTask": "json",
+    "ecs:UntagResource": "json",
+    "ecs:UpdateCapacityProvider": "json",
+    "ecs:UpdateContainerAgent": "json",
+    "ecs:UpdateContainerInstancesState": "json",
+    "ecs:UpdateDaemon": "json",
+    "ecs:UpdateGateway": "json",
+    "ecs:UpdateService": "json",
+    "ecs:UpdateServicePrimaryTaskSet": "json",
+    "ecs:UpdateTaskProtection": "json",
+    "ecs:UpdateTaskSet": "json",
+    "eks:AssociateAccessPolicy": "rest-json",
+    "eks:AssociateIdentityProviderConfig": "rest-json",
+    "eks:CreateAccessEntry": "rest-json",
+    "eks:CreateCluster": "rest-json",
+    "eks:DisassociateAccessPolicy": "rest-json",
+    "eks:UntagResource": "rest-json",
+    "eks:UpdateClusterConfig": "rest-json",
+    "elasticache:CopySnapshot": "query",
+    "elasticache:CreateCacheParameterGroup": "query",
+    "elasticache:DeleteCacheParameterGroup": "query",
+    "elasticache:ModifyCacheParameterGroup": "query",
+    "elasticache:ModifyGlobalReplicationGroup": "query",
+    "elasticache:RemoveTagsFromResource": "query",
+    "elasticache:ResetCacheParameterGroup": "query",
+    "elasticloadbalancing:CreateLoadBalancer": "query",
+    "elasticloadbalancing:RemoveTags": "query",
+    "elasticmapreduce:AddJobFlowSteps": "json",
+    "elasticmapreduce:GetClusterSessionCredentials": "json",
+    "elasticmapreduce:GetPersistentAppUIPresignedURL": "json",
+    "elasticmapreduce:RemoveTags": "json",
+    "elasticmapreduce:StartSession": "json",
+    "emr-containers:CreateManagedEndpoint": "rest-json",
+    "emr-containers:StartJobRun": "rest-json",
+    "emr-containers:UntagResource": "rest-json",
+    "events:CreateEndpoint": "json",
+    "events:PutEvents": "json",
+    "events:UntagResource": "json",
+    "events:UpdateEndpoint": "json",
+    "firehose:UntagDeliveryStream": "json",
+    "glue:CreateConnection": "json",
+    "glue:UpdateConnection": "json",
+    "iam:AttachGroupPolicy": "query",
+    "iam:AttachRolePolicy": "query",
+    "iam:AttachUserPolicy": "query",
+    "iam:CreateDelegationRequest": "query",
+    "iam:CreateRole": "query",
+    "iam:CreateServiceLinkedRole": "query",
+    "iam:CreateUser": "query",
+    "iam:DetachGroupPolicy": "query",
+    "iam:DetachRolePolicy": "query",
+    "iam:DetachUserPolicy": "query",
+    "iam:GenerateOrganizationsAccessReport": "query",
+    "iam:PutRolePermissionsBoundary": "query",
+    "iam:PutUserPermissionsBoundary": "query",
+    "iam:UntagInstanceProfile": "query",
+    "iam:UntagMFADevice": "query",
+    "iam:UntagOpenIDConnectProvider": "query",
+    "iam:UntagPolicy": "query",
+    "iam:UntagRole": "query",
+    "iam:UntagSAMLProvider": "query",
+    "iam:UntagServerCertificate": "query",
+    "iam:UntagUser": "query",
+    "iam:UntagWorkloadIdentityProvider": "query",
+    "iam:UntagWorkloadIdentityTemplate": "query",
+    "kms:CreateGrant": "json",
+    "kms:CreateKey": "json",
+    "kms:Decapsulate": "json",
+    "kms:Decrypt": "json",
+    "kms:DeriveSharedSecret": "json",
+    "kms:EnableKeyRotation": "json",
+    "kms:Encapsulate": "json",
+    "kms:Encrypt": "json",
+    "kms:GenerateMac": "json",
+    "kms:GetKeyPolicy": "json",
+    "kms:GetParametersForImport": "json",
+    "kms:ImportKeyMaterial": "json",
+    "kms:PutKeyPolicy": "json",
+    "kms:ReplicateKey": "json",
+    "kms:Sign": "json",
+    "kms:UntagResource": "json",
+    "kms:UpdatePrimaryRegion": "json",
+    "kms:Verify": "json",
+    "kms:VerifyMac": "json",
+    "lambda:AddPermission": "rest-json",
+    "lambda:CreateCapacityProvider": "rest-json",
+    "lambda:CreateFunction": "rest-json",
+    "lambda:PutFunctionCodeSigningConfig": "rest-json",
+    "lambda:UntagResource": "rest-json",
+    "lambda:UpdateFunctionConfiguration": "rest-json",
+    "logs:UntagResource": "json",
+    "rds:CopyDBSnapshot": "query",
+    "rds:CreateDBCluster": "query",
+    "rds:CreateDBClusterEndpoint": "query",
+    "rds:CreateDBClusterGroup": "query",
+    "rds:CreateDBInstance": "query",
+    "rds:CreateDBInstanceReadReplica": "query",
+    "rds:CreateDBShardGroup": "query",
+    "rds:CreateTenantDatabase": "query",
+    "rds:ModifyDBCluster": "query",
+    "rds:ModifyDBClusterGroup": "query",
+    "rds:ModifyDBInstance": "query",
+    "rds:ModifyTenantDatabase": "query",
+    "rds:RemoveTagsFromResource": "query",
+    "rds:RestoreDBClusterFromS3": "query",
+    "rds:RestoreDBClusterGroupFromSnapshot": "query",
+    "rds:RestoreDBClusterGroupToPointInTime": "query",
+    "rds:RestoreDBInstanceFromDBSnapshot": "query",
+    "rds:RestoreDBInstanceFromS3": "query",
+    "rds:RestoreDBInstanceToPointInTime": "query",
+    "redshift-serverless:CreateRoleAssociation": "json",
+    "redshift-serverless:DeleteRoleAssociation": "json",
+    "redshift-serverless:UntagResource": "json",
+    "redshift:AssociateDataShareConsumer": "query",
+    "redshift:AuthorizeDataShare": "query",
+    "redshift:CreateClusterUser": "query",
+    "redshift:DeauthorizeDataShare": "query",
+    "redshift:DeleteTags": "query",
+    "redshift:DisassociateDataShareConsumer": "query",
+    "redshift:GetClusterCredentials": "query",
+    "redshift:GetClusterCredentialsWithIAM": "query",
+    "s3:CreateBucket": "rest-xml",
+    "s3:DeleteObject": "rest-xml",
+    "s3:DeleteObjectVersion": "rest-xml",
+    "s3:DeleteObjectVersionTagging": "rest-xml",
+    "s3:GetObjectVersion": "rest-xml",
+    "s3:GetObjectVersionAcl": "rest-xml",
+    "s3:GetObjectVersionTagging": "rest-xml",
+    "s3:ListBucket": "rest-xml",
+    "s3:ListBucketVersions": "rest-xml",
+    "s3:ListObjectAnnotations": "rest-xml",
+    "s3:PutObject": "rest-xml",
+    "s3:PutObjectRetention": "rest-xml",
+    "s3:PutObjectVersionAcl": "rest-xml",
+    "s3:PutObjectVersionTagging": "rest-xml",
+    "s3:UntagResource": "rest-xml",
+    "secretsmanager:AssociateCrossAccountReplica": "json",
+    "secretsmanager:CancelRotateSecret": "json",
+    "secretsmanager:CreateSecret": "json",
+    "secretsmanager:DeleteResourcePolicy": "json",
+    "secretsmanager:DeleteSecret": "json",
+    "secretsmanager:DescribeSecret": "json",
+    "secretsmanager:DisassociateCrossAccountReplica": "json",
+    "secretsmanager:GetResourcePolicy": "json",
+    "secretsmanager:GetSecretValue": "json",
+    "secretsmanager:ListResourcePolicies": "json",
+    "secretsmanager:ListSecretVersionIds": "json",
+    "secretsmanager:PutResourcePolicy": "json",
+    "secretsmanager:PutSecretValue": "json",
+    "secretsmanager:RemoveRegionsFromReplication": "json",
+    "secretsmanager:ReplicateSecretToRegions": "json",
+    "secretsmanager:RestoreSecret": "json",
+    "secretsmanager:RotateSecret": "json",
+    "secretsmanager:StopReplicationToReplica": "json",
+    "secretsmanager:TagResource": "json",
+    "secretsmanager:UntagResource": "json",
+    "secretsmanager:UpdateSecret": "json",
+    "secretsmanager:UpdateSecretVersionStage": "json",
+    "secretsmanager:ValidateResourcePolicy": "json",
+    "sns:Subscribe": "query",
+    "sns:UntagResource": "query",
+    "sqs:UntagQueue": "json",
+    "ssm:CreateDocument": "json",
+    "ssm:CreateResourceDataSync": "json",
+    "ssm:DeleteResourceDataSync": "json",
+    "ssm:GetDocument": "json",
+    "ssm:GetParametersByPath": "json",
+    "ssm:ListResourceDataSync": "json",
+    "ssm:PutParameter": "json",
+    "ssm:RemoveTagsFromResource": "json",
+    "ssm:StartAutomationExecution": "json",
+    "ssm:StartChangeRequestExecution": "json",
+    "ssm:UpdateResourceDataSync": "json",
+    "states:UntagResource": "json",
+    "sts:AssumeRole": "query",
+    "sts:AssumeRoleWithWebIdentity": "query",
+    "sts:GetScopedCredentials": "query",
+    "sts:GetWebIdentityToken": "query",
+    "sts:SetSourceIdentity": "query",
+    "sts:SetWebIdentityTokenScope": "query",
+    "sts:TagSession": "query"
+  }
+}
