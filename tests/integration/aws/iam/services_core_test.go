@@ -276,6 +276,52 @@ func TestSSMParameterStoreEnforcementAllowDenyAndExplicitDeny(t *testing.T) {
 	requireAPIError(t, get(explicitCreds), 400, "AccessDeniedException", "explicit deny", "ssm:GetParameter")
 }
 
+func TestSSMParameterStoreGetParametersByPathPerParameterEnforcement(t *testing.T) {
+	hardEnv.reset(t)
+	ctx := context.Background()
+	root := hardEnv.root(t)
+	for _, name := range []string{"/iam/path/a", "/iam/path/b", "/iam/path/c", "/iam/path/d", "/iam/path/e"} {
+		_, err := root.SSM().PutParameter(ctx, &awsssm.PutParameterInput{
+			Name: aws.String(name), Value: aws.String("v-" + name), Type: types.ParameterTypeString, Overwrite: aws.Bool(true),
+		})
+		require.NoError(t, err)
+	}
+	prefix := "arn:aws:ssm:us-east-1:000000000000:parameter/iam/path/"
+	_, creds := hardEnv.createUser(t, "ssm-path-reader",
+		inline("path-deny", allowDenyPolicy("ssm:GetParametersByPath", prefix+"*", "ssm:GetParametersByPath", prefix+"c")))
+	client := hardEnv.clients(t, creds).SSM()
+
+	var all []string
+	var next *string
+	for {
+		out, err := client.GetParametersByPath(ctx, &awsssm.GetParametersByPathInput{
+			Path: aws.String("/iam/path/"), Recursive: aws.Bool(true), MaxResults: aws.Int32(2), NextToken: next,
+		})
+		require.NoError(t, err)
+		for _, p := range out.Parameters {
+			all = append(all, aws.ToString(p.Name))
+		}
+		if out.NextToken == nil || aws.ToString(out.NextToken) == "" {
+			break
+		}
+		next = out.NextToken
+	}
+	require.Equal(t, []string{"/iam/path/a", "/iam/path/b", "/iam/path/d", "/iam/path/e"}, all)
+
+	_, err := client.GetParametersByPath(ctx, &awsssm.GetParametersByPathInput{
+		Path: aws.String("/iam/other/"),
+	})
+	requireAPIError(t, err, 400, "AccessDeniedException", "ssm:GetParametersByPath")
+
+	_, err = client.GetParametersByPath(ctx, &awsssm.GetParametersByPathInput{
+		Path: aws.String("/iam/path/"), Recursive: aws.Bool(true),
+		ParameterFilters: []types.ParameterStringFilter{{
+			Key: aws.String("Tier"), Option: aws.String("Equals"), Values: []string{"Advanced"},
+		}},
+	})
+	requireAPIError(t, err, 400, "InvalidFilterKey")
+}
+
 func TestIAMManagementEnforcementAllowDenyAndExplicitDeny(t *testing.T) {
 	hardEnv.reset(t)
 	ctx := context.Background()
