@@ -5,6 +5,11 @@ validation) and IAM policy enforcement. Both are disabled by default so existing
 workflows with dummy credentials (for example `test`/`test`) keep their current
 wire behavior.
 
+The generated per-service coverage matrix is in
+[`docs/aws/iam-enforcement-coverage.md`](iam-enforcement-coverage.md); it is
+regenerated from the registered services, conformance inventory and embedded
+authorization tables with `make aws-iam-coverage`.
+
 ## Flags and precedence
 
 | Flag | Environment variable | Default | Purpose |
@@ -58,6 +63,99 @@ EventBridge and CloudWatch Logs (service-principal policies).
   allows the request through. Authentication failures for unknown, inactive,
   expired, or missing credentials are still rejected in soft mode.
 
+## Policy evaluation precedence
+
+1. The service codec decodes the request, detects the operation and resolves its
+   request members, resources and condition context.
+2. With `--aws-validate-signatures`, signed header/presigned/S3 POST/streaming
+   requests are authenticated before the codec decodes the payload; failures
+   stop the request with the protocol-specific authentication error. Unsigned
+   requests pass authentication; S3 anonymous requests are evaluated as the
+   anonymous principal during authorization.
+3. With `--aws-iam-enforcement`, the presented credential is resolved to an IAM
+   user, assumed/federated session or the `test` root stand-in (S3 anonymous
+   requests use the anonymous principal). Missing credentials are rejected for
+   normal operations. Operations marked no-auth in
+   `iam-no-auth-operations.json` (for example STS web-identity/SAML assume and
+   Cognito unauthenticated calls) do not require credentials or policy grants.
+   `sts:GetCallerIdentity` and `sts:GetSessionToken` are permissionless: they
+   still require a valid credential but no IAM grant.
+4. The `test` root stand-in bypasses policy evaluation (provider-level resource
+   validation still runs). Operations with no mapped IAM action are allowed with
+   a warning log; a recorded known-unmapped reason is included in the log.
+5. For mapped operations the resolver returns the ordered, de-duplicated
+   `(action, resource)` pairs, including conditional companion actions and
+   `iam:PassRole` checks. Every pair must allow.
+6. An explicit `Deny` statement in any applicable policy wins immediately:
+   resource-based policy (including KMS grants/key policies, bucket/queue/topic
+   policies, function/bus policies and Logs policies), identity-based policy
+   (inline, attached managed or group), permissions boundary, session policy,
+   or an SCP hook if one is ever evaluated. Malformed policy documents,
+   resource-policy/owner/tag lookup errors, and condition evaluation errors fail
+   closed; a failing `Allow` condition produces an implicit deny and a failing
+   `Deny` condition produces an explicit deny.
+7. Each distinct permissions boundary (for example a role boundary and an
+   AssumeRole session boundary) is an independent ceiling and must allow the
+   action. A present session policy must also allow the action. A same-account
+   direct resource grant to an IAM user ARN, assumed-role/federated session ARN,
+   wildcard principal, service/federated principal or canonical user is not
+   limited by implicit boundary/session denies; grants to a role ARN remain
+   limited.
+8. Cross-account requests (caller account differs from resource owner) require
+   both an identity-based policy allow and a resource-based policy allow, in
+   addition to any boundary/session ceilings. A service-principal call has no
+   IAM identity and is decided by the target resource policy alone. An
+   account-root delegation statement in a same-account resource policy requires
+   an identity-based allow and grants nothing by itself. KMS keys always require
+   a key-policy/grant allow, including for same-account callers.
+9. Otherwise the request is implicitly denied.
+
+The SCP/Organizations hook is a logged no-op because AWS Organizations is not
+modelled; see the deferred gaps section below.
+
+## Condition operators and condition keys
+
+Condition operators are matched case-insensitively. Supported base operators:
+
+- String: `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`,
+  `StringNotEqualsIgnoreCase`, `StringLike`, `StringNotLike`
+- Numeric: `NumericEquals`, `NumericNotEquals`, `NumericLessThan`,
+  `NumericLessThanEquals`, `NumericGreaterThan`, `NumericGreaterThanEquals`
+- ARN: `ARNEquals`, `ARNNotEquals`, `ARNLike`, `ARNNotLike`
+- Boolean/presence: `Bool`, `Null`
+- IP: `IpAddress`, `NotIpAddress`
+
+`ForAllValues:` and `ForAnyValue:` set qualifiers are supported for the
+operators that accept them; `Null` rejects both set qualifiers and `IfExists`.
+The `IfExists` suffix is supported for the non-`Null` operators (for example
+`StringEqualsIfExists`). An absent context key evaluates a positive operator as
+false, `IfExists` and `ForAllValues` as true, and negated single-value operators
+as true (supporting Deny guardrails); `Null` tests key presence. Unsupported
+operators or malformed negated operands fail closed. Policy variables such as
+`${aws:username}` and `${aws:PrincipalTag/team}` are expanded for
+`2012-10-17` documents and disabled for legacy `2008-10-17` documents.
+
+Populated global request keys include `aws:PrincipalArn`,
+`aws:PrincipalAccount`, `aws:PrincipalType`, `aws:PrincipalIsAWSService`,
+`aws:PrincipalServiceName`, `aws:PrincipalServiceNamesList`, `aws:username`,
+`aws:userid`, `aws:SourceIdentity`, `aws:PrincipalTag/*`, `aws:CurrentTime`,
+`aws:SecureTransport` (actual request TLS/HTTPS scheme only; proxy headers are
+not trusted), `aws:RequestedRegion`, `aws:SourceIp` (transport remote address
+only; `X-Forwarded-For` is never trusted), `aws:ViaAWSService`,
+`aws:ViaAWSMCPService`, `aws:SourceArn`, `aws:SourceAccount`,
+`aws:ResourceAccount`, `aws:SourceOwner` (SNS), `aws:MultiFactorAuthPresent`,
+`aws:MultiFactorAuthAge`, `aws:RequestTag/*`, `aws:TagKeys`, and
+`aws:ResourceTag/*`. Keys that cannot be established are omitted so conditions
+fail closed. Service keys include the generated request-member keys from
+`request-condition-keys.json` and the service-specific S3, KMS, DynamoDB, SNS
+and SSM keys described in the sections below. Resource tag aliases are
+populated for services with a tag lookup (`ec2:ResourceTag/*`,
+`ecs:ResourceTag/*`, `ecr:ResourceTag/*`, `elasticloadbalancing:ResourceTag/*`,
+`elasticmapreduce:ResourceTag/*`, `rds:req-tag/*` and RDS per-resource tag
+prefixes, `s3:BucketTag/*`, `s3:ExistingObjectTag/*`, and the SQS/SNS/DynamoDB/
+Kinesis/Secrets Manager/SSM/KMS aliases). Services whose providers do not store
+or look up tags fail closed for positive tag conditions.
+
 ## Error shapes
 
 Denials use the AWS wire error for the routed protocol, implemented by the
@@ -71,6 +169,9 @@ service codec:
 - Signature validation failures use the per-protocol names such as
   `SignatureDoesNotMatch`, `InvalidClientTokenId`, `IncompleteSignature`, and
   S3's `InvalidAccessKeyId` / `XAmzContentSHA256Mismatch`.
+- Missing credentials under enforcement are rejected with HTTP 403
+  `MissingAuthenticationToken` (Query/REST-XML) or
+  `MissingAuthenticationTokenException` (JSON/REST-JSON).
 
 ## Signature validation
 
@@ -392,8 +493,9 @@ modelled because the provider does not serve `PutDestination`; CloudWatch and
 Step Functions expose no resource-based policies in this emulator. EventBridge,
 Lambda, KMS and Logs log-group resource tags feed `aws:ResourceTag/*`; request
 tags and tags supplied by callers continue to work. CloudWatch, Step Functions,
-Glue, IAM and S3 Control resource tags do not yet have a provider lookup and
-fail closed for positive tag conditions.
+IAM, Lake Formation, Config, SES, EKS, execute-api, EMR Containers,
+CloudFormation, S3 Control access points and other provider tag lookups not
+listed below still fail closed for positive tag conditions.
 
 ## Status
 
@@ -418,12 +520,16 @@ resource-policy providers — is implemented. The data services (SQS, SNS,
 DynamoDB, Kinesis, Secrets Manager and SSM Parameter Store) also have resource
 resolvers, resource-policy providers, companion actions and service-to-service
 authorization. The remaining-service sweep (IAM12, see the coverage matrix
-below) adds resource hooks, service condition keys, companion actions,
-tag-on-create checks and provider tag lookups for EC2, ECS, EKS, Glue, RDS,
-Redshift/Redshift Data/Redshift Serverless, Route53, CloudFront, API Gateway
-management, execute-api, Cognito, SES, ECR, ElastiCache, EMR/EMR Containers,
-Firehose, Athena, Backup, Config, Resource Groups, Resource Groups Tagging,
-ACM/ACM PCA, ELBv2, Lake Formation and CloudFormation. The shared resource-policy registry now covers S3, SQS, SNS,
+below) adds resource hooks, service condition keys, companion actions and
+tag-on-create checks across the registered services. Provider tag lookups cover
+EC2, ECS, Glue, RDS, ElastiCache, ELBv2, ECR, CloudFront distributions,
+Cognito User/Identity Pools (when stored), Firehose, Athena, Backup, ACM/ACM PCA,
+EMR clusters, Redshift/Redshift Serverless, Resource Groups, Route53 and API
+Gateway. EKS, execute-api, SES, EMR Containers, Config, Resource Groups
+Tagging, Lake Formation and CloudFormation lack provider tag lookups and fail
+closed for positive tag conditions (the shared resource-policy/tag registry also
+covers S3, SQS, SNS, DynamoDB, Kinesis, Secrets Manager, SSM, KMS, Lambda,
+EventBridge and CloudWatch Logs from earlier waves). The shared resource-policy registry covers S3, SQS, SNS,
 KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda, EventBridge and
 CloudWatch Logs (service-principal policies), with cross-account/account-root
 delegation semantics and expanded in-process service-call propagation; the SCP
@@ -1035,8 +1141,10 @@ Known gaps left for later waves:
   DB security groups are not fabricated from VPC security group IDs.
 - Only the services whose providers model resource-based policies
   (S3/SQS/SNS/KMS/Secrets Manager/SSM/DynamoDB/Kinesis/Lambda/EventBridge/Logs)
-  evaluate stored resource policies; the swept services are identity-policy
-  authorized, with cross-account behavior governed by identity evaluation.
+  evaluate stored resource policies. Swept services without a resource-policy
+  provider still require both an identity-based allow and a resource-based
+  allow for cross-account requests, so they fail closed cross-account because
+  no resource-policy allow can be obtained.
 - HTTP/WebSocket API Gateway management (`/apis`), many extended RDS/Redshift/Glue
   resource types, SES v2, EC2 resources not served by the provider, and
   returned-only field filtering beyond the existing Lambda/S3 gates remain
@@ -1065,3 +1173,181 @@ provider registers reset and post-restore hooks so the deployer survives admin
 reset, service reset, snapshot import/revert, and restart without creating
 duplicates. Seeding again after a reset recreates the same documented
 credentials. With the flag off no deployer user is created.
+
+## Migration from dummy credentials
+
+Existing tutorials and tests use `test`/`test` (or synthetic LSIA / 12-digit
+account-routing access keys) with unsigned or dummy signatures. All of that is
+unchanged while all auth-related flags are off. When enabling authentication and
+enforcement:
+
+1. **Keep flags off for default parity.** `--aws-validate-signatures`,
+   `--aws-iam-enforcement`, `--aws-iam-soft-mode` and
+   `--aws-iam-seed-deployer` all default to false; enabling any flag changes
+   wire behavior only for requests that hit the new checks.
+2. **Signature validation only** verifies signed requests and leaves policy
+   evaluation off. `test`/`test` remains the root stand-in and must sign with
+   secret `test` for the configured region (`JAISCLOUD_REGION`, default
+   `us-east-1`). Synthetic LSIA/12-digit keys are not credentials under
+   validation unless they match a live, token-matched STS session; migrate
+   clients that rely on account routing to real IAM access keys or STS session
+   credentials. Unsigned requests still pass authentication.
+3. **Enforcement only** resolves access-key identity but does not verify the
+   signature (the startup banner warns about this). Missing credentials are
+   rejected for normal operations, while the `test` root stand-in still
+   bypasses policy evaluation. Do not rely on enforcement-only mode wherever a
+   client could present an access key ID it does not own.
+4. **Recommended local setup** is `--aws-validate-signatures
+   --aws-iam-enforcement`, optionally with `--aws-iam-seed-deployer` to create
+   the deterministic `jaiscloud-deployer` user/key for bootstrap. Create
+   least-privilege IAM users, roles, access keys or STS sessions and sign every
+   client request with the real secret for the configured region. Use
+   `--aws-iam-soft-mode` for a rollout window to collect structured deny logs
+   and Prometheus `jaiscloud_auth_denials_total` counters without blocking
+   clients, then switch to hard mode.
+5. **STS sessions** must be used with all three returned values: access key ID,
+   secret access key and session token. Sessions expire at their stored
+   `Expiration` and persist across restart/snapshot in memory/file modes and in
+   the `jc_sts_sessions` PostgreSQL table in `--dsn` mode.
+6. **S3 anonymous clients** are evaluated as the anonymous principal under
+   enforcement; public bucket policies/ACLs can admit them, otherwise they
+   receive the S3 XML `AccessDenied` envelope. Presigned URLs and presigned POST
+   forms authorize the credential carried in the request.
+
+## Security assumptions
+
+- This is a local development/test emulator, not a production multi-tenant
+  security boundary. Run it only in a trusted environment.
+- Enforcement without signature validation trusts the presented access-key ID;
+  the startup banner warns about this combination.
+- Soft mode never denies policy failures; it is an observation mode, not a
+  security control. Authentication failures are still rejected in soft mode.
+- The `test`/`test` root stand-in bypasses policy evaluation, and the seeded
+  deployer credentials are deterministic and documented above. Anyone who can
+  reach an enforcement-enabled server and knows those credentials can act as
+  root/administrator; protect network access and do not use seeded credentials
+  outside local development.
+- IAM access-key secrets and STS session secrets/tokens are stored in emulator
+  state (`state.json` snapshots and PostgreSQL when configured); protect the
+  data directory and database as you would any local credential store.
+  Authentication failure logs sanitize access key IDs and never log secrets,
+  session tokens, signatures or presigned query strings.
+- `aws:SourceIp` uses the transport peer address only; client-supplied
+  forwarding headers are ignored. `aws:SecureTransport` is true only for a
+  request that itself arrived over TLS on the emulator's HTTPS listener (or
+  carries an HTTPS request scheme); `X-Forwarded-Proto` and other proxy headers
+  are not trusted, so a TLS-terminating proxy in front of the HTTP listener
+  leaves `aws:SecureTransport` false unless it forwards to the HTTPS listener.
+- SCPs/Organizations are not evaluated, so there are no organization-level
+  guardrails. Resource tag lookups and fields documented as gaps fail closed
+  for positive conditions; do not assume tag-based controls work for services
+  listed as gaps.
+- SigV4a (`AWS4-ECDSA-P256-SHA256`) is refused as unsupported; only SigV4
+  HMAC-SHA256 header, presigned query and S3 POST/streaming forms are verified.
+
+## Testing and coverage commands
+
+```bash
+# Standalone acceptance suite: builds jaiscloud-aws, starts ephemeral servers
+# with flags off, signature-only, enforcement-only, hard+seed and soft mode,
+# plus persistent bootstrap/restart scenarios for cross-account/resource
+# policies and STS session persistence/expiry. Uses official AWS SDK v2
+# clients; no external network/containers.
+make test-aws-iam-enforcement
+
+# Regenerate or verify the generated coverage matrix and static coverage gate
+# (every registered service and every inventory operation mapped or explicitly
+# known-unmapped).
+make aws-iam-coverage
+make aws-iam-coverage-check
+go test -count=1 ./tools/awsiamcoverage/
+
+# Focused package runs and existing AWS gates
+go test -count=1 -timeout 600s ./tests/integration/aws/iam/
+go test ./tests/integration/aws/iam/ -run TestPersistentSTSSessionSurvivesRestartAndExpires -v
+go test ./tests/integration/aws/iam/ -run TestCrossAccountAndServicePrincipalResourcePolicies -v
+make test-aws
+make aws-iamdata-check
+make test-aws-conformance
+```
+
+The acceptance suite builds the binary from `cmd/jaiscloud-aws` (or uses
+`JAISCLOUD_AWS_BIN` when set), picks free loopback ports, and cleans up its
+temporary state directories. CI runs the coverage gate and acceptance suite in
+the `test-aws` job.
+
+## Deferred gaps and out of scope
+
+The following gaps are known and intentional; claims in this document should
+not be read as covering them:
+
+- **SCP/Organizations enforcement is out of scope.** The SCP hook is an
+  explicitly logged no-op; no service control policies are stored or evaluated.
+- **Differential oracle harness deferred.** The optional generic differential
+  oracle harness (running the same signed SDK calls against the emulator and a
+  reference implementation under enforcement and comparing allow/deny and error
+  codes) is deferred and is not part of this tree or its CI gates. No oracle
+  divergence report is generated; the local acceptance suite and static
+  coverage matrix above are the conformance evidence, and real AWS
+  documentation and SDK wire behavior remain the authority.
+- **SigV4a is unsupported and refused explicitly.** No ECDSA signature
+  verification is implemented.
+- **Service-specific data-plane authorization is out of scope:** RDS IAM
+  database authentication proxies/tokens, API Gateway `execute-api`/AppSync
+  JWT/OIDC/SAML data-plane authorizers, IoT MQTT auth, and similar
+  protocol-specific authorizers are not modelled. `execute-api` management
+  invoke resolution exists, but domain-name authorizer semantics and
+  `execute-api:viaDomainArn` are not populated.
+- **MFA hardware/TOTP validation is not implemented.** MFA condition keys come
+  from persisted session data; TrustPolicy TokenCode requests fail closed
+  because no TOTP validator is configured. Federated trust enforcement uses
+  configured OIDC issuer/JWKS verification and rejects unsigned SAML
+  assertions; it is not a general JWT/OIDC/SAML federation implementation
+  beyond existing STS behavior.
+- **Resource-policy providers exist only for S3, SQS, SNS, KMS, Secrets
+  Manager, SSM Parameter Store, DynamoDB, Kinesis, Lambda, EventBridge and
+  CloudWatch Logs (service-principal account policies for Logs).** Other swept
+  services are authorized by identity-based policies for same-account requests;
+  stored resource policies on services not modelled are ignored, and
+  cross-account requests to those services fail closed because the evaluator
+  requires both an identity-based allow and a resource-based allow.
+- **Resource tag lookup gaps:** CloudWatch alarms/dashboards/metric streams,
+  Step Functions, IAM, Lake Formation, S3 Control access points, Config, SES,
+  EKS, execute-api, EMR Containers, CloudFormation, redshift-data and
+  cross-service Resource Groups Tagging do not provide a provider tag lookup;
+  Cognito create/update
+  does not persist pool tags; CloudFront models tags only for distributions.
+  Positive `aws:ResourceTag/*` conditions against these resources fail closed.
+  Resource Groups Tagging's store is separate from service stores.
+- **Returned-only response field filtering** is implemented only for Lambda
+  function/configuration `Tags` (`lambda:ListTags`) and S3 object-lock
+  retention/legal-hold response headers. Data-service and sweep-service
+  `returnedOnlyIf` fields are not filtered.
+- **Condition/resource-resolution limitations:** API Gateway
+  `apigateway:Resource/*` keys are not resolved from stored state; DynamoDB
+  PartiQL and fine-grained `dynamodb:LeadingKeys` extraction are partial; SSM
+  document resource policies are not implemented and `GetParametersByPath`
+  authorizes the subtree wildcard ARN rather than evaluating per-parameter
+  resource policies during listing; `ssm` `/aws/reference/secretsmanager/`
+  fetches check caller permission on the resolved secret; Kinesis full mode
+  (`NewFull`) proxies stream state to its external backend while local
+  resource-policy/iterator resolution only sees the in-process store;
+  CloudWatch Logs log-group/stream/tag state remains in the provider's global
+  in-memory store (a pre-existing limitation) though its resource policies are
+  account/region scoped; KMS calls made internally by Secrets Manager/SSM
+  encrypt/decrypt are not forwarded through the service-call authorizer;
+  service-call authorization targets with no resource-policy model retain
+  their prior service-specific behavior while resource-policy targets without a
+  policy deny; Lambda/ESM async destinations support SQS/SNS/EventBridge/Lambda
+  routing where wired but S3 destinations are not modelled; CloudWatch Logs
+  destinations/`PutDestination` are not modelled. S3 object annotations,
+  S3 Control access-point policies and KMS grants for S3-forwarded SSE-KMS calls
+  are not modelled (S3 SSE-KMS forwards key policy and identity evaluation).
+- **Unserved APIs** (including HTTP/WebSocket API Gateway management under
+  `/apis`, many extended RDS/Redshift/Glue/SES v2/S3 Control operations and
+  other AWS operations absent from the emulator) are not available regardless
+  of authorization. Operations in the conformance inventory that are
+  deliberately unmapped are listed with reasons in
+  [`docs/aws/iam-enforcement-coverage.md`](iam-enforcement-coverage.md) and are
+  allowed with a warning log while coverage is incomplete; the generated matrix
+  reports zero uncovered inventory operations.

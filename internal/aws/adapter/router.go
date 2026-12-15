@@ -10,12 +10,13 @@ import (
 type DetectionSource int
 
 const (
-	SourceUnknown    DetectionSource = iota
-	SourceXAmzTarget                 // X-Amz-Target: <Prefix>.<Action>
-	SourceSigV4                      // Authorization: Credential=.../<service>/aws4_request
-	SourceSigV2                      // AWSAccessKeyId=... in query string (always S3)
-	SourceAction                     // Action=<value> query/form param
-	SourceS3Post                     // S3 browser multipart/form-data POST upload
+	SourceUnknown     DetectionSource = iota
+	SourceXAmzTarget                  // X-Amz-Target: <Prefix>.<Action>
+	SourceSigV4                       // Authorization: Credential=.../<service>/aws4_request
+	SourceSigV2                       // AWSAccessKeyId=... in query string (always S3)
+	SourceAction                      // Action=<value> query/form param
+	SourceS3Post                      // S3 browser multipart/form-data POST upload
+	SourceS3Anonymous                 // unsigned S3 request after auth pipeline enabled
 )
 
 // DetectService identifies the AWS service from the HTTP request and body.
