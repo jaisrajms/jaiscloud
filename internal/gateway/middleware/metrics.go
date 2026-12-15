@@ -62,7 +62,34 @@ var (
 		Help:    "Request latency in seconds.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"cloud", "service", "action"})
+
+	authDenialsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "jaiscloud_auth_denials_total",
+		Help: "Total number of authentication and authorization denials.",
+	}, []string{"cloud", "service", "action", "reason", "phase", "soft"})
 )
+
+// RecordAuthDenial records an authentication or authorization denial with
+// bounded labels (cloud/service/action/reason, phase=authn|authz, soft mode).
+// It is safe to call from cloud adapters without importing the gateway server.
+func RecordAuthDenial(cloud, service, action, reason, phase string, soft bool) {
+	if cloud == "" {
+		cloud = "unknown"
+	}
+	if service == "" {
+		service = "unknown"
+	}
+	if action == "" {
+		action = "unknown"
+	}
+	if reason == "" {
+		reason = "unknown"
+	}
+	if phase == "" {
+		phase = "unknown"
+	}
+	authDenialsTotal.WithLabelValues(cloud, service, action, reason, phase, strconv.FormatBool(soft)).Inc()
+}
 
 // metricsResponseWriter captures the status code.
 type metricsResponseWriter struct {

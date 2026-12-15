@@ -9,6 +9,7 @@ import (
 
 	"jaiscloud/internal/adapter"
 	"jaiscloud/internal/aws/auth"
+	"jaiscloud/internal/gateway/middleware"
 	"jaiscloud/internal/model"
 )
 
@@ -190,7 +191,7 @@ func (c *authErrorCodec) EncodeError(_ *model.NormalizedRequest, perr *model.Pro
 
 func isRESTJSONService(service string) bool {
 	switch service {
-	case "lambda", "eks", "emr-containers", "apigateway", "backup", "resource-groups", "lakeformation", "execute-api":
+	case "lambda", "eks", "emr-containers", "apigateway", "backup", "resource-groups", "lakeformation", "execute-api", "account":
 		return true
 	}
 	return false
@@ -259,6 +260,20 @@ func inferredAction(r *http.Request, body []byte) string {
 // logAuthFailure records a structured authentication failure without logging
 // request credentials, tokens, signatures, or the presigned query string.
 func logAuthFailure(r *http.Request, service string, aerr *auth.Error, pe *model.ProviderError) {
+	logAuthFailureWithAction(r, service, "", aerr, pe)
+}
+
+func logAuthFailureWithBody(r *http.Request, service string, body []byte, aerr *auth.Error, pe *model.ProviderError) {
+	action := "unknown"
+	if r != nil {
+		if inferred := inferredAction(r, body); inferred != "" && inferred != "Unknown" {
+			action = inferred
+		}
+	}
+	logAuthFailureWithAction(r, service, action, aerr, pe)
+}
+
+func logAuthFailureWithAction(r *http.Request, service, action string, aerr *auth.Error, pe *model.ProviderError) {
 	reason, accessKey := "", ""
 	if aerr != nil {
 		reason = sanitizeLogValue(aerr.Reason)
@@ -268,14 +283,38 @@ func logAuthFailure(r *http.Request, service string, aerr *auth.Error, pe *model
 	if pe != nil {
 		code, status = pe.Code, pe.HTTPStatus
 	}
+	metricReason := reason
+	if metricReason == "" {
+		metricReason = code
+	}
+	if metricReason == "" {
+		metricReason = "auth_failure"
+	}
+	if action == "" || action == "Unknown" {
+		action = "unknown"
+		if r != nil {
+			if inferred := inferredAction(r, nil); inferred != "" && inferred != "Unknown" {
+				action = inferred
+			}
+		}
+	}
+	middleware.RecordAuthDenial("aws", service, action, metricReason, "authn", false)
+	method, path := "", ""
+	if r != nil {
+		method = r.Method
+		if r.URL != nil {
+			path = sanitizeLogValue(r.URL.Path)
+		}
+	}
 	slog.Warn("aws: request authentication failed",
 		"service", service,
+		"action", action,
 		"reason", reason,
 		"access_key", accessKey,
 		"code", code,
 		"status", status,
-		"method", r.Method,
-		"path", sanitizeLogValue(r.URL.Path),
+		"method", method,
+		"path", path,
 	)
 }
 

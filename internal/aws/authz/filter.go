@@ -1,0 +1,565 @@
+package authz
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"jaiscloud/internal/aws/authz/policy"
+	"jaiscloud/internal/clock"
+)
+
+// PolicyDecision records one evaluated action/resource pair.
+type PolicyDecision struct {
+	Action   string
+	Resource string
+	Decision policy.Decision
+	Allowed  bool
+}
+
+// Denial describes one authorization refusal for the request logs and the
+// client-facing AccessDenied message. It deliberately carries no credential
+// material.
+type Denial struct {
+	Action         string
+	Resource       string
+	EvalDecision   string
+	Explicit       bool
+	PolicyType     string
+	PolicyARN      string
+	PolicyName     string
+	PolicyID       string
+	Reason         string
+	DecisionReason string
+	Message        string
+}
+
+// FilterInput is the authorization context for one request. The caller
+// resolves and verifies the credential first and supplies the resulting
+// principal; the filter resolves the operation/resources, builds condition
+// context and evaluates policies.
+type FilterInput struct {
+	Request   Request
+	Principal Principal
+	RequestID string
+	// ResourceTags optionally overlays tags for aws:ResourceTag/* conditions.
+	// The AWS adapter does not look up service resource tags yet (W3/W4
+	// per-service resourcers); callers/providers that have tags may supply them.
+	ResourceTags map[string]string
+}
+
+// FilterResult is the outcome of policy enforcement for one request.
+type FilterResult struct {
+	Resolution    Resolution
+	Allowed       bool
+	SoftDenied    bool
+	Bypass        string
+	Unmapped      bool
+	Denials       []Denial
+	Decisions     []PolicyDecision
+	Reason        string
+	UnmappedKnown bool
+	UnmappedWhy   string
+	// PassRoleUnreadReason is set when an operation authorizes iam:PassRole
+	// but its role member is not readable in the generated table. The request
+	// remains permitted by design while the gap is surfaced in logs.
+	PassRoleUnreadReason string
+}
+
+// Filter evaluates AWS IAM policies for incoming requests. It is transport
+// neutral: the adapter authenticates the request, maps transport details to
+// FilterInput, and encodes returned denials through the service codec.
+type Filter struct {
+	Resolver  *Resolver
+	Evaluator *policy.Evaluator
+	// Policies collects identity, group, session and permissions-boundary
+	// policies for the principal. The IAM provider implements it.
+	Policies PolicySource
+	// ResourcePolicies and SCP are optional evaluation hooks. Organizations is
+	// not modelled, so a nil SCP hook is a no-op (not an implicit allow).
+	ResourcePolicies policy.ResourcePolicyProvider
+	SCP              policy.SCPProvider
+	// PassRole evaluates iam:PassRole for operations that pass a role to a
+	// service. When nil, a default authorizer is built from Resolver/Policies.
+	PassRole *PassRoleAuthorizer
+	// SoftMode logs policy denials but allows the request. Configure it before
+	// serving requests; it is immutable while the filter handles traffic.
+	SoftMode bool
+	// Now defaults to the emulator clock.
+	Now func() time.Time
+	// Logger defaults to slog.Default().
+	Logger *slog.Logger
+}
+
+// NewFilter constructs a Filter over a request resolver.
+func NewFilter(resolver *Resolver) *Filter {
+	return &Filter{
+		Resolver:  resolver,
+		Evaluator: &policy.Evaluator{},
+	}
+}
+
+func (f *Filter) now() time.Time {
+	if f != nil && f.Now != nil {
+		return f.Now()
+	}
+	return clock.Now()
+}
+
+func (f *Filter) logger() *slog.Logger {
+	if f != nil && f.Logger != nil {
+		return f.Logger
+	}
+	return slog.Default()
+}
+
+// Authorize resolves the request's IAM actions/resources and evaluates the
+// principal's policies, session policy, boundary, hooks and PassRole checks.
+// Soft mode reports SoftDenied but leaves Allowed true.
+func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if f == nil {
+		return FilterResult{Allowed: true, Reason: "enforcement filter is not configured"}
+	}
+	result := FilterResult{Allowed: true}
+	if f.Resolver == nil {
+		result.Unmapped = true
+		result.UnmappedWhy = "authorization resolver is not configured"
+		result.Reason = "unmapped operation allowed"
+		f.logUnmapped(input, result)
+		return result
+	}
+
+	res := f.Resolver.ResolveContext(ctx, input.Request)
+	result.Resolution = res
+
+	if res.NoAuth {
+		result.Reason = "operation does not require authentication"
+		return result
+	}
+	if res.Permissionless {
+		result.Reason = "operation does not require an IAM permission"
+		return result
+	}
+	if input.Principal.PrincipalType() == PrincipalRoot {
+		result.Bypass = "root"
+		result.Reason = "root principal bypasses policy evaluation"
+		return result
+	}
+	if res.Unmapped {
+		result.Unmapped = true
+		result.UnmappedKnown = res.KnownUnmapped
+		result.UnmappedWhy = res.UnmappedReason
+		result.Reason = "unmapped operation allowed"
+		f.logUnmapped(input, result)
+		return result
+	}
+	if len(res.Actions) == 0 {
+		result.Reason = "operation resolved no IAM action checks"
+		return result
+	}
+
+	identities, identityErr := f.collectIdentities(ctx, input.Principal)
+	if identityErr != nil {
+		action := res.Actions[0].Action
+		resource := res.Actions[0].Resource
+		denial := Denial{
+			Action:         action,
+			Resource:       resource,
+			EvalDecision:   "implicitDeny",
+			PolicyType:     "identity-based policy",
+			Reason:         implicitDenyPhrase(action, "identity-based policy"),
+			DecisionReason: identityErr.Error(),
+		}
+		denial.Message = notAuthorizedMessage(input.Principal, denial)
+		result.Denials = append(result.Denials, denial)
+		return f.finishDenial(input, result)
+	}
+
+	evaluator := f.Evaluator
+	if evaluator == nil {
+		evaluator = &policy.Evaluator{}
+	}
+	now := f.now()
+	principalCtx := input.Principal.ToPolicyContext()
+	for _, pair := range res.Actions {
+		ctxBuilderReq := input.Request
+		if ctxBuilderReq.Action == "" {
+			ctxBuilderReq.Action = res.Operation
+		}
+		condCtx, err := BuildConditionContext(ctxBuilderReq, ConditionOptions{
+			Action:       pair.Action,
+			Principal:    input.Principal,
+			ResourceTags: input.ResourceTags,
+			Now:          now,
+			Data:         f.Resolver.Data,
+		})
+		if err != nil {
+			denial := Denial{
+				Action:         pair.Action,
+				Resource:       pair.Resource,
+				EvalDecision:   "implicitDeny",
+				PolicyType:     "identity-based policy",
+				Reason:         implicitDenyPhrase(pair.Action, "identity-based policy"),
+				DecisionReason: "condition context: " + err.Error(),
+			}
+			denial.Message = notAuthorizedMessage(input.Principal, denial)
+			result.Denials = append(result.Denials, denial)
+			return f.finishDenial(input, result)
+		}
+		dec := evaluator.Evaluate(policy.EvaluationInput{
+			Request: policy.Request{
+				Action:               pair.Action,
+				Resource:             pair.Resource,
+				Principal:            principalCtx,
+				Context:              condCtx,
+				ResourceOwnerAccount: resourceOwnerAccount(pair.Resource),
+			},
+			Identity:               identities,
+			ResourcePolicyProvider: f.ResourcePolicies,
+			SCP:                    f.SCP,
+			GoContext:              ctx,
+		})
+		result.Decisions = append(result.Decisions, PolicyDecision{
+			Action:   pair.Action,
+			Resource: pair.Resource,
+			Decision: dec,
+			Allowed:  dec.Allowed,
+		})
+		if dec.Allowed {
+			continue
+		}
+		result.Denials = append(result.Denials, buildDenial(input.Principal, pair, dec))
+		return f.finishDenial(input, result)
+	}
+
+	if pass := f.passRoleAuthorizer(); pass != nil {
+		decision := pass.Check(ctx, PassRoleInput{
+			Request:          input.Request,
+			Principal:        input.Principal,
+			Action:           res.Operation,
+			Resolution:       &res,
+			IdentityPolicies: &identities,
+			Now:              now,
+		})
+		if decision.UnreadReason != "" {
+			result.PassRoleUnreadReason = decision.UnreadReason
+			f.logger().Warn("aws: IAM PassRole role member is not readable; allowing permissively",
+				"principal", sanitizeLogValue(input.Principal.ARN),
+				"service", sanitizeLogValue(res.Service),
+				"operation", sanitizeLogValue(res.Operation),
+				"unread_reason", sanitizeLogValue(decision.UnreadReason),
+				"request_id", sanitizeLogValue(input.RequestID),
+			)
+		}
+		if !decision.Allowed {
+			denial := passRoleDenial(input.Principal, decision, res)
+			result.Denials = append(result.Denials, denial)
+			return f.finishDenial(input, result)
+		}
+	}
+	result.Reason = "allowed"
+	return result
+}
+
+func (f *Filter) collectIdentities(ctx context.Context, principal Principal) (policy.IdentityPolicies, error) {
+	if f.Policies == nil {
+		return collectWithoutSource(principal)
+	}
+	account := principal.Account()
+	if account == "" {
+		account = resourceOwnerAccount(principal.ARN)
+	}
+	return CollectPrincipalPolicies(ctx, f.Policies, account, principal, policy.CollectionOptions{})
+}
+
+func collectWithoutSource(principal Principal) (policy.IdentityPolicies, error) {
+	var opts policy.CollectionOptions
+	if strings.TrimSpace(principal.Policy) != "" {
+		identity := policy.PolicyIdentity{Kind: policy.PolicyKindSession, Name: "SessionPolicy", OwnerName: principal.ARN}
+		if _, err := policy.ParsePolicy(principal.Policy, identity); err != nil {
+			return policy.IdentityPolicies{}, err
+		}
+		opts.Session = append(opts.Session, policy.PolicyDocumentInput{Identity: identity, Document: principal.Policy})
+	}
+	if len(principal.PolicyArns) > 0 {
+		return policy.IdentityPolicies{}, &missingPolicySourceError{"session policy ARNs require a policy source"}
+	}
+	if principal.PermissionsBoundary != "" {
+		return policy.IdentityPolicies{}, &missingPolicySourceError{"permissions boundary requires a policy source"}
+	}
+	return localIdentityPolicies(opts, principal.PrincipalType() == PrincipalFederatedUser), nil
+}
+
+type missingPolicySourceError struct{ msg string }
+
+func (e *missingPolicySourceError) Error() string { return e.msg }
+
+func (f *Filter) passRoleAuthorizer() *PassRoleAuthorizer {
+	if f == nil {
+		return nil
+	}
+	if f.PassRole != nil {
+		p := *f.PassRole
+		if p.Resolver == nil {
+			p.Resolver = f.Resolver
+		}
+		if p.Evaluator == nil {
+			p.Evaluator = &policy.Evaluator{}
+		}
+		if p.Policies == nil {
+			p.Policies = f.Policies
+		}
+		return &p
+	}
+	if f.Resolver == nil || f.Policies == nil {
+		return nil
+	}
+	p := NewPassRoleAuthorizer(f.Resolver)
+	p.Policies = f.Policies
+	return p
+}
+
+func (f *Filter) finishDenial(input FilterInput, result FilterResult) FilterResult {
+	if len(result.Denials) == 0 {
+		result.Allowed = false
+		result.Reason = "denied"
+		return result
+	}
+	first := result.Denials[0]
+	result.Reason = first.Message
+	if f.SoftMode {
+		result.Allowed = true
+		result.SoftDenied = true
+		f.logDenial(input, result, first, true)
+		return result
+	}
+	result.Allowed = false
+	f.logDenial(input, result, first, false)
+	return result
+}
+
+func (f *Filter) logDenial(input FilterInput, result FilterResult, denial Denial, soft bool) {
+	log := f.logger()
+	msg := "aws: IAM authorization denied"
+	if soft {
+		msg = "aws: IAM authorization denied in soft mode; allowing request"
+	}
+	attrs := []any{
+		"principal", sanitizeLogValue(input.Principal.ARN),
+		"principal_type", string(input.Principal.PrincipalType()),
+		"action", sanitizeLogValue(denial.Action),
+		"resource", sanitizeLogValue(denial.Resource),
+		"policy_type", sanitizeLogValue(denial.PolicyType),
+		"explicit", denial.Explicit,
+		"decision", sanitizeLogValue(denial.EvalDecision),
+		"reason", sanitizeLogValue(denial.Reason),
+		"request_id", sanitizeLogValue(input.RequestID),
+		"service", sanitizeLogValue(result.Resolution.Service),
+		"operation", sanitizeLogValue(result.Resolution.Operation),
+		"soft_mode", soft,
+	}
+	if denial.PolicyARN != "" {
+		attrs = append(attrs, "policy_arn", sanitizeLogValue(denial.PolicyARN))
+	}
+	if denial.PolicyName != "" {
+		attrs = append(attrs, "policy_name", sanitizeLogValue(denial.PolicyName))
+	}
+	if denial.PolicyID != "" {
+		attrs = append(attrs, "policy_id", sanitizeLogValue(denial.PolicyID))
+	}
+	if denial.DecisionReason != "" && denial.DecisionReason != denial.Reason {
+		attrs = append(attrs, "decision_reason", sanitizeLogValue(denial.DecisionReason))
+	}
+	log.Warn(msg, attrs...)
+}
+
+func (f *Filter) logUnmapped(input FilterInput, result FilterResult) {
+	f.logger().Warn("aws: IAM authorization allowed unmapped operation",
+		"principal", sanitizeLogValue(input.Principal.ARN),
+		"service", sanitizeLogValue(result.Resolution.Service),
+		"operation", sanitizeLogValue(result.Resolution.Operation),
+		"known_unmapped", result.UnmappedKnown,
+		"reason", sanitizeLogValue(result.UnmappedWhy),
+		"request_id", sanitizeLogValue(input.RequestID),
+	)
+}
+
+func buildDenial(principal Principal, pair ActionResource, dec policy.Decision) Denial {
+	denial := Denial{
+		Action:         pair.Action,
+		Resource:       pair.Resource,
+		EvalDecision:   dec.EvalDecision,
+		Explicit:       dec.EvalDecision == "explicitDeny",
+		DecisionReason: dec.Reason,
+	}
+	var kind policy.PolicyKind
+	if dec.DecidingPolicy != nil {
+		kind = dec.DecidingPolicy.Kind
+		denial.PolicyARN = dec.DecidingPolicy.ARN
+		denial.PolicyName = dec.DecidingPolicy.Name
+		denial.PolicyID = dec.DecidingPolicy.ID()
+	}
+	denial.PolicyType = policyTypeForDenial(kind, dec, denial.Explicit)
+	if denial.PolicyType == "" {
+		denial.PolicyType = "identity-based policy"
+	}
+	denial.Reason = denialPhrase(denial, pair.Action)
+	denial.Message = notAuthorizedMessage(principal, denial)
+	return denial
+}
+
+func passRoleDenial(principal Principal, decision PassRoleDecision, res Resolution) Denial {
+	action := "iam:PassRole"
+	resource := "*"
+	denial := Denial{
+		Action:         action,
+		Resource:       resource,
+		EvalDecision:   "implicitDeny",
+		PolicyType:     "identity-based policy",
+		DecisionReason: decision.Reason,
+	}
+	if len(decision.Denied) > 0 {
+		check := decision.Denied[0]
+		resource = check.Resource
+		denial.Resource = resource
+		denial.EvalDecision = check.Decision.EvalDecision
+		denial.Explicit = check.Decision.EvalDecision == "explicitDeny"
+		denial.DecisionReason = check.Decision.Reason
+		if check.Decision.DecidingPolicy != nil {
+			denial.PolicyARN = check.Decision.DecidingPolicy.ARN
+			denial.PolicyName = check.Decision.DecidingPolicy.Name
+			denial.PolicyID = check.Decision.DecidingPolicy.ID()
+		}
+		denial.PolicyType = policyTypeForDenial(policyKindOf(check.Decision.DecidingPolicy), check.Decision, denial.Explicit)
+	} else if len(decision.Unresolved) > 0 {
+		unresolved := decision.Unresolved[0]
+		if unresolved.Value != "" {
+			resource = unresolved.Value
+		}
+		denial.Resource = resource
+		denial.DecisionReason = unresolved.Reason
+		denial.PolicyType = "identity-based policy"
+	}
+	if denial.PolicyType == "" {
+		denial.PolicyType = "identity-based policy"
+	}
+	denial.Reason = denialPhrase(denial, action)
+	denial.Message = notAuthorizedMessage(principal, denial)
+	return denial
+}
+
+func policyKindOf(id *policy.PolicyIdentity) policy.PolicyKind {
+	if id == nil {
+		return ""
+	}
+	return id.Kind
+}
+
+func policyTypeForDenial(kind policy.PolicyKind, dec policy.Decision, explicit bool) string {
+	if !explicit {
+		// An implicit refusal is described by the layer whose allow is missing;
+		// the policy that was evaluated may be from a different layer (for
+		// example an identity allow when a cross-account resource policy is
+		// absent).
+		reason := strings.ToLower(dec.Reason)
+		switch {
+		case strings.Contains(reason, "permissions boundary"):
+			return "permissions boundary"
+		case strings.Contains(reason, "session policy"):
+			return "session policy"
+		case strings.Contains(reason, "cross-account request requires a resource-based policy") ||
+			(strings.Contains(reason, "no resource-based policy") && !strings.Contains(reason, "identity-based or resource-based")):
+			return "resource-based policy"
+		case strings.Contains(reason, "service control"):
+			return "service control policy"
+		case strings.Contains(reason, "role trust policy"):
+			return "role trust policy"
+		}
+	}
+	switch kind {
+	case policy.PolicyKindManaged, policy.PolicyKindInline:
+		return "identity-based policy"
+	case policy.PolicyKindPermissionsBoundary:
+		return "permissions boundary"
+	case policy.PolicyKindSession:
+		return "session policy"
+	case policy.PolicyKindResource:
+		return "resource-based policy"
+	case policy.PolicyKindTrust:
+		return "role trust policy"
+	case policy.PolicyKindSCP:
+		return "service control policy"
+	}
+	return "identity-based policy"
+}
+
+func denialPhrase(d Denial, action string) string {
+	article := "a"
+	if d.PolicyType == "identity-based policy" {
+		article = "an"
+	}
+	if d.Explicit {
+		phrase := "with an explicit deny in " + article + " " + d.PolicyType
+		if d.PolicyARN != "" {
+			phrase += ": " + d.PolicyARN
+		} else if d.PolicyName != "" {
+			phrase += ": " + d.PolicyName
+		}
+		return phrase
+	}
+	return implicitDenyPhrase(action, d.PolicyType)
+}
+
+func implicitDenyPhrase(action, policyType string) string {
+	return "because no " + policyType + " allows the " + action + " action"
+}
+
+func notAuthorizedMessage(principal Principal, d Denial) string {
+	caller := principal.ARN
+	if caller == "" {
+		caller = "anonymous"
+	}
+	resource := d.Resource
+	if resource == "" {
+		resource = "*"
+	}
+	msg := "User: " + caller + " is not authorized to perform: " + d.Action + " on resource: " + resource
+	if d.Reason != "" {
+		msg += " " + d.Reason
+	}
+	return msg
+}
+
+func resourceOwnerAccount(resource string) string {
+	if !strings.HasPrefix(resource, "arn:") {
+		return ""
+	}
+	parts := strings.SplitN(resource, ":", 6)
+	if len(parts) != 6 {
+		return ""
+	}
+	account := parts[4]
+	if account == "" || account == "aws" || strings.Contains(account, "*") {
+		return ""
+	}
+	return account
+}
+
+func sanitizeLogValue(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if b.Len()+utf8.RuneLen(r) > 256 {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}

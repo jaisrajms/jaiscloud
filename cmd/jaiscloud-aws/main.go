@@ -9,6 +9,7 @@ import (
 	awsadapter "jaiscloud/internal/aws/adapter"
 	"jaiscloud/internal/aws/adapter/services"
 	awsauth "jaiscloud/internal/aws/auth"
+	awsiamauthz "jaiscloud/internal/aws/authz"
 	keyprovider "jaiscloud/internal/aws/key"
 	paramprovider "jaiscloud/internal/aws/parameter"
 	accountprovider "jaiscloud/internal/aws/provider/account"
@@ -206,6 +207,14 @@ func startCmd() *cobra.Command {
 			app := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider, resolver)
 			cleanup := app.Cleanup
 			defer func() { cleanup() }()
+			app.IAMP.ConfigureDeployerSeed(cfg.AWSIAMSeedDeployer, cfg.AccountID)
+			if cfg.AWSIAMEnforcement {
+				enforcement, err := buildIAMEnforcementFilter(cfg, app)
+				if err != nil {
+					return fmt.Errorf("aws iam enforcement: %w", err)
+				}
+				cloudAdapter.SetIAMEnforcement(resolver, enforcement)
+			}
 
 			// Wire Step Functions execution engine — provides real ASL execution.
 			sfnDisp := sfndispatcher.New(app.Registry, cfg)
@@ -344,6 +353,22 @@ func startCmd() *cobra.Command {
 				loop.Start(loopCtx)
 				prevCleanup4 := cleanup
 				cleanup = func() { loopCancel(); loop.Stop(); prevCleanup4() }
+			}
+
+			// Seed the opt-in deployer after any startup state.json restore so a
+			// restored snapshot cannot erase it. Reset/import hooks in IAMProvider
+			// keep it alive for later lifecycle operations.
+			if cfg.AWSIAMSeedDeployer {
+				seeded, err := iamprovider.SeedDeployer(ctx, s.resources, cfg.AccountID)
+				if err != nil {
+					return fmt.Errorf("aws iam seed deployer: %w", err)
+				}
+				slog.Info("aws: IAM deployer seeded",
+					"user", seeded.UserName,
+					"user_arn", seeded.UserARN,
+					"access_key_id", seeded.AccessKeyID,
+					"policy_arn", seeded.PolicyARN,
+				)
 			}
 
 			// Out-of-process plugins (opt-in). With no --plugin/JAISCLOUD_PLUGINS,
@@ -527,6 +552,8 @@ func startCmd() *cobra.Command {
 	Env var: JAISCLOUD_AWS_IAM_ENFORCEMENT`)
 	cmd.Flags().Bool("aws-iam-soft-mode", false, `Log IAM policy denials without denying requests (requires --aws-iam-enforcement).
 	Env var: JAISCLOUD_AWS_IAM_SOFT_MODE`)
+	cmd.Flags().Bool("aws-iam-seed-deployer", false, `Seed the local jaiscloud-deployer IAM user with AdministratorAccess and a deterministic access key.
+	Env var: JAISCLOUD_AWS_IAM_SEED_DEPLOYER`)
 	cmd.Flags().Bool("ui", false, "Enable the UI Portal listener on --ui-port (default 4567)")
 	cmd.Flags().Int("ui-port", 4567, "Port for the UI Portal HTTP listener")
 	cmd.Flags().Bool("ui-open", false, "Auto-open browser when UI starts (no-op when not a TTY)")
@@ -548,7 +575,48 @@ func authStatusBanner(cfg *config.Config) string {
 			enforcement = "enabled (soft mode)"
 		}
 	}
-	return fmt.Sprintf("AWS auth: signature validation %s; IAM policy enforcement %s", signatures, enforcement)
+	deployer := "disabled"
+	if cfg.AWSIAMSeedDeployer {
+		deployer = "enabled"
+	}
+	banner := fmt.Sprintf("AWS auth: signature validation %s; IAM policy enforcement %s; deployer seed %s",
+		signatures, enforcement, deployer)
+	if cfg.AWSIAMEnforcement && !cfg.AWSValidateSignatures {
+		banner += "; warning: IAM enforcement without signature validation does not verify caller credentials"
+	}
+	return banner
+}
+
+// buildIAMEnforcementFilter constructs the enforcement filter and wires the
+// request resolver's optional KMS/Secrets Manager lookups plus the PassRole
+// role lookups. Keeping this separate makes the startup wiring testable.
+func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauthz.Filter, error) {
+	authzResolver, err := awsiamauthz.NewResolver(nil)
+	if err != nil {
+		return nil, err
+	}
+	if app != nil {
+		if app.KeyP != nil {
+			authzResolver.KMSKeyResolver = app.KeyP
+		}
+		if app.SecretP != nil {
+			authzResolver.SecretResolver = app.SecretP
+		}
+	}
+	enforcement := awsiamauthz.NewFilter(authzResolver)
+	if cfg != nil {
+		enforcement.SoftMode = cfg.AWSIAMSoftMode
+	}
+	if app != nil && app.IAMP != nil {
+		enforcement.Policies = app.IAMP
+		enforcement.PassRole = awsiamauthz.NewPassRoleAuthorizer(authzResolver)
+		enforcement.PassRole.Policies = app.IAMP
+		enforcement.PassRole.InstanceProfileLookup = app.IAMP
+		if app.ContainerP != nil {
+			enforcement.PassRole.TaskDefinitionLookup = app.ContainerP
+		}
+	}
+	return enforcement, nil
 }
 
 // bindFlags binds all cobra flags to their viper keys so config.Load() picks
@@ -591,6 +659,7 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("aws_validate_signatures", cmd.Flags().Lookup("aws-validate-signatures"))
 	viper.BindPFlag("aws_iam_enforcement", cmd.Flags().Lookup("aws-iam-enforcement"))
 	viper.BindPFlag("aws_iam_soft_mode", cmd.Flags().Lookup("aws-iam-soft-mode"))
+	viper.BindPFlag("aws_iam_seed_deployer", cmd.Flags().Lookup("aws-iam-seed-deployer"))
 	viper.BindPFlag("ui", cmd.Flags().Lookup("ui"))
 	viper.BindPFlag("ui_port", cmd.Flags().Lookup("ui-port"))
 	viper.BindPFlag("ui_open", cmd.Flags().Lookup("ui-open"))

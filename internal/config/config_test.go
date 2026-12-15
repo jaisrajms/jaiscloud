@@ -195,3 +195,27 @@ func TestConfig_AWSAuthSoftModeRequiresEnforcement(t *testing.T) {
 		t.Errorf("flags not set: enforcement=%v soft=%v", cfg.AWSIAMEnforcement, cfg.AWSIAMSoftMode)
 	}
 }
+
+func TestConfig_AWSIAMSeedDeployerFlag(t *testing.T) {
+	t.Setenv("JAISCLOUD_AWS_IAM_SEED_DEPLOYER", "")
+	cfg, err := config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if cfg.AWSIAMSeedDeployer {
+		t.Error("aws_iam_seed_deployer must default false")
+	}
+	t.Setenv("JAISCLOUD_AWS_IAM_SEED_DEPLOYER", "true")
+	cfg, err = config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if !cfg.AWSIAMSeedDeployer {
+		t.Error("aws_iam_seed_deployer must be read from env")
+	}
+	if gcp, err := config.Load(model.CloudGCP); err != nil {
+		t.Fatalf("Load(gcp): %v", err)
+	} else if gcp.AWSIAMSeedDeployer {
+		t.Error("GCP load must not set AWS deployer seed flag")
+	}
+}

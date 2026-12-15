@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,22 +26,51 @@ import (
 // IAMProvider handles IAM and STS operations.
 type IAMProvider struct {
 	resources store.ResourceStore
+	// deployer seed configuration (opt-in startup flag). Configure before the
+	// emulator serves requests; Reset/OnRestore reseed the deployer when set.
+	seedDeployer  bool
+	seedAccountID string
 }
 
 func New(resources store.ResourceStore) *IAMProvider {
 	return &IAMProvider{resources: resources}
 }
 
+// ConfigureDeployerSeed enables idempotent deployer seeding on reset and
+// post-restore hooks as well as startup. Call before serving requests.
+func (p *IAMProvider) ConfigureDeployerSeed(enabled bool, accountID string) {
+	if p == nil {
+		return
+	}
+	p.seedDeployer = enabled
+	p.seedAccountID = accountID
+}
+
 // Reset implements admin.Resetter. AWS-managed policies are a built-in
-// catalog, so there is no seeded state to recreate.
-func (p *IAMProvider) Reset(context.Context) {}
+// catalog, so there is no seeded state to recreate beyond the opt-in deployer
+// identity, which is recreated after the resource store has been wiped.
+func (p *IAMProvider) Reset(ctx context.Context) {
+	if p == nil || !p.seedDeployer {
+		return
+	}
+	if _, err := p.SeedDeployer(ctx, p.seedAccountID); err != nil {
+		slog.Warn("iam: reseed deployer failed", "err", err)
+	}
+}
 
 // Name implements admin.PostRestoreHook.
 func (p *IAMProvider) Name() string { return "iam-managed-policies" }
 
 // OnRestore implements admin.PostRestoreHook. The managed policy catalog is
-// process-wide reference data and needs no restore step.
-func (p *IAMProvider) OnRestore(context.Context) error { return nil }
+// process-wide reference data; when the deployer seed is enabled it is restored
+// idempotently after state import/revert.
+func (p *IAMProvider) OnRestore(ctx context.Context) error {
+	if p == nil || !p.seedDeployer {
+		return nil
+	}
+	_, err := p.SeedDeployer(ctx, p.seedAccountID)
+	return err
+}
 
 // Routes returns handler registrations for both IAM and STS prefixes.
 func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
