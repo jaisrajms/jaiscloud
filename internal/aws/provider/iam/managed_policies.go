@@ -185,3 +185,11 @@ func managedPolicyVersionWire(def awsManagedPolicy) map[string]any {
 		"CreateDate":       def.CreateDate,
 	}
 }
+
+// managedPolicyVersionListWire omits Document for ListPolicyVersions, which
+// never returns policy documents; GetPolicyVersion keeps the Document field.
+func managedPolicyVersionListWire(def awsManagedPolicy) map[string]any {
+	m := managedPolicyVersionWire(def)
+	delete(m, "Document")
+	return m
+}

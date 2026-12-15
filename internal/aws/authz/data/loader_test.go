@@ -948,3 +948,242 @@ func TestValidateInMemoryAndJSONKeyOrder(t *testing.T) {
 		t.Fatalf("Validate() with mismatched passedTo = %v", err)
 	}
 }
+
+func TestReturnedOnlyIfMetadata(t *testing.T) {
+	d, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if d.ReturnedOnlyIf == nil {
+		t.Fatal("ReturnedOnlyIf table not loaded")
+	}
+	if got := d.ReturnedOnlyIf.Source.Generator; got != "tools/aws/iamdata/generate.py" {
+		t.Fatalf("unexpected returned-only generator: %q", got)
+	}
+	if got := d.ReturnedOnlyIf.Source.BotocoreVersion; got != "1.44.22" {
+		t.Fatalf("unexpected returned-only botocore version: %q", got)
+	}
+	if got := d.ReturnedOnlyIf.Source.BotocoreSource; got != "pinned-wheel" {
+		t.Fatalf("unexpected returned-only botocore source: %q", got)
+	}
+	if _, ok := d.Checksum("iam-returned-only-if.json"); !ok {
+		t.Fatal("missing checksum for iam-returned-only-if.json")
+	}
+
+	lambdaFields := d.ReturnedOnlyFields("lambda", "GetFunction")
+	byPath := map[string]ReturnedOnlyIfField{}
+	for _, field := range lambdaFields {
+		byPath[field.Path] = field
+	}
+	if field, ok := byPath["Tags"]; !ok || field.Action != "lambda:ListTags" || field.In != "body" ||
+		field.WireName != "Tags" || field.Source != "aws-service-reference+botocore-documentation" ||
+		field.Evidence == "" {
+		t.Fatalf("lambda GetFunction Tags field = %+v", field)
+	}
+	if field, ok := byPath["Configuration.Tags"]; !ok || field.Action != "lambda:ListTags" ||
+		field.WireName != "Tags" || field.Source != "service-specific" {
+		t.Fatalf("lambda GetFunction Configuration.Tags field = %+v", field)
+	}
+	if fields := d.ReturnedOnlyFields("lambda", "GetFunctionConfiguration"); len(fields) != 1 ||
+		fields[0].Path != "Tags" || fields[0].Action != "lambda:ListTags" {
+		t.Fatalf("lambda GetFunctionConfiguration fields = %+v", fields)
+	}
+
+	for _, op := range []string{"GetObject", "HeadObject"} {
+		fields := d.ReturnedOnlyFields("s3", op)
+		got := map[string]ReturnedOnlyIfField{}
+		for _, f := range fields {
+			got[f.Path] = f
+		}
+		for path, wantAction := range map[string]string{
+			"ObjectLockMode":            "s3:GetObjectRetention",
+			"ObjectLockRetainUntilDate": "s3:GetObjectRetention",
+			"ObjectLockLegalHoldStatus": "s3:GetObjectLegalHold",
+			"TagCount":                  "s3:GetObjectTagging",
+		} {
+			field, ok := got[path]
+			if !ok || field.Action != wantAction || field.In != "header" || field.WireName == "" {
+				t.Errorf("s3 %s %s field = %+v, want action %s", op, path, field, wantAction)
+			}
+		}
+	}
+	if fields := d.ReturnedOnlyFieldsForPath("s3", "HeadObject", "ObjectLockMode"); len(fields) != 1 ||
+		fields[0].WireName != "x-amz-object-lock-mode" {
+		t.Fatalf("s3 HeadObject ObjectLockMode lookup = %+v", fields)
+	}
+	if fields := d.ReturnedOnlyFieldsForAction("s3", "GetObject", "s3:GetObjectRetention"); len(fields) == 0 {
+		t.Fatal("expected S3 GetObject retention-gated fields")
+	}
+	secretFields := d.ReturnedOnlyFields("secretsmanager", "BatchGetSecretValue")
+	if len(secretFields) != 2 {
+		t.Fatalf("secretsmanager BatchGetSecretValue fields = %+v", secretFields)
+	}
+	for _, field := range secretFields {
+		if field.Action != "secretsmanager:GetSecretValue" || field.In != "body" ||
+			field.ResourcePath != "ARN" || field.WireName == "" {
+			t.Errorf("secretsmanager BatchGetSecretValue field = %+v", field)
+		}
+	}
+	if fields := d.ReturnedOnlyFields("iam", "ListPolicyVersions"); fields != nil {
+		t.Fatalf("iam ListPolicyVersions must not carry returnedOnlyIf metadata: %+v", fields)
+	}
+	if fields := d.ReturnedOnlyFields("sqs", "SendMessage"); fields != nil {
+		t.Fatalf("unexpected returnedOnlyIf fields for sqs SendMessage: %+v", fields)
+	}
+	ops := d.ReturnedOnlyOperations()
+	if !containsString(ops, "lambda:GetFunction") || !containsString(ops, "s3:GetObject") ||
+		!containsString(ops, "secretsmanager:BatchGetSecretValue") || containsString(ops, "iam:ListPolicyVersions") {
+		t.Fatalf("ReturnedOnlyOperations = %v", ops)
+	}
+
+	// Validation rejects unsorted, duplicate, unknown-source, and unmapped op entries.
+	broken := *d
+	ro := *d.ReturnedOnlyIf
+	ro.Operations = make(map[string]ReturnedOnlyIfOperation, len(d.ReturnedOnlyIf.Operations))
+	for key, op := range d.ReturnedOnlyIf.Operations {
+		fields := append([]ReturnedOnlyIfField(nil), op.Fields...)
+		ro.Operations[key] = ReturnedOnlyIfOperation{Fields: fields}
+	}
+	broken.ReturnedOnlyIf = &ro
+	op := ro.Operations["lambda:GetFunction"]
+	op.Fields[0], op.Fields[1] = op.Fields[1], op.Fields[0]
+	ro.Operations["lambda:GetFunction"] = op
+	if err := broken.Validate(); err == nil || !strings.Contains(err.Error(), "not sorted") {
+		t.Fatalf("Validate() with unsorted returned-only fields = %v", err)
+	}
+	op = ro.Operations["lambda:GetFunction"]
+	op.Fields[0], op.Fields[1] = op.Fields[1], op.Fields[0]
+	op.Fields[0].Source = "unknown-source"
+	ro.Operations["lambda:GetFunction"] = op
+	if err := broken.Validate(); err == nil || !strings.Contains(err.Error(), "invalid source") {
+		t.Fatalf("Validate() with invalid returned-only source = %v", err)
+	}
+	op.Fields[0].Source = "service-specific"
+	ro.Operations["lambda:GetFunction"] = op
+	ro.Operations["lambda:NoSuchOperation"] = ReturnedOnlyIfOperation{
+		Fields: []ReturnedOnlyIfField{{
+			Action: "lambda:ListTags", Evidence: "x", In: "body", Path: "Tags",
+			Source: "service-specific", WireName: "Tags",
+		}},
+	}
+	if err := broken.Validate(); err == nil || !strings.Contains(err.Error(), "not mapped") {
+		t.Fatalf("Validate() with unmapped returned-only operation = %v", err)
+	}
+}
+
+func cloneReturnedOnlyData(t *testing.T, d *Data) *Data {
+	t.Helper()
+	cp := *d
+	ro := *d.ReturnedOnlyIf
+	ro.Operations = make(map[string]ReturnedOnlyIfOperation, len(d.ReturnedOnlyIf.Operations))
+	for key, op := range d.ReturnedOnlyIf.Operations {
+		fields := append([]ReturnedOnlyIfField(nil), op.Fields...)
+		ro.Operations[key] = ReturnedOnlyIfOperation{Fields: fields}
+	}
+	cp.ReturnedOnlyIf = &ro
+	return &cp
+}
+
+func TestReturnedOnlyIfValidationRejectsMalformedMetadata(t *testing.T) {
+	d, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	cases := []struct {
+		name    string
+		mutate  func(*Data)
+		wantErr string
+	}{
+		{
+			name: "malformed field path",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"]
+				op.Fields[0].Path = "SecretValues..SecretString"
+				x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"] = op
+			},
+			wantErr: "invalid field path",
+		},
+		{
+			name: "collection field missing resourcePath",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"]
+				op.Fields[0].ResourcePath = ""
+				x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"] = op
+			},
+			wantErr: "requires resourcePath",
+		},
+		{
+			name: "invalid resourcePath",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"]
+				op.Fields[0].ResourcePath = "ARN[]"
+				x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"] = op
+			},
+			wantErr: "invalid resourcePath",
+		},
+		{
+			name: "unknown action",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"]
+				op.Fields[0].Action = "secretsmanager:NoSuchAction"
+				x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"] = op
+			},
+			wantErr: "not a known authorized action",
+		},
+		{
+			name: "malformed action",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"]
+				op.Fields[0].Action = "bad-action"
+				x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"] = op
+			},
+			wantErr: "invalid action",
+		},
+		{
+			name: "automatic action not in operation actions",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["lambda:GetFunctionConfiguration"]
+				op.Fields[0].Source = "aws-service-reference+botocore-documentation"
+				x.ReturnedOnlyIf.Operations["lambda:GetFunctionConfiguration"] = op
+			},
+			wantErr: "not in the operation's AuthorizedActions",
+		},
+		{
+			name: "invalid header wireName",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["s3:GetObject"]
+				op.Fields[0].WireName = "bad header"
+				x.ReturnedOnlyIf.Operations["s3:GetObject"] = op
+			},
+			wantErr: "invalid header wireName",
+		},
+		{
+			name: "invalid body wireName",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"]
+				op.Fields[0].WireName = "bad name"
+				x.ReturnedOnlyIf.Operations["secretsmanager:BatchGetSecretValue"] = op
+			},
+			wantErr: "invalid body wireName",
+		},
+		{
+			name: "wildcard header path",
+			mutate: func(x *Data) {
+				op := x.ReturnedOnlyIf.Operations["s3:GetObject"]
+				op.Fields[0].Path = "Map.*.Header"
+				op.Fields[0].ResourcePath = "ARN"
+				x.ReturnedOnlyIf.Operations["s3:GetObject"] = op
+			},
+			wantErr: "header field",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			broken := cloneReturnedOnlyData(t, d)
+			tc.mutate(broken)
+			if err := broken.Validate(); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Validate() error = %v, want containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}

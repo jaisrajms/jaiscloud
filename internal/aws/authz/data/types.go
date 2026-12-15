@@ -189,6 +189,29 @@ type RestRoutes struct {
 	Models   map[string]RestModel `json:"models"`
 }
 
+// ReturnedOnlyIfField describes one response member or header that AWS returns
+// only when the caller is allowed the listed action.
+type ReturnedOnlyIfField struct {
+	Action       string `json:"action"`
+	Evidence     string `json:"evidence"`
+	In           string `json:"in"`
+	Path         string `json:"path"`
+	ResourcePath string `json:"resourcePath,omitempty"`
+	Source       string `json:"source"`
+	WireName     string `json:"wireName"`
+}
+
+// ReturnedOnlyIfOperation is the set of returnedOnlyIf fields for one operation.
+type ReturnedOnlyIfOperation struct {
+	Fields []ReturnedOnlyIfField `json:"fields"`
+}
+
+// ReturnedOnlyIf is iam-returned-only-if.json.
+type ReturnedOnlyIf struct {
+	Source     SourceMetadata                     `json:"_source"`
+	Operations map[string]ReturnedOnlyIfOperation `json:"operations"`
+}
+
 // KnownUnmapped is known-unmapped.json.
 type KnownUnmapped struct {
 	Source     SourceMetadata    `json:"_source"`
@@ -214,5 +237,6 @@ type Data struct {
 	ServiceNamespaces    *ServiceNamespaces
 	RestRoutes           *RestRoutes
 	KnownUnmapped        *KnownUnmapped
+	ReturnedOnlyIf       *ReturnedOnlyIf
 	Checksums            map[string]string
 }

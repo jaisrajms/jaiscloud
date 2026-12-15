@@ -151,3 +151,36 @@ func TestIAMCodecEncodeGroupPoliciesAndSimulation(t *testing.T) {
 	assert.Contains(t, xml, "<MissingContextValues>")
 	assert.Contains(t, xml, "<member>aws:PrincipalTag/team</member>")
 }
+
+func TestIAMCodecPolicyVersionListOmitsDocument(t *testing.T) {
+	codec := &services.IAMCodec{}
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	makeNR := func(action string) *model.NormalizedRequest {
+		return &model.NormalizedRequest{Service: "iam", Action: action, Raw: req}
+	}
+	_, _, listed := codec.Encode(makeNR("ListPolicyVersions"), &model.ProviderResponse{
+		HTTPStatus: http.StatusOK,
+		Data: map[string]any{
+			"Versions": []map[string]any{{
+				"VersionId": "v1", "IsDefaultVersion": true, "CreateDate": "2026-01-01T00:00:00Z",
+			}},
+			"IsTruncated": false,
+		},
+	})
+	xml := string(listed)
+	assert.Contains(t, xml, "<VersionId>v1</VersionId>")
+	assert.NotContains(t, xml, "<Document>")
+	assert.NotContains(t, xml, "Document")
+
+	_, _, fetched := codec.Encode(makeNR("GetPolicyVersion"), &model.ProviderResponse{
+		HTTPStatus: http.StatusOK,
+		Data: map[string]any{
+			"PolicyVersion": map[string]any{
+				"VersionId": "v1", "Document": `{"Statement":[]}`,
+				"IsDefaultVersion": true, "CreateDate": "2026-01-01T00:00:00Z",
+			},
+		},
+	})
+	xml = string(fetched)
+	assert.Contains(t, xml, "<Document>{&quot;Statement&quot;:[]}</Document>")
+}

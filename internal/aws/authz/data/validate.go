@@ -32,6 +32,50 @@ var requiredGlobalConditionKeys = []string{
 	"aws:username",
 }
 
+// validReturnedOnlyIfSources are the provenance values accepted in
+// iam-returned-only-if.json.
+var validReturnedOnlyIfSources = map[string]bool{
+	"aws-service-reference+botocore-documentation": true,
+	"service-specific": true,
+}
+
+var (
+	returnedOnlyFieldNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	returnedOnlyHeaderRE    = regexp.MustCompile("^[0-9A-Za-z!#$%&'*+.^_`|~-]+$")
+	returnedOnlyActionRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*:[A-Za-z0-9]+$`)
+)
+
+func validResponsePath(path string) bool {
+	if path == "" || path != strings.TrimSpace(path) {
+		return false
+	}
+	for _, segment := range strings.Split(path, ".") {
+		if segment == "" {
+			return false
+		}
+		if segment == "*" {
+			continue
+		}
+		base := segment
+		if strings.HasSuffix(base, "[]") || strings.HasSuffix(base, ".*") {
+			base = base[:len(base)-2]
+		}
+		if base == "" || strings.ContainsAny(base, "*[]") || !returnedOnlyFieldNameRE.MatchString(base) {
+			return false
+		}
+	}
+	return true
+}
+
+func responsePathHasWildcard(path string) bool {
+	for _, segment := range strings.Split(path, ".") {
+		if segment == "*" || strings.HasSuffix(segment, "[]") || strings.HasSuffix(segment, ".*") {
+			return true
+		}
+	}
+	return false
+}
+
 // validateJSONKeyOrder checks that every JSON object has strictly sorted,
 // duplicate-free keys. Generated tables use sorted keys, so this catches hand
 // edits and duplicate entries before decoding into Go maps.
@@ -145,7 +189,7 @@ func validateData(d *Data) error {
 	if d.RequestResources == nil || d.AuthorizedActions == nil || d.ConditionKeys == nil ||
 		d.GlobalConditionKeys == nil || d.RequestConditionKeys == nil || d.PassedRoles == nil ||
 		d.NoAuthOperations == nil || d.ServiceNamespaces == nil || d.RestRoutes == nil ||
-		d.KnownUnmapped == nil {
+		d.KnownUnmapped == nil || d.ReturnedOnlyIf == nil {
 		return fmt.Errorf("missing table")
 	}
 	sources := map[string]SourceMetadata{
@@ -159,6 +203,7 @@ func validateData(d *Data) error {
 		"iam-service-namespaces.json":    d.ServiceNamespaces.Source,
 		"rest-routes.json":               d.RestRoutes.Source,
 		"known-unmapped.json":            d.KnownUnmapped.Source,
+		"iam-returned-only-if.json":      d.ReturnedOnlyIf.Source,
 	}
 	for name, src := range sources {
 		if strings.TrimSpace(src.Generator) == "" {
@@ -310,6 +355,93 @@ func validateData(d *Data) error {
 		}
 		if err := validateSortedUnique("iam-authorized-actions.json: actionsWithoutResourceTypes."+ns, actions); err != nil {
 			return err
+		}
+	}
+
+	// Returned-only response fields.
+	if len(d.ReturnedOnlyIf.Operations) == 0 {
+		return fmt.Errorf("iam-returned-only-if.json: operations is empty")
+	}
+	knownActions := make(map[string]bool)
+	for _, actions := range d.AuthorizedActions.OperationActions {
+		for _, action := range actions {
+			knownActions[action] = true
+		}
+	}
+	for _, actions := range d.AuthorizedActions.AuthorizedActions {
+		for _, action := range actions {
+			knownActions[action] = true
+		}
+	}
+	for _, actions := range d.AuthorizedActions.ActionsWithoutResourceTypes {
+		for _, action := range actions {
+			knownActions[action] = true
+		}
+	}
+	for key, op := range d.ReturnedOnlyIf.Operations {
+		if _, _, ok := splitOperationKey(key); !ok {
+			return fmt.Errorf("iam-returned-only-if.json: invalid operation key %q", key)
+		}
+		if _, mapped := d.RequestResources.Operations[key]; !mapped {
+			return fmt.Errorf("iam-returned-only-if.json: operation %q is not mapped in iam-request-resources.json", key)
+		}
+		if len(op.Fields) == 0 {
+			return fmt.Errorf("iam-returned-only-if.json: operation %q has no fields", key)
+		}
+		prevKey := ""
+		seen := make(map[string]bool, len(op.Fields))
+		for _, field := range op.Fields {
+			if strings.TrimSpace(field.Path) == "" || strings.TrimSpace(field.WireName) == "" ||
+				strings.TrimSpace(field.Action) == "" || strings.TrimSpace(field.Source) == "" ||
+				strings.TrimSpace(field.Evidence) == "" {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q has incomplete field entry", key)
+			}
+			if !validResponsePath(field.Path) {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q has invalid field path %q", key, field.Path)
+			}
+			if field.In != "body" && field.In != "header" {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q field %q has invalid location %q", key, field.Path, field.In)
+			}
+			if field.In == "header" {
+				if !returnedOnlyHeaderRE.MatchString(field.WireName) {
+					return fmt.Errorf("iam-returned-only-if.json: operation %q field %q has invalid header wireName %q", key, field.Path, field.WireName)
+				}
+				if responsePathHasWildcard(field.Path) {
+					return fmt.Errorf("iam-returned-only-if.json: operation %q header field %q cannot use wildcard/list path segments", key, field.Path)
+				}
+			} else if !returnedOnlyFieldNameRE.MatchString(field.WireName) {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q field %q has invalid body wireName %q", key, field.Path, field.WireName)
+			}
+			if !validReturnedOnlyIfSources[field.Source] {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q field %q has invalid source %q", key, field.Path, field.Source)
+			}
+			if !returnedOnlyActionRE.MatchString(field.Action) {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q field %q has invalid action %q", key, field.Path, field.Action)
+			}
+			if !knownActions[field.Action] {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q field %q action %q is not a known authorized action", key, field.Path, field.Action)
+			}
+			if field.Source == "aws-service-reference+botocore-documentation" &&
+				!containsString(d.AuthorizedActions.OperationActions[key], field.Action) {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q field %q action %q is not in the operation's AuthorizedActions", key, field.Path, field.Action)
+			}
+			if responsePathHasWildcard(field.Path) && strings.TrimSpace(field.ResourcePath) == "" {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q collection field %q requires resourcePath", key, field.Path)
+			}
+			if field.ResourcePath != "" {
+				if !validResponsePath(field.ResourcePath) || responsePathHasWildcard(field.ResourcePath) {
+					return fmt.Errorf("iam-returned-only-if.json: operation %q field %q has invalid resourcePath %q", key, field.Path, field.ResourcePath)
+				}
+			}
+			sortKey := field.Path + "\x00" + field.In + "\x00" + field.WireName + "\x00" + field.Action
+			if seen[sortKey] {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q has duplicate field %q/%s/%s/%s", key, field.Path, field.In, field.WireName, field.Action)
+			}
+			seen[sortKey] = true
+			if prevKey != "" && sortKey < prevKey {
+				return fmt.Errorf("iam-returned-only-if.json: operation %q fields are not sorted", key)
+			}
+			prevKey = sortKey
 		}
 	}
 

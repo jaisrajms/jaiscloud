@@ -101,3 +101,32 @@ func TestCreatePolicyVersion_NumberingStartsAtV2(t *testing.T) {
 	got := callIAM(t, routes, "GetPolicy", map[string]any{"PolicyArn": arn})
 	assert.Equal(t, "v2", got["Policy"].(map[string]any)["DefaultVersionId"])
 }
+
+func TestListPolicyVersionsOmitsDocument(t *testing.T) {
+	p, arn := setupIAM(t)
+	routes := p.Routes()
+	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}`
+	callIAM(t, routes, "CreatePolicy", map[string]any{"PolicyName": "test", "PolicyDocument": doc})
+
+	got := callIAM(t, routes, "ListPolicyVersions", map[string]any{"PolicyArn": arn})
+	versions := got["Versions"].([]map[string]any)
+	require.Len(t, versions, 1)
+	assert.Equal(t, "v1", versions[0]["VersionId"])
+	assert.Equal(t, true, versions[0]["IsDefaultVersion"])
+	_, hasDocument := versions[0]["Document"]
+	assert.False(t, hasDocument, "ListPolicyVersions must omit Document: %#v", versions[0])
+
+	version := callIAM(t, routes, "GetPolicyVersion", map[string]any{"PolicyArn": arn, "VersionId": "v1"})
+	assert.Equal(t, doc, version["PolicyVersion"].(map[string]any)["Document"])
+
+	managedARN := "arn:aws:iam::aws:policy/ReadOnlyAccess"
+	managed := callIAM(t, routes, "ListPolicyVersions", map[string]any{"PolicyArn": managedARN})
+	managedVersions := managed["Versions"].([]map[string]any)
+	require.Len(t, managedVersions, 1)
+	_, hasManagedDocument := managedVersions[0]["Document"]
+	assert.False(t, hasManagedDocument, "managed ListPolicyVersions must omit Document: %#v", managedVersions[0])
+	managedVersion := callIAM(t, routes, "GetPolicyVersion", map[string]any{
+		"PolicyArn": managedARN, "VersionId": managedVersions[0]["VersionId"],
+	})
+	assert.NotEmpty(t, managedVersion["PolicyVersion"].(map[string]any)["Document"])
+}

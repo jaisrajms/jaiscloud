@@ -68,6 +68,7 @@ TABLE_FILES = (
     "iam-no-auth-operations.json",
     "iam-passed-roles.json",
     "iam-request-resources.json",
+    "iam-returned-only-if.json",
     "iam-service-namespaces.json",
     "known-unmapped.json",
     "request-condition-keys.json",
@@ -165,6 +166,271 @@ KNOWN_UNMAPPED = {
 }
 
 PERMISSIONLESS_OPERATIONS = ["sts:GetCallerIdentity", "sts:GetSessionToken"]
+
+# Sources accepted in iam-returned-only-if.json. Automatic entries combine the
+# Service Authorization Reference AuthorizedActions list with a botocore
+# response member documentation statement that the member is returned only
+# with a permission; explicit entries document provider/AWS API specifics and
+# carry their citation in the evidence text.
+RETURNED_ONLY_IF_SOURCES = {
+    "aws-service-reference+botocore-documentation",
+    "service-specific",
+}
+RETURNED_ONLY_IF_FIELD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+RETURNED_ONLY_IF_HEADER_RE = re.compile(r"^[0-9A-Za-z!#$%&'*+.^_`|~-]+$")
+RETURNED_ONLY_IF_ACTION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*:[A-Za-z0-9]+$")
+
+
+def valid_response_path(path: str) -> bool:
+    """Return True for the dot/[]/.* response-field path grammar."""
+    if not isinstance(path, str) or not path or path != path.strip():
+        return False
+    for segment in path.split("."):
+        if not segment:
+            return False
+        if segment == "*":
+            continue
+        base = segment
+        if base.endswith("[]"):
+            base = base[:-2]
+        elif base.endswith(".*"):
+            base = base[:-2]
+        if not base or "*" in base or "[" in base or "]" in base:
+            return False
+        if not RETURNED_ONLY_IF_FIELD_NAME_RE.match(base):
+            return False
+    return True
+
+
+def response_path_has_wildcard(path: str) -> bool:
+    for segment in (path or "").split("."):
+        if segment == "*" or segment.endswith("[]") or segment.endswith(".*"):
+            return True
+    return False
+
+
+def validate_returned_only_field(field: object, context: str) -> list[str]:
+    errors = []
+    if not isinstance(field, dict):
+        return [f"{context}: field must be an object"]
+    path = field.get("path", "")
+    if not isinstance(path, str) or not valid_response_path(path):
+        errors.append(f"{context}: invalid field path {path!r}")
+    location = field.get("in")
+    if location not in ("body", "header"):
+        errors.append(f"{context}: field {path!r} has invalid in {location!r}")
+    wire = field.get("wireName", "")
+    if not isinstance(wire, str) or not wire.strip():
+        errors.append(f"{context}: field {path!r} missing wireName")
+    elif location == "header":
+        if not RETURNED_ONLY_IF_HEADER_RE.match(wire):
+            errors.append(f"{context}: field {path!r} has invalid header wireName {wire!r}")
+        if isinstance(path, str) and response_path_has_wildcard(path):
+            errors.append(f"{context}: header field {path!r} cannot use wildcard/list path segments")
+    elif location == "body" and not RETURNED_ONLY_IF_FIELD_NAME_RE.match(wire):
+        errors.append(f"{context}: field {path!r} has invalid body wireName {wire!r}")
+    action = field.get("action", "")
+    if not isinstance(action, str) or not RETURNED_ONLY_IF_ACTION_RE.match(action):
+        errors.append(f"{context}: field {path!r} has invalid action {action!r}")
+    source = field.get("source")
+    if source not in RETURNED_ONLY_IF_SOURCES:
+        errors.append(f"{context}: field {path!r} has invalid source {source!r}")
+    evidence = field.get("evidence", "")
+    if not isinstance(evidence, str) or not evidence.strip():
+        errors.append(f"{context}: field {path!r} missing evidence")
+    resource_path = field.get("resourcePath")
+    if isinstance(path, str) and response_path_has_wildcard(path) and not resource_path:
+        errors.append(f"{context}: collection field {path!r} requires resourcePath")
+    if resource_path is not None:
+        if not isinstance(resource_path, str) or not valid_response_path(resource_path):
+            errors.append(f"{context}: field {path!r} has invalid resourcePath {resource_path!r}")
+        elif response_path_has_wildcard(resource_path):
+            errors.append(f"{context}: field {path!r} resourcePath {resource_path!r} cannot contain wildcards")
+    return errors
+
+# Service-specific returnedOnlyIf entries whose condition is not fully
+# machine-derivable from the Service Authorization Reference plus botocore
+# response documentation. Every entry carries source/evidence provenance.
+# Operations are keyed by IAM namespace and adapter/AWS operation name; actions
+# must exist in the Service Authorization Reference Actions list.
+RETURNED_ONLY_IF_OVERRIDES = {
+    "lambda:GetFunction": [
+        {
+            "path": "Configuration.Tags",
+            "in": "body",
+            "wireName": "Tags",
+            "action": "lambda:ListTags",
+            "source": "service-specific",
+            "evidence": (
+                "AWS Lambda GetFunction response Configuration includes Tags; the "
+                "existing provider gate removes Configuration.Tags and top-level "
+                "Tags unless lambda:ListTags is allowed (botocore lambda 2015-03-31 "
+                "GetFunctionResponse.Tags documentation)."
+            ),
+        },
+    ],
+    "lambda:GetFunctionConfiguration": [
+        {
+            "path": "Tags",
+            "in": "body",
+            "wireName": "Tags",
+            "action": "lambda:ListTags",
+            "source": "service-specific",
+            "evidence": (
+                "AWS Lambda GetFunctionConfiguration response carries Tags; the "
+                "existing provider gate removes Tags unless lambda:ListTags is "
+                "allowed (wire response shape retained by the control-services wave)."
+            ),
+        },
+    ],
+    "s3:GetObject": [
+        {
+            "path": "ObjectLockMode",
+            "in": "header",
+            "wireName": "x-amz-object-lock-mode",
+            "action": "s3:GetObjectRetention",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 GetObject/HeadObject object-lock headers are returned only "
+                "with s3:GetObjectRetention; botocore s3 GetObjectOutput.ObjectLockMode "
+                "and HeadObjectOutput.ObjectLockMode documentation."
+            ),
+        },
+        {
+            "path": "ObjectLockRetainUntilDate",
+            "in": "header",
+            "wireName": "x-amz-object-lock-retain-until-date",
+            "action": "s3:GetObjectRetention",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 object-lock retain-until-date header is returned only with "
+                "s3:GetObjectRetention; botocore s3 HeadObjectOutput.ObjectLockRetainUntilDate "
+                "documentation and GetObject response header reference."
+            ),
+        },
+        {
+            "path": "ObjectLockLegalHoldStatus",
+            "in": "header",
+            "wireName": "x-amz-object-lock-legal-hold",
+            "action": "s3:GetObjectLegalHold",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 x-amz-object-lock-legal-hold is returned only to callers with "
+                "s3:GetObjectLegalHold; botocore s3 HeadObjectOutput.ObjectLockLegalHoldStatus "
+                "documentation and GetObject response header reference."
+            ),
+        },
+        {
+            "path": "TagCount",
+            "in": "header",
+            "wireName": "x-amz-tagging-count",
+            "action": "s3:GetObjectTagging",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 x-amz-tagging-count is returned when the caller has permission "
+                "to read object tags (s3:GetObjectTagging); botocore s3 "
+                "GetObjectOutput.TagCount documentation and S3 GetObject API reference."
+            ),
+        },
+    ],
+    "s3:HeadObject": [
+        {
+            "path": "ObjectLockMode",
+            "in": "header",
+            "wireName": "x-amz-object-lock-mode",
+            "action": "s3:GetObjectRetention",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 HeadObject exposes x-amz-object-lock-mode only with "
+                "s3:GetObjectRetention; botocore s3 HeadObjectOutput.ObjectLockMode "
+                "documentation."
+            ),
+        },
+        {
+            "path": "ObjectLockRetainUntilDate",
+            "in": "header",
+            "wireName": "x-amz-object-lock-retain-until-date",
+            "action": "s3:GetObjectRetention",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 HeadObject exposes x-amz-object-lock-retain-until-date only with "
+                "s3:GetObjectRetention; botocore s3 "
+                "HeadObjectOutput.ObjectLockRetainUntilDate documentation."
+            ),
+        },
+        {
+            "path": "ObjectLockLegalHoldStatus",
+            "in": "header",
+            "wireName": "x-amz-object-lock-legal-hold",
+            "action": "s3:GetObjectLegalHold",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 HeadObject exposes x-amz-object-lock-legal-hold only with "
+                "s3:GetObjectLegalHold; botocore s3 "
+                "HeadObjectOutput.ObjectLockLegalHoldStatus documentation."
+            ),
+        },
+        {
+            "path": "TagCount",
+            "in": "header",
+            "wireName": "x-amz-tagging-count",
+            "action": "s3:GetObjectTagging",
+            "source": "service-specific",
+            "evidence": (
+                "AWS S3 HeadObject exposes x-amz-tagging-count when the caller has "
+                "permission to read object tags (s3:GetObjectTagging); botocore s3 "
+                "HeadObjectOutput.TagCount documentation."
+            ),
+        },
+    ],
+    "secretsmanager:BatchGetSecretValue": [
+        {
+            "path": "SecretValues[].SecretString",
+            "in": "body",
+            "wireName": "SecretString",
+            "action": "secretsmanager:GetSecretValue",
+            "resourcePath": "ARN",
+            "source": "service-specific",
+            "evidence": (
+                "AWS Secrets Manager BatchGetSecretValue API reference Required "
+                "permissions: BatchGetSecretValue and GetSecretValue for each secret; "
+                "botocore secretsmanager BatchGetSecretValue SecretValueEntry SecretString "
+                "and item ARN used for per-secret authorization."
+            ),
+        },
+        {
+            "path": "SecretValues[].SecretBinary",
+            "in": "body",
+            "wireName": "SecretBinary",
+            "action": "secretsmanager:GetSecretValue",
+            "resourcePath": "ARN",
+            "source": "service-specific",
+            "evidence": (
+                "AWS Secrets Manager BatchGetSecretValue API reference Required "
+                "permissions: BatchGetSecretValue and GetSecretValue for each secret; "
+                "botocore secretsmanager BatchGetSecretValue SecretValueEntry SecretBinary "
+                "and item ARN used for per-secret authorization."
+            ),
+        },
+    ],
+}
+
+# Response members documented by botocore but intentionally excluded from
+# returnedOnlyIf metadata: the emulator's S3 object model/provider does not
+# store or emit event-hold state, so gating these headers would describe fields
+# that cannot exist on the wire. Keep them out until provider fields exist.
+RETURNED_ONLY_IF_EXCLUDED = {
+    "s3:GetObject": {
+        "ObjectLockEventHold",
+        "ObjectLockEventHoldDurationDays",
+        "ObjectLockEventHoldDurationYears",
+    },
+    "s3:HeadObject": {
+        "ObjectLockEventHold",
+        "ObjectLockEventHoldDurationDays",
+        "ObjectLockEventHoldDurationYears",
+    },
+}
 
 HTTP_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
 
@@ -599,6 +865,99 @@ def operation_leaves(model: dict, operation_name: str) -> list[dict]:
     if not shape_name:
         return []
     return walk_leaves(model, shape_name)
+
+
+RETURNED_ONLY_DOC_ACTION_RE = re.compile(r"\b([a-z0-9][a-z0-9-]*:[A-Z][A-Za-z0-9]+)\b")
+RETURNED_ONLY_DOC_PERMISSION_RE = re.compile(
+    r"(?is)(?:"
+    r"(?:only\s+returned|not\s+returned).{0,140}(?:permission|authoriz|allow)"
+    r"|(?:returns?|returned).{0,90}only\s+if.{0,140}(?:permission|authoriz|allow)"
+    r")"
+)
+
+
+def operation_output_leaves(model: dict, operation_name: str) -> list[dict]:
+    operation = model.get("operations", {}).get(operation_name)
+    if not isinstance(operation, dict):
+        return []
+    output_ref = operation.get("output")
+    if not isinstance(output_ref, dict):
+        return []
+    shape_name = output_ref.get("shape")
+    if not shape_name:
+        return []
+    return walk_leaves(model, shape_name)
+
+
+def plain_documentation(raw: str) -> str:
+    return " ".join(re.sub(r"<[^>]+>", " ", raw or "").split())
+
+
+def normalize_response_field_path(path: str) -> str:
+    path = (path or "").strip()
+    while path.endswith(".*") or path.endswith("[]"):
+        path = path[:-2]
+    return path
+
+
+def response_field_wire_name(leaf: dict, path: str) -> str:
+    name = leaf.get("locationName") or ""
+    if not name:
+        name = last_field(path)
+    return name
+
+
+def derive_returned_only_fields(operation_actions: list[str], primary_action: str,
+                                leaves: list[dict], model_name: str,
+                                target_op: str) -> list[dict]:
+    """Derive returnedOnlyIf fields from botocore output documentation.
+
+    The document must explicitly state that the member is returned only with an
+    IAM permission and name an extra action already present in the operation's
+    Service Authorization Reference AuthorizedActions list.
+    """
+    extras = [a for a in operation_actions if a != primary_action and a != "iam:PassRole"]
+    extra_set = set(extras)
+    if not extra_set:
+        return []
+    out = []
+    for leaf in leaves:
+        doc = plain_documentation(leaf.get("documentation", "") or "")
+        if not doc or not RETURNED_ONLY_DOC_PERMISSION_RE.search(doc):
+            continue
+        actions = [a for a in RETURNED_ONLY_DOC_ACTION_RE.findall(doc) if a in extra_set]
+        if not actions:
+            continue
+        path = normalize_response_field_path(leaf.get("path", ""))
+        if not path:
+            continue
+        location = leaf.get("location") or "body"
+        in_kind = "header" if location == "header" else "body"
+        wire_name = response_field_wire_name(leaf, path)
+        evidence = (
+            f"botocore {model_name} {target_op} {leaf.get('path', path)} documentation: "
+            f"\"{doc[:280]}{'...' if len(doc) > 280 else ''}\" "
+            f"(AWS Service Authorization Reference AuthorizedActions includes {', '.join(actions)})"
+        )
+        for action in sorted(set(actions)):
+            out.append({
+                "path": path,
+                "in": in_kind,
+                "wireName": wire_name,
+                "action": action,
+                "source": "aws-service-reference+botocore-documentation",
+                "evidence": evidence,
+            })
+    return out
+
+
+def returned_only_field_sort_key(field: dict) -> tuple:
+    return (
+        field.get("path", ""),
+        field.get("in", ""),
+        field.get("wireName", ""),
+        field.get("action", ""),
+    )
 
 
 def looks_like_arn(leaf: dict) -> bool:
@@ -1281,13 +1640,139 @@ def build_tables(botocore: Botocore, source_dir: Path | None, retrieved: str) ->
                 "authorized under a single differently named action. companions lists additional "
                 "authorized actions beyond the primary action (conditionally required; "
                 "iam:PassRole is in iam-passed-roles.json). Advanced request-conditional tables "
-                "(per-entry, preconditions, returnedOnlyIf) are deferred; see the package README."
+                "(per-entry, preconditions, conditionallyRequired) are deferred; returnedOnlyIf "
+                "response fields are in iam-returned-only-if.json. See the package README."
             ),
         },
         "operationActions": operation_actions,
         "authorizedActions": dict(sorted(authorized_actions.items())),
         "companions": dict(sorted(companions.items())),
         "actionsWithoutResourceTypes": dict(sorted(actions_without_resource_types.items())),
+    }
+
+    # ── Returned-only response field metadata ───────────────────────────────
+    returned_operations: dict[str, list[dict]] = {}
+    for key, entry in sorted(request_operations.items()):
+        ns, op = key.split(":", 1)
+        target_op = ns_operation_target.get(ns, {}).get(op, op)
+        leaves: list[dict] = []
+        model_name_used = ""
+        for model_name in namespace_models.get(ns, []):
+            model = model_ops.get(model_name)
+            if model and target_op in model.get("operations", {}):
+                leaves = operation_output_leaves(model, target_op)
+                model_name_used = model_name
+                break
+        if not leaves:
+            continue
+        fields_by_key: dict[tuple, dict] = {}
+        excluded = RETURNED_ONLY_IF_EXCLUDED.get(key, set())
+        for field in derive_returned_only_fields(
+            entry["actions"], entry["action"], leaves, model_name_used, target_op
+        ):
+            if field["path"] in excluded:
+                continue
+            fkey = (field["path"], field["in"], field["wireName"], field["action"])
+            fields_by_key[fkey] = field
+        if fields_by_key:
+            returned_operations[key] = list(fields_by_key.values())
+
+    for key, overrides in sorted(RETURNED_ONLY_IF_OVERRIDES.items()):
+        if key not in request_operations:
+            raise SystemExit(
+                f"error: returnedOnlyIf override {key} is not a mapped operation in {GENERATOR_NAME}"
+            )
+        ns, _ = key.split(":", 1)
+        ns_actions = actions_by_ns.get(ns, {})
+        fields_by_key = {
+            (f["path"], f["in"], f["wireName"], f["action"]): f
+            for f in returned_operations.get(key, [])
+        }
+        target_op = ns_operation_target.get(ns, {}).get(key.split(":", 1)[1], key.split(":", 1)[1])
+        output_leaves: list[dict] = []
+        leaf_model = ""
+        for model_name in namespace_models.get(ns, []):
+            model = model_ops.get(model_name)
+            if model and target_op in model.get("operations", {}):
+                output_leaves = operation_output_leaves(model, target_op)
+                leaf_model = model_name
+                break
+        excluded = RETURNED_ONLY_IF_EXCLUDED.get(key, set())
+        for raw in overrides:
+            field = dict(raw)
+            if field.get("path") in excluded:
+                raise SystemExit(
+                    f"error: returnedOnlyIf override {key} field {field.get('path')} is excluded"
+                )
+            for required in ("path", "in", "wireName", "action", "source", "evidence"):
+                if not str(field.get(required, "")).strip():
+                    raise SystemExit(
+                        f"error: returnedOnlyIf override {key} field missing {required}: {raw}"
+                    )
+            field_errors = validate_returned_only_field(field, f"returnedOnlyIf override {key}")
+            if field_errors:
+                raise SystemExit("error: " + "; ".join(field_errors))
+            action_ns, action_name = field["action"].split(":", 1)
+            if action_ns != ns or action_name not in ns_actions:
+                raise SystemExit(
+                    f"error: returnedOnlyIf override {key} action {field['action']} is not a published "
+                    f"{ns} action in the AWS Service Authorization Reference"
+                )
+            # Override paths/wire names are checked against the pinned botocore
+            # output shape when that member exists in the model. Provider/wire
+            # fields absent from botocore are allowed only for service-specific
+            # entries, which must carry their own evidence.
+            matching_leaves = [
+                leaf for leaf in output_leaves
+                if leaf.get("path") == field["path"]
+                or normalize_response_field_path(leaf.get("path", "")) == field["path"]
+            ]
+            if matching_leaves:
+                leaf = matching_leaves[0]
+                leaf_in = "header" if leaf.get("location") == "header" else "body"
+                expected_wire = response_field_wire_name(leaf, leaf.get("path", ""))
+                if field["in"] != leaf_in:
+                    raise SystemExit(
+                        f"error: returnedOnlyIf override {key} field {field['path']} in={field['in']!r} "
+                        f"does not match botocore {leaf_model} location {leaf_in!r}"
+                    )
+                if field["wireName"] != expected_wire:
+                    raise SystemExit(
+                        f"error: returnedOnlyIf override {key} field {field['path']} wireName="
+                        f"{field['wireName']!r} does not match botocore {leaf_model} wire name {expected_wire!r}"
+                    )
+            elif field["source"] != "service-specific":
+                raise SystemExit(
+                    f"error: returnedOnlyIf override {key} field {field['path']} is not present in the "
+                    f"pinned botocore {leaf_model or ns} output shape"
+                )
+            fkey = (field["path"], field["in"], field["wireName"], field["action"])
+            fields_by_key[fkey] = field
+        returned_operations[key] = list(fields_by_key.values())
+
+    for key, fields in returned_operations.items():
+        returned_operations[key] = sorted(fields, key=returned_only_field_sort_key)
+
+    returned_only_table = {
+        "_source": {
+            **base_source,
+            "note": (
+                "Response members and headers returned only when the caller is allowed "
+                "the listed IAM action (returnedOnlyIf). Automatic entries come from the "
+                "AWS Service Authorization Reference AuthorizedActions list combined with "
+                "botocore response member documentation; explicit service-specific entries "
+                "carry their source/evidence. Field paths use dot nesting, [] for list "
+                "elements and * map-value wildcard segments (Map.* / Map.*.Field); collection "
+                "fields carry resourcePath for per-item resource authorization; header entries "
+                "name the wire header in wireName. Per-service "
+                "provider enforcement is tracked separately in docs/aws/iam-enforcement.md."
+            ),
+        },
+        "operations": {
+            key: {"fields": fields}
+            for key, fields in sorted(returned_operations.items())
+            if fields
+        },
     }
 
     # ── Service condition keys table ────────────────────────────────────────
@@ -1657,6 +2142,7 @@ def build_tables(botocore: Botocore, source_dir: Path | None, retrieved: str) ->
         "iam-no-auth-operations.json": no_auth_table,
         "iam-passed-roles.json": passed_roles_table,
         "iam-request-resources.json": request_resources_table,
+        "iam-returned-only-if.json": returned_only_table,
         "iam-service-namespaces.json": service_namespaces_table,
         "known-unmapped.json": known_unmapped_table,
         "request-condition-keys.json": request_condition_keys_table,
@@ -1951,6 +2437,52 @@ def validate_offline(output_dir: Path = OUTPUT_DIR) -> list[str]:
                 errors.append(f"iam-authorized-actions.json: companions for {key} not sorted/unique")
         for key, actions in aa.get("actionsWithoutResourceTypes", {}).items():
             assert_sorted_unique(key, actions, f"actionsWithoutResourceTypes.{key}")
+
+        ro = docs["iam-returned-only-if.json"]
+        ro_ops = ro.get("operations", {})
+        if not isinstance(ro_ops, dict) or not ro_ops:
+            errors.append("iam-returned-only-if.json: operations must be a non-empty object")
+        aa_operation_actions = aa.get("operationActions", {})
+        known_actions = set()
+        for actions in aa_operation_actions.values():
+            known_actions.update(actions)
+        for actions in aa.get("authorizedActions", {}).values():
+            known_actions.update(actions.values())
+        for actions in aa.get("actionsWithoutResourceTypes", {}).values():
+            known_actions.update(actions)
+        for key, entry in ro_ops.items():
+            if ":" not in key or key.startswith(":") or key.endswith(":"):
+                errors.append(f"iam-returned-only-if.json: invalid operation key {key}")
+            if key not in operations:
+                errors.append(f"iam-returned-only-if.json: operation {key} is not mapped in iam-request-resources.json")
+            fields = entry.get("fields", []) if isinstance(entry, dict) else None
+            if not isinstance(fields, list) or not fields:
+                errors.append(f"iam-returned-only-if.json: {key} has no fields")
+                continue
+            seen = set()
+            prev_key = None
+            for field in fields:
+                if not isinstance(field, dict):
+                    errors.append(f"iam-returned-only-if.json: {key} has non-object field")
+                    continue
+                errors.extend(validate_returned_only_field(field, f"iam-returned-only-if.json: {key}"))
+                action = field.get("action", "")
+                if action not in known_actions:
+                    errors.append(f"iam-returned-only-if.json: {key} field {field.get('path')} action {action!r} is not a known authorized action")
+                if field.get("source") == "aws-service-reference+botocore-documentation" and action not in aa_operation_actions.get(key, []):
+                    errors.append(f"iam-returned-only-if.json: {key} field {field.get('path')} action {action!r} is not in the operation's AuthorizedActions")
+                sort_key = (
+                    str(field.get("path", "")),
+                    str(field.get("in", "")),
+                    str(field.get("wireName", "")),
+                    str(field.get("action", "")),
+                )
+                if sort_key in seen:
+                    errors.append(f"iam-returned-only-if.json: {key} duplicate field {sort_key}")
+                seen.add(sort_key)
+                if prev_key is not None and sort_key < prev_key:
+                    errors.append(f"iam-returned-only-if.json: {key} fields are not sorted")
+                prev_key = sort_key
 
         ck = docs["iam-condition-keys.json"]
         for key, types in ck.get("types", {}).items():

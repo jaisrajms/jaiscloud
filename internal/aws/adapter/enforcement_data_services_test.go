@@ -603,3 +603,72 @@ func TestDataEnforcementAssumedRoleDataServicePolicy(t *testing.T) {
 		t.Fatalf("assumed-role other stream request = %+v, want kinesis:PutRecord denial", pe)
 	}
 }
+
+func TestDataEnforcementSecretsBatchPerEntryExplicitDenyNoLeak(t *testing.T) {
+	h := newDataEnforcementHarness(t, true)
+	captureEnforcementLogs(t)
+	secretNR := func(params map[string]any) *model.NormalizedRequest {
+		return &model.NormalizedRequest{
+			Service: "secretsmanager", AccountID: "000000000000", Region: "us-east-1",
+			Params: params, ResourceID: arn.ResourceID("us-east-1", "000000000000"),
+		}
+	}
+	create := func(name, value string) string {
+		resp, err := h.secretP.Routes()["Secret.CreateSecret"](context.Background(), secretNR(map[string]any{
+			"Name": name, "SecretString": value,
+		}))
+		if err != nil {
+			t.Fatalf("CreateSecret: %v", err)
+		}
+		return resp.Data["ARN"].(string)
+	}
+	alpha := create("batch/alpha", "alpha-secret-value")
+	bravo := create("batch/bravo", "bravo-secret-value")
+	charlie := create("batch/charlie", "charlie-secret-value")
+
+	readerKey, readerSecret := h.createUser(t, h.accountID, "batch-explicit-deny-reader",
+		`{"Version":"2012-10-17","Statement":[
+			{"Effect":"Allow","Action":["secretsmanager:BatchGetSecretValue"],"Resource":"*"},
+			{"Effect":"Allow","Action":["secretsmanager:GetSecretValue"],"Resource":"`+alpha+`"},
+			{"Effect":"Deny","Action":["secretsmanager:GetSecretValue"],"Resource":"`+bravo+`"}
+		]}`)
+	body, _ := json.Marshal(map[string]any{"SecretIdList": []string{alpha, bravo, charlie}})
+	headers := map[string]string{"Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "secretsmanager.BatchGetSecretValue"}
+	signed := []string{"content-length", "content-type", "x-amz-target"}
+	nr, _, pe := h.execute(t, http.MethodPost, "http://localhost:4566/", body, readerKey, readerSecret, "secretsmanager", headers, signed)
+	if pe != nil {
+		t.Fatalf("BatchGetSecretValue filter denied: %+v", pe)
+	}
+	resp, err := h.secretP.Routes()["Secret.BatchGetSecretValue"](context.Background(), nr)
+	if err != nil {
+		t.Fatalf("BatchGetSecretValue provider: %v", err)
+	}
+	values := resp.Data["SecretValues"].([]map[string]any)
+	if len(values) != 1 || values[0]["ARN"] != alpha || values[0]["SecretString"] != "alpha-secret-value" {
+		t.Fatalf("SecretValues = %#v", values)
+	}
+	errs := resp.Data["Errors"].([]map[string]any)
+	if len(errs) != 2 {
+		t.Fatalf("Errors = %#v, want explicit-deny bravo and implicit-deny charlie", errs)
+	}
+	if errs[0]["SecretId"] != bravo && errs[1]["SecretId"] != bravo {
+		t.Fatalf("explicit-deny secret missing from Errors: %#v", errs)
+	}
+	if errs[0]["SecretId"] != charlie && errs[1]["SecretId"] != charlie {
+		t.Fatalf("implicit-deny secret missing from Errors: %#v", errs)
+	}
+	for _, e := range errs {
+		if e["ErrorCode"] != "AccessDeniedException" || !strings.Contains(e["Message"].(string), "secretsmanager:GetSecretValue") {
+			t.Fatalf("error entry = %#v", e)
+		}
+	}
+	encoded, _ := json.Marshal(resp.Data)
+	for _, leaked := range []string{"bravo-secret-value", "charlie-secret-value"} {
+		if strings.Contains(string(encoded), leaked) {
+			t.Fatalf("denied secret value leaked in response: %s", encoded)
+		}
+	}
+	if !strings.Contains(string(encoded), "alpha-secret-value") {
+		t.Fatalf("allowed secret value missing from response: %s", encoded)
+	}
+}

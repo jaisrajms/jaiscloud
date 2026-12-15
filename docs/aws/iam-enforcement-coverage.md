@@ -21,6 +21,7 @@ Sources:
   - uncovered: 0
 - Covered inventory operations: 1259/1259
 - Known-unmapped operations recorded in `known-unmapped.json` (registry-wide, including operations outside the inventory): 82
+- Returned-only response field metadata in `iam-returned-only-if.json`: 13 fields across 5 operations (provider enforcement per service deferred to IAM24/W7.4; see `docs/aws/iam-enforcement.md`)
 
 Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation built-in mappings do not resolve to the exact catalog action/resource, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.
 
@@ -80,57 +81,57 @@ Inventory freshness checks here are service-level: every registered service has 
 
 ## Service table and provider details
 
-`Service condition keys` counts keys published for the service namespace; `Request condition keys` counts keys whose values can be read from request members; `Resource types` counts resource definitions in the operation table; `Provider wired` reports a namespace provider registered at startup for resource-policy or tag lookups (see `docs/aws/iam-enforcement.md` for per-service limits).
+`Service condition keys` counts keys published for the service namespace; `Request condition keys` counts keys whose values can be read from request members; `Resource types` counts resource definitions in the operation table; `Returned-only fields` counts generated returnedOnlyIf response fields for the namespace; `Provider wired` reports a namespace provider registered at startup for resource-policy or tag lookups (see `docs/aws/iam-enforcement.md` for per-service limits).
 
-| Wire service | Service condition keys | Request condition keys | Resource types | Provider wired | Notes |
-|---|---:|---:|---:|---|---|
-| `account` | 5 | 0 | 2 | no | — |
-| `acm` | 13 | 4 | 4 | yes | — |
-| `acm-pca` | 39 | 2 | 1 | yes | — |
-| `apigateway` | 55 | 1 | 69 | yes | — |
-| `athena` | 3 | 1 | 5 | yes | — |
-| `backup` | 11 | 6 | 9 | yes | — |
-| `cloudformation` | 13 | 7 | 8 | yes | — |
-| `cloudfront` | 3 | 0 | 19 | yes | — |
-| `cognito-identity` | 8 | 3 | 1 | yes | — |
-| `cognito-idp` | 3 | 1 | 2 | yes | — |
-| `config` | 5 | 1 | 10 | no | — |
-| `dynamodb` | 16 | 4 | 8 | yes | — |
-| `dynamodbstreams` | 16 | 4 | 8 | yes | — |
-| `ec2` | 150 | 0 | 115 | yes | — |
-| `ecr` | 5 | 1 | 1 | yes | — |
-| `ecs` | 31 | 13 | 15 | yes | — |
-| `eks` | 32 | 16 | 11 | yes | — |
-| `elasticache` | 26 | 6 | 12 | yes | — |
-| `elasticloadbalancing` | 11 | 2 | 12 | yes | — |
-| `email` | 19 | 0 | 20 | no | — |
-| `emr` | 6 | 2 | 5 | yes | — |
-| `emr-containers` | 5 | 2 | 5 | yes | — |
-| `events` | 21 | 4 | 18 | yes | — |
-| `execute-api` | 1 | 0 | 2 | no | — |
-| `firehose` | 3 | 1 | 1 | yes | — |
-| `glue` | 14 | 1 | 25 | yes | — |
-| `iam` | 35 | 6 | 17 | yes | — |
-| `kinesis` | 6 | 0 | 5 | yes | — |
-| `kms` | 101 | 22 | 2 | yes | — |
-| `lakeformation` | 0 | 0 | 0 | no | explicit built-in `lakeformation:PutDataLakeSettings` / `GetDataLakeSettings` catalog mapping; no inventory rows |
-| `lambda` | 16 | 6 | 17 | yes | — |
-| `logs` | 7 | 1 | 9 | yes | — |
-| `monitoring` | 10 | 4 | 23 | yes | — |
-| `rds` | 34 | 11 | 30 | yes | — |
-| `redshift` | 12 | 7 | 21 | yes | — |
-| `redshift-data` | 4 | 0 | 3 | no | — |
-| `redshift-serverless` | 11 | 2 | 7 | yes | — |
-| `resource-groups` | 3 | 0 | 2 | yes | — |
-| `route53` | 7 | 0 | 9 | yes | — |
-| `s3` | 64 | 13 | 13 | yes | — |
-| `secretsmanager` | 29 | 20 | 1 | yes | — |
-| `sns` | 5 | 3 | 1 | yes | — |
-| `sqs` | 3 | 1 | 1 | yes | — |
-| `ssm` | 22 | 8 | 22 | yes | — |
-| `states` | 6 | 1 | 9 | yes | — |
-| `sts` | 134 | 8 | 5 | no | — |
-| `tagging` | 0 | 0 | 0 | yes | — |
+| Wire service | Service condition keys | Request condition keys | Resource types | Returned-only fields | Provider wired | Notes |
+|---|---:|---:|---:|---:|---|---|
+| `account` | 5 | 0 | 2 | 0 | no | — |
+| `acm` | 13 | 4 | 4 | 0 | yes | — |
+| `acm-pca` | 39 | 2 | 1 | 0 | yes | — |
+| `apigateway` | 55 | 1 | 69 | 0 | yes | — |
+| `athena` | 3 | 1 | 5 | 0 | yes | — |
+| `backup` | 11 | 6 | 9 | 0 | yes | — |
+| `cloudformation` | 13 | 7 | 8 | 0 | yes | — |
+| `cloudfront` | 3 | 0 | 19 | 0 | yes | — |
+| `cognito-identity` | 8 | 3 | 1 | 0 | yes | — |
+| `cognito-idp` | 3 | 1 | 2 | 0 | yes | — |
+| `config` | 5 | 1 | 10 | 0 | no | — |
+| `dynamodb` | 16 | 4 | 8 | 0 | yes | — |
+| `dynamodbstreams` | 16 | 4 | 8 | 0 | yes | — |
+| `ec2` | 150 | 0 | 115 | 0 | yes | — |
+| `ecr` | 5 | 1 | 1 | 0 | yes | — |
+| `ecs` | 31 | 13 | 15 | 0 | yes | — |
+| `eks` | 32 | 16 | 11 | 0 | yes | — |
+| `elasticache` | 26 | 6 | 12 | 0 | yes | — |
+| `elasticloadbalancing` | 11 | 2 | 12 | 0 | yes | — |
+| `email` | 19 | 0 | 20 | 0 | no | — |
+| `emr` | 6 | 2 | 5 | 0 | yes | — |
+| `emr-containers` | 5 | 2 | 5 | 0 | yes | — |
+| `events` | 21 | 4 | 18 | 0 | yes | — |
+| `execute-api` | 1 | 0 | 2 | 0 | no | — |
+| `firehose` | 3 | 1 | 1 | 0 | yes | — |
+| `glue` | 14 | 1 | 25 | 0 | yes | — |
+| `iam` | 35 | 6 | 17 | 0 | yes | — |
+| `kinesis` | 6 | 0 | 5 | 0 | yes | — |
+| `kms` | 101 | 22 | 2 | 0 | yes | — |
+| `lakeformation` | 0 | 0 | 0 | 0 | no | explicit built-in `lakeformation:PutDataLakeSettings` / `GetDataLakeSettings` catalog mapping; no inventory rows |
+| `lambda` | 16 | 6 | 17 | 3 | yes | — |
+| `logs` | 7 | 1 | 9 | 0 | yes | — |
+| `monitoring` | 10 | 4 | 23 | 0 | yes | — |
+| `rds` | 34 | 11 | 30 | 0 | yes | — |
+| `redshift` | 12 | 7 | 21 | 0 | yes | — |
+| `redshift-data` | 4 | 0 | 3 | 0 | no | — |
+| `redshift-serverless` | 11 | 2 | 7 | 0 | yes | — |
+| `resource-groups` | 3 | 0 | 2 | 0 | yes | — |
+| `route53` | 7 | 0 | 9 | 0 | yes | — |
+| `s3` | 64 | 13 | 13 | 8 | yes | — |
+| `secretsmanager` | 29 | 20 | 1 | 2 | yes | — |
+| `sns` | 5 | 3 | 1 | 0 | yes | — |
+| `sqs` | 3 | 1 | 1 | 0 | yes | — |
+| `ssm` | 22 | 8 | 22 | 0 | yes | — |
+| `states` | 6 | 1 | 9 | 0 | yes | — |
+| `sts` | 134 | 8 | 5 | 0 | no | — |
+| `tagging` | 0 | 0 | 0 | 0 | yes | — |
 
 ## Known-unmapped operations
 

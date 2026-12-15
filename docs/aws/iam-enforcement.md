@@ -565,11 +565,17 @@ EventBridge scheduled-rule path is covered by `events:PutRule`.
 Lambda `GetFunction` and `GetFunctionConfiguration` gate `Tags` on
 `lambda:ListTags` on the function ARN (`GetFunction`'s top-level and nested
 configuration `Tags`, and `GetFunctionConfiguration`'s `Tags`). The generated
-table defers `returnedOnlyIf` metadata, so this is implemented as a provider-side
+`iam-returned-only-if.json` table now records this metadata (`Tags` and
+`Configuration.Tags` → `lambda:ListTags`, with source/evidence), alongside S3
+object-lock/tagging headers and Secrets Manager `BatchGetSecretValue` per-secret
+secret fields (S3 event-hold headers are not modelled and are absent from the
+metadata); the existing provider-side Lambda gate remains a
 hardcoded `lambda:ListTags` field check backed by the request-context field
-authorizer (never serialized into request parameters). With enforcement off,
-or for the root stand-in, tags are returned unchanged. Other Lambda response
-shapes are unchanged.
+authorizer (never serialized into request parameters) and is compatible with
+the shared `authz.ResponseFieldGate` helper. With enforcement off, or for the
+root stand-in, tags are returned unchanged. Other Lambda response shapes are
+unchanged. Per-service provider enforcement from the metadata for other
+data/sweep services is deferred to IAM24 (W7.4).
 
 ### Resource-policy providers wired for control services
 
@@ -1267,8 +1273,10 @@ names an account.
   only for origin/internal traffic; explicit service-call authorization runs
   before the registry dispatch.
 
-Known gaps in this wave: `returnedOnlyIf` response-field filtering is not
-implemented for data services; DynamoDB PartiQL and fine-grained
+Known gaps in this wave: `returnedOnlyIf` metadata is generated and a shared
+response-field gate helper is available, but provider enforcement beyond the
+existing Lambda/S3 gates is not implemented for data/sweep services (deferred
+to IAM24/W7.4); DynamoDB PartiQL and fine-grained
 `dynamodb:LeadingKeys` condition extraction are partial; SSM document
 resource policies are not implemented; Kinesis provider full mode (`NewFull`, backed by kinesis-mock)
 proxies stream state to the external backend, while its local resource-policy
@@ -1597,10 +1605,18 @@ The IAM12 sweep covers every service registered in
   `ses:SendEmail` → `ses:SendRawEmail`) are intentionally not required, to
   avoid over-restricting ordinary requests; the SES suppression matches the
   `ses` namespace for the `email` wire service.
-- **Returned-only fields:** the generated tables do not carry
-  `returnedOnlyIf` metadata. Existing practical gates remain Lambda
-  configuration `Tags` (`lambda:ListTags`) and S3 object-lock
-  retention/legal-hold response headers.
+- **Returned-only fields:** `iam-returned-only-if.json` carries generated
+  `returnedOnlyIf` metadata from the Service Authorization Reference and pinned
+  botocore response documentation, plus documented service-specific entries
+  (Lambda `Tags`/`Configuration.Tags`, S3 object-lock retention/legal-hold and
+  `x-amz-tagging-count` headers, Secrets Manager `BatchGetSecretValue` secret
+  values with per-secret `ARN` resource paths; S3 event-hold headers are not
+  modelled and are excluded), with checksums and loader/offline validation.
+  Existing provider gates remain Lambda configuration `Tags`
+  (`lambda:ListTags`), S3 object-lock retention/legal-hold response headers,
+  and the per-secret `secretsmanager:GetSecretValue` check in
+  `BatchGetSecretValue`. Applying response-field gates for the remaining
+  data/sweep services is deferred to IAM24 (W7.4).
 
 ### Tag lookups and deferred gaps
 
@@ -1690,8 +1706,9 @@ Known gaps left for later waves:
   readable/deletable through `ResourceArn`.
 - HTTP/WebSocket API Gateway management (`/apis`), many extended RDS/Redshift/Glue
   resource types, SES v2, EC2 resources not served by the provider, and
-  returned-only field filtering beyond the existing Lambda/S3 gates remain
-  unimplemented.
+  provider-side returned-only field filtering beyond the existing Lambda/S3
+  gates (and per-secret BatchGetSecretValue checks) remains deferred to IAM24
+  (W7.4), though the metadata and reusable gate helper are now generated.
 
 ## Deployer seed
 
@@ -1886,10 +1903,14 @@ not be read as covering them:
   tag lookups). Resource Groups Tagging's store is separate from service
   stores: it feeds generic cross-service `aws:ResourceTag/*` lookups but
   tagging writes are not synced into service tag APIs.
-- **Returned-only response field filtering** is implemented only for Lambda
-  function/configuration `Tags` (`lambda:ListTags`) and S3 object-lock
-  retention/legal-hold response headers. Data-service and sweep-service
-  `returnedOnlyIf` fields are not filtered.
+- **Returned-only response field filtering** is implemented for Lambda
+  function/configuration `Tags` (`lambda:ListTags`), S3 object-lock
+  retention/legal-hold response headers and `x-amz-tagging-count`, and the
+  per-secret `secretsmanager:GetSecretValue` check in `BatchGetSecretValue`.
+  `iam-returned-only-if.json` now carries the generated metadata and
+  `authz.ResponseFieldGate` supplies a reusable body/header gate helper, but
+  applying it to the remaining data-service and sweep-service providers is
+  deferred to IAM24 (W7.4).
 - **Condition/resource-resolution limitations:** API Gateway stored
   `apigateway:Resource/*` keys cover RestApi (`ApiName`, `EndpointType`,
   `DisableExecuteApiEndpoint`, `SecurityPolicy`), Method (`ApiKeyRequired`,
