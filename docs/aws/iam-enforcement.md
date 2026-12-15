@@ -161,10 +161,10 @@ fail closed. Service keys include the generated request-member keys from
 and SSM keys described in the sections below. Resource tag aliases are
 populated for services with a tag lookup (`ec2:ResourceTag/*`,
 `ecs:ResourceTag/*`, `ecr:ResourceTag/*`, `elasticloadbalancing:ResourceTag/*`,
-`elasticmapreduce:ResourceTag/*`, `rds:req-tag/*` and RDS per-resource tag
-prefixes, `s3:BucketTag/*`, `s3:ExistingObjectTag/*`, and the SQS/SNS/DynamoDB/
-Kinesis/Secrets Manager/SSM/KMS aliases). Services whose providers do not store
-or look up tags fail closed for positive tag conditions.
+`elasticmapreduce:ResourceTag/*`, `iam:ResourceTag/*`, `rds:req-tag/*` and RDS
+per-resource tag prefixes, `s3:BucketTag/*`, `s3:ExistingObjectTag/*`, and the
+SQS/SNS/DynamoDB/Kinesis/Secrets Manager/SSM/KMS aliases). Services whose
+providers do not store or look up tags fail closed for positive tag conditions.
 
 ## Error shapes
 
@@ -571,10 +571,15 @@ Lambda, KMS, Logs log-group and IAM role/user/policy/instance-profile/OIDC
 provider resource tags feed `aws:ResourceTag/*` (and the `iam:ResourceTag/*`
 alias); request tags and tags supplied by callers continue to work. Stored
 permissions boundaries supply `iam:PermissionsBoundary` for actions on existing
-IAM roles and users when the request carries no boundary member. CloudWatch,
-Step Functions, Lake Formation, Config, SES, EKS, execute-api, EMR Containers,
-CloudFormation, S3 Control access points and other provider tag lookups not
-listed below still fail closed for positive tag conditions.
+IAM roles and users when the request carries no boundary member. CloudWatch
+(alarms, dashboards, metric streams), Step Functions (state machines/activities,
+including versions and aliases), EKS clusters/nodegroups/addons created with
+tags, EMR Containers resources, CloudFormation stack tags, Cognito user/identity
+pool tags and tags written through the Resource Groups Tagging API are also
+resolved for `aws:ResourceTag/*` (see the tag-lookup summary below). Lake
+Formation, Config, SES v1, S3 Control access points, execute-api, redshift-data
+own statement resources and non-distribution CloudFront resource tags have no
+provider tag storage and still fail closed for positive tag conditions.
 
 ### Stored-policy providers (IAM15)
 
@@ -647,13 +652,17 @@ encryption/decryption and Secrets Manager envelope encryption/decryption. The re
 below) adds resource hooks, service condition keys, companion actions and
 tag-on-create checks across the registered services. Provider tag lookups cover
 EC2, ECS, Glue, RDS, ElastiCache, ELBv2, ECR, CloudFront distributions,
-Cognito User/Identity Pools (when stored), Firehose, Athena, Backup, ACM/ACM PCA,
-EMR clusters, Redshift/Redshift Serverless, Resource Groups, Route53 and API
-Gateway. EKS, execute-api, SES, EMR Containers, Config, Resource Groups
-Tagging, Lake Formation and CloudFormation lack provider tag lookups and fail
-closed for positive tag conditions (the shared resource-policy/tag registry also
-covers S3, SQS, SNS, DynamoDB, Kinesis, Secrets Manager, SSM, KMS, Lambda,
-EventBridge and CloudWatch Logs from earlier waves). The shared resource-policy
+Cognito User/Identity Pools (persisted on create/update), Firehose, Athena,
+Backup, ACM/ACM PCA, EMR clusters, Redshift/Redshift Serverless, Resource
+Groups, Route53, API Gateway, CloudWatch alarms/dashboards/metric streams,
+Step Functions, IAM entities, EKS clusters/nodegroups/addons, EMR Containers,
+CloudFormation stacks and the Resource Groups Tagging store as a generic
+cross-service lookup. execute-api, SES v1, Config, Lake Formation, S3 Control
+access points and non-distribution CloudFront resources lack provider tag
+storage and fail closed for positive tag conditions (the shared
+resource-policy/tag registry also covers S3, SQS, SNS, DynamoDB, Kinesis,
+Secrets Manager, SSM, KMS, Lambda, EventBridge and CloudWatch Logs from earlier
+waves). The shared resource-policy
 registry covers S3 buckets and access points, ECR repository/registry policies,
 AWS Backup vaults, ACM Private CA certificate authorities, Glue Data Catalog
 policies, SQS, SNS, KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda,
@@ -705,9 +714,9 @@ the authorization filter:
   (`true` for internal/service-principal calls, `false` for direct calls) /
   `aws:ViaAWSMCPService`, `aws:SourceArn`/`aws:SourceAccount`,
   `aws:username`/`aws:userid`, principal/request tags and resource tags
-  (tag-key suffixes preserved case-sensitively; data-service providers that
-  implement the resource-tag lookup supply service tags, other services use
-  caller-supplied tags), MFA present/age
+  (tag-key suffixes preserved case-sensitively; namespace-scoped and generic
+  providers that implement the resource-tag lookup supply stored service/tagging
+  tags, other services use caller-supplied tags), MFA present/age
   from persisted session
   data, service request condition keys from `request-condition-keys.json`
   (headers/query/form/JSON/XML members), and S3 request condition keys from
@@ -818,12 +827,14 @@ condition-key table includes them, honoring the requested `versionId` for
 versioned objects (deletes and writes do not see the target object's current
 tags). Conditional S3 writes and deletes carrying a matching `If-Match` ETag
 also require `s3:GetObject`, evaluated without the object's tags; `If-Match: *`
-on DeleteObject and non-object-delete requests do not add that read. Other
-services do not yet have a resource-tag lookup, so conditions against their tags
-fail closed (a missing key does not satisfy positive operators);
-`authz.FilterInput.ResourceTags` remains the explicit hook for callers that
-supply tags. Provider tag lookup errors fail closed with a denial rather than
-silently dropping the tags.
+on DeleteObject and non-object-delete requests do not add that read. Provider tag
+lookups cover the service providers listed in the coverage matrix and tag-overview
+sections (including CloudWatch, Step Functions, IAM, EKS, EMR Containers,
+CloudFormation, Cognito pools and the Resource Groups Tagging store as a generic
+cross-service lookup); services without stored tags fall back to the supplied
+`authz.FilterInput.ResourceTags` and otherwise fail closed (a missing key does
+not satisfy positive operators). Provider tag lookup errors fail closed with a
+denial rather than silently dropping the tags.
 
 ## Data services (IAM9)
 
@@ -948,8 +959,13 @@ names an account.
   `policyScope=RESOURCE`/`resourceArn`, applied to matching resources for AWS
   service principals only).
 - **Resource tags**: the providers listed above also supply resource tags where
-  modelled; S3 Control access-point, CloudWatch and Step Functions tag lookups
-  remain documented gaps and fail closed.
+  modelled, including CloudWatch alarms/dashboards/metric streams, Step
+  Functions state machines/activities, IAM entities, EKS clusters/nodegroups/
+  addons, EMR Containers resources, CloudFormation stacks and Cognito pools;
+  the Resource Groups Tagging store is registered as a generic cross-service
+  `aws:ResourceTag/*` lookup. S3 Control access points, Lake Formation, Config,
+  SES v1, execute-api and non-distribution CloudFront resource tags remain
+  documented gaps and fail closed.
 - **SCP/Organizations**: the SCP hook is a no-op with an explicit structured log
   when wired (`aws: IAM service control policy (SCP) hook is a no-op; AWS
   Organizations is not modelled, SCP evaluation skipped`). Organizations/SCP
@@ -1179,34 +1195,34 @@ The IAM12 sweep covers every service registered in
 |---|---|---|---|---|---|---|
 | EC2 (`ec2`) | `ec2` | Instances, VPCs, subnets, security groups/rules, key pairs, volumes/snapshots, launch templates, placement groups, capacity reservations, NAT/IGW/route tables/VPC endpoints, `CreateTags`/`DeleteTags` resource IDs by ID prefix (including specific `tgw-attach-`/`tgw-rtb-` before `tgw-`); create operations use `*` resource families | `ec2:Region`, `InstanceType`, `AvailabilityZone`, `Tenancy`, `Vpc`/`VpcID`, `NetworkInterfaceID`, `PlacementGroupName`, `KeyPairName`, `ImageID`, `InstanceID`, `SubnetID`, `Attribute`, `InstanceProfile`; tag keys `aws:RequestTag`, `aws:TagKeys`, `ec2:ResourceTag` | Provider `ec2_tags` store (plus instance-embedded tags); accountless snapshot/image lookups use request account via `TagsForRequest` (provider owning account for ARN-only calls) | `ec2:CreateTags` when tag specifications/`Tags` are supplied on create/auth operations; `RunInstances` tags target every `TagSpecifications[].ResourceType` (`instance/*`, `volume/*`, `network-interface/*`, etc.) | Security-group-by-name references authorize `security-group/*` without a lookup; unknown EC2 ID prefixes fall back to `*` |
 | ECS (`ecs`) | `ecs` | Clusters, services, task definitions (`family[:rev]`/ARN), tasks, task sets, capacity providers, container instances; ARN tagging APIs direct | `ecs:cluster`, `service`, `task-definition`, `task`, `capacity-provider`, `propagate-tags`, `enable-ecs-managed-tags`, `enable-execute-command`, `namespace`, `task-cpu`, `task-memory`, `privileged`; `ecs:ResourceTag/<k>` | Provider `ecs_tags` store | `ecs:TagResource` on create when tags supplied (tasks/task definitions/services/task sets/clusters/capacity providers target the created resource); `ecs:PutClusterCapacityProviders` targets the cluster ARN when a cluster is named | `DescribeTaskDefinition`/`DeregisterTaskDefinition` authorize on `*` per the service reference; task-set IDs are new/requested ARNs only |
-| EKS (`eks`) | `eks` | Clusters, nodegroups, addons, pod identity associations; nodegroup/addon ARNs keep the service-reference UUID wildcard segment; `CreateCluster` on `*` | `eks:clusterName`, `principalArn`, `username`, `kubernetesGroups`, `namespaces`, `policyArn`, `accessEntryType`, `issuerUrl`, `clientId`, `authenticationMode`, `bootstrapClusterCreatorAdminPermissions`, `bootstrapSelfManagedAddons`, `deletionProtection`, endpoint access, `kubernetesVersion` | Gap: EKS provider does not store resource tags; positive tag conditions fail closed | `eks:CreateAccessEntry` on cluster create unless `bootstrapClusterCreatorAdminPermissions=false`; `eks:TagResource` targets the created cluster/nodegroup/addon ARN when tags supplied | No provider tag lookup; access-entry ARN is resolved when tagged/requested directly |
+| EKS (`eks`) | `eks` | Clusters, nodegroups, addons, pod identity associations; nodegroup/addon ARNs keep the service-reference UUID wildcard segment; `CreateCluster` on `*` | `eks:clusterName`, `principalArn`, `username`, `kubernetesGroups`, `namespaces`, `policyArn`, `accessEntryType`, `issuerUrl`, `clientId`, `authenticationMode`, `bootstrapClusterCreatorAdminPermissions`, `bootstrapSelfManagedAddons`, `deletionProtection`, endpoint access, `kubernetesVersion` | Provider stores tags from `CreateCluster`/`CreateNodegroup`/`CreateAddon`; lookup matches cluster ARNs and nodegroup/addon cluster/name prefixes under the ARN's account/region | `eks:CreateAccessEntry` on cluster create unless `bootstrapClusterCreatorAdminPermissions=false`; `eks:TagResource` targets the created cluster/nodegroup/addon ARN when tags supplied | No `TagResource`/`UntagResource` routes served; access-entry/pod-identity-association tags are not modelled |
 | Glue (`glue`) | `glue` | Catalog, databases, tables, partitions, table versions/indexes, jobs, crawlers, connections/connection types, resource-policy/tag APIs by ARN | `glue:ConnectionType`, `InstanceUrl`, `VpcIds`, `SubnetIds`, `SecurityGroupIds` (from `ConnectionInput.PhysicalConnectionRequirements` / `ConnectionProperties` shapes) | Provider `glue_tags` store keyed by ARN | `glue:PassConnection` targets the `ConnectionName` connection ARN; `DescribeConnectionType` targets `connectionType` ARNs; `glue:TagResource` on create with tags targets database/job/connection/crawler ARNs | Trigger/workflow/schema CRUD is not served beyond tag ARN routing; federation members are matched when present |
 | RDS (`rds`) | `rds` | DB instances, clusters, snapshots, cluster snapshots, parameter/cluster-parameter/option/subnet groups, global clusters, capacity reservations; legacy security groups are tag-ARN-only (not fabricated from VPC SG ids); tag APIs by `ResourceName` ARN | `rds:DatabaseClass`, `DatabaseEngine`, `DatabaseName`, `EngineVersion`, `StorageEncrypted`, `MultiAz`, `PubliclyAccessible`, `StorageSize`, `Piops`, `EndpointType`, `BackupTarget`, `CopyOptionGroup`, `DeletionProtection`, `BackupRetentionPeriod`, `ManageMasterUserPassword`, `TenantDatabaseName`, `VpcNetworkingEnabled`, `TagsFromRequest`; request tag `rds:req-tag/<k>`; resource tag keys `rds:db-tag`, `cluster-tag`, `snapshot-tag`, `cluster-snapshot-tag`, `pg-tag`, `cluster-pg-tag`, `og-tag`, `subgrp-tag`, `es-tag`, `ri-tag`, `secgrp-tag` | Provider `rds_tags` store | `rds:AddTagsToResource` when tags supplied; `rds:CreateDBSnapshot`/`CreateDBClusterSnapshot` on final snapshot identifiers (snapshot ARN only, while Delete/Stop primary actions stay on db/cluster ARNs); `CopyDBSnapshot` preserves cross-account source ARNs and tags the target snapshot; `CreateDBInstanceReadReplica` preserves cross-account source ARNs; role-association and VPC feature companions target cluster/db | Extended RDS resource types (auto-backup, proxy, integration, etc.) are resolved only when their ARN/resource type is named; `DescribeDBSnapshots` never fabricates names from filters |
 | Redshift (`redshift`) | `redshift` | Clusters, subnet groups, tag `ResourceName` ARNs | `redshift:AllowWrites`, `ConsumerArn`, `ConsumerIdentifier`, `DbName`, `DbUser`, `DurationSeconds` | Provider `redshift_tags` store | `redshift:CreateTags` when tags supplied on create; `redshift:CreateClusterSnapshot` on `FinalClusterSnapshotIdentifier` (snapshot ARN, not the cluster ARN) | DescribeClusterSubnetGroups is on `*` per service reference; remaining tag resource types resolve by ARN |
-| Redshift Data (`redshift-data`) | `redshift-data` | `ExecuteStatement`/`BatchExecuteStatement` resolve `ClusterIdentifier` (Redshift cluster ARN) or `WorkgroupName` (Redshift Serverless `workgroup/<name>` ARN); statement reads/lists/cancel are on `*` | Inherits Redshift/Serverless tags when resource has them | None beyond target resource namespace | None | Statement APIs name only an opaque statement id, so `*` per service reference |
+| Redshift Data (`redshift-data`) | `redshift-data` | `ExecuteStatement`/`BatchExecuteStatement` resolve `ClusterIdentifier` (Redshift cluster ARN) or `WorkgroupName` (Redshift Serverless `workgroup/<name>` ARN); statement reads/lists/cancel are on `*` | Inherits Redshift/Serverless tags when resource has them | No own tag store; target cluster/workgroup ARNs inherit the Redshift / Redshift Serverless provider tag lookups | None | Statement APIs name only an opaque statement id, so `*` per service reference |
 | Redshift Serverless (`redshift-serverless`) | `redshift-serverless` | `CreateNamespace`/`GetNamespace`/`UpdateNamespace`/`DeleteNamespace` consistently resolve `namespace/*` because provider namespace ARNs contain server-generated UUIDs; workgroups resolve `workgroup/<name>` consistently with provider ARNs; tag APIs by `resourceArn` | `redshift-serverless:endpointAccessId`, `managedWorkgroupName`, `namespaceId`, `recoveryPointId`, `roleType`, `snapshotId`, `tableRestoreRequestId`, `workgroupId` | Provider `redshift_serverless_tags` store | `redshift-serverless:TagResource` on create when tags supplied | Namespace ARN cannot be derived from the request name without a provider lookup; wildcard family used consistently for all namespace operations |
 | Route53 (`route53`) | `route53` | Hosted zones, health checks, delegation sets, changes, tag APIs by `ResourceType`/`ResourceId`; IDs strip leading `/hostedzone/`, `/healthcheck/`, `/delegationset/`, `/change/`; create operations on `*` per service reference | `route53:ChangeResourceRecordSetsActions`, `NormalizedRecordNames`, `RecordTypes`, `VPCs` | Provider tag store via `ResourceTagRequestProvider` using the request account (Route53 ARNs omit account; no synthetic default account) | None | No service-prefixed Route53 tag alias in the AWS condition-key table (only `aws:ResourceTag`) |
-| CloudFront (`cloudfront`) | `cloudfront` | Distributions (`distribution/<Id>`) and tagging APIs by `Resource` ARN; `CreateDistribution` on `*` | Tag keys only | Distribution tags from provider store; other CloudFront ARN types fail closed (not modelled) | None | Only distribution CRUD/tagging is served; cache/origin policies/streaming resources only occur as tag ARNs |
+| CloudFront (`cloudfront`) | `cloudfront` | Distributions (`distribution/<Id>`) and tagging APIs by `Resource` ARN; `CreateDistribution` on `*` | Tag keys only | Distribution tags from provider store; other CloudFront ARN types have no stored tag record and fail closed | None | Only distribution CRUD/tagging is served; cache/origin policies/streaming resources only occur as tag ARNs and their tag APIs are not modelled |
 | API Gateway management (`apigateway`) | `apigateway` | REST APIs, resources, methods, integrations/responses, deployments, stages, request validators, domain names/base-path mappings, usage plans/keys, API keys, exports, tags; `GetTags`/`TagResource`/`UntagResource` authorize the actual tagged resource ARN (not `/tags/<encoded>`); method actions `GET`/`POST`/`PUT`/`PATCH`/`DELETE` from the table | `apigateway:Request/ApiName`, `ApiKeyRequired`, `DisableExecuteApiEndpoint`, `AuthorizerType`/`Uri`, `EndpointType`, `RoutingMode`, `SecurityPolicy`, `MtlsTrustStoreUri`/`Version`, `RestApiId`, `Stage`/`StageName`, `Method`, `DomainNameArn` (ARN form), `AccessLoggingDestination`/`Format`; nested JSON paths supported | Provider `apigw_tag` store keyed by resource ARN, looked up with the request account via `TagsForRequest` for accountless ARNs | Tagging-on-create `apigateway:PUT` when tags supplied; `UpdateRestApiPolicy`/`UpdateDomainNamePolicy` when policy supplied; `AddCertificateToDomain` for certificate fields; TagResource/UntagResource sibling method companions target the same resource ARN | HTTP/WebSocket API (`/apis`) data plane CRUD is not served by the provider; `apigateway:Resource/*` keys are not resolved from stored resource state |
-| execute-api (`execute-api`) | `execute-api` | Invoke resolves `arn:<part>:execute-api:<region>:<account>:<apiId>/<stage>/<METHOD>/<resourcePath>` from codec params | `execute-api:viaDomainArn` not populated (no domain lookup) | None | None | Domain-name invoke shape is not exercised by the execute-api codec |
-| Cognito User Pools (`cognito-idp`) | `cognito-idp` | User pools by `UserPoolId`; self-service/no-auth calls use the table's no-auth status; `CreateUserPool` on `*` | Tag keys only | Provider pool `Tags` field when populated (provider does not persist `UserPoolTags` on create/update — gap) | `cognito-idp:TagResource` on create when tags supplied | Tags are not stored by the provider, so positive tag conditions fail closed |
-| Cognito Identity (`cognito-identity`) | `cognito-identity` | Identity pools by `IdentityPoolId`; `CreateIdentityPool` on `*`; GetId/GetCredentials/GetOpenIdToken are no-auth | Tag keys only | Provider pool `Tags` field when populated (provider does not persist `IdentityPoolTags` — gap) | `cognito-identity:TagResource` on create when tags supplied | Same tag-storage gap |
-| SES (`email`) | `ses` | SendEmail/SendRawEmail/SendBulkTemplatedEmail resolve sender identity (`Source`), configuration set and template; verify/list/delete/quota operations on `*` | `ses:FromAddress`, `ses:FromDisplayName`, `ses:Recipients` (nested Destination maps and flat Query keys `Destination.*Addresses.member.N`, `Destinations.member.N`, `Destinations.member.N.Destination.*Addresses.member.N`) | Gap: SES provider does not store identity/resource tags | SendRawEmail/SendTemplatedEmail extra actions from the reference are suppressed for `ses` namespace (not required for ordinary SendEmail) | SES v2 APIs and policy tags are not served; raw MIME-only sender is not guessed |
+| execute-api (`execute-api`) | `execute-api` | Invoke resolves `arn:<part>:execute-api:<region>:<account>:<apiId>/<stage>/<METHOD>/<resourcePath>` from codec params | `execute-api:viaDomainArn` not populated (no domain lookup) | No own tag store; positive tag conditions fail closed (API Gateway resource tags are separate) | None | Domain-name invoke shape is not exercised by the execute-api codec |
+| Cognito User Pools (`cognito-idp`) | `cognito-idp` | User pools by `UserPoolId`; self-service/no-auth calls use the table's no-auth status; `CreateUserPool` on `*` | Tag keys only | Provider persists `UserPoolTags` from `CreateUserPool`/`UpdateUserPool` and resolves pool ARNs (account/region/pool scoped) | `cognito-idp:TagResource` on create when tags supplied | Dedicated `TagResource`/`UntagResource` routes are not served; `UpdateUserPool` replaces tags when `UserPoolTags` is supplied (omitted preserves, empty clears) |
+| Cognito Identity (`cognito-identity`) | `cognito-identity` | Identity pools by `IdentityPoolId`; `CreateIdentityPool` on `*`; GetId/GetCredentials/GetOpenIdToken are no-auth | Tag keys only | Provider persists `IdentityPoolTags` from `CreateIdentityPool`/`UpdateIdentityPool` and resolves identity-pool ARNs | `cognito-identity:TagResource` on create when tags supplied | Dedicated `TagResource`/`UntagResource` routes are not served; `UpdateIdentityPool` replaces tags when `IdentityPoolTags` is supplied (omitted preserves, empty clears) |
+| SES (`email`) | `ses` | SendEmail/SendRawEmail/SendBulkTemplatedEmail resolve sender identity (`Source`), configuration set and template; verify/list/delete/quota operations on `*` | `ses:FromAddress`, `ses:FromDisplayName`, `ses:Recipients` (nested Destination maps and flat Query keys `Destination.*Addresses.member.N`, `Destinations.member.N`, `Destinations.member.N.Destination.*Addresses.member.N`) | Gap: SES v1 has no tag APIs/storage in this provider (SESv2 unserved); positive tag conditions fail closed | SendRawEmail/SendTemplatedEmail extra actions from the reference are suppressed for `ses` namespace (not required for ordinary SendEmail) | SES v2 APIs and policy tags are not served; raw MIME-only sender is not guessed |
 | ECR (`ecr`) | `ecr` | Repositories by name or registry ID, `repositoryNames[]`, resource tag ARN; `GetAuthorizationToken` and registry-level operations on `*` | Tag keys; `ecr:ResourceTag/<k>` | Provider ECR store tags by repository ARN | `ecr:TagResource` on `CreateRepository` when tags supplied | `GetAuthorizationToken` is authorized on `*` as published |
 | ElastiCache (`elasticache`) | `elasticache` | Clusters, replication groups, subnet/parameter groups, snapshots, security groups, user groups, global replication groups; tag APIs by `ResourceName` ARN | `elasticache:CacheNodeType`, `EngineType`, `EngineVersion`, `CacheParameterGroupName`, `KmsKeyId`, `SnapshotRetentionLimit`, `NumNodeGroups`, `ReplicasPerNodeGroup`, `AuthTokenEnabled` (boolean presence indicator from `AuthToken`, never the token value), `AtRestEncryptionEnabled`, `TransitEncryptionEnabled`, `AutomaticFailoverEnabled`, `MultiAZEnabled`, `UserAuthenticationMode` (from `AuthenticationMode.Type`, or `NoPasswordRequired`/`Passwords`), storage/connection fields when present | Provider `elasticache_tags` store | `elasticache:AddTagsToResource` on creates when tags supplied; `DeleteCacheCluster`/`DeleteReplicationGroup` with `FinalSnapshotIdentifier` require `elasticache:CreateSnapshot` on the snapshot ARN while the primary Delete stays on cluster/replicationgroup | Replication group user-list mutation exists only in the table reference (not served) |
 | EMR (`emr`) | `elasticmapreduce` | Clusters by `ClusterId`/`JobFlowId`/`JobFlowIds[]`, tag `ResourceId` (cluster ARN or ARN type), security-configuration/global settings on `*` | `elasticmapreduce:ExecutionRoleArn`, `elasticmapreduce:RequestTag/<k>`, `elasticmapreduce:ResourceTag/<k>` | Provider cluster tags (`EmrProvider.ResourceTagsForARN`) | `elasticmapreduce:AddTags` on `RunJobFlow` when tags supplied targets `cluster/*` | Security configurations are metadata-only with no resource ARNs |
-| EMR Containers (`emr-containers`) | `emr-containers` | Virtual clusters, job templates, job runs, managed endpoints, security configurations, tag ARN routing; create operations on `*`; `StartJobRun` primary is virtualCluster only (job template is companion-only) | `emr-containers:ExecutionRoleArn`, `JobTemplateArn` | Gap: provider stores tags on objects but has no ARN tag lookup | `emr-containers:TagResource` on create with tags targets job run/endpoint/template/virtual-cluster wildcards; `DescribeJobTemplate` targets the job template ARN when `jobTemplateId`/`jobTemplateArn` is supplied | EC2/EKS companion actions on managed endpoints/virtual cluster deletion are not inferred without request features |
+| EMR Containers (`emr-containers`) | `emr-containers` | Virtual clusters, job templates, job runs, managed endpoints, security configurations, tag ARN routing; create operations on `*`; `StartJobRun` primary is virtualCluster only (job template is companion-only) | `emr-containers:ExecutionRoleArn`, `JobTemplateArn` | Provider tag lookup resolves stored tags for virtual-cluster, job-run, job-template, managed-endpoint and security-configuration ARN paths (account/region scoped); job-template/security-config ARNs are formatted correctly | `emr-containers:TagResource` on create with tags targets job run/endpoint/template/virtual-cluster wildcards; `DescribeJobTemplate` targets the job template ARN when `jobTemplateId`/`jobTemplateArn` is supplied | EC2/EKS companion actions on managed endpoints/virtual cluster deletion are not inferred without request features |
 | Firehose (`firehose`) | `firehose` | Delivery streams by `DeliveryStreamName`; list on `*` | Tag keys only | Provider stream tags | `firehose:TagDeliveryStream` on create when tags supplied | None |
 | Athena (`athena`) | `athena` | Workgroups, data catalogs; query-execution APIs resolve a supplied `WorkGroup` else `workgroup/*`; tag APIs by `ResourceARN` | Tag keys only | Provider `athena_tags` store | `athena:TagResource` on `CreateWorkGroup`/other creates when tags supplied | Opaque query-execution ids cannot resolve a workgroup without a provider lookup; wildcard family used |
 | Backup (`backup`) | `backup` | Vaults, plans, selections, tag `ResourceArn`s; global/region settings and lists on `*`; `CreateBackupPlan` uses `backup-plan:*` | `backup:ChangeableForDays`, `MaxRetentionDays`, `MinRetentionDays`, `FrameworkArns`, `MpaApprovalTeamArn` | Provider `backup_tags` store | `backup:TagResource` on create when tags supplied | Recovery points/other extended resource types resolve by tag ARN only |
-| Config (`config`) | `config` | Config rules (`config-rule/config-rule-<name>`), configuration recorders (`configuration-recorder/<name>/*`), delivery-channel/describe operations on `*` | `config:ConfigurationRecorderServicePrincipal` and `config:ConformancePackType` only when supplied in the request (ConformancePack APIs are not served by the provider) | Gap: Config provider does not store tags | `config:TagResource` on puts when tags supplied | No Config tag APIs or tag lookup; delivery channel has no resource type |
+| Config (`config`) | `config` | Config rules (`config-rule/config-rule-<name>`), configuration recorders (`configuration-recorder/<name>/*`), delivery-channel/describe operations on `*` | `config:ConfigurationRecorderServicePrincipal` and `config:ConformancePackType` only when supplied in the request (ConformancePack APIs are not served by the provider) | Gap: Config provider does not persist tags from Put* requests and no Config tag/ListTags APIs are served; positive tag conditions fail closed | `config:TagResource` on puts when tags supplied | No Config tag APIs or tag lookup; delivery channel has no resource type |
 | Resource Groups (`resource-groups`) | `resource-groups` | Groups by name, tag APIs by ARN/path; `CreateGroup` on `*` | Tag keys only | Provider group tag store (merged with group tags) | `resource-groups:Tag` on create when tags supplied | Tag sync tasks not served |
-| Resource Groups Tagging (`tagging`) | `tag` | `TagResources`/`UntagResources` resolve each `ResourceARNList` ARN (`GetResources` filter ARNs when supplied, otherwise `*`); `GetTagKeys`/`GetTagValues` on `*` | Tag keys only | Tagging provider store is separate from service stores (no cross-service tag lookup) | Tagging actions report request tags/keys through `aws:RequestTag`/`aws:TagKeys` | No resource type in the service reference; ARN-based resolution is used for resource lists |
+| Resource Groups Tagging (`tagging`) | `tag` | `TagResources`/`UntagResources` resolve each `ResourceARNList` ARN (`GetResources` filter ARNs when supplied, otherwise `*`); `GetTagKeys`/`GetTagValues` on `*` | Tag keys only | Provider tag lookup resolves tagging-store tags by ARN account/region and is wired as a generic cross-service `aws:ResourceTag/*` provider; store remains separate from service tag APIs (writes are not synced) | Tagging actions report request tags/keys through `aws:RequestTag`/`aws:TagKeys` | No resource type in the service reference; ARN-based resolution is used for resource lists |
 | ACM (`acm`) | `acm` | Certificates by ARN; `RequestCertificate` and `ListCertificates` on `*` | `acm:KeyAlgorithm`, `ValidationMethod`, `Export`, `CertificateTransparencyLogging` | Provider certificate tags | `acm:AddTagsToCertificate` when tags supplied on `RequestCertificate`/`ImportCertificate` | Certificate list has no resource type in the service reference |
 | ACM Private CA (`acm-pca`) | `acm-pca` | Certificate authorities by ARN; `CreateCertificateAuthority`/list on `*` | `acm-pca:TemplateArn`, `ReplicaRegion` | Provider CA tags | `acm-pca:TagCertificateAuthority` when tags supplied on create | X.509-derived condition keys are not extracted from issue/revoke requests |
 | ELBv2 (`elasticloadbalancing`) | `elasticloadbalancing` | Load balancers/target groups/listeners by provider ARN shapes (hash segments wildcarded on create), tag APIs by `ResourceArns`; Describe* and `CreateLoadBalancer` wildcard variants per table | `elasticloadbalancing:Scheme`, `CreateAction`, `ListenerProtocol`, `SecurityPolicy`; tag alias `elasticloadbalancing:ResourceTag/<k>` | Provider `elbv2_tags` store | `elasticloadbalancing:AddTags` when tags supplied on `CreateLoadBalancer` | Listener rules and trust stores exist only as tag ARNs; Describe* operations use `*` per service reference |
-| Lake Formation (`lakeformation`) | `lakeformation` | Built-in operation mapping; `PutDataLakeSettings`/`GetDataLakeSettings` act on the account catalog ARN | None | Gap: provider has no tag store | None | Only the two served data-lake-settings operations are mapped; other Lake Formation APIs are not served |
-| CloudFormation (`cloudformation`) | `cloudformation` | Stacks by `StackName`/stack ARN (`stack/<name>/*`); `ListStacks`/`ValidateTemplate` on `*`; change-set operations use the stack resource | None | Gap: no tag lookup | `cloudformation:TagResource` on create/update when tags supplied; PassRole from the PassRole table | Stack policy/tag condition keys and stack-set APIs are not served |
+| Lake Formation (`lakeformation`) | `lakeformation` | Built-in operation mapping; `PutDataLakeSettings`/`GetDataLakeSettings` act on the account catalog ARN | None | Gap: no Lake Formation tag APIs or tag store for the two served data-lake-settings operations; positive tag conditions fail closed | None | Only the two served data-lake-settings operations are mapped; other Lake Formation APIs are not served |
+| CloudFormation (`cloudformation`) | `cloudformation` | Stacks by `StackName`/stack ARN (`stack/<name>/*`); `ListStacks`/`ValidateTemplate` on `*`; change-set operations use the stack resource | None | Provider persists `CreateStack`/`UpdateStack` Tags and resolves stack ARNs (stack name plus full ARN id scoping; account/region) | `cloudformation:TagResource` on create/update when tags supplied; PassRole from the PassRole table | Stack policy/tag condition keys and stack-set/TagResource APIs are not served |
 
 ### Companion and conditional action rules added by the sweep
 
@@ -1268,28 +1284,57 @@ Provider tag lookups registered with the shared authz registry now cover: S3
 (buckets/objects), SQS, SNS, DynamoDB, Kinesis, Secrets Manager, SSM Parameter
 Store, KMS, Lambda, EventBridge, CloudWatch Logs (existing waves), plus EC2,
 ECS, Glue, RDS, ElastiCache, ELBv2, ECR, CloudFront distributions, Cognito
-User/Identity Pools (when stored), Firehose streams, Athena resources, Backup
-resources, ACM certificates, ACM PCA authorities, EMR clusters, Redshift,
-Redshift Serverless, Resource Groups and Route53. Accountless ARNs that carry
-no account (EC2 snapshot/image, API Gateway, Route53) are looked up with the
-request account via `ResourceTagRequestProvider`/`TagsForRequest`; ARN-only
-EC2 lookups fall back to the provider's owning account, and Route53/API Gateway
-never substitute a synthetic default account. Provider lookups fail closed:
-only `ErrNotFound` is treated as empty tags; other store errors and malformed
-stored tag JSON propagate as authorization errors. Tag-condition aliases
-include `ec2:ResourceTag`, `ecs:ResourceTag`, `ecr:ResourceTag`,
+User/Identity Pools (tags persisted from create/update), Firehose streams,
+Athena resources, Backup resources, ACM certificates, ACM PCA authorities, EMR
+clusters, Redshift, Redshift Serverless, Resource Groups, Route53, CloudWatch
+alarms/dashboards/metric streams, Step Functions state machines/activities
+(including version/alias ARNs and persisted snapshots), IAM entities, EKS
+clusters/nodegroups/addons (tags captured on create), EMR Containers resources
+(virtual clusters, job runs, job templates, managed endpoints, security
+configurations) and CloudFormation stacks (CreateStack/UpdateStack tags).
+Step Functions snapshot loading only marks the store loaded after a successful
+restore (failed/corrupt loads retry and fail closed) and replicates snapshots
+across observed accounts so restart order does not drop an account's state.
+Accountless ARNs that carry no account (CloudWatch dashboards, EC2
+snapshot/image, API Gateway, Route53) are looked up with the request
+account/region via `ResourceTagRequestProvider`/`TagsForRequest`; ARN-only EC2
+lookups fall back to the provider's owning account, and Route53/API
+Gateway/CloudWatch never substitute a synthetic default account. The Resource
+Groups Tagging provider implements `ResourceTagLookup` and is wired as a
+generic (cross-service) registry tag lookup so tags written by `TagResources`
+are visible to `aws:ResourceTag/*` for service requests. Generic Tagging tags
+are merged with every split/namespace provider, including when
+`TagsForRequest` is handled by S3/CloudWatch/Route53/API Gateway/EC2;
+service-specific tags always take precedence on key conflicts (stale RGTA tags
+never override live service tags), and S3 object/bucket requests map generic
+object/bucket-ARN tags into `s3:ExistingObjectTag/*`/`s3:BucketTag/*`. Tagging
+storage is normalized to the ARN's own account/region scope (`store.GlobalRegion`
+for IAM/CloudFront/S3/Route53/accountless ARNs) so global lookups resolve
+without request context, while list APIs include the normalized global scopes.
+The Tagging store remains separate, so service tag APIs and the Tagging API are
+not written through to each other. Provider lookups fail closed: only
+`ErrNotFound` is treated as empty tags; other store errors, corrupt snapshots
+and malformed stored tag JSON propagate as authorization errors. Tag-condition aliases include
+`ec2:ResourceTag`, `ecs:ResourceTag`, `ecr:ResourceTag`,
 `elasticloadbalancing:ResourceTag`, `elasticmapreduce:ResourceTag`/`RequestTag`,
 and RDS per-resource tag prefixes (`rds:db-tag`, `cluster-tag`,
-`snapshot-tag`, `subnetgroup` etc.) plus `rds:req-tag`.
+`snapshot-tag`, `subnetgroup` etc.) plus `rds:req-tag`; IAM also exposes
+`iam:ResourceTag/*` and the existing S3 bucket/existing-object split keys are
+unchanged.
 
 Known gaps left for later waves:
 
-- Services whose providers do not persist resource tags (`eks`, `ses`,
-  `emr-containers`, `config`, `cloudformation`, `lakeformation`,
-  `redshift-data`, `tagging` cross-service) fail closed on positive tag
-  conditions; Cognito create/update does not currently persist
-  `UserPoolTags`/`IdentityPoolTags`; CloudFront tags are modelled only for
-  distributions.
+- Providers without tag storage APIs keep failing closed on positive tag
+  conditions: `ses` (SES v1 has no tag APIs; SES v2 is unserved), `config`
+  (Config tag/ListTags APIs are not served and Put* requests do not persist
+  tags), `lakeformation` (only data-lake-settings operations are served),
+  S3 Control access points (no s3control tag API or stored tags) and
+  `execute-api` (no own tag store; API Gateway tags are separate). CloudFront
+  tags are modelled only for distributions; `redshift-data` has no own
+  resources/tags but its cluster/workgroup target ARNs resolve through the
+  Redshift and Redshift Serverless providers. Dedicated EKS/Cognito
+  `TagResource`/`UntagResource` routes are not served (Cognito create/update
+  tags are persisted; EKS tags are captured on create).
 - API Gateway `apigateway:Resource/*` condition keys are not resolved from
   stored resource state (request-derived `apigateway:Request/*` keys are
   populated); `execute-api:viaDomainArn` is not populated.
@@ -1486,13 +1531,16 @@ not be read as covering them:
   point routing, Glue cross-account catalog data reads and ECR registry
   policy conditions outside repository/registry ARNs remain deferred.
 - **Resource tag lookup gaps:** CloudWatch alarms/dashboards/metric streams,
-  Step Functions, IAM, Lake Formation, S3 Control access points, Config, SES,
-  EKS, execute-api, EMR Containers, CloudFormation, redshift-data and
-  cross-service Resource Groups Tagging do not provide a provider tag lookup;
-  Cognito create/update
-  does not persist pool tags; CloudFront models tags only for distributions.
-  Positive `aws:ResourceTag/*` conditions against these resources fail closed.
-  Resource Groups Tagging's store is separate from service stores.
+  Step Functions, IAM, EKS, EMR Containers, CloudFormation, Cognito pools and
+  the Resource Groups Tagging store now provide provider tag lookups (IAM and
+  IAM15 IAM entities already had one). Remaining gaps: Lake Formation, S3
+  Control access points, Config, SES v1, execute-api and non-distribution
+  CloudFront resources have no tag storage and fail closed on positive
+  `aws:ResourceTag/*` conditions; `redshift-data` statement resources have no
+  tags of their own (target cluster/workgroup ARNs inherit Redshift/Serverless
+  tag lookups). Resource Groups Tagging's store is separate from service
+  stores: it feeds generic cross-service `aws:ResourceTag/*` lookups but
+  tagging writes are not synced into service tag APIs.
 - **Returned-only response field filtering** is implemented only for Lambda
   function/configuration `Tags` (`lambda:ListTags`) and S3 object-lock
   retention/legal-hold response headers. Data-service and sweep-service

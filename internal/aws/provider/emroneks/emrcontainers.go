@@ -648,6 +648,8 @@ func resolveTaggedResource(arn string) (rt, id1, id2 string, err error) {
 		return rtManagedEndpoint, parts[1] + "/" + parts[3], "", nil
 	case len(parts) == 2 && parts[0] == "securityconfigurations":
 		return rtEKSSecConfig, parts[1], "", nil
+	case len(parts) == 2 && parts[0] == "jobtemplates":
+		return rtJobTemplate, jobTemplateStoreID(parts[1]), "", nil
 	default:
 		err = fmt.Errorf("unrecognised EMR-containers ARN path: %s", path)
 	}

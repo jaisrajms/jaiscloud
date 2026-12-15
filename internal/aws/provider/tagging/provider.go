@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/model"
@@ -49,7 +48,7 @@ func (p *Provider) GetResources(ctx context.Context, nr *model.NormalizedRequest
 	// Build tag filter from TagFilters list
 	tagFilters := extractTagFilters(nr.Params)
 
-	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtTaggingResource, "")
+	entries, err := p.scopedEntries(ctx, nr.AccountID, nr.Region)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +85,7 @@ func (p *Provider) GetResources(ctx context.Context, nr *model.NormalizedRequest
 }
 
 func (p *Provider) GetTagKeys(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtTaggingResource, "")
+	entries, err := p.scopedEntries(ctx, nr.AccountID, nr.Region)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +113,7 @@ func (p *Provider) GetTagKeys(ctx context.Context, nr *model.NormalizedRequest) 
 func (p *Provider) GetTagValues(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	filterKey := strParam(nr.Params, "Key")
 
-	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtTaggingResource, "")
+	entries, err := p.scopedEntries(ctx, nr.AccountID, nr.Region)
 	if err != nil {
 		return nil, err
 	}
@@ -146,16 +145,17 @@ func (p *Provider) TagResources(ctx context.Context, nr *model.NormalizedRequest
 	tags := extractTagMap(nr.Params, "Tags")
 
 	for _, arn := range arns {
+		account, region := taggingStorageScope(arn, nr.AccountID, nr.Region)
 		res := taggedResource{ARN: arn, Tags: map[string]string{}}
-		if e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtTaggingResource, arn); err == nil {
+		if e, err := p.resources.Get(ctx, account, region, rtTaggingResource, arn); err == nil {
 			json.Unmarshal(e.Data, &res)
 		}
 		for k, v := range tags {
 			res.Tags[k] = v
 		}
 		data, _ := json.Marshal(res)
-		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtTaggingResource, arn)
-		_ = p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtTaggingResource, ID: arn, Data: data})
+		_ = p.resources.Delete(ctx, account, region, rtTaggingResource, arn)
+		_ = p.resources.Create(ctx, account, region, store.ResourceEntry{Type: rtTaggingResource, ID: arn, Data: data})
 	}
 
 	return provider.OK(map[string]any{"FailedResourcesMap": map[string]any{}}), nil
@@ -166,16 +166,17 @@ func (p *Provider) UntagResources(ctx context.Context, nr *model.NormalizedReque
 	keys := extractStringList(nr.Params, "TagKeys")
 
 	for _, arn := range arns {
+		account, region := taggingStorageScope(arn, nr.AccountID, nr.Region)
 		res := taggedResource{ARN: arn, Tags: map[string]string{}}
-		if e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtTaggingResource, arn); err == nil {
+		if e, err := p.resources.Get(ctx, account, region, rtTaggingResource, arn); err == nil {
 			json.Unmarshal(e.Data, &res)
 		}
 		for _, k := range keys {
 			delete(res.Tags, k)
 		}
 		data, _ := json.Marshal(res)
-		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtTaggingResource, arn)
-		if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtTaggingResource, ID: arn, Data: data}); err != nil {
+		_ = p.resources.Delete(ctx, account, region, rtTaggingResource, arn)
+		if err := p.resources.Create(ctx, account, region, store.ResourceEntry{Type: rtTaggingResource, ID: arn, Data: data}); err != nil {
 			return nil, err
 		}
 	}
@@ -322,19 +323,63 @@ func strParam(params map[string]any, key string) string {
 	return ""
 }
 
+// taggingStorageScope normalizes storage to the ARN's own account/region so
+// global and accountless ARNs (IAM/CloudFront omit the region; S3/Route53 omit
+// both) can be resolved from the ARN alone. Global ARNs use store.GlobalRegion;
+// malformed ARNs fall back to the request scope.
+func taggingStorageScope(arnStr, fallbackAccount, fallbackRegion string) (account, region string) {
+	parsed, err := awsarn.Parse(arnStr)
+	if err != nil {
+		return fallbackAccount, fallbackRegion
+	}
+	region = parsed.Region
+	if region == "" {
+		region = store.GlobalRegion
+	}
+	return parsed.AccountID, region
+}
+
+// scopedEntries lists tagging entries visible in the caller's account/region
+// plus the normalized global/accountless scopes used for ARN-only lookups,
+// de-duplicating entries seen in more than one scope.
+func (p *Provider) scopedEntries(ctx context.Context, account, region string) ([]store.ResourceEntry, error) {
+	if region == "" {
+		region = store.GlobalRegion
+	}
+	scopes := [][2]string{
+		{account, region},
+		{account, store.GlobalRegion},
+		{"", region},
+		{"", store.GlobalRegion},
+	}
+	seenScope := map[string]bool{}
+	seenID := map[string]bool{}
+	var out []store.ResourceEntry
+	for _, sc := range scopes {
+		key := sc[0] + "\x00" + sc[1]
+		if seenScope[key] {
+			continue
+		}
+		seenScope[key] = true
+		entries, err := p.resources.List(ctx, sc[0], sc[1], rtTaggingResource, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if seenID[e.ID] {
+				continue
+			}
+			seenID[e.ID] = true
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 // accountRegionFromARN extracts (account, region) from an ARN string.
 // Returns ("","") for malformed or global-service ARNs.
 func accountRegionFromARN(arnStr string) (account, region string) {
-	parsed, err := awsarn.Parse(arnStr)
-	if err != nil {
-		// Fallback: split on ":" manually for robustness.
-		parts := strings.SplitN(arnStr, ":", 6)
-		if len(parts) >= 5 {
-			return parts[4], parts[3]
-		}
-		return "", ""
-	}
-	return parsed.AccountID, parsed.Region
+	return taggingStorageScope(arnStr, "", "")
 }
 
 // InternalTagResource allows other providers to tag their resources in the tagging store.

@@ -297,6 +297,7 @@ func (p *StackProvider) CreateStack(ctx context.Context, nr *model.NormalizedReq
 	// Resolve Outputs.
 	outputs := p.resolveOutputs(doc, rc, name)
 
+	stackTags, _ := parseStackTags(nr.Params)
 	s := cfStack{
 		StackId:      stackID,
 		StackName:    name,
@@ -306,7 +307,7 @@ func (p *StackProvider) CreateStack(ctx context.Context, nr *model.NormalizedReq
 		Parameters:   paramsToSlice(rc.params),
 		Outputs:      outputs,
 		Resources:    created,
-		Tags:         map[string]string{},
+		Tags:         stackTags,
 		Template:     template,
 	}
 
@@ -580,6 +581,9 @@ func (p *StackProvider) UpdateStack(ctx context.Context, nr *model.NormalizedReq
 	s.Outputs = outputs
 	s.StackStatus = "UPDATE_COMPLETE"
 	s.Parameters = paramsToSlice(rc.params)
+	if tags, present := parseStackTags(nr.Params); present {
+		s.Tags = tags
+	}
 	s.Template = newTemplateBody
 	p.saveStack(ctx, nr.AccountID, nr.Region, s)
 	return provider.OK(map[string]any{"StackId": s.StackId}), nil
@@ -812,6 +816,66 @@ func strParam(params map[string]any, key string) string {
 		}
 	}
 	return ""
+}
+
+// parseStackTags extracts CloudFormation Tags members (flat Query
+// Tags.member.N.Key/Value or list/map forms) from the request. The boolean
+// reports whether a Tags member was present at all so UpdateStack can
+// distinguish an omitted Tags member (preserve existing tags) from an empty
+// list (clear tags).
+func parseStackTags(params map[string]any) (map[string]string, bool) {
+	out := map[string]string{}
+	present := false
+	if raw, ok := params["Tags"]; ok && raw != nil {
+		present = true
+		switch v := raw.(type) {
+		case []any:
+			for _, item := range v {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				k, _ := m["Key"].(string)
+				val, _ := m["Value"].(string)
+				if k != "" {
+					out[k] = val
+				}
+			}
+		case []map[string]any:
+			for _, m := range v {
+				k, _ := m["Key"].(string)
+				val, _ := m["Value"].(string)
+				if k != "" {
+					out[k] = val
+				}
+			}
+		case map[string]any:
+			for k, val := range v {
+				if s, ok := val.(string); ok && k != "" {
+					out[k] = s
+				}
+			}
+		case map[string]string:
+			for k, val := range v {
+				if k != "" {
+					out[k] = val
+				}
+			}
+		}
+	}
+	for i := 1; ; i++ {
+		keyRaw, ok := params[fmt.Sprintf("Tags.member.%d.Key", i)]
+		if !ok || keyRaw == nil {
+			break
+		}
+		present = true
+		k, _ := keyRaw.(string)
+		val, _ := params[fmt.Sprintf("Tags.member.%d.Value", i)].(string)
+		if k != "" {
+			out[k] = val
+		}
+	}
+	return out, present
 }
 
 // parseCallerParams extracts Parameters.member.N.ParameterKey / ParameterValue from the request.

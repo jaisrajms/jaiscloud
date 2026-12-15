@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -390,6 +391,12 @@ func (p *Provider) DeleteAlarms(ctx context.Context, nr *model.NormalizedRequest
 		if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, "cloudwatch_alarm", name); err != nil {
 			slog.Error("cloudwatch: failed to delete alarm",
 				"pkg", "cloudwatch", "op", "DeleteAlarms", "alarm", name, "err", err)
+			continue
+		}
+		if nr.ResourceID != nil {
+			arn := nr.ResourceID("cloudwatch-alarm", name)
+			account, region := cloudWatchTagScope(arn, nr.AccountID, nr.Region)
+			p.deleteResourceTags(ctx, account, region, arn)
 		}
 	}
 	return provider.OK(map[string]any{"__action__": "DeleteAlarms"}), nil
@@ -529,18 +536,56 @@ func (p *Provider) DeleteDashboards(ctx context.Context, nr *model.NormalizedReq
 		if !ok || name == "" {
 			break
 		}
-		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, "cloudwatch_dashboard", name)
+		if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, "cloudwatch_dashboard", name); err != nil {
+			slog.Error("cloudwatch: failed to delete dashboard",
+				"pkg", "cloudwatch", "op", "DeleteDashboards", "dashboard", name, "err", err)
+			continue
+		}
+		if nr.ResourceID != nil {
+			arn := nr.ResourceID("cloudwatch-dashboard", name)
+			account, region := cloudWatchTagScope(arn, nr.AccountID, nr.Region)
+			p.deleteResourceTags(ctx, account, region, arn)
+		}
 	}
 	return provider.OK(map[string]any{}), nil
 }
 
 // ─── Tags ─────────────────────────────────────────────────────────────────────
 
+func (p *Provider) deleteResourceTags(ctx context.Context, account, region, arn string) {
+	if p == nil || p.resources == nil || account == "" || region == "" || arn == "" {
+		return
+	}
+	if err := p.resources.Delete(ctx, account, region, rtCloudWatchTags, arn); err != nil && !errors.Is(err, store.ErrNotFound) {
+		slog.Error("cloudwatch: failed to delete resource tags",
+			"pkg", "cloudwatch", "arn", arn, "err", err)
+	}
+}
+
+func (p *Provider) loadResourceTags(ctx context.Context, account, region, arn string) (map[string]string, error) {
+	tags := map[string]string{}
+	if p == nil || p.resources == nil || account == "" || region == "" || arn == "" {
+		return tags, nil
+	}
+	e, err := p.resources.Get(ctx, account, region, rtCloudWatchTags, arn)
+	if errors.Is(err, store.ErrNotFound) {
+		return tags, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(e.Data, &tags); err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
 func (p *Provider) TagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["ResourceARN"].(string)
-	tags := make(map[string]string)
-	if e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "cloudwatch_tags", arn); err == nil {
-		_ = json.Unmarshal(e.Data, &tags)
+	account, region := cloudWatchTagScope(arn, nr.AccountID, nr.Region)
+	tags, err := p.loadResourceTags(ctx, account, region, arn)
+	if err != nil {
+		return nil, err
 	}
 	for i := 1; ; i++ {
 		k, kok := nr.Params["Tags.member."+strconv.Itoa(i)+".Key"].(string)
@@ -550,17 +595,23 @@ func (p *Provider) TagResource(ctx context.Context, nr *model.NormalizedRequest)
 		}
 		tags[k] = v
 	}
-	data, _ := json.Marshal(tags)
-	entry := store.ResourceEntry{Type: "cloudwatch_tags", ID: arn, Data: data}
-	_ = p.resources.Upsert(ctx, nr.AccountID, nr.Region, entry)
+	data, err := json.Marshal(tags)
+	if err != nil {
+		return nil, err
+	}
+	entry := store.ResourceEntry{Type: rtCloudWatchTags, ID: arn, Data: data}
+	if err := p.resources.Upsert(ctx, account, region, entry); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
 func (p *Provider) UntagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["ResourceARN"].(string)
-	tags := make(map[string]string)
-	if e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "cloudwatch_tags", arn); err == nil {
-		_ = json.Unmarshal(e.Data, &tags)
+	account, region := cloudWatchTagScope(arn, nr.AccountID, nr.Region)
+	tags, err := p.loadResourceTags(ctx, account, region, arn)
+	if err != nil {
+		return nil, err
 	}
 	for i := 1; ; i++ {
 		k, ok := nr.Params["TagKeys.member."+strconv.Itoa(i)].(string)
@@ -569,16 +620,22 @@ func (p *Provider) UntagResource(ctx context.Context, nr *model.NormalizedReques
 		}
 		delete(tags, k)
 	}
-	data, _ := json.Marshal(tags)
-	_ = p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: "cloudwatch_tags", ID: arn, Data: data})
+	data, err := json.Marshal(tags)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.resources.Upsert(ctx, account, region, store.ResourceEntry{Type: rtCloudWatchTags, ID: arn, Data: data}); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
 func (p *Provider) ListTagsForResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["ResourceARN"].(string)
-	tags := make(map[string]string)
-	if e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "cloudwatch_tags", arn); err == nil {
-		_ = json.Unmarshal(e.Data, &tags)
+	account, region := cloudWatchTagScope(arn, nr.AccountID, nr.Region)
+	tags, err := p.loadResourceTags(ctx, account, region, arn)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]any, 0, len(tags))
 	for k, v := range tags {
@@ -915,10 +972,25 @@ func (p *Provider) GetMetricStream(ctx context.Context, nr *model.NormalizedRequ
 
 func (p *Provider) DeleteMetricStream(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["Name"].(string)
-	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "cloudwatch_metric_stream", name); err != nil {
+	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, "cloudwatch_metric_stream", name)
+	if err != nil {
 		return nil, &model.ProviderError{Code: "ResourceNotFound", Message: "Metric stream not found: " + name, HTTPStatus: 400}
 	}
-	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, "cloudwatch_metric_stream", name)
+	var ms metricStream
+	_ = json.Unmarshal(e.Data, &ms)
+	arn := ms.ARN
+	if arn == "" && nr.ResourceID != nil {
+		arn = nr.ResourceID("cloudwatch-metric-stream", name)
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, "cloudwatch_metric_stream", name); err != nil {
+		slog.Error("cloudwatch: failed to delete metric stream",
+			"pkg", "cloudwatch", "op", "DeleteMetricStream", "name", name, "err", err)
+		return provider.OK(map[string]any{}), nil
+	}
+	if arn != "" {
+		account, region := cloudWatchTagScope(arn, nr.AccountID, nr.Region)
+		p.deleteResourceTags(ctx, account, region, arn)
+	}
 	return provider.OK(map[string]any{}), nil
 }
 

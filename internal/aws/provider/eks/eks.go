@@ -52,10 +52,11 @@ func (p *EKSProvider) Routes() map[string]provider.HandlerFunc {
 }
 
 type eksCluster struct {
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	Arn       string    `json:"arn"`
-	CreatedAt time.Time `json:"createdAt"`
+	Name      string            `json:"name"`
+	Status    string            `json:"status"`
+	Arn       string            `json:"arn"`
+	CreatedAt time.Time         `json:"createdAt"`
+	Tags      map[string]string `json:"tags,omitempty"`
 }
 
 func (p *EKSProvider) CreateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -63,11 +64,16 @@ func (p *EKSProvider) CreateCluster(ctx context.Context, nr *model.NormalizedReq
 	if name == "" {
 		return nil, &model.ProviderError{Code: "ValidationException", Message: "name is required", HTTPStatus: http.StatusBadRequest}
 	}
+	tags := strMapParam(nr.Params, "tags")
+	if len(tags) == 0 {
+		tags = nil
+	}
 	c := eksCluster{
 		Name:      name,
 		Status:    "ACTIVE",
 		Arn:       nr.ResourceID("eks-cluster", name),
 		CreatedAt: clock.Now(),
+		Tags:      tags,
 	}
 	data, _ := json.Marshal(c)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtCluster, ID: name, Data: data}); err != nil {
@@ -128,10 +134,14 @@ func (p *EKSProvider) ListClusters(ctx context.Context, nr *model.NormalizedRequ
 }
 
 func clusterToWire(c eksCluster) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"name":      c.Name,
 		"status":    c.Status,
 		"arn":       c.Arn,
 		"createdAt": c.CreatedAt.UTC().Format(time.RFC3339),
 	}
+	if len(c.Tags) > 0 {
+		out["tags"] = c.Tags
+	}
+	return out
 }

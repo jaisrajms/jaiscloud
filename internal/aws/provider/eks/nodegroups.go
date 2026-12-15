@@ -28,6 +28,7 @@ type eksNodegroup struct {
 	ScalingConfig  map[string]int    `json:"scalingConfig"`
 	CreatedAt      time.Time         `json:"createdAt"`
 	ModifiedAt     time.Time         `json:"modifiedAt"`
+	Tags           map[string]string `json:"tags,omitempty"`
 }
 
 func nodegroupKey(clusterName, nodegroupName string) string {
@@ -35,7 +36,7 @@ func nodegroupKey(clusterName, nodegroupName string) string {
 }
 
 func nodegroupToWire(ng eksNodegroup) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"clusterName":    ng.ClusterName,
 		"nodegroupName":  ng.NodegroupName,
 		"nodegroupArn":   ng.Arn,
@@ -50,6 +51,10 @@ func nodegroupToWire(ng eksNodegroup) map[string]any {
 		"createdAt":      ng.CreatedAt.UTC().Format(time.RFC3339),
 		"modifiedAt":     ng.ModifiedAt.UTC().Format(time.RFC3339),
 	}
+	if len(ng.Tags) > 0 {
+		out["tags"] = ng.Tags
+	}
+	return out
 }
 
 func (p *EKSProvider) CreateNodegroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -68,6 +73,10 @@ func (p *EKSProvider) CreateNodegroup(ctx context.Context, nr *model.NormalizedR
 	scaling := scalingParam(nr.Params)
 
 	now := clock.Now()
+	tags := strMapParam(nr.Params, "tags")
+	if len(tags) == 0 {
+		tags = nil
+	}
 	ng := eksNodegroup{
 		ClusterName:    clusterName,
 		NodegroupName:  nodegroupName,
@@ -82,6 +91,7 @@ func (p *EKSProvider) CreateNodegroup(ctx context.Context, nr *model.NormalizedR
 		ScalingConfig:  scaling,
 		CreatedAt:      now,
 		ModifiedAt:     now,
+		Tags:           tags,
 	}
 	data, _ := json.Marshal(ng)
 	key := nodegroupKey(clusterName, nodegroupName)
