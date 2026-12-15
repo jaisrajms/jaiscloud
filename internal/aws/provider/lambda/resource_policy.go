@@ -92,3 +92,45 @@ func (p *FunctionProvider) FunctionRole(ctx context.Context, account, region, id
 	}
 	return cfg.Role, true, nil
 }
+
+// ResourceTagsForARN implements authz.ResourceTagLookup for Lambda functions,
+// layers and event source mappings.
+func (p *FunctionProvider) ResourceTagsForARN(ctx context.Context, resourceARN string) (map[string]string, error) {
+	if p == nil || p.resources == nil || !strings.HasPrefix(resourceARN, "arn:") {
+		return nil, nil
+	}
+	parts := strings.SplitN(resourceARN, ":", 6)
+	if len(parts) != 6 || !strings.EqualFold(parts[2], "lambda") {
+		return nil, nil
+	}
+	account, region := parts[4], parts[3]
+	target, err := parseLambdaTagTarget(resourceARN)
+	if err != nil {
+		return nil, nil
+	}
+	if target.kind == lambdaTagFunction {
+		cfg, lerr := p.loadConfig(ctx, account, region, target.name)
+		if lerr != nil {
+			if errors.Is(lerr, store.ErrNotFound) {
+				return nil, nil
+			}
+			return nil, lerr
+		}
+		if len(cfg.Tags) == 0 {
+			return nil, nil
+		}
+		out := make(map[string]string, len(cfg.Tags))
+		for k, v := range cfg.Tags {
+			out[k] = v
+		}
+		return out, nil
+	}
+	tags, lerr := p.loadResourceTags(ctx, account, region, target.arn)
+	if lerr != nil {
+		return nil, lerr
+	}
+	if len(tags) == 0 {
+		return nil, nil
+	}
+	return tags, nil
+}

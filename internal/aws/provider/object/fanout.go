@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand"
 	"strings"
 	"time"
@@ -100,23 +101,36 @@ func (p *ObjectProvider) dispatchS3Notification(ctx context.Context, bucket, key
 	if cfg.isEmpty() {
 		return
 	}
+	// Notification source identity belongs to the bucket owner, not the caller
+	// that happened to write the object.
+	ownerAccount, _ := meta["AccountID"].(string)
+	if ownerAccount == "" {
+		ownerAccount = accountID
+	}
+	bucketRegion, _ := meta["Region"].(string)
+	if bucketRegion == "" {
+		bucketRegion = region
+	}
 	now := clock.Now()
 
-	bgCtx := context.Background()
+	bgCtx := context.WithoutCancel(ctx)
 	bucketARN := "arn:aws:s3:::" + bucket //nolint:hardcoded-arn S3 bucket ARNs have no account/region by AWS spec
 
 	for _, q := range cfg.QueueConfigurations {
 		if !matchesEvent(q.Events, eventName) || !matchesFilter(q.Filter, key) {
 			continue
 		}
-		payload := buildS3EventRecord(bucket, key, eventName, etag, size, region, accountID, q.Id, now)
+		payload := buildS3EventRecord(bucket, key, eventName, etag, size, bucketRegion, ownerAccount, q.Id, now)
 		go func(arn string, body []byte) {
 			if p.fanout.SQS != nil {
-				_ = p.fanout.SQS.InternalSend(bgCtx, arn, string(body), nil, queue.SourceContext{
+				srcCtx := servicecall.WithSourceScope(bgCtx, bucketARN, ownerAccount, bucketRegion, "s3.amazonaws.com")
+				if err := p.fanout.SQS.InternalSend(srcCtx, arn, string(body), nil, queue.SourceContext{
 					SourceArn:        bucketARN,
-					SourceAccount:    accountID,
+					SourceAccount:    ownerAccount,
 					ServicePrincipal: "s3.amazonaws.com",
-				})
+				}); err != nil {
+					slog.Warn("s3: SQS notification delivery failed", "bucket", bucket, "queue", arn, "err", err)
+				}
 			}
 		}(q.QueueArn, payload)
 	}
@@ -125,11 +139,13 @@ func (p *ObjectProvider) dispatchS3Notification(ctx context.Context, bucket, key
 		if !matchesEvent(t.Events, eventName) || !matchesFilter(t.Filter, key) {
 			continue
 		}
-		payload := buildS3EventRecord(bucket, key, eventName, etag, size, region, accountID, t.Id, now)
+		payload := buildS3EventRecord(bucket, key, eventName, etag, size, bucketRegion, ownerAccount, t.Id, now)
 		go func(arn string, body []byte) {
 			if p.fanout.SNSPublisher != nil {
-				pubCtx := servicecall.WithSource(bgCtx, bucketARN, accountID, "s3.amazonaws.com")
-				_ = p.fanout.SNSPublisher.InternalPublishRaw(pubCtx, arn, string(body))
+				pubCtx := servicecall.WithSourceScope(bgCtx, bucketARN, ownerAccount, bucketRegion, "s3.amazonaws.com")
+				if err := p.fanout.SNSPublisher.InternalPublishRaw(pubCtx, arn, string(body)); err != nil {
+					slog.Warn("s3: SNS notification delivery failed", "bucket", bucket, "topic", arn, "err", err)
+				}
 			}
 		}(t.TopicArn, payload)
 	}
@@ -138,19 +154,25 @@ func (p *ObjectProvider) dispatchS3Notification(ctx context.Context, bucket, key
 		if !matchesEvent(l.Events, eventName) || !matchesFilter(l.Filter, key) {
 			continue
 		}
-		payload := buildS3EventRecord(bucket, key, eventName, etag, size, region, accountID, l.Id, now)
+		payload := buildS3EventRecord(bucket, key, eventName, etag, size, bucketRegion, ownerAccount, l.Id, now)
 		go func(arn string, body []byte) {
 			if p.fanout.Lambda != nil {
-				_ = p.fanout.Lambda.InternalInvokeRaw(bgCtx, arn, body)
+				invokeCtx := servicecall.WithSourceScope(bgCtx, bucketARN, ownerAccount, bucketRegion, "s3.amazonaws.com")
+				if err := p.fanout.Lambda.InternalInvokeRaw(invokeCtx, arn, body); err != nil {
+					slog.Warn("s3: Lambda notification delivery failed", "bucket", bucket, "function", arn, "err", err)
+				}
 			}
 		}(l.LambdaFuncArn, payload)
 	}
 
 	// EventBridge delivery is opt-in per bucket (<EventBridgeConfiguration/>).
 	if cfg.EventBridge && p.fanout.EventBridge != nil {
-		ebPayload := buildEBS3Event(bucket, key, eventName, etag, size, region, accountID, now)
+		ebPayload := buildEBS3Event(bucket, key, eventName, etag, size, bucketRegion, ownerAccount, now)
 		go func(payload map[string]any) {
-			_ = p.fanout.EventBridge.InternalPutEvents(bgCtx, []map[string]any{payload})
+			ebCtx := servicecall.WithSourceScope(bgCtx, bucketARN, ownerAccount, bucketRegion, "s3.amazonaws.com")
+			if err := p.fanout.EventBridge.InternalPutEvents(ebCtx, []map[string]any{payload}); err != nil {
+				slog.Warn("s3: EventBridge notification delivery failed", "bucket", bucket, "err", err)
+			}
 		}(ebPayload)
 	}
 }
@@ -180,6 +202,8 @@ func buildEBS3Event(bucket, key, eventName, etag string, size int64, region, acc
 		"Source":       "aws.s3",
 		"DetailType":   buildEBEventName(eventName),
 		"EventBusName": "default",
+		"Account":      accountID,
+		"Region":       region,
 		"Detail":       string(detail),
 		"Resources":    []any{"arn:aws:s3:::" + bucket}, //nolint:hardcoded-arn S3 bucket ARNs have no account/region by AWS spec
 		"Time":         now.UTC().Format(time.RFC3339),

@@ -2,7 +2,9 @@ package lambda
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +27,58 @@ func TestAsyncQueueDLQPropagatesFunctionARNAsSource(t *testing.T) {
 	}
 	if gotSource != job.funcARN {
 		t.Fatalf("source ARN = %q, want function ARN %q", gotSource, job.funcARN)
+	}
+}
+
+type asyncInvokerStub struct {
+	payload []byte
+	err     error
+}
+
+func (a *asyncInvokerStub) InvokeInternal(context.Context, string, []byte) ([]byte, error) {
+	return a.payload, a.err
+}
+
+func TestAsyncQueueDistinguishesSuccessAndFailureDestinations(t *testing.T) {
+	ctx := context.Background()
+	var successBody, failureBody, successDest, failureDest string
+	q := NewAsyncQueue(&asyncInvokerStub{payload: []byte(`{"ok":true}`)}, func(_ context.Context, arn, body, _ string) error {
+		failureDest, failureBody = arn, body
+		return nil
+	})
+	q.successSend = func(_ context.Context, arn, body, _ string) error {
+		successDest, successBody = arn, body
+		return nil
+	}
+	job := asyncInvokeJob{
+		funcARN:     "arn:aws:lambda:us-east-1:111122223333:function:worker",
+		dlqARN:      "arn:aws:sqs:us-east-1:111122223333:dlq",
+		successARN:  "arn:aws:sns:us-east-1:111122223333:ok",
+		payload:     []byte(`{"x":1}`),
+		maxAttempts: 1,
+	}
+	q.processJob(ctx, job)
+	if successDest != job.successARN || failureDest != "" {
+		t.Fatalf("success routing dest=%q failureDest=%q", successDest, failureDest)
+	}
+	var okRec map[string]any
+	if err := json.Unmarshal([]byte(successBody), &okRec); err != nil {
+		t.Fatal(err)
+	}
+	reqCtx := okRec["requestContext"].(map[string]any)
+	if reqCtx["condition"] != "Success" || okRec["responsePayload"] != `{"ok":true}` || okRec["requestPayload"] != `{"x":1}` {
+		t.Fatalf("success record = %s", successBody)
+	}
+	if strings.Contains(successBody, "RetryAttemptsExhausted") || strings.Contains(successBody, "RetriesExhausted") {
+		t.Fatalf("success record reused failure condition: %s", successBody)
+	}
+
+	q.invoker = &asyncInvokerStub{err: errors.New("boom")}
+	q.processJob(ctx, job)
+	if failureDest != job.dlqARN || !strings.Contains(failureBody, "RetriesExhausted") {
+		t.Fatalf("failure delivery dest=%q body=%s", failureDest, failureBody)
+	}
+	if strings.Contains(failureBody, `"condition":"Success"`) {
+		t.Fatalf("failure record reused success condition: %s", failureBody)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"jaiscloud/internal/aws/parameter"
+	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 
@@ -27,7 +28,7 @@ func pnr(params map[string]any) *model.NormalizedRequest {
 		Region:     "us-east-1",
 		AccountID:  "000000000000",
 		Params:     params,
-		ResourceID: func(_, name string) string { return "arn:aws:ssm:us-east-1:000000000000:parameter" + name },
+		ResourceID: func(_, name string) string { return "arn:aws:ssm:us-east-1:000000000000:parameter/" + name },
 	}
 }
 
@@ -480,10 +481,14 @@ func TestParameterProvider_VersionSelector(t *testing.T) {
 // ─── Item 3.6.4: EventBridge events ──────────────────────────────────────────
 
 type testEventPublisher struct {
-	events []map[string]any
+	events  []map[string]any
+	sources []servicecall.Source
 }
 
-func (e *testEventPublisher) InternalPutEvents(_ context.Context, entries []map[string]any) error {
+func (e *testEventPublisher) InternalPutEvents(ctx context.Context, entries []map[string]any) error {
+	if src, ok := servicecall.FromContext(ctx); ok {
+		e.sources = append(e.sources, src)
+	}
 	e.events = append(e.events, entries...)
 	return nil
 }
@@ -513,6 +518,13 @@ func TestParameterProvider_EventBridgeEvents(t *testing.T) {
 	require.Len(t, pub.events, 3)
 	detail3 := pub.events[2]["Detail"].(map[string]any)
 	assert.Equal(t, "Delete", detail3["operation"])
+	require.Len(t, pub.sources, 3)
+	for _, src := range pub.sources {
+		assert.Equal(t, "arn:aws:ssm:us-east-1:000000000000:parameter/ev/p", src.SourceArn)
+		assert.Equal(t, "000000000000", src.SourceAccount)
+		assert.Equal(t, "us-east-1", src.Region)
+		assert.Equal(t, "ssm.amazonaws.com", src.ServicePrincipal)
+	}
 }
 
 // ─── Item 3.6.5: SecretsManager bridge ───────────────────────────────────────

@@ -321,3 +321,58 @@ func TestFilterS3KMSPendingDeletionUsageAndPolicySemantics(t *testing.T) {
 		}
 	})
 }
+
+type fakeS3KMSTagProvider struct {
+	tags map[string]string
+	err  error
+}
+
+func (f *fakeS3KMSTagProvider) PoliciesFor(context.Context, policy.Request) ([]policy.Policy, error) {
+	return nil, nil
+}
+
+func (f *fakeS3KMSTagProvider) TagsFor(context.Context, string, string) (map[string]string, error) {
+	return f.tags, f.err
+}
+
+func TestFilterS3KMSForwardedKeyResourceTagConditions(t *testing.T) {
+	user := Principal{Kind: PrincipalUser, AccountID: "000000000000", ARN: "arn:aws:iam::000000000000:user/alice", UserName: "alice"}
+	keyARN := "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-4111-8111-111111111111"
+	identityAllow := policy.IdentityPolicies{Identity: []policy.Policy{
+		allowPolicy(t, policy.PolicyKindInline, "s3-and-kms", "s3:PutObject", "*"),
+		allowPolicy(t, policy.PolicyKindInline, "kms-gen", "kms:GenerateDataKey", keyARN),
+	}}
+	reqs := &fakeS3KMSResolver{reqs: []KMSRequirement{{
+		Action: "kms:GenerateDataKey", KeyRef: keyARN, ObjectARN: "arn:aws:s3:::bucket/key",
+	}}}
+	req := Request{Service: "s3", Action: "PutObject", Method: "PUT", Path: "/bucket/key", AccountID: "000000000000", Region: "us-east-1"}
+
+	allowPolicyDoc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"kms:GenerateDataKey","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}]}`
+	infoAllow := &fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{
+		keyARN: {ARN: keyARN, Exists: true, Enabled: true, Policy: allowPolicyDoc, KeyUsage: "ENCRYPT_DECRYPT", KeySpec: "SYMMETRIC_DEFAULT"},
+	}}
+	f := kmsTestFilter(t, &staticPolicySource{identity: identityAllow}, infoAllow, reqs)
+	f.ResourcePolicies = &fakeS3KMSTagProvider{tags: map[string]string{"env": "prod"}}
+	if res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user}); !res.Allowed {
+		t.Fatalf("matching KMS key tag allow denied: %+v", res)
+	}
+	f.ResourcePolicies = &fakeS3KMSTagProvider{tags: map[string]string{"env": "dev"}}
+	if res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user}); res.Allowed {
+		t.Fatalf("mismatched KMS key tag allow permitted: %+v", res)
+	}
+
+	denyPolicyDoc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"kms:GenerateDataKey","Resource":"*"},{"Effect":"Deny","Principal":"*","Action":"kms:GenerateDataKey","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/env":"blocked"}}}]}`
+	infoDeny := &fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{
+		keyARN: {ARN: keyARN, Exists: true, Enabled: true, Policy: denyPolicyDoc, KeyUsage: "ENCRYPT_DECRYPT", KeySpec: "SYMMETRIC_DEFAULT"},
+	}}
+	f = kmsTestFilter(t, &staticPolicySource{identity: identityAllow}, infoDeny, reqs)
+	f.ResourcePolicies = &fakeS3KMSTagProvider{tags: map[string]string{"env": "blocked"}}
+	res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user})
+	if res.Allowed || len(res.Denials) == 0 || !res.Denials[0].Explicit {
+		t.Fatalf("tag-conditioned KMS key deny not enforced: %+v", res)
+	}
+	f.ResourcePolicies = &fakeS3KMSTagProvider{tags: map[string]string{"env": "prod"}}
+	if res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user}); !res.Allowed {
+		t.Fatalf("non-matching KMS key tag deny blocked request: %+v", res)
+	}
+}

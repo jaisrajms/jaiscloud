@@ -302,3 +302,110 @@ func isDirectResourceGrant(stmt Statement, ctx PrincipalContext) bool {
 	}
 	return false
 }
+
+// classifyResourceAllow reports how a matching resource-policy Allow statement
+// grants access: directForBoundary is true when the statement names the
+// caller's IAM user/session/wildcard/service/federated/canonical principal (so
+// same-account grants are not limited by implicit boundary/session denies);
+// accountDelegated is true when the statement names the caller only through
+// its AWS account ID or account root ARN, which delegates to account identity
+// policies rather than granting directly.
+func classifyResourceAllow(stmt Statement, ctx PrincipalContext) (directForBoundary, accountDelegated bool) {
+	if stmt.Principal == nil {
+		return false, false
+	}
+	block := stmt.Principal
+	if block.Any {
+		return true, false
+	}
+	if ctx.Type == PrincipalTypeService || ctx.Service != "" {
+		service := ctx.Service
+		if service == "" {
+			service = ctx.ARN
+		}
+		if service != "" && anyStringFold(block.Service, service) {
+			return true, false
+		}
+		for _, entry := range block.AWS {
+			if entry == "*" {
+				return true, false
+			}
+		}
+		return false, false
+	}
+	if len(block.Federated) > 0 && (ctx.Type == PrincipalTypeFederated || ctx.Federated != "") {
+		federated := ctx.Federated
+		if federated == "" {
+			federated = ctx.ARN
+		}
+		for _, entry := range block.Federated {
+			if entry == "*" || globMatch(entry, federated) || (ctx.ARN != "" && globMatch(entry, ctx.ARN)) {
+				return true, false
+			}
+		}
+	}
+	if len(block.CanonicalUser) > 0 && ctx.CanonicalUser != "" {
+		for _, entry := range block.CanonicalUser {
+			if entry == "*" || globMatch(entry, ctx.CanonicalUser) {
+				return true, false
+			}
+		}
+	}
+	account := ctx.Account()
+	partition := "aws"
+	if parts, ok := splitARN(ctx.ARN); ok && parts[1] != "" {
+		partition = parts[1]
+	}
+	arnCandidates := principalARNCandidates(ctx)
+	matchedNonAccount := false
+	matchedDirectBoundary := false
+	matchedAccount := false
+	for _, entry := range block.AWS {
+		if entry == "*" {
+			matchedNonAccount = true
+			matchedDirectBoundary = true
+			continue
+		}
+		if isAccountID(entry) {
+			if account != "" && entry == account {
+				matchedAccount = true
+			}
+			continue
+		}
+		if isRootPrincipalARN(entry) {
+			parts, ok := splitARN(entry)
+			if !ok || account == "" || !globMatch(parts[1], partition) {
+				continue
+			}
+			if globMatch(parts[4], account) {
+				matchedAccount = true
+			}
+			continue
+		}
+		for _, candidate := range arnCandidates {
+			if globMatch(entry, candidate) {
+				matchedNonAccount = true
+				matchedSessionARN := ctx.ARN != "" && globMatch(entry, ctx.ARN)
+				if matchedSessionARN || ctx.ARN == "" {
+					switch ctx.Type {
+					case PrincipalTypeUser, PrincipalTypeAssumedRole, PrincipalTypeFederated:
+						matchedDirectBoundary = true
+					case PrincipalTypeRoot, PrincipalTypeRole:
+						// Role ARN grants are direct to the role but remain limited
+						// by implicit boundary/session denies.
+					default:
+						matchedDirectBoundary = true
+					}
+				}
+				break
+			}
+		}
+	}
+	if matchedNonAccount {
+		return matchedDirectBoundary, false
+	}
+	if matchedAccount {
+		return false, true
+	}
+	return false, false
+}

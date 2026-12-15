@@ -208,25 +208,47 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 		if ctxBuilderReq.Action == "" {
 			ctxBuilderReq.Action = res.Operation
 		}
+		ownerAccount := resourceOwnerAccount(pair.Resource)
 		if ctxBuilderReq.ResourceAccount == "" && f.ResourcePolicies != nil {
 			if ownerProvider, ok := f.ResourcePolicies.(policy.ResourceOwnerProvider); ok {
-				if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, pair.Resource); oerr == nil && owner != "" {
+				owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, pair.Resource)
+				if oerr != nil {
+					denial := Denial{
+						Action:         pair.Action,
+						Resource:       pair.Resource,
+						EvalDecision:   "implicitDeny",
+						PolicyType:     "resource-based policy",
+						Reason:         implicitDenyPhrase(pair.Action, "resource-based policy"),
+						DecisionReason: "resource owner lookup failed: " + oerr.Error(),
+					}
+					denial.Message = notAuthorizedMessage(input.Principal, denial)
+					result.Denials = append(result.Denials, denial)
+					return f.finishDenial(input, result)
+				}
+				if owner != "" {
 					ctxBuilderReq.ResourceAccount = owner
+					ownerAccount = owner
 				}
 			}
 		}
-		resourceTags := map[string]string{}
-		for k, v := range input.ResourceTags {
-			resourceTags[k] = v
+		if ctxBuilderReq.ResourceAccount == "" {
+			ctxBuilderReq.ResourceAccount = ownerAccount
 		}
-		if tp, ok := f.ResourcePolicies.(ResourceTagProvider); ok {
-			if extra, terr := tp.TagsFor(ctx, pair.Action, pair.Resource); terr == nil {
-				for k, v := range extra {
-					resourceTags[k] = v
-				}
+		resourceTags, s3ObjectTags, s3BucketTags, s3Split, terr := f.resolveResourceTags(ctx, pair.Action, pair.Resource, ctxBuilderReq, input.ResourceTags)
+		if terr != nil {
+			denial := Denial{
+				Action:         pair.Action,
+				Resource:       pair.Resource,
+				EvalDecision:   "implicitDeny",
+				PolicyType:     "resource-based policy",
+				Reason:         implicitDenyPhrase(pair.Action, "resource-based policy"),
+				DecisionReason: "resource tag lookup failed: " + terr.Error(),
 			}
+			denial.Message = notAuthorizedMessage(input.Principal, denial)
+			result.Denials = append(result.Denials, denial)
+			return f.finishDenial(input, result)
 		}
-		condCtx, err := BuildConditionContext(ctxBuilderReq, ConditionOptions{
+		condOpts := ConditionOptions{
 			Action:                pair.Action,
 			Principal:             input.Principal,
 			Resource:              pair.Resource,
@@ -237,7 +259,12 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 			KMSKeyResolver:        f.Resolver.KMSKeyResolver,
 			CiphertextKeyResolver: f.Resolver.CiphertextKeyResolver,
 			Context:               ctx,
-		})
+		}
+		if s3Split {
+			condOpts.S3ObjectTags = s3ObjectTags
+			condOpts.S3BucketTags = s3BucketTags
+		}
+		condCtx, err := BuildConditionContext(ctxBuilderReq, condOpts)
 		if err != nil {
 			denial := Denial{
 				Action:         pair.Action,
@@ -256,17 +283,12 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 			Resource:             pair.Resource,
 			Principal:            principalCtx,
 			Context:              condCtx,
-			ResourceOwnerAccount: resourceOwnerAccount(pair.Resource),
+			ResourceOwnerAccount: ownerAccount,
 			Service:              res.Namespace,
 			Params:               input.Request.Params,
 			Body:                 input.Request.Body,
 		}
-		if res.Namespace == "kms" && strings.Contains(pair.Resource, ":kms:") && strings.Contains(pair.Resource, ":key/") {
-			evalReq.RequireIdentityForAccountDelegation = true
-		}
-		if reqProvider, ok := f.ResourcePolicies.(interface {
-			RequiresResourcePolicyAllow(context.Context, policy.Request) bool
-		}); ok {
+		if reqProvider, ok := f.ResourcePolicies.(RequiresResourcePolicyAllowProvider); ok {
 			evalReq.RequireResourceAllow = reqProvider.RequiresResourcePolicyAllow(ctx, evalReq)
 			if evalReq.RequireResourceAllow && res.Namespace == "kms" && strings.Contains(pair.Resource, ":kms:") && strings.Contains(pair.Resource, ":key/") {
 				result.KMSKeyPolicyEvaluated = true
@@ -366,13 +388,32 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 	if f.Resolver != nil {
 		condData = f.Resolver.Data
 	}
+	ownerAccount := resourceOwnerAccount(resource)
+	if f.ResourcePolicies != nil {
+		if ownerProvider, ok := f.ResourcePolicies.(policy.ResourceOwnerProvider); ok {
+			if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, resource); oerr != nil {
+				return false
+			} else if owner != "" {
+				ownerAccount = owner
+			}
+		}
+	}
+	resourceTags, s3ObjectTags, s3BucketTags, s3Split, terr := f.resolveResourceTags(ctx, action, resource, input.Request, input.ResourceTags)
+	if terr != nil {
+		return false
+	}
 	condOpts := ConditionOptions{
-		Action:       action,
-		Principal:    input.Principal,
-		ResourceTags: input.ResourceTags,
-		Now:          f.now(),
-		Data:         condData,
-		Context:      ctx,
+		Action:          action,
+		Principal:       input.Principal,
+		ResourceTags:    resourceTags,
+		ResourceAccount: ownerAccount,
+		Now:             f.now(),
+		Data:            condData,
+		Context:         ctx,
+	}
+	if s3Split {
+		condOpts.S3ObjectTags = s3ObjectTags
+		condOpts.S3BucketTags = s3BucketTags
 	}
 	if f.Resolver != nil {
 		condOpts.KMSKeyResolver = f.Resolver.KMSKeyResolver
@@ -393,14 +434,12 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 		Resource:             resource,
 		Principal:            input.Principal.ToPolicyContext(),
 		Context:              condCtx,
-		ResourceOwnerAccount: resourceOwnerAccount(resource),
+		ResourceOwnerAccount: ownerAccount,
 		Service:              service,
 		Params:               input.Request.Params,
 		Body:                 input.Request.Body,
 	}
-	if reqProvider, ok := f.ResourcePolicies.(interface {
-		RequiresResourcePolicyAllow(context.Context, policy.Request) bool
-	}); ok {
+	if reqProvider, ok := f.ResourcePolicies.(RequiresResourcePolicyAllowProvider); ok {
 		evalReq.RequireResourceAllow = reqProvider.RequiresResourcePolicyAllow(ctx, evalReq)
 	}
 	dec := evaluator.Evaluate(policy.EvaluationInput{
@@ -619,6 +658,8 @@ func policyTypeForDenial(kind policy.PolicyKind, dec policy.Decision, explicit b
 			return "permissions boundary"
 		case strings.Contains(reason, "session policy"):
 			return "session policy"
+		case strings.Contains(reason, "delegates to the account"):
+			return "identity-based policy"
 		case strings.Contains(reason, "cross-account request requires a resource-based policy") ||
 			(strings.Contains(reason, "no resource-based policy") && !strings.Contains(reason, "identity-based or resource-based")):
 			return "resource-based policy"
@@ -747,26 +788,56 @@ func (f *Filter) AuthorizeActionResource(ctx context.Context, request Request, p
 		evaluator = &policy.Evaluator{}
 	}
 	now := f.now()
-	resourceTags := map[string]string{}
-	if tp, ok := f.ResourcePolicies.(ResourceTagProvider); ok {
-		if extra, terr := tp.TagsFor(ctx, action, resource); terr == nil {
-			for k, v := range extra {
-				resourceTags[k] = v
+	ownerAccount := resourceOwnerAccount(resource)
+	if f.ResourcePolicies != nil {
+		if ownerProvider, ok := f.ResourcePolicies.(policy.ResourceOwnerProvider); ok {
+			if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, resource); oerr != nil {
+				denial := Denial{
+					Action:         action,
+					Resource:       resource,
+					EvalDecision:   "implicitDeny",
+					PolicyType:     "resource-based policy",
+					Reason:         implicitDenyPhrase(action, "resource-based policy"),
+					DecisionReason: "resource owner lookup failed: " + oerr.Error(),
+				}
+				denial.Message = notAuthorizedMessage(principal, denial)
+				return f.finishPerActionDenial(request, principal, denial, requestID)
+			} else if owner != "" {
+				ownerAccount = owner
 			}
 		}
+	}
+	resourceTags, s3ObjectTags, s3BucketTags, s3Split, terr := f.resolveResourceTags(ctx, action, resource, request, nil)
+	if terr != nil {
+		denial := Denial{
+			Action:         action,
+			Resource:       resource,
+			EvalDecision:   "implicitDeny",
+			PolicyType:     "resource-based policy",
+			Reason:         implicitDenyPhrase(action, "resource-based policy"),
+			DecisionReason: "resource tag lookup failed: " + terr.Error(),
+		}
+		denial.Message = notAuthorizedMessage(principal, denial)
+		return f.finishPerActionDenial(request, principal, denial, requestID)
 	}
 	var data *data.Data
 	if f.Resolver != nil {
 		data = f.Resolver.Data
 	}
-	condCtx, err := BuildConditionContext(request, ConditionOptions{
-		Action:       action,
-		Principal:    principal,
-		Resource:     resource,
-		ResourceTags: resourceTags,
-		Now:          now,
-		Data:         data,
-	})
+	condOpts := ConditionOptions{
+		Action:          action,
+		Principal:       principal,
+		Resource:        resource,
+		ResourceAccount: ownerAccount,
+		ResourceTags:    resourceTags,
+		Now:             now,
+		Data:            data,
+	}
+	if s3Split {
+		condOpts.S3ObjectTags = s3ObjectTags
+		condOpts.S3BucketTags = s3BucketTags
+	}
+	condCtx, err := BuildConditionContext(request, condOpts)
 	if err != nil {
 		denial := Denial{
 			Action:         action,
@@ -779,14 +850,18 @@ func (f *Filter) AuthorizeActionResource(ctx context.Context, request Request, p
 		denial.Message = notAuthorizedMessage(principal, denial)
 		return f.finishPerActionDenial(request, principal, denial, requestID)
 	}
+	evalReq := policy.Request{
+		Action:               action,
+		Resource:             resource,
+		Principal:            principal.ToPolicyContext(),
+		Context:              condCtx,
+		ResourceOwnerAccount: ownerAccount,
+	}
+	if reqProvider, ok := f.ResourcePolicies.(RequiresResourcePolicyAllowProvider); ok {
+		evalReq.RequireResourceAllow = reqProvider.RequiresResourcePolicyAllow(ctx, evalReq)
+	}
 	dec := evaluator.Evaluate(policy.EvaluationInput{
-		Request: policy.Request{
-			Action:               action,
-			Resource:             resource,
-			Principal:            principal.ToPolicyContext(),
-			Context:              condCtx,
-			ResourceOwnerAccount: resourceOwnerAccount(resource),
-		},
+		Request:                evalReq,
 		Identity:               identities,
 		ResourcePolicyProvider: f.ResourcePolicies,
 		SCP:                    f.SCP,
@@ -798,6 +873,49 @@ func (f *Filter) AuthorizeActionResource(ctx context.Context, request Request, p
 	pair := ActionResource{Action: action, Resource: resource}
 	denial := buildDenial(principal, pair, dec)
 	return f.finishPerActionDenial(request, principal, denial, requestID)
+}
+
+// resolveResourceTags collects aws:ResourceTag/* tags and, when the provider
+// supports it, split S3 object/bucket tag maps for S3 condition keys.
+func (f *Filter) resolveResourceTags(ctx context.Context, action, resource string, req Request, base map[string]string) (resourceTags, s3ObjectTags, s3BucketTags map[string]string, s3Split bool, err error) {
+	resourceTags = map[string]string{}
+	for k, v := range base {
+		resourceTags[k] = v
+	}
+	if f.ResourcePolicies == nil {
+		return resourceTags, nil, nil, false, nil
+	}
+	type tagRequestProvider interface {
+		TagsForRequest(ctx context.Context, action, resource string, req Request) (tags, objectTags, bucketTags map[string]string, handled bool, err error)
+	}
+	if splitter, ok := f.ResourcePolicies.(tagRequestProvider); ok {
+		tags, obj, bucket, handled, serr := splitter.TagsForRequest(ctx, action, resource, req)
+		if serr != nil {
+			return nil, nil, nil, false, serr
+		}
+		if handled {
+			for k, v := range tags {
+				resourceTags[k] = v
+			}
+			if obj == nil {
+				obj = map[string]string{}
+			}
+			if bucket == nil {
+				bucket = map[string]string{}
+			}
+			return resourceTags, obj, bucket, true, nil
+		}
+	}
+	if tp, ok := f.ResourcePolicies.(ResourceTagProvider); ok {
+		extra, terr := tp.TagsFor(ctx, action, resource)
+		if terr != nil {
+			return nil, nil, nil, false, terr
+		}
+		for k, v := range extra {
+			resourceTags[k] = v
+		}
+	}
+	return resourceTags, nil, nil, false, nil
 }
 
 // finishPerActionDenial applies the filter's hard/soft denial policy to one

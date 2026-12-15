@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
+	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
 	"jaiscloud/internal/provider"
@@ -85,6 +87,67 @@ func (p *ParameterProvider) authorizeSecretReference(ctx context.Context, nr *mo
 		return model.NewProviderError("ValidationException", "An error occurred while calling one AWS dependency service.", 400)
 	}
 	return nil
+}
+
+// secretReferenceContext propagates the SSM service-call source to the
+// Secrets Manager bridge. The caller's secretsmanager:GetSecretValue permission
+// on the resolved secret ARN has already been checked by
+// authorizeSecretReference, so the seam records the provenance without
+// re-evaluating it as an ssm.amazonaws.com service-principal grant.
+func (p *ParameterProvider) secretReferenceContext(ctx context.Context, nr *model.NormalizedRequest, secretName string) context.Context {
+	base := secretName
+	if i := strings.LastIndexByte(base, ':'); i > 0 {
+		base = base[:i]
+	}
+	paramName := "/aws/reference/secretsmanager/" + base
+	paramARN := ""
+	if nr != nil && nr.ResourceID != nil {
+		paramARN = nr.ResourceID(model.RTSSMParameter, strings.TrimPrefix(paramName, "/"))
+	}
+	if paramARN == "" && nr != nil {
+		paramARN = fmt.Sprintf("arn:aws:ssm:%s:%s:parameter/aws/reference/secretsmanager/%s", nr.Region, nr.AccountID, base)
+	}
+	account := ""
+	if nr != nil {
+		account = nr.AccountID
+	}
+	out := servicecall.WithSource(ctx, paramARN, account, "ssm.amazonaws.com")
+	return servicecall.WithAuthorizedCaller(out)
+}
+
+// parameterEventContext attaches the SSM service-call source (parameter ARN,
+// account/region and ssm.amazonaws.com principal) for change-event delivery.
+func (p *ParameterProvider) parameterEventContext(ctx context.Context, nr *model.NormalizedRequest, name string) context.Context {
+	account, region := "", ""
+	if nr != nil {
+		account, region = nr.AccountID, nr.Region
+	}
+	arn := ""
+	if nr != nil && nr.ResourceID != nil {
+		arn = nr.ResourceID(model.RTSSMParameter, strings.TrimPrefix(strings.TrimPrefix(name, "/"), "/"))
+	}
+	if arn == "" {
+		partition := "aws"
+		lower := strings.ToLower(region)
+		switch {
+		case strings.HasPrefix(lower, "cn-"):
+			partition = "aws-cn"
+		case strings.HasPrefix(lower, "us-gov-"):
+			partition = "aws-us-gov"
+		}
+		arn = fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/%s", partition, region, account, strings.TrimPrefix(name, "/"))
+	}
+	return servicecall.WithSourceScope(ctx, arn, account, region, "ssm.amazonaws.com")
+}
+
+func (p *ParameterProvider) emitParameterEvent(ctx context.Context, nr *model.NormalizedRequest, name string, entries []map[string]any) {
+	if p == nil || p.eventPub == nil {
+		return
+	}
+	eventCtx := p.parameterEventContext(ctx, nr, name)
+	if err := p.eventPub.InternalPutEvents(eventCtx, entries); err != nil {
+		slog.Warn("ssm: parameter change event delivery failed", "parameter", name, "err", err)
+	}
 }
 
 // Routes returns all SSM handler registrations.
@@ -181,21 +244,19 @@ func (p *ParameterProvider) PutParameter(ctx context.Context, nr *model.Normaliz
 	}
 
 	// Emit EventBridge event.
-	if p.eventPub != nil {
-		op := "Update"
-		if isCreate {
-			op = "Create"
-		}
-		_ = p.eventPub.InternalPutEvents(ctx, []map[string]any{{
-			"Source":     "aws.ssm",
-			"DetailType": "Parameter Store Change",
-			"Detail": map[string]any{
-				"name":      name,
-				"type":      paramType,
-				"operation": op,
-			},
-		}})
+	op := "Update"
+	if isCreate {
+		op = "Create"
 	}
+	p.emitParameterEvent(ctx, nr, name, []map[string]any{{
+		"Source":     "aws.ssm",
+		"DetailType": "Parameter Store Change",
+		"Detail": map[string]any{
+			"name":      name,
+			"type":      paramType,
+			"operation": op,
+		},
+	}})
 
 	return provider.OK(map[string]any{"Version": e.Version, "Tier": tier}), nil
 }
@@ -220,7 +281,8 @@ func (p *ParameterProvider) GetParameter(ctx context.Context, nr *model.Normaliz
 		if err := p.authorizeSecretReference(ctx, nr, secretName); err != nil {
 			return nil, err
 		}
-		val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, nr.Region, secretName)
+		secretCtx := p.secretReferenceContext(ctx, nr, secretName)
+		val, err := p.secretGetter.InternalGetSecretValue(secretCtx, nr.AccountID, nr.Region, secretName)
 		if err != nil {
 			return nil, model.NewProviderError("ParameterNotFound", "secret reference not found: "+secretName, 400)
 		}
@@ -279,7 +341,8 @@ func (p *ParameterProvider) GetParameters(ctx context.Context, nr *model.Normali
 			if err := p.authorizeSecretReference(ctx, nr, secretName); err != nil {
 				return nil, err
 			}
-			val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, nr.Region, secretName)
+			secretCtx := p.secretReferenceContext(ctx, nr, secretName)
+			val, err := p.secretGetter.InternalGetSecretValue(secretCtx, nr.AccountID, nr.Region, secretName)
 			if err != nil {
 				invalid = append(invalid, rawName)
 				continue
@@ -368,16 +431,14 @@ func (p *ParameterProvider) DeleteParameter(ctx context.Context, nr *model.Norma
 	}
 
 	// Emit EventBridge event.
-	if p.eventPub != nil {
-		_ = p.eventPub.InternalPutEvents(ctx, []map[string]any{{
-			"Source":     "aws.ssm",
-			"DetailType": "Parameter Store Change",
-			"Detail": map[string]any{
-				"name":      name,
-				"operation": "Delete",
-			},
-		}})
-	}
+	p.emitParameterEvent(ctx, nr, name, []map[string]any{{
+		"Source":     "aws.ssm",
+		"DetailType": "Parameter Store Change",
+		"Detail": map[string]any{
+			"name":      name,
+			"operation": "Delete",
+		},
+	}})
 
 	return provider.OK(map[string]any{}), nil
 }
@@ -392,16 +453,14 @@ func (p *ParameterProvider) DeleteParameters(ctx context.Context, nr *model.Norm
 		} else {
 			deleted = append(deleted, name)
 			// Emit EventBridge event per deletion.
-			if p.eventPub != nil {
-				_ = p.eventPub.InternalPutEvents(ctx, []map[string]any{{
-					"Source":     "aws.ssm",
-					"DetailType": "Parameter Store Change",
-					"Detail": map[string]any{
-						"name":      name,
-						"operation": "Delete",
-					},
-				}})
-			}
+			p.emitParameterEvent(ctx, nr, name, []map[string]any{{
+				"Source":     "aws.ssm",
+				"DetailType": "Parameter Store Change",
+				"Detail": map[string]any{
+					"name":      name,
+					"operation": "Delete",
+				},
+			}})
 		}
 	}
 	return provider.OK(map[string]any{
@@ -567,16 +626,14 @@ func (p *ParameterProvider) LabelParameterVersion(ctx context.Context, nr *model
 	}
 
 	// Emit EventBridge event for label operation.
-	if p.eventPub != nil {
-		_ = p.eventPub.InternalPutEvents(ctx, []map[string]any{{
-			"Source":     "aws.ssm",
-			"DetailType": "Parameter Store Change",
-			"Detail": map[string]any{
-				"name":      name,
-				"operation": "LabelParameterVersion",
-			},
-		}})
-	}
+	p.emitParameterEvent(ctx, nr, name, []map[string]any{{
+		"Source":     "aws.ssm",
+		"DetailType": "Parameter Store Change",
+		"Detail": map[string]any{
+			"name":      name,
+			"operation": "LabelParameterVersion",
+		},
+	}})
 
 	return provider.OK(map[string]any{
 		"InvalidLabels":    invalid,

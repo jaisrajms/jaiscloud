@@ -107,6 +107,9 @@ func (s *Set) authorizeCall(ctx context.Context, service, action string, params 
 	if s.authorizer == nil || src.ServicePrincipal == "" {
 		return nil
 	}
+	if cs, ok := servicecall.FromContext(ctx); ok && cs.AuthorizedByCaller {
+		return nil
+	}
 	return s.authorizer.AuthorizeServiceCall(ctx, service, action, params, account, region,
 		src.SourceArn, src.SourceAccount, src.ServicePrincipal, "")
 }
@@ -114,6 +117,16 @@ func (s *Set) authorizeCall(ctx context.Context, service, action string, params 
 // call dispatches one internal request: the same key a client request would use.
 func (s *Set) call(ctx context.Context, service, action, target string, params map[string]any, src queue.SourceContext) (*model.ProviderResponse, error) {
 	account, region := scopeOf(target, s.scope)
+	if target == "" || (!strings.HasPrefix(target, "arn:") && !strings.Contains(target, "://")) {
+		if sa, sr, ok := servicecall.ScopeFromContext(ctx); ok {
+			if sa != "" {
+				account = sa
+			}
+			if sr != "" {
+				region = sr
+			}
+		}
+	}
 	src = mergeServiceSource(ctx, src)
 	if err := s.authorizeCall(ctx, service, action, params, account, region, src); err != nil {
 		return nil, err

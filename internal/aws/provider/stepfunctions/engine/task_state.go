@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/aws/provider/stepfunctions/asl"
+	"jaiscloud/internal/aws/servicecall"
 	sfnstore "jaiscloud/internal/aws/store/stepfunctions"
 )
 
@@ -135,6 +136,8 @@ func (e *ExecutionEngine) dispatchTask(ctx context.Context, execARN, resource st
 		paramsMap = make(map[string]any)
 	}
 
+	ctx = servicecall.WithSource(ctx, stateMachineARNFromExecution(execARN), arnAccountID(execARN), "states.amazonaws.com")
+
 	// For Lambda invocations, inject _function_name and _payload so that
 	// FunctionProvider.InvokeFunction can locate and call the right function.
 	if svcKey == "lambda:invoke" {
@@ -171,13 +174,8 @@ func extractLambdaFunctionName(arn string, params map[string]any) string {
 	}
 	// Legacy Lambda ARN: arn:aws:lambda:region:account:function:FunctionName
 	const fnMarker = ":function:"
-	if idx := strings.LastIndex(arn, fnMarker); idx >= 0 {
-		name := arn[idx+len(fnMarker):]
-		// Strip any qualifier suffix (e.g. :QUALIFIER or :version-number)
-		if col := strings.IndexByte(name, ':'); col >= 0 {
-			name = name[:col]
-		}
-		return name
+	if strings.Contains(arn, fnMarker) {
+		return arn
 	}
 	return ""
 }
@@ -238,9 +236,20 @@ func parseTaskResource(arn string) (key, modifier string, err error) {
 // waitForTaskCallback blocks until SendTaskSuccess/Failure is called for token.
 func (e *ExecutionEngine) waitForTaskCallback(ctx context.Context, token string, timeoutSec int) (any, error) {
 	ch := make(chan taskCallback, 1)
+	sourceARN := ""
+	if src, ok := servicecall.FromContext(ctx); ok {
+		sourceARN = src.SourceArn
+	}
 	e.tokenMu.Lock()
 	e.tokens[token] = ch
+	e.tokenARN[token] = sourceARN
 	e.tokenMu.Unlock()
+	defer func() {
+		e.tokenMu.Lock()
+		delete(e.tokens, token)
+		delete(e.tokenARN, token)
+		e.tokenMu.Unlock()
+	}()
 	defer func() {
 		e.tokenMu.Lock()
 		delete(e.tokens, token)
@@ -271,4 +280,25 @@ func generateToken() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func stateMachineARNFromExecution(execARN string) string {
+	idx := strings.LastIndex(execARN, ":execution:")
+	if idx < 0 {
+		return execARN
+	}
+	head := execARN[:idx]
+	rest := execARN[idx+len(":execution:"):]
+	if slash := strings.IndexByte(rest, ':'); slash >= 0 {
+		rest = rest[:slash]
+	}
+	return head + ":stateMachine:" + rest
+}
+
+func arnAccountID(arn string) string {
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) == 6 {
+		return parts[4]
+	}
+	return ""
 }

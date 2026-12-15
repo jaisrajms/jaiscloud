@@ -12,6 +12,7 @@ import (
 
 	"jaiscloud/internal/aws/provider/stepfunctions/asl"
 	"jaiscloud/internal/aws/provider/stepfunctions/engine"
+	"jaiscloud/internal/aws/servicecall"
 	sfnstore "jaiscloud/internal/aws/store/stepfunctions"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/logstream"
@@ -763,6 +764,15 @@ func (p *Provider) GetActivityTask(ctx context.Context, nr *model.NormalizedRequ
 	return provider.OK(map[string]any{"taskToken": "", "input": ""}), nil
 }
 
+// ResolveTaskTokenARN resolves an opaque task token to the state machine ARN
+// that issued it for request authorization.
+func (p *Provider) ResolveTaskTokenARN(token string) (string, error) {
+	if p == nil || p.engine == nil || token == "" {
+		return "", nil
+	}
+	return p.engine.ResolveTaskTokenARN(token), nil
+}
+
 func (p *Provider) SendTaskSuccess(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	token, _ := nr.Params["taskToken"].(string)
 	output, _ := nr.Params["output"].(string)
@@ -1104,7 +1114,21 @@ func (p *Provider) emitExecutionLogs(ctx context.Context, sm *sfnstore.StateMach
 	if idx := strings.LastIndex(execARN, ":"); idx >= 0 {
 		execName = execARN[idx+1:]
 	}
-	_ = p.logIngestor.InternalCreateLogGroup(ctx, logGroupName)
+	stateMachineARN := sm.ARN
+	account, region := "", ""
+	if parts := strings.SplitN(execARN, ":", 6); len(parts) == 6 {
+		region, account = parts[3], parts[4]
+	}
+	if parts := strings.SplitN(stateMachineARN, ":", 6); len(parts) == 6 {
+		if region == "" {
+			region = parts[3]
+		}
+		if account == "" {
+			account = parts[4]
+		}
+	}
+	logCtx := servicecall.WithSourceScope(ctx, stateMachineARN, account, region, "states.amazonaws.com")
+	_ = p.logIngestor.InternalCreateLogGroup(logCtx, logGroupName)
 	now := clock.Now().UnixMilli()
 	startDetails := map[string]any{
 		"input":        input,
@@ -1118,7 +1142,7 @@ func (p *Provider) emitExecutionLogs(ctx context.Context, sm *sfnstore.StateMach
 		{Timestamp: now, Message: buildSFNLogEvent("ExecutionStarted", startDetails)},
 		{Timestamp: now, Message: buildSFNLogEvent("Execution"+status, endDetails)},
 	}
-	_ = p.logIngestor.InternalPutEvents(ctx, logGroupName, execName, events)
+	_ = p.logIngestor.InternalPutEvents(logCtx, logGroupName, execName, events)
 }
 
 func buildSFNLogEvent(eventType string, details map[string]any) string {

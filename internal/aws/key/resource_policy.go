@@ -341,3 +341,29 @@ func decodeCiphertextBlob(b64 string) ([]byte, error) {
 	}
 	return blob, nil
 }
+
+// ResourceTagsForARN implements authz.ResourceTagLookup for KMS keys.
+func (p *KeyProvider) ResourceTagsForARN(ctx context.Context, resourceARN string) (map[string]string, error) {
+	if p == nil || p.store == nil {
+		return nil, nil
+	}
+	keyID, _, _, _, ok := parseKeyARN(resourceARN)
+	if !ok {
+		return nil, nil
+	}
+	e, err := p.store.GetKey(ctx, keyID)
+	if err != nil {
+		if errors.Is(err, ErrKeyNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(e.Tags) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(e.Tags))
+	for k, v := range e.Tags {
+		out[k] = v
+	}
+	return out, nil
+}

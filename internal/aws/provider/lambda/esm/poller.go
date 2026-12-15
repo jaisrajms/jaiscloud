@@ -207,8 +207,9 @@ func (p *Provider) processSQSBatch(ctx context.Context, msgs []InternalMessage, 
 	}
 
 	payload := buildSQSEventPayload(msgs, cfg.EventSourceArn, cfg.Cloud, cfg.Region)
-	_, invokeErr := p.invoker.InvokeInternal(ctx, invokerTarget(cfg), payload)
+	result, invokeErr := p.invoker.InvokeInternal(ctx, invokerTarget(cfg), payload)
 	if invokeErr == nil {
+		p.sendToSuccessDestination(ctx, cfg, msgs, result)
 		return true, nil
 	}
 	if model.IsOutage(invokeErr) {
@@ -324,7 +325,7 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 		// Build payload and invoke
 		payload := buildDynamoDBStreamsEventPayload(batch, esm.EventSourceArn, esm.Cloud, esm.Region)
 
-		_, invokeErr := p.invoker.InvokeInternal(poller.ctx, invokerTarget(esm), payload)
+		result, invokeErr := p.invoker.InvokeInternal(poller.ctx, invokerTarget(esm), payload)
 		if invokeErr != nil {
 			select {
 			case <-poller.ctx.Done():
@@ -339,6 +340,7 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 				continue
 			}
 			logger.Warn("esm: Lambda invocation failed for DDB stream", "err", invokeErr)
+			p.sendToFailureDestination(poller.ctx, esm, nil, invokeErr)
 			current.ConsecutiveErrors++
 			current.LastProcessingResult = "PROBLEM: " + invokeErr.Error()
 
@@ -358,6 +360,7 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 			logger.Info("esm: service reachable again")
 		}
 
+		p.sendToSuccessDestinationPayload(poller.ctx, esm, result)
 		// Success: advance cursor to last processed record
 		lastRecord := batch[len(batch)-1]
 		cursor = lastRecord.SequenceNumber

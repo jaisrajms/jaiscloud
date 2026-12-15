@@ -89,12 +89,10 @@ func (d *Dispatcher) Send(ctx context.Context, t Target, envelope map[string]any
 	}
 
 	sendErr := d.route(ctx, t, payload)
-	sourceARN := t.SourceArn
-	if sourceARN == "" {
-		sourceARN = t.Arn
-	}
+	sourceARN := sourceARNForTarget(t)
 	if sendErr != nil && t.DeadLetterConfig.Arn != "" {
-		dlqErr := d.sqs.InternalSend(ctx, t.DeadLetterConfig.Arn, string(payload), nil, queue.SourceContext{
+		dlqCtx := servicecall.WithSource(ctx, sourceARN, arnAccount(sourceARN), "events.amazonaws.com")
+		dlqErr := d.sqs.InternalSend(dlqCtx, t.DeadLetterConfig.Arn, string(payload), nil, queue.SourceContext{
 			SourceArn:        sourceARN,
 			SourceAccount:    arnAccount(sourceARN),
 			ServicePrincipal: "events.amazonaws.com",
@@ -106,23 +104,31 @@ func (d *Dispatcher) Send(ctx context.Context, t Target, envelope map[string]any
 	return sendErr
 }
 
+func sourceARNForTarget(t Target) string {
+	if t.SourceArn != "" {
+		return t.SourceArn
+	}
+	return t.Arn
+}
+
+func serviceCallContext(ctx context.Context, t Target, servicePrincipal string) context.Context {
+	sourceARN := sourceARNForTarget(t)
+	return servicecall.WithSource(ctx, sourceARN, arnAccount(sourceARN), servicePrincipal)
+}
+
 func (d *Dispatcher) route(ctx context.Context, t Target, payload []byte) error {
 	arn := t.Arn
 	switch {
 	case strings.Contains(arn, ":sqs:"):
-		sourceARN := t.SourceArn
-		if sourceARN == "" {
-			sourceARN = t.Arn
-		}
-		return d.deliverSQSSource(ctx, arn, sourceARN, string(payload))
+		return d.deliverSQSSource(ctx, arn, sourceARNForTarget(t), string(payload))
 	case strings.Contains(arn, ":sns:"):
 		return d.deliverSNS(ctx, t, arn, payload)
 	case strings.Contains(arn, ":lambda:"):
-		return d.deliverLambda(ctx, arn, payload)
+		return d.deliverLambda(ctx, t, arn, payload)
 	case strings.Contains(arn, ":logs:"):
-		return d.deliverLogs(ctx, arn, payload)
+		return d.deliverLogs(ctx, t, arn, payload)
 	case strings.Contains(arn, ":events:"):
-		return d.deliverEventBus(ctx, arn, payload)
+		return d.deliverEventBus(ctx, t, arn, payload)
 	case strings.Contains(arn, ":execute-api:"):
 		return d.deliverAPIGW(ctx, t, payload)
 	case strings.Contains(arn, "events.amazonaws.com/v1/connections/"):
@@ -178,15 +184,16 @@ func arnAccount(arn string) string {
 	return ""
 }
 
-func (d *Dispatcher) deliverLambda(ctx context.Context, arn string, payload []byte) error {
+func (d *Dispatcher) deliverLambda(ctx context.Context, t Target, arn string, payload []byte) error {
 	if d.fn == nil {
 		return nil
 	}
-	_, err := d.fn.InternalInvoke(ctx, arn, payload, "Event")
+	invokeCtx := serviceCallContext(ctx, t, "events.amazonaws.com")
+	_, err := d.fn.InternalInvoke(invokeCtx, arn, payload, "Event")
 	return err
 }
 
-func (d *Dispatcher) deliverLogs(ctx context.Context, arn string, payload []byte) error {
+func (d *Dispatcher) deliverLogs(ctx context.Context, t Target, arn string, payload []byte) error {
 	if d.logs == nil {
 		return nil
 	}
@@ -199,10 +206,11 @@ func (d *Dispatcher) deliverLogs(ctx context.Context, arn string, payload []byte
 	if logGroupName == "" {
 		return fmt.Errorf("targets: cannot parse log group from ARN %q", arn)
 	}
-	return d.logs.InternalPutLogEvents(ctx, logGroupName, "eventbridge", []string{string(payload)})
+	logsCtx := serviceCallContext(ctx, t, "events.amazonaws.com")
+	return d.logs.InternalPutLogEvents(logsCtx, logGroupName, "eventbridge", []string{string(payload)})
 }
 
-func (d *Dispatcher) deliverEventBus(ctx context.Context, arn string, payload []byte) error {
+func (d *Dispatcher) deliverEventBus(ctx context.Context, t Target, arn string, payload []byte) error {
 	if d.eb == nil {
 		return nil
 	}
@@ -214,7 +222,13 @@ func (d *Dispatcher) deliverEventBus(ctx context.Context, arn string, payload []
 		"Detail":       string(payload),
 		"EventBusName": arn,
 	}
-	return d.eb.InternalPutEvents(ctx, []map[string]any{entry})
+	ebCtx := serviceCallContext(ctx, t, "events.amazonaws.com")
+	if parts := strings.SplitN(arn, ":", 6); len(parts) == 6 {
+		if parts[4] != "" || parts[3] != "" {
+			ebCtx = servicecall.WithTargetScope(ebCtx, parts[4], parts[3])
+		}
+	}
+	return d.eb.InternalPutEvents(ebCtx, []map[string]any{entry})
 }
 
 func (d *Dispatcher) deliverAPIGW(ctx context.Context, t Target, payload []byte) error {

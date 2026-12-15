@@ -56,6 +56,10 @@ type Request struct {
 	// ResourceAccount optionally identifies the owning account of the primary
 	// resource (for example an S3 bucket owner) for ResourceAccount keys.
 	ResourceAccount string
+
+	// S3ObjectTags/S3BucketTags carry split S3 tag maps for S3 condition keys.
+	S3ObjectTags map[string]string
+	S3BucketTags map[string]string
 }
 
 // RequestFromNormalized adapts a decoded NormalizedRequest (and optional raw

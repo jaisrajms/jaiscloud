@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/aws/authz"
+	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
 	lambdaexec "jaiscloud/internal/executor/awslambda"
@@ -91,9 +92,14 @@ func (p *FunctionProvider) AsyncQueue() *AsyncQueue {
 	return p.asyncQueue
 }
 
-// SetAsyncSQSSend wires the SQS DLQ sender into the async queue.
+// SetAsyncSQSSend wires the SQS/DLQ sender into the async queue.
 func (p *FunctionProvider) SetAsyncSQSSend(fn asyncQueueSQSSend) {
 	p.asyncQueue.sqsSend = fn
+}
+
+// SetAsyncSuccessSend wires the separate OnSuccess destination sender.
+func (p *FunctionProvider) SetAsyncSuccessSend(fn asyncQueueSQSSend) {
+	p.asyncQueue.successSend = fn
 }
 
 // fieldAllowed evaluates a returnedOnlyIf response-field gate. With IAM
@@ -1074,6 +1080,12 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	}
 	invCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	fnARN := cfg.FunctionArn
+	fnAccount, fnRegion := nr.AccountID, nr.Region
+	if parts := strings.SplitN(fnARN, ":", 6); len(parts) == 6 {
+		fnRegion, fnAccount = parts[3], parts[4]
+	}
+	invCtx = servicecall.WithSourceScope(invCtx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
 
 	logType := strParam(nr.Params, "_log_type")
 
@@ -1135,13 +1147,14 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 		logGroupName := "/aws/lambda/" + cfg.FunctionName
 		date := clock.RealNow().Format("2006/01/02")
 		logStreamName := fmt.Sprintf("%s/[$LATEST]%s", date, requestID)
-		_ = p.logsAPI.InternalCreateLogGroup(ctx, logGroupName)
+		logCtx := servicecall.WithSourceScope(ctx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
+		_ = p.logsAPI.InternalCreateLogGroup(logCtx, logGroupName)
 		events := make([]logstream.Event, len(platformLines))
 		now := clock.RealNow().UnixMilli()
 		for i, line := range platformLines {
 			events[i] = logstream.Event{Timestamp: now, Message: line}
 		}
-		_ = p.logsAPI.InternalPutEvents(ctx, logGroupName, logStreamName, events)
+		_ = p.logsAPI.InternalPutEvents(logCtx, logGroupName, logStreamName, events)
 	}
 
 	respData := map[string]any{"_payload": result.Payload}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/aws/provider/events/pattern"
+	"jaiscloud/internal/aws/servicecall"
 	sqsstore "jaiscloud/internal/aws/store/sqs"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/events"
@@ -1071,11 +1072,11 @@ func (p *SNSProvider) deliverToLambda(ctx context.Context, subArn, tArn, message
 	if p.invoker == nil {
 		return nil
 	}
-	// Extract bare function name from ARN or use as-is.
+	ctx = servicecall.WithSource(ctx, tArn, arnAccount(tArn), "sns.amazonaws.com")
+	// Preserve the full target ARN when present so cross-account and
+	// non-default-region targets resolve against their own scope; bare names
+	// still resolve through the provider's unscoped lookup.
 	fnName := functionName
-	if parts := strings.Split(functionName, ":"); len(parts) >= 7 {
-		fnName = parts[6]
-	}
 	record := map[string]any{
 		"EventSource":          "aws:sns",
 		"EventVersion":         "1.0",

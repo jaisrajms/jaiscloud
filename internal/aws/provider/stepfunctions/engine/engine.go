@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/aws/provider/stepfunctions/asl"
+	"jaiscloud/internal/aws/servicecall"
 	sfnstore "jaiscloud/internal/aws/store/stepfunctions"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/logstream"
@@ -34,8 +35,9 @@ type ExecutionEngine struct {
 	running map[string]context.CancelFunc // execARN → cancel
 
 	// task tokens: token → channel that unblocks when SendTaskSuccess/Failure called
-	tokenMu sync.Mutex
-	tokens  map[string]chan taskCallback
+	tokenMu  sync.Mutex
+	tokens   map[string]chan taskCallback
+	tokenARN map[string]string
 
 	wg sync.WaitGroup
 }
@@ -57,6 +59,7 @@ func New(store *sfnstore.MemoryStepFunctionsStore, dispatcher provider.ServiceDi
 		dispatcher: dispatcher,
 		running:    make(map[string]context.CancelFunc),
 		tokens:     make(map[string]chan taskCallback),
+		tokenARN:   make(map[string]string),
 	}
 }
 
@@ -108,6 +111,13 @@ func (e *ExecutionEngine) Stop(execARN, errCode, cause string) {
 		})
 	}
 	cancel()
+}
+
+// ResolveTaskTokenARN returns the state machine ARN a task token belongs to.
+func (e *ExecutionEngine) ResolveTaskTokenARN(token string) string {
+	e.tokenMu.Lock()
+	defer e.tokenMu.Unlock()
+	return e.tokenARN[token]
 }
 
 // SendTaskSuccess unblocks a .waitForTaskToken task with output.
@@ -403,7 +413,15 @@ func (e *ExecutionEngine) emitExecutionLogs(execARN, input, output, status strin
 	if idx := strings.LastIndex(execARN, ":"); idx >= 0 {
 		execName = execARN[idx+1:]
 	}
-	ctx := context.Background()
+	stateMachineARN := exec.StateMachineARN
+	if stateMachineARN == "" {
+		stateMachineARN = sm.ARN
+	}
+	account, region := "", ""
+	if parts := strings.SplitN(execARN, ":", 6); len(parts) == 6 {
+		region, account = parts[3], parts[4]
+	}
+	ctx := servicecall.WithSourceScope(context.Background(), stateMachineARN, account, region, "states.amazonaws.com")
 	_ = e.logIngestor.InternalCreateLogGroup(ctx, logGroupName)
 
 	startMs := exec.StartDate.UnixMilli()

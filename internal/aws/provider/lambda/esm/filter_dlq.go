@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/aws/provider/events/pattern"
+	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/clock"
 )
 
@@ -45,6 +46,7 @@ type dlqRecord struct {
 	Version         string             `json:"version"`
 	Timestamp       string             `json:"timestamp"`
 	SqsBatchInfo    *dlqSQSBatchInfo   `json:"SqsBatchInfo,omitempty"`
+	Payload         string             `json:"payload,omitempty"`
 }
 
 type dlqRequestContext struct {
@@ -66,9 +68,7 @@ type dlqSQSMessage struct {
 	Body          string `json:"body"`
 }
 
-// buildDLQRecord constructs the DLQ record envelope.
-func buildDLQRecord(functionARN string, msgs []InternalMessage, invokeErr error) dlqRecord {
-	_ = invokeErr // error message could be added to responseContext in future
+func buildDestinationRecord(functionARN, condition string, msgs []InternalMessage, responsePayload []byte) dlqRecord {
 	items := make([]dlqSQSMessage, len(msgs))
 	for i, m := range msgs {
 		items[i] = dlqSQSMessage{
@@ -80,13 +80,20 @@ func buildDLQRecord(functionARN string, msgs []InternalMessage, invokeErr error)
 	return dlqRecord{
 		RequestContext: dlqRequestContext{
 			FunctionARN: functionARN,
-			Condition:   "RetryAttemptsExhausted",
+			Condition:   condition,
 		},
 		ResponseContext: dlqResponseContext{StatusCode: 200},
 		Version:         "1.0",
 		Timestamp:       clock.Now().Format(time.RFC3339),
 		SqsBatchInfo:    &dlqSQSBatchInfo{Messages: items},
+		Payload:         string(responsePayload),
 	}
+}
+
+// buildDLQRecord constructs the DLQ record envelope.
+func buildDLQRecord(functionARN string, msgs []InternalMessage, invokeErr error) dlqRecord {
+	_ = invokeErr
+	return buildDestinationRecord(functionARN, "RetryAttemptsExhausted", msgs, nil)
 }
 
 // sendToFailureDestination delivers failed messages to the configured DLQ/SNS.
@@ -95,33 +102,92 @@ func (p *Provider) sendToFailureDestination(ctx context.Context, esm EventSource
 	if dest == "" {
 		return
 	}
-	if p.sqsSender == nil {
-		p.logger.Warn("esm: DLQ destination configured but no SQS sender wired", "destination", dest)
-		return
-	}
-
 	rec := buildDLQRecord(esm.FunctionArn, msgs, invokeErr)
 	body, err := json.Marshal(rec)
 	if err != nil {
 		p.logger.Error("esm: failed to marshal DLQ record", "err", err)
 		return
 	}
+	p.sendToDestination(ctx, esm, dest, string(body))
+}
 
+// sendToSuccessDestination delivers successfully processed messages to the
+// mapping's OnSuccess destination (SQS or SNS), with its own Success condition
+// and response payload.
+func (p *Provider) sendToSuccessDestination(ctx context.Context, esm EventSourceMapping, msgs []InternalMessage, output ...[]byte) {
+	dest := esm.DestinationConfig.OnSuccess.Destination
+	if dest == "" {
+		return
+	}
+	var resp []byte
+	if len(output) > 0 {
+		resp = output[0]
+	}
+	body, err := json.Marshal(buildDestinationRecord(esm.FunctionArn, "Success", msgs, resp))
+	if err != nil {
+		p.logger.Error("esm: failed to marshal success destination record", "err", err)
+		return
+	}
+	p.sendToDestination(ctx, esm, dest, string(body))
+}
+
+// sendToSuccessDestinationPayload delivers a raw response payload to the
+// mapping's OnSuccess destination (used by the DynamoDB Streams poller).
+func (p *Provider) sendToSuccessDestinationPayload(ctx context.Context, esm EventSourceMapping, payload []byte) {
+	dest := esm.DestinationConfig.OnSuccess.Destination
+	if dest == "" {
+		return
+	}
+	body, err := json.Marshal(buildDestinationRecord(esm.FunctionArn, "Success", nil, payload))
+	if err != nil {
+		p.logger.Error("esm: failed to marshal success destination record", "err", err)
+		return
+	}
+	p.sendToDestination(ctx, esm, dest, string(body))
+}
+
+func (p *Provider) sendToDestination(ctx context.Context, esm EventSourceMapping, dest, body string) {
+	if dest == "" {
+		return
+	}
+	if p.sqsSender == nil && p.snsPublisher == nil {
+		p.logger.Warn("esm: destination configured but no sender wired", "destination", dest)
+		return
+	}
+	mappingARN := esmResourceARN(esm)
+	sourceCtx := servicecall.WithSource(ctx, mappingARN, esm.AccountID, "lambda.amazonaws.com")
 	if isSQSARN(dest) {
-		mappingARN := esmResourceARN(esm)
-		if err := p.sqsSender.InternalSend(ctx, dest, string(body), nil, SQSSourceContext{
+		if p.sqsSender == nil {
+			p.logger.Warn("esm: SQS destination configured but no SQS sender wired", "destination", dest)
+			return
+		}
+		if err := p.sqsSender.InternalSend(sourceCtx, dest, body, nil, SQSSourceContext{
 			SourceArn:        mappingARN,
 			SourceAccount:    esm.AccountID,
 			ServicePrincipal: "lambda.amazonaws.com",
 		}); err != nil {
-			p.logger.Warn("esm: failed to send to DLQ", "destination", dest, "err", err)
+			p.logger.Warn("esm: failed to send to SQS destination", "destination", dest, "err", err)
 		}
-	} else {
-		p.logger.Warn("esm: unsupported DLQ destination type (SNS not yet implemented)", "destination", dest)
+		return
 	}
+	if isSNSARN(dest) {
+		if p.snsPublisher == nil {
+			p.logger.Warn("esm: SNS destination configured but no SNS publisher wired", "destination", dest)
+			return
+		}
+		if err := p.snsPublisher.InternalPublishRaw(sourceCtx, dest, body); err != nil {
+			p.logger.Warn("esm: failed to send to SNS destination", "destination", dest, "err", err)
+		}
+		return
+	}
+	p.logger.Warn("esm: unsupported destination type", "destination", dest)
 }
 
 // isSQSARN returns true if the ARN looks like an SQS ARN.
 func isSQSARN(arn string) bool {
 	return strings.HasPrefix(arn, "arn:") && strings.Contains(arn, ":sqs:")
+}
+
+func isSNSARN(arn string) bool {
+	return strings.HasPrefix(arn, "arn:") && strings.Contains(arn, ":sns:")
 }

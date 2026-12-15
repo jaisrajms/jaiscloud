@@ -53,16 +53,17 @@ type Resolver struct {
 
 	// Optional service-store resolvers for aliases/names that cannot be mapped
 	// from the request alone.
-	KMSKeyResolver         KMSKeyResolver
-	CiphertextKeyResolver  CiphertextKeyResolver
-	KMSGrantKeyResolver    KMSGrantKeyResolver
-	SecretResolver         SecretARNResolver
-	IAMResolver            IAMEntityResolver
-	IAMSLRResolver         IAMServiceLinkedRoleResolver
-	IAMDeletionResolver    IAMDeletionTaskResolver
-	QueueResolver          QueueResolver
-	KinesisStreamResolver  StreamARNResolver
-	DynamoDBStreamResolver StreamARNResolver
+	KMSKeyResolver             KMSKeyResolver
+	CiphertextKeyResolver      CiphertextKeyResolver
+	KMSGrantKeyResolver        KMSGrantKeyResolver
+	SecretResolver             SecretARNResolver
+	IAMResolver                IAMEntityResolver
+	IAMSLRResolver             IAMServiceLinkedRoleResolver
+	IAMDeletionResolver        IAMDeletionTaskResolver
+	QueueResolver              QueueResolver
+	KinesisStreamResolver      StreamARNResolver
+	DynamoDBStreamResolver     StreamARNResolver
+	StepFunctionsTokenResolver TaskTokenResolver
 
 	resourceHooks map[string]ResourceHook
 }
@@ -234,24 +235,25 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 	// unchanged, but keeping the structure simple costs nothing).
 	members = res.Members
 	rctx := ResourceContext{
-		Context:                ctx,
-		Request:                &input,
-		Members:                members,
-		Service:                input.Service,
-		Namespace:              res.Namespace,
-		Operation:              res.Operation,
-		Mapping:                mapping,
-		MatchedRoute:           route,
-		KMSKeyResolver:         r.KMSKeyResolver,
-		CiphertextKeyResolver:  r.CiphertextKeyResolver,
-		KMSGrantKeyResolver:    r.KMSGrantKeyResolver,
-		SecretResolver:         r.SecretResolver,
-		IAMResolver:            r.IAMResolver,
-		IAMSLRResolver:         r.IAMSLRResolver,
-		IAMDeletionResolver:    r.IAMDeletionResolver,
-		QueueResolver:          r.QueueResolver,
-		KinesisStreamResolver:  r.KinesisStreamResolver,
-		DynamoDBStreamResolver: r.DynamoDBStreamResolver,
+		Context:                    ctx,
+		Request:                    &input,
+		Members:                    members,
+		Service:                    input.Service,
+		Namespace:                  res.Namespace,
+		Operation:                  res.Operation,
+		Mapping:                    mapping,
+		MatchedRoute:               route,
+		KMSKeyResolver:             r.KMSKeyResolver,
+		CiphertextKeyResolver:      r.CiphertextKeyResolver,
+		KMSGrantKeyResolver:        r.KMSGrantKeyResolver,
+		SecretResolver:             r.SecretResolver,
+		IAMResolver:                r.IAMResolver,
+		IAMSLRResolver:             r.IAMSLRResolver,
+		IAMDeletionResolver:        r.IAMDeletionResolver,
+		QueueResolver:              r.QueueResolver,
+		KinesisStreamResolver:      r.KinesisStreamResolver,
+		DynamoDBStreamResolver:     r.DynamoDBStreamResolver,
+		StepFunctionsTokenResolver: r.StepFunctionsTokenResolver,
 	}
 	var resolved []ResolvedResource
 	handled := false

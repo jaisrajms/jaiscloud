@@ -18,6 +18,7 @@ import (
 	"jaiscloud/internal/aws/provider/events/scheduler"
 	"jaiscloud/internal/aws/provider/events/targets"
 	"jaiscloud/internal/aws/provider/events/transform"
+	"jaiscloud/internal/aws/servicecall"
 	sqsstore "jaiscloud/internal/aws/store/sqs"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/events"
@@ -123,7 +124,10 @@ func (p *EventBridgeProvider) OnRestore(ctx context.Context) error {
 }
 
 // InternalPutEvents delivers events into the rule-matching pipeline from other services.
+// The account/region scope comes from the authenticated request or service-call
+// source context; entry-supplied Account/Region fields are untrusted and ignored.
 func (p *EventBridgeProvider) InternalPutEvents(ctx context.Context, entries []map[string]any) error {
+	account, region, _ := servicecall.ScopeFromContext(ctx)
 	for _, em := range entries {
 		var detail any = em["Detail"]
 		if s, ok := em["Detail"].(string); ok {
@@ -138,8 +142,8 @@ func (p *EventBridgeProvider) InternalPutEvents(ctx context.Context, entries []m
 			"source":      em["Source"],
 			"detail-type": em["DetailType"],
 			"detail":      detail,
-			"account":     "",
-			"region":      "",
+			"account":     account,
+			"region":      region,
 			"time":        clock.Now().Format(time.RFC3339),
 		}
 		p.deliverEvent(ctx, envelope)
@@ -1762,6 +1766,16 @@ func (p *EventBridgeProvider) putEventsInternal(ctx context.Context, nr *model.N
 			}
 		}
 	}
+	account, region := nr.AccountID, nr.Region
+	if sa, sr, ok := servicecall.ScopeFromContext(ctx); ok {
+		if sa != "" {
+			account = sa
+		}
+		if sr != "" {
+			region = sr
+		}
+	}
+	ctx = servicecall.WithTargetScope(ctx, account, region)
 	if err := p.InternalPutEvents(ctx, entries); err != nil {
 		return nil, err
 	}

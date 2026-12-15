@@ -3,8 +3,10 @@ package policy
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // StatementMatch records a policy statement that matched a request.
@@ -60,11 +62,6 @@ type Request struct {
 	// addition to the normal evaluation, for services such as KMS whose key
 	// policy must permit the caller.
 	RequireResourceAllow bool
-	// RequireIdentityForAccountDelegation requires an identity-based grant
-	// when a same-account resource policy only delegates to the caller's
-	// account/root (as KMS key policies do), rather than naming the caller
-	// directly.
-	RequireIdentityForAccountDelegation bool
 }
 
 // IdentityPolicies holds the policies collected for an IAM principal. Group
@@ -110,11 +107,36 @@ type ResourceOwnerProvider interface {
 }
 
 // NoOpSCP is an SCP provider that performs no evaluation. Use it (or leave the
-// hook nil) while Organizations is out of scope.
-type NoOpSCP struct{}
+// hook nil) while Organizations is out of scope. When a Logger is supplied (or
+// when NewNoOpSCP is used) the skipped SCP evaluation is logged once so the
+// out-of-scope behavior is explicit rather than silent.
+type NoOpSCP struct {
+	Logger *slog.Logger
+	logged *sync.Once
+}
+
+// NewNoOpSCP returns an explicit-logging no-op SCP hook.
+func NewNoOpSCP(logger *slog.Logger) *NoOpSCP {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &NoOpSCP{Logger: logger, logged: &sync.Once{}}
+}
 
 // EvaluateSCP implements SCPProvider.
-func (NoOpSCP) EvaluateSCP(context.Context, Request) (SCPDecision, error) {
+func (s NoOpSCP) EvaluateSCP(context.Context, Request) (SCPDecision, error) {
+	log := func() {
+		logger := s.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Info("aws: IAM service control policy (SCP) hook is a no-op; AWS Organizations is not modelled, SCP evaluation skipped")
+	}
+	if s.logged != nil {
+		s.logged.Do(log)
+	} else {
+		log()
+	}
 	return SCPDecision{Evaluated: false}, nil
 }
 
@@ -215,11 +237,13 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 	}
 
 	type groupResult struct {
-		allow       *StatementMatch
-		deny        *StatementMatch
-		err         *statementError
-		match       []StatementMatch
-		allowDirect bool
+		allow           *StatementMatch
+		deny            *StatementMatch
+		err             *statementError
+		match           []StatementMatch
+		allowDirect     bool
+		allowDelegated  bool
+		hasNonDelegated bool
 	}
 	scan := func(policies []Policy, class PolicyClass, requirePrincipal bool) groupResult {
 		var result groupResult
@@ -264,12 +288,26 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 					result.deny = &mCopy
 					return result
 				}
-				if result.allow == nil {
+				directGrant, accountDelegated := false, false
+				if class == ClassResource {
+					directGrant, accountDelegated = classifyResourceAllow(stmt, req.Principal)
+					// KMS key policies with a wildcard principal delegate to account
+					// identity policies; a specific caller/principal grant is direct.
+					if strings.EqualFold(req.Service, "kms") && kmsWildcardPrincipal(stmt) {
+						directGrant = false
+						accountDelegated = true
+					}
+					if directGrant || isDirectResourceGrant(stmt, req.Principal) {
+						result.allowDirect = true
+					}
+					if !accountDelegated {
+						result.hasNonDelegated = true
+					}
+				}
+				if result.allow == nil || (result.allowDelegated && !accountDelegated) {
 					mCopy := m
 					result.allow = &mCopy
-				}
-				if class == ClassResource && isDirectResourceGrant(stmt, req.Principal) {
-					result.allowDirect = true
+					result.allowDelegated = accountDelegated
 				}
 			}
 		}
@@ -426,7 +464,8 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 			MissingContextKeys: missingKeys(missing),
 		}
 	}
-	if resourceAllowed && !(req.RequireIdentityForAccountDelegation && !resourceRes.allowDirect && !grantAllow) {
+	accountDelegation := resourceAllowed && resourceRes.allowDelegated && !resourceRes.hasNonDelegated
+	if resourceAllowed && !accountDelegation {
 		return Decision{
 			Allowed:            true,
 			EvalDecision:       "allowed",
@@ -436,6 +475,9 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 			MatchedStatements:  matched,
 			MissingContextKeys: missingKeys(missing),
 		}
+	}
+	if accountDelegation {
+		return implicitDeny(fmt.Sprintf("no identity-based or resource-based policy allows the %s action: resource-based policy delegates to the account and requires an identity-based policy allow", req.Action), resourceRes.allow.PolicyIdentityPtr(), resourceRes.allow, matched, missingKeys(missing))
 	}
 	return implicitDeny("no identity-based or resource-based policy allows the request", nil, nil, matched, missingKeys(missing))
 }
@@ -612,4 +654,19 @@ func normalizeLogsGroupARN(value string) (string, bool) {
 	}
 	value = strings.TrimSuffix(value, ":*")
 	return value, true
+}
+
+func kmsWildcardPrincipal(stmt Statement) bool {
+	if stmt.Principal == nil {
+		return false
+	}
+	if stmt.Principal.Any {
+		return true
+	}
+	for _, entry := range stmt.Principal.AWS {
+		if entry == "*" {
+			return true
+		}
+	}
+	return false
 }
