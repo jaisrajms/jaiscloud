@@ -37,54 +37,212 @@ type s3Grantee struct {
 }
 
 func resolveACL(cannedACL, ownerID string) string {
+	return resolveACLWithBucketOwner(cannedACL, ownerID, ownerID)
+}
+
+// resolveACLWithBucketOwner builds an ACL for a canned ACL. ownerID is the
+// object/bucket owner and bucketOwnerID is the bucket owner account (the
+// bucket-owner-read / bucket-owner-full-control grants target the bucket owner,
+// which may differ from the uploader in cross-account writes).
+func resolveACLWithBucketOwner(cannedACL, ownerID, bucketOwnerID string) string {
 	if ownerID == "" {
 		ownerID = "owner"
 	}
+	if bucketOwnerID == "" {
+		bucketOwnerID = ownerID
+	}
 	acl := s3ACL{Owner: s3ACLOwner{ID: ownerID, DisplayName: ownerID}}
+	ownerFull := s3Grant{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}}
 	switch cannedACL {
 	case "public-read":
 		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+			ownerFull,
 			{Permission: "READ", Grantee: s3Grantee{Type: "Group", URI: "http://acs.amazonaws.com/groups/global/AllUsers"}},
 		}
 	case "public-read-write":
 		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+			ownerFull,
 			{Permission: "READ", Grantee: s3Grantee{Type: "Group", URI: "http://acs.amazonaws.com/groups/global/AllUsers"}},
 			{Permission: "WRITE", Grantee: s3Grantee{Type: "Group", URI: "http://acs.amazonaws.com/groups/global/AllUsers"}},
 		}
 	case "authenticated-read":
 		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+			ownerFull,
 			{Permission: "READ", Grantee: s3Grantee{Type: "Group", URI: "http://acs.amazonaws.com/groups/global/AuthenticatedUsers"}},
 		}
 	case "bucket-owner-read":
-		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
-			{Permission: "READ", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+		acl.Grants = []s3Grant{ownerFull}
+		if bucketOwnerID != ownerID {
+			acl.Grants = append(acl.Grants, s3Grant{Permission: "READ", Grantee: s3Grantee{Type: "CanonicalUser", ID: bucketOwnerID}})
 		}
 	case "bucket-owner-full-control":
-		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+		acl.Grants = []s3Grant{ownerFull}
+		if bucketOwnerID != ownerID {
+			acl.Grants = append(acl.Grants, s3Grant{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: bucketOwnerID}})
 		}
 	case "aws-exec-read":
 		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+			ownerFull,
 			{Permission: "READ", Grantee: s3Grantee{Type: "CanonicalUser", ID: "ec2"}},
 		}
 	case "log-delivery-write":
 		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+			ownerFull,
 			{Permission: "WRITE", Grantee: s3Grantee{Type: "Group", URI: "http://acs.amazonaws.com/groups/s3/LogDelivery"}},
 			{Permission: "READ_ACP", Grantee: s3Grantee{Type: "Group", URI: "http://acs.amazonaws.com/groups/s3/LogDelivery"}},
 		}
 	default: // "private" or ""
-		acl.Grants = []s3Grant{
-			{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}},
+		acl.Grants = []s3Grant{ownerFull}
+	}
+	raw, _ := json.Marshal(acl)
+	return string(raw)
+}
+
+// resolveACLFromGrants builds an ACL with the owner's full control plus the
+// explicitly requested grants (x-amz-grant-* headers / form fields).
+func resolveACLFromGrants(grants []s3Grant, ownerID string) string {
+	if ownerID == "" {
+		ownerID = "owner"
+	}
+	acl := s3ACL{
+		Owner:  s3ACLOwner{ID: ownerID, DisplayName: ownerID},
+		Grants: []s3Grant{{Permission: "FULL_CONTROL", Grantee: s3Grantee{Type: "CanonicalUser", ID: ownerID}}},
+	}
+	for _, g := range grants {
+		duplicate := false
+		for _, existing := range acl.Grants {
+			if existing.Permission == g.Permission && existing.Grantee == g.Grantee {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			acl.Grants = append(acl.Grants, g)
 		}
 	}
 	raw, _ := json.Marshal(acl)
 	return string(raw)
+}
+
+type aclGrantHeader struct {
+	header     string
+	param      string
+	permission string
+}
+
+var aclGrantHeaders = []aclGrantHeader{
+	{"x-amz-grant-read", "_grant_read", "READ"},
+	{"x-amz-grant-write", "_grant_write", "WRITE"},
+	{"x-amz-grant-read-acp", "_grant_read_acp", "READ_ACP"},
+	{"x-amz-grant-write-acp", "_grant_write_acp", "WRITE_ACP"},
+	{"x-amz-grant-full-control", "_grant_full_control", "FULL_CONTROL"},
+}
+
+// aclGrantsForRequest parses x-amz-grant-* headers (or their codec/form
+// parameter form) into ACL grants.
+func aclGrantsForRequest(nr *model.NormalizedRequest) ([]s3Grant, error) {
+	if nr == nil {
+		return nil, nil
+	}
+	var out []s3Grant
+	for _, h := range aclGrantHeaders {
+		raw := ""
+		if nr.Params != nil {
+			if v, ok := nr.Params[h.param].(string); ok {
+				raw = v
+			}
+		}
+		if raw == "" && nr.Raw != nil && nr.Raw.Header != nil {
+			raw = nr.Raw.Header.Get(h.header)
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		grants, err := parseGrantHeader(raw, h.permission)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, grants...)
+	}
+	return out, nil
+}
+
+func parseGrantHeader(raw, permission string) ([]s3Grant, error) {
+	var parts []string
+	var current strings.Builder
+	inQuote := byte(0)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case inQuote != 0:
+			if c == inQuote {
+				inQuote = 0
+			} else {
+				current.WriteByte(c)
+			}
+		case c == '"' || c == '\'':
+			inQuote = c
+		case c == ',':
+			parts = append(parts, current.String())
+			current.Reset()
+		default:
+			current.WriteByte(c)
+		}
+	}
+	if inQuote != 0 {
+		return nil, fmt.Errorf("unterminated quote in grant header")
+	}
+	parts = append(parts, current.String())
+	var out []s3Grant
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		eq := strings.IndexByte(part, '=')
+		if eq <= 0 {
+			return nil, fmt.Errorf("invalid grant header segment %q", part)
+		}
+		kind := strings.ToLower(strings.TrimSpace(part[:eq]))
+		value := strings.TrimSpace(part[eq+1:])
+		if value == "" {
+			return nil, fmt.Errorf("empty grant header value")
+		}
+		switch kind {
+		case "id":
+			out = append(out, s3Grant{Permission: permission, Grantee: s3Grantee{Type: "CanonicalUser", ID: value}})
+		case "uri":
+			out = append(out, s3Grant{Permission: permission, Grantee: s3Grantee{Type: "Group", URI: value}})
+		case "emailaddress":
+			return nil, fmt.Errorf("emailAddress grants are not supported")
+		default:
+			return nil, fmt.Errorf("unsupported grant header grantee %q", kind)
+		}
+	}
+	return out, nil
+}
+
+func s3ACLGrantsPublic(grants []s3Grant) bool {
+	for _, g := range grants {
+		if strings.EqualFold(g.Grantee.Type, "Group") {
+			uri := strings.ToLower(g.Grantee.URI)
+			if strings.Contains(uri, "/global/allusers") || strings.Contains(uri, "/global/authenticatedusers") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func aclOwnerID(rawACL, fallback string) string {
+	if acl, ok := parseStoredACL(rawACL); ok && acl.Owner.ID != "" {
+		return acl.Owner.ID
+	}
+	if fallback == "" {
+		return "owner"
+	}
+	return fallback
 }
 
 func aclToResponseData(aclJSON, ownerID string) map[string]any {
@@ -128,11 +286,28 @@ func (p *ObjectProvider) GetBucketAcl(ctx context.Context, nr *model.NormalizedR
 func (p *ObjectProvider) PutBucketAcl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	cannedACL := strParam(nr.Params, "_acl")
+	bodyForACL, _ := nr.Params["_body"].([]byte)
 
+	grants, grantErr := aclGrantsForRequest(nr)
+	if grantErr != nil {
+		return nil, model.NewProviderError("InvalidArgument", grantErr.Error(), 400)
+	}
+	if cannedACL != "" && len(grants) > 0 {
+		return nil, model.NewProviderError("InvalidArgument",
+			"Specifying both a canned ACL and grant headers is not allowed", 400)
+	}
+	bucketOwnerID := nr.AccountID
 	// P4.3: Check BucketOwnerEnforced — disallow ACL modifications
 	if bucketMeta, err := p.meta.GetBucket(ctx, bucket); err == nil {
+		if owner, _ := bucketMeta["AccountID"].(string); owner != "" {
+			bucketOwnerID = owner
+		}
+		if parseS3PublicAccessBlock(bucketMeta).BlockPublicAcls &&
+			(s3ACLRequestIsPublic(cannedACL, bodyForACL) || s3ACLGrantsPublic(grants)) {
+			return nil, model.NewProviderError("AccessDenied", "Access Denied", 403)
+		}
 		if ownership, _ := bucketMeta["ownership_controls"].(string); ownership == "BucketOwnerEnforced" {
-			if cannedACL != "" && cannedACL != "bucket-owner-full-control" {
+			if len(bodyForACL) > 0 || (cannedACL != "" && cannedACL != "bucket-owner-full-control") {
 				return nil, model.NewProviderError("AccessControlListNotSupported",
 					"The bucket does not allow ACLs", 400)
 			}
@@ -141,7 +316,9 @@ func (p *ObjectProvider) PutBucketAcl(ctx context.Context, nr *model.NormalizedR
 
 	var aclJSON string
 	if cannedACL != "" {
-		aclJSON = resolveACL(cannedACL, nr.AccountID)
+		aclJSON = resolveACLWithBucketOwner(cannedACL, bucketOwnerID, bucketOwnerID)
+	} else if len(grants) > 0 {
+		aclJSON = resolveACLFromGrants(grants, bucketOwnerID)
 	} else {
 		body, _ := nr.Params["_body"].([]byte)
 		if len(body) > 0 {
@@ -180,7 +357,7 @@ func (p *ObjectProvider) PutBucketAcl(ctx context.Context, nr *model.NormalizedR
 			raw, _ := json.Marshal(acl)
 			aclJSON = string(raw)
 		} else {
-			aclJSON = resolveACL("private", nr.AccountID)
+			aclJSON = resolveACLWithBucketOwner("private", bucketOwnerID, bucketOwnerID)
 		}
 	}
 
@@ -195,38 +372,111 @@ func (p *ObjectProvider) PutBucketAcl(ctx context.Context, nr *model.NormalizedR
 func (p *ObjectProvider) GetObjectAcl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	key := strParam(nr.Params, "_key")
-	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
+	versionID := objectVersionIDParam(nr)
+	m, isVersion, err := p.loadObjectMetaForVersion(ctx, bucket, key, versionID)
 	if err != nil {
-		return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
+		return nil, err
 	}
-	return provider.OK(aclToResponseData(m.ACL, nr.AccountID)), nil
+	data := aclToResponseData(m.ACL, nr.AccountID)
+	if isVersion && m.VersionID != "" {
+		data["_version_id"] = m.VersionID
+	}
+	return provider.OK(data), nil
 }
 
 func (p *ObjectProvider) PutObjectAcl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	key := strParam(nr.Params, "_key")
 	cannedACL := strParam(nr.Params, "_acl")
+	bodyForACL, _ := nr.Params["_body"].([]byte)
 
+	grants, grantErr := aclGrantsForRequest(nr)
+	if grantErr != nil {
+		return nil, model.NewProviderError("InvalidArgument", grantErr.Error(), 400)
+	}
+	if cannedACL != "" && len(grants) > 0 {
+		return nil, model.NewProviderError("InvalidArgument",
+			"Specifying both a canned ACL and grant headers is not allowed", 400)
+	}
+	bucketOwnerID := nr.AccountID
 	// P4.3: Check BucketOwnerEnforced — disallow all object ACL modifications
 	if bucketMeta, err := p.meta.GetBucket(ctx, bucket); err == nil {
+		if owner, _ := bucketMeta["AccountID"].(string); owner != "" {
+			bucketOwnerID = owner
+		}
+		if parseS3PublicAccessBlock(bucketMeta).BlockPublicAcls &&
+			(s3ACLRequestIsPublic(cannedACL, bodyForACL) || s3ACLGrantsPublic(grants)) {
+			return nil, model.NewProviderError("AccessDenied", "Access Denied", 403)
+		}
 		if ownership, _ := bucketMeta["ownership_controls"].(string); ownership == "BucketOwnerEnforced" {
-			body, _ := nr.Params["_body"].([]byte)
-			if cannedACL != "" || len(body) > 0 {
+			if cannedACL != "" || len(bodyForACL) > 0 || len(grants) > 0 {
 				return nil, model.NewProviderError("AccessControlListNotSupported",
 					"The bucket does not allow ACLs", 400)
 			}
 		}
 	}
 
-	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
-	if err != nil {
-		return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
+	versionID := objectVersionIDParam(nr)
+	body, _ := nr.Params["_body"].([]byte)
+	var xmlACL string
+	if cannedACL == "" && len(grants) == 0 && len(body) > 0 {
+		var req struct {
+			XMLName xml.Name `xml:"AccessControlPolicy"`
+			Owner   struct {
+				ID          string `xml:"ID"`
+				DisplayName string `xml:"DisplayName"`
+			} `xml:"Owner"`
+			AccessControlList struct {
+				Grants []struct {
+					Grantee struct {
+						Type string `xml:"type,attr"`
+						ID   string `xml:"ID"`
+						URI  string `xml:"URI"`
+					} `xml:"Grantee"`
+					Permission string `xml:"Permission"`
+				} `xml:"Grant"`
+			} `xml:"AccessControlList"`
+		}
+		if err := xml.Unmarshal(body, &req); err != nil {
+			return nil, model.NewProviderError("MalformedACLError",
+				"The XML you provided was not well-formed or did not validate against our published schema", 400)
+		}
+		acl := s3ACL{Owner: s3ACLOwner{ID: req.Owner.ID, DisplayName: req.Owner.DisplayName}}
+		for _, g := range req.AccessControlList.Grants {
+			acl.Grants = append(acl.Grants, s3Grant{
+				Permission: g.Permission,
+				Grantee: s3Grantee{
+					Type: g.Grantee.Type,
+					ID:   g.Grantee.ID,
+					URI:  g.Grantee.URI,
+				},
+			})
+		}
+		raw, _ := json.Marshal(acl)
+		xmlACL = string(raw)
 	}
-	m.ACL = resolveACL(cannedACL, nr.AccountID)
-	if err := p.meta.PutObjectMeta(ctx, bucket, key, m); err != nil {
+	if err := p.mutateObjectMeta(ctx, bucket, key, versionID, func(m *objectstore.ObjectMeta) error {
+		owner := aclOwnerID(m.ACL, nr.AccountID)
+		switch {
+		case cannedACL != "":
+			m.ACL = resolveACLWithBucketOwner(cannedACL, owner, bucketOwnerID)
+		case len(grants) > 0:
+			m.ACL = resolveACLFromGrants(grants, owner)
+		case xmlACL != "":
+			m.ACL = xmlACL
+		default:
+			m.ACL = resolveACLWithBucketOwner("private", owner, bucketOwnerID)
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
+	data := map[string]any{}
+	status, _ := p.meta.GetBucketVersioning(ctx, bucket)
+	if versionID != "" && isVersionedBucket(status) {
+		data["_version_id"] = versionID
+	}
+	return &model.ProviderResponse{HTTPStatus: 200, Data: data}, nil
 }
 
 // ─── P4.3: Ownership Controls ─────────────────────────────────────────────────
@@ -433,6 +683,14 @@ func (p *ObjectProvider) GetObjectAttributes(ctx context.Context, nr *model.Norm
 func (p *ObjectProvider) PutBucketPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	body, _ := nr.Params["_body"].([]byte)
+	if err := validateS3BucketPolicy(string(body)); err != nil {
+		return nil, model.NewProviderError("MalformedPolicy", err.Error(), 400)
+	}
+	if meta, err := p.meta.GetBucket(ctx, bucket); err == nil {
+		if parseS3PublicAccessBlock(meta).BlockPublicPolicy && s3PolicyDocumentIsPublic(string(body)) {
+			return nil, model.NewProviderError("AccessDenied", "Access Denied", 403)
+		}
+	}
 	if err := p.updateBucketConfig(ctx, bucket, func(meta map[string]any) {
 		meta["policy"] = string(body)
 	}); err != nil {

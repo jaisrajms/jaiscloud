@@ -12,6 +12,7 @@ func PrincipalFromCredential(cred *Credential) authz.Principal {
 	}
 	p := authz.Principal{
 		AccountID:           cred.AccountID,
+		CanonicalUser:       cred.AccountID,
 		ARN:                 cred.ARN,
 		UserID:              cred.UserID,
 		UserName:            cred.UserName,

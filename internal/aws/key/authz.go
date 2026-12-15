@@ -11,7 +11,6 @@ func (p *KeyProvider) ResolveKeyARN(ctx context.Context, accountID, region, keyI
 	if p == nil || p.store == nil {
 		return "", fmt.Errorf("kms key store unavailable")
 	}
-	p.ensureManagedKeysForRequest(ctx, accountID, region)
 	id, err := p.resolveKeyIDStr(ctx, accountID, region, keyID)
 	if err != nil {
 		return "", err

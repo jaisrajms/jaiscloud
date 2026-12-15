@@ -17,8 +17,11 @@ import (
 	"jaiscloud/internal/aws/authz"
 	keyprovider "jaiscloud/internal/aws/key"
 	iamprovider "jaiscloud/internal/aws/provider/iam"
+	objectprovider "jaiscloud/internal/aws/provider/object"
 	secretprovider "jaiscloud/internal/aws/secret"
+	s3impl "jaiscloud/internal/aws/store/s3"
 	"jaiscloud/internal/aws/sts"
+	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/reqctx"
 	"jaiscloud/internal/store"
@@ -31,6 +34,7 @@ type enforcementHarness struct {
 	iam      *iamprovider.IAMProvider
 	keyP     *keyprovider.KeyProvider
 	secretP  *secretprovider.SecretProvider
+	objectP  *objectprovider.ObjectProvider
 	rs       store.ResourceStore
 	sessions *sts.MemorySessionStore
 	now      time.Time
@@ -46,6 +50,7 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	iamP := iamprovider.New(rs)
 	keyP := keyprovider.New(keyprovider.NewMemoryKeyStore(), nil, []byte("01234567890123456789012345678901"))
 	secretP := secretprovider.New(secretprovider.NewMemorySecretStore(), nil)
+	objectP := objectprovider.New(s3impl.NewMemoryS3ObjectMetaStore(), blobfs.NewMemoryBlobStore())
 	authzResolver, err := authz.NewResolver(nil)
 	if err != nil {
 		t.Fatalf("authz.NewResolver: %v", err)
@@ -56,6 +61,9 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	filter.Policies = iamP
 	filter.SoftMode = soft
 	filter.Now = func() time.Time { return now }
+	filter.ResourcePolicies = objectP
+	filter.S3KMS = objectP
+	filter.KMSKeys = keyP
 	pass := authz.NewPassRoleAuthorizer(authzResolver)
 	pass.Policies = iamP
 	pass.InstanceProfileLookup = iamP
@@ -67,7 +75,7 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	}
 	return &enforcementHarness{
 		adapter: adp, resolver: resolver, filter: filter, iam: iamP,
-		keyP: keyP, secretP: secretP,
+		keyP: keyP, secretP: secretP, objectP: objectP,
 		rs: rs, sessions: sessions, now: now,
 	}
 }
@@ -503,11 +511,12 @@ func TestEnforcementCredentialFailuresAndUnsignedBehavior(t *testing.T) {
 	if _, _, pe := h.execute(t, unsignedWeb, []byte("Action=AssumeRoleWithWebIdentity")); pe != nil {
 		t.Fatalf("unsigned no-auth operation denied: %+v", pe)
 	}
-	// Anonymous S3 is left to bucket policy/ACL enforcement (W3.1).
+	// Anonymous S3 is evaluated against bucket policies/ACLs; a private object
+	// with no public grant is denied with the S3 AccessDenied envelope.
 	anonS3 := httptest.NewRequest(http.MethodGet, "http://localhost:4566/bucket/key", nil)
 	anonNR := &model.NormalizedRequest{Service: "s3", Action: "GetObject", Params: map[string]any{"_bucket": "bucket", "_key": "key"}, Raw: anonS3}
-	if pe := h.adapter.AuthorizeRequest(anonS3, nil, anonNR); pe != nil {
-		t.Fatalf("anonymous S3 should be deferred: %+v", pe)
+	if pe := h.adapter.AuthorizeRequest(anonS3, nil, anonNR); pe == nil || pe.Code != "AccessDenied" || pe.HTTPStatus != http.StatusForbidden {
+		t.Fatalf("anonymous S3 private object = %+v, want AccessDenied 403", pe)
 	}
 
 	// Signed permissionless operations are allowed without any policy grant.

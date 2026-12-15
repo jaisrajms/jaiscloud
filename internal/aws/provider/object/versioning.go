@@ -88,6 +88,97 @@ func parseTaggingXML(body []byte) (map[string]string, error) {
 
 // ─── P2-7: Tagging handlers ───────────────────────────────────────────────────
 
+func objectVersionIDParam(nr *model.NormalizedRequest) string {
+	if nr == nil || nr.Params == nil {
+		return ""
+	}
+	for _, key := range []string{"versionId", "VersionId", "versionid"} {
+		if v, ok := nr.Params[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// loadObjectMetaForVersion returns the current object or the requested version
+// when the bucket is versioned. The boolean reports whether the returned
+// metadata belongs to a version record.
+func (p *ObjectProvider) loadObjectMetaForVersion(ctx context.Context, bucket, key, versionID string) (objectstore.ObjectMeta, bool, error) {
+	if versionID != "" {
+		status, _ := p.meta.GetBucketVersioning(ctx, bucket)
+		if isVersionedBucket(status) {
+			m, err := p.meta.GetObjectVersion(ctx, bucket, key, versionID)
+			if err != nil {
+				return objectstore.ObjectMeta{}, false, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
+			}
+			return m, true, nil
+		}
+	}
+	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
+	if err != nil {
+		return objectstore.ObjectMeta{}, false, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
+	}
+	return m, false, nil
+}
+
+// mutateObjectMeta applies mutate to an object's metadata using the store's
+// atomic read-modify-write support when available, keeping current-object and
+// version records in sync without lost updates.
+func (p *ObjectProvider) mutateObjectMeta(ctx context.Context, bucket, key, versionID string, mutate func(meta *objectstore.ObjectMeta) error) error {
+	status, _ := p.meta.GetBucketVersioning(ctx, bucket)
+	versionedTarget := versionID != "" && isVersionedBucket(status)
+	if atomic, ok := p.meta.(objectstore.AtomicObjectMetaStore); ok {
+		var err error
+		if versionedTarget {
+			err = atomic.UpdateObjectVersionAtomic(ctx, bucket, key, versionID, mutate)
+		} else {
+			err = atomic.UpdateObjectMetaAtomic(ctx, bucket, key, mutate)
+		}
+		return mapObjectMetaError(err)
+	}
+	// Fallback for minimal ObjectMetaStore implementations.
+	if versionedTarget {
+		m, err := p.meta.GetObjectVersion(ctx, bucket, key, versionID)
+		if err != nil {
+			return model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
+		}
+		if err := mutate(&m); err != nil {
+			return err
+		}
+		if err := p.meta.UpdateObjectVersion(ctx, bucket, key, m); err != nil {
+			return mapObjectMetaError(err)
+		}
+		if current, err := p.meta.GetObjectMeta(ctx, bucket, key); err == nil && current.VersionID == m.VersionID {
+			return mapObjectMetaError(p.meta.PutObjectMeta(ctx, bucket, key, m))
+		}
+		return nil
+	}
+	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
+	if err != nil {
+		return mapObjectMetaError(err)
+	}
+	if err := mutate(&m); err != nil {
+		return err
+	}
+	return mapObjectMetaError(p.meta.PutObjectMeta(ctx, bucket, key, m))
+}
+
+func mapObjectMetaError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "NoSuchVersion"):
+		return model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
+	case strings.Contains(msg, "NoSuchKey"):
+		return model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
+	case strings.Contains(msg, "NoSuchBucket"):
+		return model.NewProviderError("NoSuchBucket", "The specified bucket does not exist", 404)
+	}
+	return err
+}
+
 func (p *ObjectProvider) PutObjectTagging(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	key := strParam(nr.Params, "_key")
@@ -99,43 +190,68 @@ func (p *ObjectProvider) PutObjectTagging(ctx context.Context, nr *model.Normali
 	if err := validateTags(tags, 10); err != nil {
 		return nil, model.NewProviderError("InvalidTag", err.Error(), 400)
 	}
-	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
-	if err != nil {
-		return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
-	}
-	m.Tags = tags
-	if err := p.meta.PutObjectMeta(ctx, bucket, key, m); err != nil {
+	versionID := objectVersionIDParam(nr)
+	if err := p.mutateObjectMeta(ctx, bucket, key, versionID, func(m *objectstore.ObjectMeta) error {
+		m.Tags = tags
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
+	data := map[string]any{}
+	status, _ := p.meta.GetBucketVersioning(ctx, bucket)
+	if versionID != "" && isVersionedBucket(status) {
+		data["_version_id"] = versionID
+	}
+	return &model.ProviderResponse{HTTPStatus: 200, Data: data}, nil
 }
 
 func (p *ObjectProvider) GetObjectTagging(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	key := strParam(nr.Params, "_key")
-	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
+	versionID := objectVersionIDParam(nr)
+	m, isVersion, err := p.loadObjectMetaForVersion(ctx, bucket, key, versionID)
 	if err != nil {
-		return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
+		return nil, err
 	}
 	tags := m.Tags
 	if tags == nil {
 		tags = map[string]string{}
 	}
-	return provider.OK(map[string]any{"Tags": tags}), nil
+	data := map[string]any{"Tags": tags}
+	if isVersion && m.VersionID != "" {
+		data["_version_id"] = m.VersionID
+	}
+	return provider.OK(data), nil
 }
 
 func (p *ObjectProvider) DeleteObjectTagging(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	key := strParam(nr.Params, "_key")
-	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
-	if err != nil {
-		return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
-	}
-	m.Tags = nil
-	if err := p.meta.PutObjectMeta(ctx, bucket, key, m); err != nil {
+	versionID := objectVersionIDParam(nr)
+	if err := p.mutateObjectMeta(ctx, bucket, key, versionID, func(m *objectstore.ObjectMeta) error {
+		m.Tags = nil
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
+	data := map[string]any{}
+	status, _ := p.meta.GetBucketVersioning(ctx, bucket)
+	if versionID != "" && isVersionedBucket(status) {
+		data["_version_id"] = versionID
+	}
+	return &model.ProviderResponse{HTTPStatus: 204, Data: data}, nil
+}
+
+func objectLockResponseData(data map[string]any, m objectstore.ObjectMeta) {
+	if m.LockMode != "" {
+		data["_object_lock_mode"] = m.LockMode
+	}
+	if m.LockRetainUntil != nil {
+		data["_object_lock_retain_until_date"] = m.LockRetainUntil.UTC().Format(time.RFC3339)
+	}
+	if m.LegalHoldStatus != "" {
+		data["_object_lock_legal_hold"] = m.LegalHoldStatus
+	}
 }
 
 func (p *ObjectProvider) PutBucketTagging(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -513,15 +629,12 @@ func (p *ObjectProvider) PutObjectRetention(ctx context.Context, nr *model.Norma
 		}
 	}
 
-	m.LockMode = newMode
-	m.LockRetainUntil = newUntil
-	if err := p.meta.PutObjectMeta(ctx, bucket, key, m); err != nil {
+	if err := p.mutateObjectMeta(ctx, bucket, key, "", func(meta *objectstore.ObjectMeta) error {
+		meta.LockMode = newMode
+		meta.LockRetainUntil = newUntil
+		return nil
+	}); err != nil {
 		return nil, err
-	}
-	// Mirror the lock change into the version record so DeleteObject with a
-	// versionId sees the updated lock state.
-	if m.VersionID != "" {
-		_ = p.meta.UpdateObjectVersion(ctx, bucket, key, m)
 	}
 	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
 }
@@ -551,18 +664,11 @@ func (p *ObjectProvider) PutObjectLegalHold(ctx context.Context, nr *model.Norma
 	if err := xml.Unmarshal(body, &req); err != nil {
 		return nil, model.NewProviderError("MalformedXML", "Invalid XML", 400)
 	}
-	m, err := p.meta.GetObjectMeta(ctx, bucket, key)
-	if err != nil {
-		return nil, model.NewProviderError("NoSuchKey", "The specified key does not exist", 404)
-	}
-	m.LegalHoldStatus = req.Status
-	if err := p.meta.PutObjectMeta(ctx, bucket, key, m); err != nil {
+	if err := p.mutateObjectMeta(ctx, bucket, key, "", func(meta *objectstore.ObjectMeta) error {
+		meta.LegalHoldStatus = req.Status
+		return nil
+	}); err != nil {
 		return nil, err
-	}
-	// Mirror the hold change into the version record so DeleteObject with a
-	// versionId sees the updated hold state.
-	if m.VersionID != "" {
-		_ = p.meta.UpdateObjectVersion(ctx, bucket, key, m)
 	}
 	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
 }

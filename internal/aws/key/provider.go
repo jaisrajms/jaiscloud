@@ -12,6 +12,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	awsarn "jaiscloud/internal/aws/arn"
@@ -38,6 +39,10 @@ type KeyProvider struct {
 	// provider materializes at startup and after a reset.
 	seedAccountID string
 	seedRegion    string
+	// managedMu guards the lazy AWS-managed-key materialization caches.
+	managedMu      sync.Mutex
+	managedScopes  map[string]bool
+	managedAliases map[string]bool
 }
 
 // New constructs a KeyProvider.
@@ -1652,7 +1657,7 @@ func (p *KeyProvider) resolveKeyIDStr(ctx context.Context, accountID, region, ra
 	}
 	// alias/name
 	if strings.HasPrefix(raw, "alias/") {
-		p.ensureManagedKeysForRequest(ctx, accountID, region)
+		p.ensureManagedAliasForRequest(ctx, accountID, region, raw)
 		a, err := p.store.GetAlias(ctx, accountID, region, raw)
 		if err != nil {
 			if errors.Is(err, ErrAliasNotFound) {

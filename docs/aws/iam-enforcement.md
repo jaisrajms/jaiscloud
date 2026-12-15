@@ -37,9 +37,10 @@ otherwise trusted; the startup banner and docs call this out explicitly.
 
 These are the contract for the enforcement feature; signature validation,
 policy evaluation, request/resource resolution, condition context, trust
-policies, PassRole checks, and the enforcement filter are implemented. S3
-resource-policy/ACL enforcement and per-service resource-policy providers
-remain follow-up sessions.
+policies, PassRole checks, the enforcement filter, and S3 bucket
+policy/ACL/object/version/multipart/SSE-KMS authorization are implemented.
+Per-service resource-policy providers for other services remain follow-up
+sessions.
 
 - With the flags disabled, every request is served exactly as before.
 - Signature validation is authentication only: unsigned requests pass through
@@ -239,10 +240,13 @@ integrity, and `aws-chunked` chunk/trailer verification) are implemented.
 IAM policy evaluation, request/action/resource resolution, condition context,
 trust-policy evaluation, PassRole checks, the enforcement filter (hard/soft
 mode, bypass rules, protocol-correct denials, structured logs), and the opt-in
-deployer seed are implemented. S3 resource-policy/ACL authorization and the
-per-service resource-policy providers remain follow-up implementation sessions.
-Real AWS documentation and SDK wire behavior are authoritative where service
-behavior or error shapes are specified.
+deployer seed are implemented. S3 authorization (bucket policies, bucket/object
+ACLs and public access settings, object/version/multipart/copy/tagging/ACL/
+object-lock companion actions, presigned URL/POST credentials, anonymous/public
+access, and SSE-KMS key-policy/identity forwarding) is implemented. Per-service
+resource-policy providers for other services remain follow-up implementation
+sessions. Real AWS documentation and SDK wire behavior are authoritative where
+service behavior or error shapes are specified.
 
 ## Request context, trust policies, and PassRole (IAM6)
 
@@ -391,6 +395,114 @@ and conditions against `aws:ResourceTag/*` fail closed (a missing key does not
 satisfy positive operators). `authz.FilterInput.ResourceTags` remains an
 explicit hook for callers/service providers that have tags; wiring per-service
 resource tag lookups is deferred to the service resourcer waves.
+
+## S3 authorization (IAM8)
+
+S3 requests are authorized through the same enforcement filter, with S3
+resource policies supplied by the S3 provider:
+
+- **Bucket policies and cross-account rules.** Bucket policies are validated
+  on `PutBucketPolicy` (`MalformedPolicy` 400 on invalid JSON or missing
+  `Principal`/`NotPrincipal` or `Resource`/`NotResource`; a rejected update
+  leaves the previous policy untouched) and evaluated with the shared policy
+  evaluator, including `Principal`/`NotPrincipal`, `Action`/`NotAction`,
+  `Resource`/`NotResource`, explicit denies, policy variables, and condition
+  keys (`aws:PrincipalArn`, `aws:PrincipalAccount`, `aws:ResourceAccount`,
+  `s3:ResourceAccount`, `s3:authType`, `s3:signatureAge`,
+  `s3:signatureversion`, `s3:TlsVersion`, `aws:SecureTransport`, `aws:SourceIp`,
+  `s3:prefix`, `s3:delimiter`, `s3:max-keys`, `s3:x-amz-*`, object-lock,
+  version and tagging keys). ListBucket/ListBucketVersions materialize the AWS
+  defaults when omitted (`s3:prefix=""`, `s3:delimiter=""`, `s3:max-keys=1000`)
+  and other actions omit list-only keys. S3 ARNs do not carry an account, so
+  the bucket metadata supplies the owning account; cross-account grants require
+  both an identity-based allow and a bucket-policy allow, and an explicit deny
+  in either policy wins. A malformed stored policy is ignored rather than
+  locking out the bucket.
+- **ACLs and public access.** Bucket and object ACL grants are translated into
+  S3 resource-policy statements with the AWS ACL permission mapping
+  (`READ`, `WRITE`, `READ_ACP`, `WRITE_ACP`, `FULL_CONTROL`; `AllUsers`,
+  `AuthenticatedUsers`, canonical-user grants with a populated canonical-user
+  principal context, and foreign account grants). `x-amz-grant-*` headers and
+  POST fields are parsed into ACL grants (malformed or conflicting canned+grant
+  requests return `InvalidArgument`; `emailAddress` grants are not supported).
+  `bucket-owner-read`/`bucket-owner-full-control` target the bucket owner
+  account rather than the uploader for cross-account writes. The owner's own
+  canonical grant is not treated as an extra resource-policy grant.
+  `BucketOwnerEnforced` disables ACL evaluation and rejects ACL requests
+  (including XML ACL bodies and non-`bucket-owner-full-control` canned ACLs on
+  PutObject/CopyObject) with `AccessControlListNotSupported`; public access
+  blocks `IgnorePublicAcls` and `RestrictPublicBuckets` are honored for access
+  evaluation (including `Allow`+`NotPrincipal` and wildcard-account principals
+  such as `arn:aws:iam::*:root`), and `BlockPublicAcls`/`BlockPublicPolicy`
+  reject new public ACLs and public bucket policies, including CopyObject.
+- **Anonymous requests.** Unsigned S3 requests are evaluated as the anonymous
+  principal rather than rejected before authorization. A public bucket policy
+  or public ACL admits them; otherwise the request is denied with the S3 XML
+  `AccessDenied` envelope. When enforcement is disabled anonymous S3 behavior
+  is unchanged.
+- **Action/resource fidelity.** Bucket, object, version, multipart, copy-source
+  and companion actions are resolved from the request: `CreateMultipartUpload`,
+  `UploadPart` and `CompleteMultipartUpload` authorize as `s3:PutObject`,
+  `AbortMultipartUpload` and `ListMultipartUploadParts` map to their own
+  actions, versioned reads/deletes and version ACL/tagging add their version
+  companions, `CopyObject`/`UploadPartCopy` authorize the source object (and
+  version), and tagging/ACL/object-lock headers add `s3:PutObjectTagging`,
+  `s3:PutObjectAcl`, `s3:PutObjectRetention`, `s3:PutObjectLegalHold` and
+  `s3:BypassGovernanceRetention`. Browser POST form fields populate the same
+  actions/condition keys. Presigned URLs and presigned POST forms authorize the
+  credential carried by the request (including session tokens), never the
+  bucket owner.
+- **Object-lock response headers.** `HeadObject`/`GetObject` return
+  `x-amz-object-lock-mode` and `x-amz-object-lock-retain-until-date` only when
+  the caller is additionally authorized for `s3:GetObjectRetention`, and
+  `x-amz-object-lock-legal-hold` only with `s3:GetObjectLegalHold`
+  (`returnedOnlyIf`-style response gating).
+- **SSE-KMS forwarding.** For SSE-KMS writes (`PutObject`, browser POST,
+  `CreateMultipartUpload`, `CopyObject` destination, and bucket default SSE-KMS
+  encryption) the filter evaluates `kms:GenerateDataKey`; for KMS-encrypted
+  reads (`GetObject`, `HeadObject`, `GetObjectAttributes`,
+  `SelectObjectContent`), multipart `UploadPart`/`UploadPartCopy`/
+  `CompleteMultipartUpload` on an SSE-KMS upload (inherited from
+  CreateMultipartUpload metadata, or the provider's resolveSSE fallback), and
+  CopyObject/UploadPartCopy sources it evaluates `kms:Decrypt`. Write key
+  selection matches the provider's SSE resolution: key-id-only headers are
+  ignored without `x-amz-server-side-encryption`, SSE-C takes precedence over
+  bucket defaults and never requires KMS, and SSE-KMS without a key ID defaults
+  to `alias/aws/s3`. VersionId semantics match the object provider: a
+  versionId on an unversioned bucket still serves the current object and
+  requires `kms:Decrypt` when that object is KMS-encrypted; versioned buckets
+  decrypt the requested version and skip delete markers/missing versions.
+  Copy-source parsing handles `/bucket/key`, URL-encoded keys and absolute
+  `arn:aws:s3:::bucket/key` forms. The key ARN is resolved from key
+  ID/ARN/alias, and the key policy plus the caller's identity policy are
+  evaluated with `aws:ViaAWSService=true`,
+  `kms:ViaService=s3.<bucket-region>.<partition-suffix>` (for example
+  `amazonaws.com.cn` in `aws-cn`), `kms:CallerAccount`, and the S3 encryption
+  context (`aws:s3:arn` / `kms:EncryptionContext:aws:s3:arn`). Empty key
+  policies model the account-root delegation policy rather than a public `*`
+  grant; account/wildcard/conditional-wildcard key-policy grants delegate to IAM
+  and still require an identity allow (key-policy implicit denies are attributed
+  to the resource-based policy in logs/messages); a direct key-policy grant to
+  the caller suffices. AWS-managed aliases are lazily materialized only for the
+  specific reserved alias and seeded account/region, with caching and cache
+  invalidation on reset/restore. Missing keys return `400
+  KMS.NotFoundException`, disabled keys `400 KMS.DisabledException`,
+  pending-deletion keys `400 KMS.KMSInvalidStateException`, and HMAC/asymmetric/
+  SIGN_VERIFY keys that are not symmetric ENCRYPT_DECRYPT
+  `400 KMSInvalidKeyUsage` in the S3 XML envelope.
+
+Versioned current-object tag/ACL/lock metadata updates use the metadata
+store's atomic update path (`UpdateObjectMetaAtomic`/`UpdateObjectVersionAtomic`
+in memory and PostgreSQL) to keep version records in sync without lost updates.
+
+Known gaps recorded for later waves: S3 object annotations are not served by
+the provider (so annotation actions are table-mapped only), S3 Control access
+point policies are not evaluated as resource policies, `aws:ResourceTag/*` and
+`S3 ExistingObjectTag` service lookups remain a provider hook rather than being
+populated by the wire adapter, and KMS grants (as opposed to key policies) are
+not modeled for forwarded SSE-KMS calls. S3 event notification fan-out
+(`s3.amazonaws.com` service principal to SQS/SNS/Lambda/EventBridge) targets
+are resolved by the in-process service-call wave (W4.1), not the wire filter.
 
 ## Deployer seed
 

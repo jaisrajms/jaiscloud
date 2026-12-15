@@ -573,6 +573,8 @@ func applyS3PostFields(params map[string]any, fields map[string]string) {
 			params["_meta_"+strings.TrimPrefix(name, "x-amz-meta-")] = value
 		case name == "acl" || name == "x-amz-acl":
 			params["_acl"] = value
+		case strings.HasPrefix(name, "x-amz-grant-"):
+			params["_"+strings.ReplaceAll(strings.TrimPrefix(name, "x-amz-"), "-", "_")] = value
 		case name == "tagging" || name == "x-amz-tagging":
 			params["_tagging"] = value
 		case name == "x-amz-tagging-directive":

@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -523,68 +524,20 @@ func s3DeleteObjectKeys(ctx ResourceContext) []string {
 	return dedupeStrings(keys)
 }
 
-func s3DeleteHasVersion(ctx ResourceContext) bool {
-	if ctx.Members == nil {
-		return false
-	}
-	if vals := ctx.Members.ValuesAny("Delete.Objects[].VersionId"); len(vals) > 0 {
-		return true
-	}
-	if vals := ctx.Members.ValuesAny("Delete.Object[].VersionId"); len(vals) > 0 {
-		return true
-	}
-	params := ctx.Members.RawParams()
-	if params != nil {
-		for k, raw := range params {
-			if !strings.EqualFold(k, "Delete") {
-				continue
-			}
-			container, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			for field, listRaw := range container {
-				if !strings.EqualFold(field, "Object") && !strings.EqualFold(field, "Objects") {
-					continue
-				}
-				switch list := listRaw.(type) {
-				case []any:
-					for _, item := range list {
-						if m, ok := item.(map[string]any); ok {
-							for key, val := range m {
-								if strings.EqualFold(key, "VersionId") {
-									if s, ok := val.(string); ok && s != "" {
-										return true
-									}
-								}
-							}
-						}
-					}
-				case map[string]any:
-					for key, val := range list {
-						if strings.EqualFold(key, "VersionId") {
-							if s, ok := val.(string); ok && s != "" {
-								return true
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
 func s3CompanionApplies(ctx ResourceContext, comp data.CompanionAction) (handled, applies bool) {
 	versioned := s3HasQuery(ctx, "versionId")
-	switch comp.Action {
-	case "s3-object-lambda:GetObject", "s3-object-lambda:PutObject",
-		"s3-object-lambda:ListBucket", "s3-object-lambda:GetObjectTagging":
-		host := ""
-		if ctx.Members != nil && ctx.Members.RawHeaders() != nil {
-			host = strings.ToLower(ctx.Members.RawHeaders().Get("Host"))
-		}
+	host := ""
+	if ctx.Members != nil && ctx.Members.RawHeaders() != nil {
+		host = strings.ToLower(ctx.Members.RawHeaders().Get("Host"))
+	}
+	if strings.HasPrefix(comp.Action, "s3-object-lambda:") {
 		return true, strings.Contains(host, "s3-object-lambda")
+	}
+	if strings.HasPrefix(comp.Action, "s3express:") {
+		bucket := strings.ToLower(rawParamString(ctx.Members, "_bucket"))
+		return true, strings.Contains(host, "s3express") || strings.HasSuffix(bucket, "--x-s3")
+	}
+	switch comp.Action {
 	case "s3:GetObject", "s3:GetObjectVersion":
 		// Copy source authorization is emitted as a distinct resource pair by
 		// s3DependentPairs; do not require it on the destination resource.
@@ -595,7 +548,8 @@ func s3CompanionApplies(ctx ResourceContext, comp data.CompanionAction) (handled
 			return true, versioned
 		}
 		return false, false
-	case "s3:GetObjectVersionTagging":
+	case "s3:GetObjectVersionTagging", "s3:GetObjectVersionAcl",
+		"s3:PutObjectVersionAcl", "s3:PutObjectVersionTagging", "s3:DeleteObjectVersionTagging":
 		return true, versioned
 	case "s3:PutObjectAcl", "s3:PutBucketAcl":
 		return true, s3HasAclOrGrant(ctx)
@@ -606,7 +560,12 @@ func s3CompanionApplies(ctx ResourceContext, comp data.CompanionAction) (handled
 	case "s3:PutBucketVersioning":
 		return true, s3TruthyField(ctx, "x-amz-bucket-object-lock-enabled") || s3HasQuery(ctx, "versioning")
 	case "s3:PutObjectTagging":
-		return true, s3HasField(ctx, "x-amz-tagging") || s3HasQuery(ctx, "tagging")
+		directive := ""
+		if vals := s3ExtractConditionValue(ctx.Members, "x-amz-tagging-directive"); len(vals) > 0 {
+			directive = strings.ToUpper(strings.TrimSpace(vals[0]))
+		}
+		return true, s3HasField(ctx, "x-amz-tagging") || s3HasQuery(ctx, "tagging") ||
+			(ctx.Operation == "CopyObject" && directive == "REPLACE")
 	case "s3:PutObjectLegalHold":
 		return true, s3HasField(ctx, "x-amz-object-lock-legal-hold") || s3HasQuery(ctx, "legal-hold")
 	case "s3:PutObjectRetention":
@@ -621,7 +580,9 @@ func s3CompanionApplies(ctx ResourceContext, comp data.CompanionAction) (handled
 		return true, s3HasQuery(ctx, "acl")
 	case "s3:DeleteObjectVersion":
 		if ctx.Operation == "DeleteObjects" {
-			return true, s3DeleteHasVersion(ctx)
+			// Emitted per versioned key by s3DependentPairs so unversioned
+			// keys in the same batch do not require DeleteObjectVersion.
+			return true, false
 		}
 		return true, versioned
 	case "s3:BypassGovernanceRetention":
@@ -637,6 +598,8 @@ func s3DependentPairs(ctx ResourceContext, resources []ResolvedResource) []Actio
 	var out []ActionResource
 	headers := ctx.Members.RawHeaders()
 	action := ctx.Operation
+	part := ctx.Request.partition()
+	bucket := rawParamString(ctx.Members, "_bucket")
 	if (action == "CopyObject" || action == "UploadPartCopy") && headers != nil {
 		copySource := strings.TrimSpace(headers.Get("X-Amz-Copy-Source"))
 		if copySource != "" {
@@ -645,6 +608,72 @@ func s3DependentPairs(ctx ResourceContext, resources []ResolvedResource) []Actio
 				out = append(out, ActionResource{Action: "s3:GetObject", Resource: sourceARN, ResourceType: "object"})
 				if versioned {
 					out = append(out, ActionResource{Action: "s3:GetObjectVersion", Resource: sourceARN, ResourceType: "object"})
+				}
+			}
+		}
+	}
+	if action == "DeleteObjects" && bucket != "" {
+		for _, entry := range s3DeleteObjectEntries(ctx) {
+			if entry.Key == "" || entry.VersionID == "" {
+				continue
+			}
+			out = append(out, ActionResource{
+				Action:       "s3:DeleteObjectVersion",
+				Resource:     fmt.Sprintf("arn:%s:s3:::%s/%s", part, bucket, entry.Key),
+				ResourceType: "object",
+			})
+		}
+	}
+	return out
+}
+
+type s3DeleteObjectEntry struct {
+	Key       string
+	VersionID string
+}
+
+func s3DeleteObjectEntries(ctx ResourceContext) []s3DeleteObjectEntry {
+	if ctx.Members == nil {
+		return nil
+	}
+	var out []s3DeleteObjectEntry
+	params := ctx.Members.RawParams()
+	if params != nil {
+		for k, raw := range params {
+			if !strings.EqualFold(k, "Delete") {
+				continue
+			}
+			container, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for field, listRaw := range container {
+				if !strings.EqualFold(field, "Object") && !strings.EqualFold(field, "Objects") {
+					continue
+				}
+				collect := func(item map[string]any) {
+					var key, version string
+					for k, val := range item {
+						switch {
+						case strings.EqualFold(k, "Key"):
+							key, _ = val.(string)
+						case strings.EqualFold(k, "VersionId"):
+							version, _ = val.(string)
+						}
+					}
+					if key != "" {
+						out = append(out, s3DeleteObjectEntry{Key: key, VersionID: version})
+					}
+				}
+				switch list := listRaw.(type) {
+				case []any:
+					for _, item := range list {
+						if m, ok := item.(map[string]any); ok {
+							collect(m)
+						}
+					}
+				case map[string]any:
+					collect(list)
 				}
 			}
 		}
