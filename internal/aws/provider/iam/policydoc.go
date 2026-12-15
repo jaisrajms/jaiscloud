@@ -1,48 +1,38 @@
 package iam
 
 import (
-	"encoding/json"
 	"fmt"
+
+	authzpolicy "jaiscloud/internal/aws/authz/policy"
 )
 
-type policyDoc struct {
-	Version   string       `json:"Version"`
-	Statement []policyStmt `json:"Statement"`
-}
-
-type policyStmt struct {
-	Sid          string `json:"Sid,omitempty"`
-	Effect       string `json:"Effect"`
-	Action       any    `json:"Action,omitempty"`
-	NotAction    any    `json:"NotAction,omitempty"`
-	Resource     any    `json:"Resource,omitempty"`
-	NotResource  any    `json:"NotResource,omitempty"`
-	Principal    any    `json:"Principal,omitempty"`
-	NotPrincipal any    `json:"NotPrincipal,omitempty"`
-	Condition    any    `json:"Condition,omitempty"`
-}
-
-// ValidatePolicyDocument returns a MalformedPolicyDocument error or nil.
+// ValidatePolicyDocument validates a generic policy document without applying
+// identity/resource kind-specific rules. An empty document is treated as
+// absent by callers that allow optional policies.
 func ValidatePolicyDocument(doc string) error {
 	if doc == "" {
-		return nil // allow empty (some callers pass empty)
+		return nil
 	}
-	var pd policyDoc
-	if err := json.Unmarshal([]byte(doc), &pd); err != nil {
+	if _, err := authzpolicy.ParseDocument(doc); err != nil {
 		return fmt.Errorf("MalformedPolicyDocument: %s", err.Error())
 	}
-	for i, s := range pd.Statement {
-		if s.Effect != "Allow" && s.Effect != "Deny" {
-			return fmt.Errorf("MalformedPolicyDocument: Statement[%d] Effect must be Allow or Deny, got %q", i, s.Effect)
-		}
-		hasAction := s.Action != nil
-		hasNotAction := s.NotAction != nil
-		if !hasAction && !hasNotAction {
-			return fmt.Errorf("MalformedPolicyDocument: Statement[%d] must have Action or NotAction", i)
-		}
-		if hasAction && hasNotAction {
-			return fmt.Errorf("MalformedPolicyDocument: Statement[%d] cannot have both Action and NotAction", i)
-		}
+	return nil
+}
+
+func validatePolicyDocumentKind(doc string, kind authzpolicy.PolicyKind) error {
+	if doc == "" {
+		return nil
+	}
+	if _, err := authzpolicy.ParsePolicy(doc, authzpolicy.PolicyIdentity{Kind: kind}); err != nil {
+		return fmt.Errorf("MalformedPolicyDocument: %s", err.Error())
 	}
 	return nil
+}
+
+func validateIdentityPolicyDocument(doc string) error {
+	return validatePolicyDocumentKind(doc, authzpolicy.PolicyKindInline)
+}
+
+func validateTrustPolicyDocument(doc string) error {
+	return validatePolicyDocumentKind(doc, authzpolicy.PolicyKindTrust)
 }

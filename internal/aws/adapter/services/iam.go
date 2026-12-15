@@ -131,8 +131,12 @@ func flattenIAMQueryParams(values url.Values) map[string]any {
 	// Parse PolicyArns.member.N.arn → []any (used by GetFederationToken etc.)
 	params["PolicyArns"] = parseMemberStrings(values, "PolicyArns")
 
-	// Parse ActionNames.member.N → []any of strings (SimulatePolicy)
+	// Parse ActionNames/ResourceArns/PolicyInputList member lists (SimulatePolicy).
 	params["ActionNames"] = parseMemberStrings(values, "ActionNames")
+	params["ResourceArns"] = parseMemberStrings(values, "ResourceArns")
+	params["PolicyInputList"] = parseMemberStrings(values, "PolicyInputList")
+	params["PermissionsBoundaryPolicyInputList"] = parseMemberStrings(values, "PermissionsBoundaryPolicyInputList")
+	params["ContextEntries"] = parseContextEntries(values)
 
 	// Also grab dotted simple keys (e.g. from some SDK versions)
 	for k, vs := range values {
@@ -177,6 +181,37 @@ func parseMemberStrings(values url.Values, prefix string) []any {
 			break
 		}
 		out = append(out, v)
+	}
+	return out
+}
+
+// parseContextEntries parses AWS Query simulation ContextEntries.member.N.
+func parseContextEntries(values url.Values) []any {
+	var out []any
+	for i := 1; ; i++ {
+		prefix := fmt.Sprintf("ContextEntries.member.%d", i)
+		name := values.Get(prefix + ".ContextKeyName")
+		if name == "" {
+			break
+		}
+		entry := map[string]any{
+			"ContextKeyName": name,
+		}
+		if keyType := values.Get(prefix + ".ContextKeyType"); keyType != "" {
+			entry["ContextKeyType"] = keyType
+		}
+		var keyValues []any
+		for j := 1; ; j++ {
+			v := values.Get(fmt.Sprintf("%s.ContextKeyValues.member.%d", prefix, j))
+			if v == "" {
+				break
+			}
+			keyValues = append(keyValues, v)
+		}
+		if len(keyValues) > 0 {
+			entry["ContextKeyValues"] = keyValues
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -255,6 +290,14 @@ func buildIAMResult(action string, data map[string]any) string {
 		}
 	case "ListEntitiesForPolicy":
 		sb.WriteString("<PolicyGroups>")
+		if groups, ok := data["PolicyGroups"].([]map[string]any); ok {
+			for _, g := range groups {
+				sb.WriteString("<member>")
+				sb.WriteString(xmlTag("GroupName", str(g["GroupName"])))
+				sb.WriteString(xmlTag("GroupId", str(g["GroupId"])))
+				sb.WriteString("</member>")
+			}
+		}
 		sb.WriteString("</PolicyGroups>")
 		sb.WriteString("<PolicyUsers>")
 		if users, ok := data["PolicyUsers"].([]map[string]any); ok {
@@ -288,7 +331,7 @@ func buildIAMResult(action string, data map[string]any) string {
 		}
 		sb.WriteString("</Versions>")
 		sb.WriteString(xmlPaginationFields(data))
-	case "ListAttachedRolePolicies":
+	case "ListAttachedRolePolicies", "ListAttachedGroupPolicies":
 		sb.WriteString("<AttachedPolicies>")
 		if attached, ok := data["AttachedPolicies"].([]map[string]any); ok {
 			for _, p := range attached {
@@ -300,7 +343,7 @@ func buildIAMResult(action string, data map[string]any) string {
 		}
 		sb.WriteString("</AttachedPolicies>")
 		sb.WriteString(xmlPaginationFields(data))
-	case "ListRolePolicies":
+	case "ListRolePolicies", "ListGroupPolicies":
 		sb.WriteString("<PolicyNames>")
 		if names, ok := data["PolicyNames"].([]string); ok {
 			for _, n := range names {
@@ -311,6 +354,10 @@ func buildIAMResult(action string, data map[string]any) string {
 		sb.WriteString(xmlPaginationFields(data))
 	case "GetRolePolicy":
 		sb.WriteString(xmlTag("RoleName", str(data["RoleName"])))
+		sb.WriteString(xmlTag("PolicyName", str(data["PolicyName"])))
+		sb.WriteString(xmlTag("PolicyDocument", str(data["PolicyDocument"])))
+	case "GetGroupPolicy":
+		sb.WriteString(xmlTag("GroupName", str(data["GroupName"])))
 		sb.WriteString(xmlTag("PolicyName", str(data["PolicyName"])))
 		sb.WriteString(xmlTag("PolicyDocument", str(data["PolicyDocument"])))
 	case "CreateUser", "GetUser":
@@ -534,18 +581,78 @@ func buildIAMResult(action string, data map[string]any) string {
 	// Simulation
 	case "SimulatePrincipalPolicy", "SimulateCustomPolicy":
 		sb.WriteString("<EvaluationResults>")
-		if results, ok := data["EvaluationResults"].([]map[string]any); ok {
-			for _, r := range results {
+		for _, r := range evaluationResults(data["EvaluationResults"]) {
+			sb.WriteString("<member>")
+			sb.WriteString(xmlTag("EvalActionName", str(r["EvalActionName"])))
+			sb.WriteString(xmlTag("EvalResourceName", str(r["EvalResourceName"])))
+			sb.WriteString(xmlTag("EvalDecision", str(r["EvalDecision"])))
+			sb.WriteString("<MatchedStatements>")
+			for _, stmt := range mapItems(r["MatchedStatements"]) {
 				sb.WriteString("<member>")
-				sb.WriteString(xmlTag("EvalActionName", str(r["EvalActionName"])))
-				sb.WriteString(xmlTag("EvalDecision", str(r["EvalDecision"])))
+				sb.WriteString(xmlTag("SourcePolicyId", str(stmt["SourcePolicyId"])))
+				sb.WriteString(xmlTag("SourcePolicyType", str(stmt["SourcePolicyType"])))
+				sb.WriteString(xmlTag("StartLine", str(stmt["StartLine"])))
+				sb.WriteString(xmlTag("EndLine", str(stmt["EndLine"])))
 				sb.WriteString("</member>")
 			}
+			sb.WriteString("</MatchedStatements>")
+			sb.WriteString("<MissingContextValues>")
+			for _, value := range stringItems(r["MissingContextValues"]) {
+				sb.WriteString(xmlTag("member", value))
+			}
+			sb.WriteString("</MissingContextValues>")
+			sb.WriteString("</member>")
 		}
 		sb.WriteString("</EvaluationResults>")
 		sb.WriteString(xmlPaginationFields(data))
 	}
 	return sb.String()
+}
+
+func evaluationResults(v any) []map[string]any {
+	switch results := v.(type) {
+	case []map[string]any:
+		return results
+	case []any:
+		out := make([]map[string]any, 0, len(results))
+		for _, item := range results {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func mapItems(v any) []map[string]any {
+	switch items := v.(type) {
+	case []map[string]any:
+		return items
+	case []any:
+		out := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func stringItems(v any) []string {
+	switch items := v.(type) {
+	case []string:
+		return items
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			out = append(out, str(item))
+		}
+		return out
+	}
+	return nil
 }
 
 // xmlPaginationFields emits IsTruncated and, when present, Marker from the

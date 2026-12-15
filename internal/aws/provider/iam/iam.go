@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -105,6 +106,14 @@ func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
 		"IAM.AddUserToGroup":      p.AddUserToGroup,
 		"IAM.RemoveUserFromGroup": p.RemoveUserFromGroup,
 		"IAM.ListGroupsForUser":   p.ListGroupsForUser,
+		// Group policy attachments
+		"IAM.AttachGroupPolicy":         p.AttachGroupPolicy,
+		"IAM.DetachGroupPolicy":         p.DetachGroupPolicy,
+		"IAM.ListAttachedGroupPolicies": p.ListAttachedGroupPolicies,
+		"IAM.PutGroupPolicy":            p.PutGroupPolicy,
+		"IAM.GetGroupPolicy":            p.GetGroupPolicy,
+		"IAM.DeleteGroupPolicy":         p.DeleteGroupPolicy,
+		"IAM.ListGroupPolicies":         p.ListGroupPolicies,
 		// Instance profiles
 		"IAM.CreateInstanceProfile":         p.CreateInstanceProfile,
 		"IAM.GetInstanceProfile":            p.GetInstanceProfile,
@@ -332,7 +341,7 @@ func (p *IAMProvider) CreateRole(ctx context.Context, nr *model.NormalizedReques
 		return nil, model.NewProviderError("ValidationError", "RoleName is required", 400)
 	}
 	assumeDoc := strParam(nr.Params, "AssumeRolePolicyDocument")
-	if err := ValidatePolicyDocument(assumeDoc); err != nil {
+	if err := validateTrustPolicyDocument(assumeDoc); err != nil {
 		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
 	}
 	path := iamPath(nr)
@@ -527,7 +536,10 @@ func (p *IAMProvider) DeleteRole(ctx context.Context, nr *model.NormalizedReques
 		return nil, err
 	}
 	// Check for attached managed policies.
-	attachments, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", arn)
+	attachments, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", arn)
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range attachments {
 		var d attachmentData
 		if json.Unmarshal(e.Data, &d) == nil && d.RoleArn == arn {
@@ -633,8 +645,8 @@ func (p *IAMProvider) UpdateRoleDescription(ctx context.Context, nr *model.Norma
 	return provider.OK(map[string]any{"Role": roleMap(r, true)}), nil
 }
 
-// ListEntitiesForPolicy returns the roles and users a policy is attached to.
-// Group attachments are not modeled, so PolicyGroups is always empty.
+// ListEntitiesForPolicy returns the groups, users and roles a policy is
+// attached to, paginated consistently across the combined entity list.
 func (p *IAMProvider) ListEntitiesForPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	policyArn := strParam(nr.Params, "PolicyArn")
 	if policyArn == "" {
@@ -647,47 +659,125 @@ func (p *IAMProvider) ListEntitiesForPolicy(ctx context.Context, nr *model.Norma
 		}
 	}
 	entityFilter := strParam(nr.Params, "EntityFilter")
-	users := []map[string]any{}
-	roles := []map[string]any{}
-	if entityFilter == "" || entityFilter == "User" {
-		entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", "")
+	type policyEntity struct {
+		kind string
+		name string
+		data map[string]any
+	}
+	var entities []policyEntity
+	if entityFilter == "" || entityFilter == "Group" {
+		entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_attachments", "")
+		if err != nil {
+			return nil, err
+		}
 		for _, e := range entries {
 			var d attachmentData
-			if json.Unmarshal(e.Data, &d) != nil || d.PolicyArn != policyArn {
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return nil, fmt.Errorf("corrupt group attachment record %s: %w", e.ID, err)
+			}
+			if d.PolicyArn != policyArn {
+				continue
+			}
+			var g groupData
+			if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_groups", d.RoleArn, &g); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			entities = append(entities, policyEntity{
+				kind: "Group",
+				name: g.GroupName,
+				data: map[string]any{"GroupName": g.GroupName, "GroupId": g.GroupID},
+			})
+		}
+	}
+	if entityFilter == "" || entityFilter == "User" {
+		entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", "")
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			var d attachmentData
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return nil, fmt.Errorf("corrupt user attachment record %s: %w", e.ID, err)
+			}
+			if d.PolicyArn != policyArn {
 				continue
 			}
 			var u userData
-			if loadEntry(ctx, p.resources, nr.AccountID, "iam_users", d.RoleArn, &u) == nil {
-				users = append(users, map[string]any{"UserName": u.UserName, "UserId": u.UserID})
+			if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", d.RoleArn, &u); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return nil, err
 			}
+			entities = append(entities, policyEntity{
+				kind: "User",
+				name: u.UserName,
+				data: map[string]any{"UserName": u.UserName, "UserId": u.UserID},
+			})
 		}
 	}
 	if entityFilter == "" || entityFilter == "Role" {
-		entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", "")
+		entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", "")
+		if err != nil {
+			return nil, err
+		}
 		for _, e := range entries {
 			var d attachmentData
-			if json.Unmarshal(e.Data, &d) != nil || d.PolicyArn != policyArn {
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return nil, fmt.Errorf("corrupt role attachment record %s: %w", e.ID, err)
+			}
+			if d.PolicyArn != policyArn {
 				continue
 			}
 			var r roleData
-			if loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", d.RoleArn, &r) == nil {
-				roles = append(roles, map[string]any{"RoleName": r.RoleName, "RoleId": r.RoleID})
+			if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_roles", d.RoleArn, &r); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return nil, err
 			}
+			entities = append(entities, policyEntity{
+				kind: "Role",
+				name: r.RoleName,
+				data: map[string]any{"RoleName": r.RoleName, "RoleId": r.RoleID},
+			})
 		}
 	}
+	sort.SliceStable(entities, func(i, j int) bool {
+		if entities[i].kind != entities[j].kind {
+			return entities[i].kind < entities[j].kind
+		}
+		return entities[i].name < entities[j].name
+	})
 	maxItems := 100
 	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
 		maxItems = int(v)
 	}
 	marker, _ := nr.Params["Marker"].(string)
-	page, nextMarker, pgErr := pagination.Paginate(roles, maxItems, marker, "ListEntitiesForPolicy")
+	page, nextMarker, pgErr := pagination.Paginate(entities, maxItems, marker, "ListEntitiesForPolicy")
 	if pgErr != nil {
 		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: pgErr.Error(), HTTPStatus: 400}
 	}
+	groups := []map[string]any{}
+	users := []map[string]any{}
+	roles := []map[string]any{}
+	for _, ent := range page {
+		switch ent.kind {
+		case "Group":
+			groups = append(groups, ent.data)
+		case "User":
+			users = append(users, ent.data)
+		case "Role":
+			roles = append(roles, ent.data)
+		}
+	}
 	resp := map[string]any{
-		"PolicyGroups": []map[string]any{},
+		"PolicyGroups": groups,
 		"PolicyUsers":  users,
-		"PolicyRoles":  page,
+		"PolicyRoles":  roles,
 		"IsTruncated":  nextMarker != "",
 	}
 	if nextMarker != "" {
@@ -705,7 +795,11 @@ func (p *IAMProvider) UpdateAssumeRolePolicy(ctx context.Context, nr *model.Norm
 	if isServiceLinkedRole(r) {
 		return nil, unmodifiableEntityError(name)
 	}
-	r.AssumeRolePolicyDocument = strParam(nr.Params, "PolicyDocument")
+	doc := strParam(nr.Params, "PolicyDocument")
+	if err := validateTrustPolicyDocument(doc); err != nil {
+		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
+	}
+	r.AssumeRolePolicyDocument = doc
 	return provider.OK(nil), saveEntry(ctx, p.resources, nr.AccountID, "iam_roles", arn, r)
 }
 
@@ -787,7 +881,7 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 		return nil, model.NewProviderError("ValidationError", "PolicyName is required", 400)
 	}
 	doc := strParam(nr.Params, "PolicyDocument")
-	if err := ValidatePolicyDocument(doc); err != nil {
+	if err := validateIdentityPolicyDocument(doc); err != nil {
 		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
 	}
 	path := iamPath(nr)
@@ -826,8 +920,12 @@ func (p *IAMProvider) CreatePolicy(ctx context.Context, nr *model.NormalizedRequ
 func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn := strParam(nr.Params, "PolicyArn")
 	if def, ok := lookupManagedPolicy(arn); ok {
+		count, err := p.attachmentCount(ctx, nr.AccountID, def.ARN)
+		if err != nil {
+			return nil, err
+		}
 		return provider.OK(map[string]any{
-			"Policy": managedPolicyWire(def, p.attachmentCount(ctx, nr.AccountID, def.ARN)),
+			"Policy": managedPolicyWire(def, count),
 		}), nil
 	}
 	var pol policyData
@@ -837,8 +935,16 @@ func (p *IAMProvider) GetPolicy(ctx context.Context, nr *model.NormalizedRequest
 	if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 		return nil, err
 	}
+	versionID, err := p.defaultPolicyVersionID(ctx, arn)
+	if err != nil {
+		return nil, err
+	}
+	count, err := p.attachmentCount(ctx, nr.AccountID, arn)
+	if err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{
-		"Policy": policyMap(pol, p.defaultPolicyVersionID(ctx, arn), p.attachmentCount(ctx, nr.AccountID, arn), true),
+		"Policy": policyMap(pol, versionID, count, true),
 	}), nil
 }
 
@@ -851,16 +957,25 @@ func (p *IAMProvider) DeletePolicy(ctx context.Context, nr *model.NormalizedRequ
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
-	if p.attachmentCount(ctx, nr.AccountID, arn) > 0 {
-		return nil, model.NewProviderError("DeleteConflict", "Cannot delete a default version of a policy. To delete a policy, delete all versions of the policy and then delete the policy", 409)
+	count, err := p.attachmentCount(ctx, nr.AccountID, arn)
+	if err != nil {
+		return nil, err
+	}
+	if count > 0 {
+		return nil, model.NewProviderError("DeleteConflict", "Cannot delete a policy attached to entities.", 409)
 	}
 	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", arn); err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
 	}
-	versions, _ := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+	versions, err := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range versions {
 		if strings.HasPrefix(e.ID, arn+"|") {
-			_ = p.resources.Delete(ctx, e.Account, e.Region, rtPolicyVersion, e.ID)
+			if err := p.resources.Delete(ctx, e.Account, e.Region, rtPolicyVersion, e.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
 		}
 	}
 	return provider.OK(nil), nil
@@ -883,7 +998,10 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 	var policies []map[string]any
 	includeLocal := scope == "all" || scope == "local"
 	includeAWS := scope == "all" || scope == "aws"
-	counts := p.attachmentCounts(ctx, nr.AccountID)
+	counts, err := p.attachmentCounts(ctx, nr.AccountID)
+	if err != nil {
+		return nil, err
+	}
 
 	if includeLocal {
 		entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_policies", "")
@@ -910,7 +1028,11 @@ func (p *IAMProvider) ListPolicies(ctx context.Context, nr *model.NormalizedRequ
 			if err := p.ensurePolicyVersionV1(ctx, nr.AccountID, pol); err != nil {
 				return nil, err
 			}
-			policies = append(policies, policyMap(pol, p.defaultPolicyVersionID(ctx, pol.Arn), count, false))
+			versionID, err := p.defaultPolicyVersionID(ctx, pol.Arn)
+			if err != nil {
+				return nil, err
+			}
+			policies = append(policies, policyMap(pol, versionID, count, false))
 		}
 	}
 	if includeAWS {
@@ -1028,23 +1150,32 @@ func (p *IAMProvider) ListPolicyTags(ctx context.Context, nr *model.NormalizedRe
 	return provider.OK(resp), nil
 }
 
-func (p *IAMProvider) attachmentCount(ctx context.Context, account, policyArn string) int {
-	return p.attachmentCounts(ctx, account)[policyArn]
+func (p *IAMProvider) attachmentCount(ctx context.Context, account, policyArn string) (int, error) {
+	counts, err := p.attachmentCounts(ctx, account)
+	if err != nil {
+		return 0, err
+	}
+	return counts[policyArn], nil
 }
 
-func (p *IAMProvider) attachmentCounts(ctx context.Context, account string) map[string]int {
+func (p *IAMProvider) attachmentCounts(ctx context.Context, account string) (map[string]int, error) {
 	counts := map[string]int{}
-	entries, err := p.resources.List(ctx, account, store.GlobalRegion, "iam_attachments", "")
-	if err != nil {
-		return counts
-	}
-	for _, e := range entries {
-		var d attachmentData
-		if json.Unmarshal(e.Data, &d) == nil && d.PolicyArn != "" {
-			counts[d.PolicyArn]++
+	for _, resType := range []string{"iam_attachments", "iam_user_attachments", "iam_group_attachments"} {
+		entries, err := p.resources.List(ctx, account, store.GlobalRegion, resType, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			var d attachmentData
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return nil, fmt.Errorf("corrupt attachment record %s: %w", e.ID, err)
+			}
+			if d.PolicyArn != "" {
+				counts[d.PolicyArn]++
+			}
 		}
 	}
-	return counts
+	return counts, nil
 }
 
 func policyMap(pol policyData, defaultVersionID string, attachmentCount int, withTags bool) map[string]any {
@@ -1151,9 +1282,16 @@ func (p *IAMProvider) ListAttachedRolePolicies(ctx context.Context, nr *model.No
 	if err != nil {
 		return nil, err
 	}
-	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", roleArn)
+	prefix := roleArn + "::"
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", prefix)
+	if err != nil {
+		return nil, err
+	}
 	var attached []map[string]any
 	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, prefix) {
+			continue
+		}
 		var d attachmentData
 		if err := json.Unmarshal(e.Data, &d); err == nil && d.RoleArn == roleArn {
 			attached = append(attached, map[string]any{
@@ -1199,7 +1337,7 @@ func (p *IAMProvider) PutRolePolicy(ctx context.Context, nr *model.NormalizedReq
 		return nil, unmodifiableEntityError(roleName)
 	}
 	doc := strParam(nr.Params, "PolicyDocument")
-	if err := ValidatePolicyDocument(doc); err != nil {
+	if err := validateIdentityPolicyDocument(doc); err != nil {
 		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
 	}
 	d := inlinePolicyData{RoleName: roleName, PolicyName: policyName, PolicyDocument: doc}
@@ -1237,11 +1375,18 @@ func (p *IAMProvider) DeleteRolePolicy(ctx context.Context, nr *model.Normalized
 
 func (p *IAMProvider) ListRolePolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleName := strParam(nr.Params, "RoleName")
-	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_inline_policies", roleName+"::")
+	prefix := roleName + "::"
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_inline_policies", prefix)
+	if err != nil {
+		return nil, err
+	}
 	var names []string
 	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, prefix) {
+			continue
+		}
 		var d inlinePolicyData
-		if err := json.Unmarshal(e.Data, &d); err == nil {
+		if err := json.Unmarshal(e.Data, &d); err == nil && (d.RoleName == "" || d.RoleName == roleName) {
 			names = append(names, d.PolicyName)
 		}
 	}
@@ -1336,12 +1481,18 @@ func (p *IAMProvider) DeleteUser(ctx context.Context, nr *model.NormalizedReques
 		return nil, err
 	}
 	// Check for attached managed policies
-	attachments, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", arn)
+	attachments, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", arn)
+	if err != nil {
+		return nil, err
+	}
 	if len(attachments) > 0 {
 		return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must detach all policies first", 409)
 	}
 	// Check for access keys
-	allKeys, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_access_keys", "")
+	allKeys, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_access_keys", "")
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range allKeys {
 		var ak accessKeyData
 		if json.Unmarshal(e.Data, &ak) == nil && ak.UserName == name {
@@ -1353,7 +1504,10 @@ func (p *IAMProvider) DeleteUser(ctx context.Context, nr *model.NormalizedReques
 }
 
 func (p *IAMProvider) ListUsers(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_users", "")
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_users", "")
+	if err != nil {
+		return nil, err
+	}
 	var users []map[string]any
 	for _, e := range entries {
 		var u userData
@@ -1428,8 +1582,11 @@ func (p *IAMProvider) CreateAccessKey(ctx context.Context, nr *model.NormalizedR
 		userName = "root"
 	} else {
 		if _, _, err := p.findUser(ctx, nr, userName); err != nil {
-			return nil, model.NewProviderError("NoSuchEntity",
-				"The user with name "+userName+" cannot be found.", http.StatusNotFound)
+			if isNoSuchEntityError(err) {
+				return nil, model.NewProviderError("NoSuchEntity",
+					"The user with name "+userName+" cannot be found.", http.StatusNotFound)
+			}
+			return nil, err
 		}
 	}
 	// AWS allows at most two access keys per user (AccessKeysPerUser quota); a
@@ -1642,14 +1799,20 @@ func (p *IAMProvider) ListAttachedUserPolicies(ctx context.Context, nr *model.No
 	if err != nil {
 		return nil, err
 	}
-	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", userArn)
+	prefix := userArn + "::"
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_attachments", prefix)
+	if err != nil {
+		return nil, err
+	}
 	var attached []map[string]any
 	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, prefix) {
+			continue
+		}
 		var d attachmentData
-		if err := json.Unmarshal(e.Data, &d); err == nil {
-			parts := strings.Split(d.PolicyArn, "/")
+		if err := json.Unmarshal(e.Data, &d); err == nil && d.RoleArn == userArn {
 			attached = append(attached, map[string]any{
-				"PolicyName": parts[len(parts)-1],
+				"PolicyName": policyNameForARN(d.PolicyArn),
 				"PolicyArn":  d.PolicyArn,
 			})
 		}
@@ -1677,7 +1840,7 @@ func (p *IAMProvider) PutUserPolicy(ctx context.Context, nr *model.NormalizedReq
 	userName := strParam(nr.Params, "UserName")
 	policyName := strParam(nr.Params, "PolicyName")
 	doc := strParam(nr.Params, "PolicyDocument")
-	if err := ValidatePolicyDocument(doc); err != nil {
+	if err := validateIdentityPolicyDocument(doc); err != nil {
 		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
 	}
 	d := inlinePolicyData{RoleName: userName, PolicyName: policyName, PolicyDocument: doc}
@@ -1708,11 +1871,18 @@ func (p *IAMProvider) DeleteUserPolicy(ctx context.Context, nr *model.Normalized
 
 func (p *IAMProvider) ListUserPolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	userName := strParam(nr.Params, "UserName")
-	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_inline_policies", userName+"::")
+	prefix := userName + "::"
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_user_inline_policies", prefix)
+	if err != nil {
+		return nil, err
+	}
 	var names []string
 	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, prefix) {
+			continue
+		}
 		var d inlinePolicyData
-		if err := json.Unmarshal(e.Data, &d); err == nil {
+		if err := json.Unmarshal(e.Data, &d); err == nil && (d.RoleName == "" || d.RoleName == userName) {
 			names = append(names, d.PolicyName)
 		}
 	}
@@ -1859,15 +2029,24 @@ func (p *IAMProvider) GetGroup(ctx context.Context, nr *model.NormalizedRequest)
 		return nil, err
 	}
 	// List members
-	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_members", name+"::")
+	prefix := name + "::"
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_members", prefix)
+	if err != nil {
+		return nil, err
+	}
 	var users []map[string]any
 	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, prefix) {
+			continue
+		}
 		var m groupMembershipData
-		if err := json.Unmarshal(e.Data, &m); err == nil {
+		if err := json.Unmarshal(e.Data, &m); err == nil && m.GroupName == name {
 			userArn := nr.ResourceID("iam-user", m.UserName)
 			var u userData
 			if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_users", userArn, &u); err == nil {
 				users = append(users, userMap(u, false))
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, err
 			}
 		}
 	}
@@ -1882,16 +2061,96 @@ func (p *IAMProvider) GetGroup(ctx context.Context, nr *model.NormalizedRequest)
 }
 
 func (p *IAMProvider) DeleteGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	_, arn, err := p.findGroup(ctx, nr, strParam(nr.Params, "GroupName"))
+	g, arn, err := p.findGroup(ctx, nr, strParam(nr.Params, "GroupName"))
 	if err != nil {
 		return nil, err
 	}
-	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_groups", arn)
+	memberPrefix := g.GroupName + "::"
+	members, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_members", memberPrefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range members {
+		if !strings.HasPrefix(e.ID, memberPrefix) {
+			continue
+		}
+		var m groupMembershipData
+		if err := json.Unmarshal(e.Data, &m); err != nil {
+			return nil, fmt.Errorf("corrupt group membership record %s: %w", e.ID, err)
+		}
+		if m.GroupName == g.GroupName {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must remove users from group first.", 409)
+		}
+	}
+	attachPrefix := arn + "::"
+	attachments, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_attachments", attachPrefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range attachments {
+		if !strings.HasPrefix(e.ID, attachPrefix) {
+			continue
+		}
+		var d attachmentData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return nil, fmt.Errorf("corrupt group attachment record %s: %w", e.ID, err)
+		}
+		if d.RoleArn == arn {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must detach all policies first.", 409)
+		}
+	}
+	inlinePrefix := g.GroupName + "::"
+	inlines, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_inline_policies", inlinePrefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range inlines {
+		if !strings.HasPrefix(e.ID, inlinePrefix) {
+			continue
+		}
+		var d inlinePolicyData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return nil, fmt.Errorf("corrupt group inline policy record %s: %w", e.ID, err)
+		}
+		if d.RoleName == "" || d.RoleName == g.GroupName {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must delete policies first.", 409)
+		}
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_groups", arn); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Group not found", http.StatusNotFound)
+		}
+		return nil, err
+	}
+	// Remove any residual group-scoped records so a recreated group with the
+	// same name/ARN cannot inherit stale memberships or policies.
+	cleanup := []struct {
+		resType string
+		entries []store.ResourceEntry
+		prefix  string
+	}{
+		{"iam_group_members", members, memberPrefix},
+		{"iam_group_attachments", attachments, attachPrefix},
+		{"iam_group_inline_policies", inlines, inlinePrefix},
+	}
+	for _, c := range cleanup {
+		for _, e := range c.entries {
+			if !strings.HasPrefix(e.ID, c.prefix) {
+				continue
+			}
+			if err := p.resources.Delete(ctx, e.Account, e.Region, c.resType, e.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+		}
+	}
 	return provider.OK(nil), nil
 }
 
 func (p *IAMProvider) ListGroups(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	entries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_groups", "")
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_groups", "")
+	if err != nil {
+		return nil, err
+	}
 	var groups []map[string]any
 	for _, e := range entries {
 		var g groupData
@@ -1936,14 +2195,20 @@ func (p *IAMProvider) RemoveUserFromGroup(ctx context.Context, nr *model.Normali
 func (p *IAMProvider) ListGroupsForUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	userName := strParam(nr.Params, "UserName")
 	// Scan all group memberships for this user
-	allEntries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_members", "")
+	allEntries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_members", "")
+	if err != nil {
+		return nil, err
+	}
 	var groups []map[string]any
 	for _, e := range allEntries {
 		var m groupMembershipData
-		if err := json.Unmarshal(e.Data, &m); err == nil && m.UserName == userName {
-			if g, _, err := p.findGroup(ctx, nr, m.GroupName); err == nil {
-				groups = append(groups, groupMap(g))
-			}
+		if err := json.Unmarshal(e.Data, &m); err != nil || m.UserName != userName {
+			continue
+		}
+		if g, _, err := p.findGroup(ctx, nr, m.GroupName); err == nil {
+			groups = append(groups, groupMap(g))
+		} else if !isNoSuchEntityError(err) {
+			return nil, err
 		}
 	}
 	if groups == nil {
@@ -1973,6 +2238,186 @@ func groupMap(g groupData) map[string]any {
 		"Path":       g.Path,
 		"CreateDate": g.CreateDate.UTC().Format(time.RFC3339),
 	}
+}
+
+// ─── Group policy attachments ────────────────────────────────────────────────
+
+func (p *IAMProvider) validatePolicyForAttachment(ctx context.Context, account, policyArn string) error {
+	if policyArn == "" {
+		return model.NewProviderError("ValidationError", "PolicyArn is required", 400)
+	}
+	if def, ok := lookupManagedPolicy(policyArn); ok {
+		if !def.Attachable {
+			return model.NewProviderError("PolicyNotAttachable", "Policy is not attachable: "+policyArn, 400)
+		}
+		return nil
+	}
+	var pol policyData
+	if err := loadEntry(ctx, p.resources, account, "iam_policies", policyArn, &pol); err != nil {
+		return provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
+	}
+	return nil
+}
+
+func (p *IAMProvider) AttachGroupPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	groupName := strParam(nr.Params, "GroupName")
+	policyArn := strParam(nr.Params, "PolicyArn")
+	_, groupArn, err := p.findGroup(ctx, nr, groupName)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.validatePolicyForAttachment(ctx, nr.AccountID, policyArn); err != nil {
+		return nil, err
+	}
+	d := attachmentData{RoleArn: groupArn, PolicyArn: policyArn}
+	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_group_attachments", attachKey(groupArn, policyArn), d); err != nil {
+		return nil, err
+	}
+	return provider.OK(nil), nil
+}
+
+func (p *IAMProvider) DetachGroupPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	groupName := strParam(nr.Params, "GroupName")
+	policyArn := strParam(nr.Params, "PolicyArn")
+	_, groupArn, err := p.findGroup(ctx, nr, groupName)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := lookupManagedPolicy(policyArn); !ok {
+		var pol policyData
+		if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", policyArn, &pol); err != nil {
+			return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
+		}
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_group_attachments", attachKey(groupArn, policyArn)); err != nil && err != store.ErrNotFound {
+		return nil, err
+	}
+	return provider.OK(nil), nil
+}
+
+func (p *IAMProvider) ListAttachedGroupPolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	groupName := strParam(nr.Params, "GroupName")
+	_, groupArn, err := p.findGroup(ctx, nr, groupName)
+	if err != nil {
+		return nil, err
+	}
+	prefix := groupArn + "::"
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_attachments", prefix)
+	if err != nil {
+		return nil, err
+	}
+	attached := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, prefix) {
+			continue
+		}
+		var d attachmentData
+		if err := json.Unmarshal(e.Data, &d); err == nil && d.PolicyArn != "" && d.RoleArn == groupArn {
+			attached = append(attached, map[string]any{
+				"PolicyName": policyNameForARN(d.PolicyArn),
+				"PolicyArn":  d.PolicyArn,
+			})
+		}
+	}
+	maxItems := 100
+	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
+		maxItems = int(v)
+	}
+	marker, _ := nr.Params["Marker"].(string)
+	page, nextMarker, err := pagination.Paginate(attached, maxItems, marker, "ListAttachedGroupPolicies")
+	if err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: 400}
+	}
+	resp := map[string]any{"AttachedPolicies": page, "IsTruncated": nextMarker != ""}
+	if nextMarker != "" {
+		resp["Marker"] = nextMarker
+	}
+	return provider.OK(resp), nil
+}
+
+func (p *IAMProvider) PutGroupPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	groupName := strParam(nr.Params, "GroupName")
+	policyName := strParam(nr.Params, "PolicyName")
+	if _, _, err := p.findGroup(ctx, nr, groupName); err != nil {
+		return nil, err
+	}
+	if policyName == "" {
+		return nil, model.NewProviderError("ValidationError", "PolicyName is required", 400)
+	}
+	doc := strParam(nr.Params, "PolicyDocument")
+	if err := validateIdentityPolicyDocument(doc); err != nil {
+		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), 400)
+	}
+	d := inlinePolicyData{RoleName: groupName, PolicyName: policyName, PolicyDocument: doc}
+	if err := saveEntry(ctx, p.resources, nr.AccountID, "iam_group_inline_policies", groupName+"::"+policyName, d); err != nil {
+		return nil, err
+	}
+	return provider.OK(nil), nil
+}
+
+func (p *IAMProvider) GetGroupPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	groupName := strParam(nr.Params, "GroupName")
+	policyName := strParam(nr.Params, "PolicyName")
+	if _, _, err := p.findGroup(ctx, nr, groupName); err != nil {
+		return nil, err
+	}
+	var d inlinePolicyData
+	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_group_inline_policies", groupName+"::"+policyName, &d); err != nil {
+		return nil, provider.StoreNotFoundStatusError(err, "NoSuchEntity", "Policy not found", http.StatusNotFound)
+	}
+	return provider.OK(map[string]any{
+		"GroupName":      groupName,
+		"PolicyName":     policyName,
+		"PolicyDocument": d.PolicyDocument,
+	}), nil
+}
+
+func (p *IAMProvider) DeleteGroupPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	groupName := strParam(nr.Params, "GroupName")
+	policyName := strParam(nr.Params, "PolicyName")
+	if _, _, err := p.findGroup(ctx, nr, groupName); err != nil {
+		return nil, err
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_group_inline_policies", groupName+"::"+policyName); err != nil && err != store.ErrNotFound {
+		return nil, err
+	}
+	return provider.OK(nil), nil
+}
+
+func (p *IAMProvider) ListGroupPolicies(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	groupName := strParam(nr.Params, "GroupName")
+	if _, _, err := p.findGroup(ctx, nr, groupName); err != nil {
+		return nil, err
+	}
+	prefix := groupName + "::"
+	entries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_group_inline_policies", prefix)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !strings.HasPrefix(e.ID, prefix) {
+			continue
+		}
+		var d inlinePolicyData
+		if err := json.Unmarshal(e.Data, &d); err == nil && d.PolicyName != "" && (d.RoleName == "" || d.RoleName == groupName) {
+			names = append(names, d.PolicyName)
+		}
+	}
+	maxItems := 100
+	if v, ok := nr.Params["MaxItems"].(float64); ok && v > 0 {
+		maxItems = int(v)
+	}
+	marker, _ := nr.Params["Marker"].(string)
+	page, nextMarker, err := pagination.Paginate(names, maxItems, marker, "ListGroupPolicies")
+	if err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: err.Error(), HTTPStatus: 400}
+	}
+	resp := map[string]any{"PolicyNames": page, "IsTruncated": nextMarker != ""}
+	if nextMarker != "" {
+		resp["Marker"] = nextMarker
+	}
+	return provider.OK(resp), nil
 }
 
 // ─── Instance profiles ────────────────────────────────────────────────────────
@@ -2246,111 +2691,6 @@ func instanceProfileMap(ip instanceProfileData, roles []map[string]any, withTags
 		m["Tags"] = tagsWire(ip.Tags)
 	}
 	return m
-}
-
-// ─── Policy simulation ────────────────────────────────────────────────────────
-
-func (p *IAMProvider) SimulatePrincipalPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	// Gather inline + attached policy documents for the principal ARN.
-	principalArn := strParam(nr.Params, "PolicySourceArn")
-	var docs []string
-
-	// Try role inline policies first.
-	roleName := ""
-	if parts := strings.Split(principalArn, "/"); len(parts) > 1 {
-		roleName = parts[len(parts)-1]
-	}
-	if roleName != "" {
-		inlineEntries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_inline_policies", roleName+"::")
-		for _, e := range inlineEntries {
-			var d inlinePolicyData
-			if json.Unmarshal(e.Data, &d) == nil && d.PolicyDocument != "" {
-				docs = append(docs, d.PolicyDocument)
-			}
-		}
-		// Attached managed policies.
-		_, roleArn, _ := p.findRole(ctx, nr, roleName)
-		attachEntries, _ := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, "iam_attachments", roleArn)
-		for _, e := range attachEntries {
-			var att attachmentData
-			if json.Unmarshal(e.Data, &att) != nil {
-				continue
-			}
-			var pol policyData
-			if loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", att.PolicyArn, &pol) == nil && pol.Document != "" {
-				docs = append(docs, pol.Document)
-			}
-		}
-	}
-
-	return evalSimulation(nr.Params, docs), nil
-}
-
-func (p *IAMProvider) SimulateCustomPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	// Use caller-supplied policy documents.
-	var docs []string
-	if v, ok := nr.Params["PolicyInputList"].([]any); ok {
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				docs = append(docs, s)
-			}
-		}
-	}
-	return evalSimulation(nr.Params, docs), nil
-}
-
-func evalSimulation(params map[string]any, policyDocs []string) *model.ProviderResponse {
-	var actions []string
-	if v, ok := params["ActionNames"].([]any); ok {
-		for _, a := range v {
-			if s, ok := a.(string); ok {
-				actions = append(actions, s)
-			}
-		}
-	}
-	var resources []string
-	if v, ok := params["ResourceArns"].([]any); ok {
-		for _, r := range v {
-			if s, ok := r.(string); ok {
-				resources = append(resources, s)
-			}
-		}
-	}
-	if len(resources) == 0 {
-		resources = []string{"*"}
-	}
-
-	evalResults := SimulatePolicies(policyDocs, actions, resources)
-
-	results := make([]map[string]any, 0, len(evalResults))
-	for _, er := range evalResults {
-		results = append(results, map[string]any{
-			"EvalActionName":       er.EvalActionName,
-			"EvalResourceName":     er.EvalResourceName,
-			"EvalDecision":         er.EvalDecision,
-			"MatchedStatements":    []any{},
-			"MissingContextValues": []any{},
-		})
-	}
-	// Fallback: if no policy docs were provided, default to allowed (open emulator).
-	if len(policyDocs) == 0 {
-		results = make([]map[string]any, 0, len(actions))
-		for _, action := range actions {
-			for _, resource := range resources {
-				results = append(results, map[string]any{
-					"EvalActionName":       action,
-					"EvalResourceName":     resource,
-					"EvalDecision":         "allowed",
-					"MatchedStatements":    []any{},
-					"MissingContextValues": []any{},
-				})
-			}
-		}
-	}
-	return provider.OK(map[string]any{
-		"EvaluationResults": results,
-		"IsTruncated":       false,
-	})
 }
 
 // ─── Service-linked roles ──────────────────────────────────────────────────────
