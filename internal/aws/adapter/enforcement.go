@@ -159,6 +159,10 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 		if cred.AccessKeyID != "" {
 			nr.AccessKey = cred.AccessKeyID
 		}
+		if cred.UserName != "" {
+			nr.SetMeta("caller_user_name", cred.UserName)
+			nr.SetMeta("caller_kind", string(cred.Kind))
+		}
 	}
 
 	req := authz.RequestFromNormalized(nr, body)

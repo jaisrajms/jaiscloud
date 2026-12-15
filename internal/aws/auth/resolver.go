@@ -139,6 +139,7 @@ func (r *Resolver) Resolve(ctx context.Context, accessKeyID, sessionToken string
 			UserName:        "root",
 			UserID:          account,
 			ARN:             arn.ResourceID("", account)("iam-root", ""),
+			MFAKnown:        true,
 		}, nil
 	}
 
@@ -378,6 +379,7 @@ func (r *Resolver) resolveIAMAccessKey(ctx context.Context, accessKeyID, session
 			Source:          "iam",
 			AccountID:       account,
 			UserName:        ak.UserName,
+			MFAKnown:        true,
 		}
 		if ak.UserName == "root" {
 			// CreateAccessKey with UserName omitted stores the root stand-in
@@ -501,7 +503,7 @@ func (r *Resolver) ResolveCaller(ctx context.Context, accessKeyID, sessionToken 
 			}
 			return out
 		}(),
-		MFAKnown:           true,
+		MFAKnown:           cred.MFAKnown || cred.MFAPresent,
 		MFAPresent:         cred.MFAPresent,
 		MFAAuthenticatedAt: cred.MFAAuthenticatedAt,
 	}, true

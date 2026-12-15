@@ -568,8 +568,9 @@ Logs policies (matching AWS). Logs destination cross-account policies are not
 modelled because the provider does not serve `PutDestination`; CloudWatch and
 Step Functions expose no resource-based policies in this emulator. EventBridge,
 Lambda, KMS, Logs log-group and IAM role/user/policy/instance-profile/OIDC
-provider resource tags feed `aws:ResourceTag/*` (and the `iam:ResourceTag/*`
-alias); request tags and tags supplied by callers continue to work. Stored
+provider/virtual MFA device resource tags feed `aws:ResourceTag/*` (and the
+`iam:ResourceTag/*` alias); request tags and tags supplied by callers continue
+to work. Stored
 permissions boundaries supply `iam:PermissionsBoundary` for actions on existing
 IAM roles and users when the request carries no boundary member. CloudWatch
 (alarms, dashboards, metric streams), Step Functions (state machines/activities,
@@ -716,9 +717,9 @@ the authorization filter:
   `aws:username`/`aws:userid`, principal/request tags and resource tags
   (tag-key suffixes preserved case-sensitively; namespace-scoped and generic
   providers that implement the resource-tag lookup supply stored service/tagging
-  tags, other services use caller-supplied tags), MFA present/age
-  from persisted session
-  data, service request condition keys from `request-condition-keys.json`
+  tags, other services use caller-supplied tags), MFA present/age from validated
+  STS MFA requests and persisted session data, service request condition keys
+  from `request-condition-keys.json`
   (headers/query/form/JSON/XML members), and S3 request condition keys from
   actual headers/form/query/POST fields (`s3:x-amz-acl`,
   `s3:x-amz-server-side-encryption*`, `s3:x-amz-copy-source`,
@@ -744,8 +745,10 @@ the authorization filter:
   (`SetEnforceTrustPolicies`/`SetTrustPolicyResolver`); soft mode
   (`SetTrustPolicySoftMode`) logs denials and allows the request instead of
   hard-denying. With enforcement off existing permissive STS behavior is
-  unchanged. MFA TokenCode/SerialNumber requests fail closed because no TOTP
-  validator is configured; MFA state is never forged from an arbitrary code.
+  unchanged. MFA `TokenCode`/`SerialNumber` requests are validated against
+  enabled IAM virtual MFA devices; invalid/unknown/reused codes fail closed with
+  `ValidationError` and never forge MFA state (see “Virtual MFA devices and STS
+  MFA flow (IAM20)” below).
 - **PassRole** (`PassRoleAuthorizer.Check`): resolves role members from
   `iam-passed-roles.json` and evaluates `iam:PassRole` with
   `iam:PassedToService` through the policy evaluator. Instance-profile and ECS
@@ -760,6 +763,74 @@ the authorization filter:
   into evaluation via `CollectPrincipalPolicies`; assumed-role callers collect
   policies from the underlying role ARN, and federated users use their
   session policy.
+
+### Virtual MFA devices and STS MFA flow (IAM20)
+
+IAM virtual MFA devices are implemented with the Query/XML wire shapes and IAM
+control-plane persistence (`iam_virtual_mfa_devices` in the shared
+`ResourceStore`, so they snapshot/restore with the rest of IAM):
+
+- `CreateVirtualMFADevice`, `DeleteVirtualMFADevice`, `ListVirtualMFADevices`,
+  `EnableMFADevice`, `DeactivateMFADevice`, `ResyncMFADevice`, `ListMFADevices`,
+  `TagMFADevice`, `UntagMFADevice`, and `ListMFADeviceTags`.
+- Device serials use the shared ARN formatter (`arn:aws:iam::<account>:mfa/<path/name>`).
+  Create returns the base32 seed (`Base32StringSeed`, 160-bit random RFC 3548
+  seed) and a deterministic valid PNG (`QRCodePNG`) whose tEXt metadata carries
+  the `otpauth://totp/<device>@<account>?secret=<seed>` provisioning URI. List
+  operations omit secrets; tags are supported on create/tag/untag/list-tags and
+  feed `aws:ResourceTag` via the IAM resource-tag provider.
+- Enable and resync require two consecutive 6-digit RFC 6238 TOTP codes
+  (HMAC-SHA1, 30s steps, ±1-step clock skew). A device holds at most one
+  assignment; a user can have up to 8 virtual MFA devices and an account up to
+  1000. Enabled devices cannot be deleted or have their user deleted until
+  deactivated; invalid codes return `InvalidAuthenticationCode`, conflicts
+  return `EntityAlreadyExists`/`DeleteConflict`, and quotas return
+  `LimitExceeded`.
+- TOTP code consumption is persisted per device (`LastUsedStep`): a time-step
+  code accepted by enable, resync, or STS cannot be replayed. Once-accepted
+  codes for an older step also fail closed as expired/reused. `EnableMFADevice`,
+  `ResyncMFADevice`, and `TagMFADevice`/`UntagMFADevice`/`DeleteUser` MFA
+  checks coordinate under the provider MFA lock so concurrent assignments,
+  quota checks, tags, and code consumption cannot clobber `LastUsedStep` or
+  assignment state.
+- STS `GetSessionToken` and `AssumeRole` accept `SerialNumber` + `TokenCode`,
+  validate them fail-closed against an enabled device, and persist
+  `MFAKnown=true`, `MFAPresent=true`, and `MFAAuthenticatedAt` on the minted
+  session (including across snapshot/Postgres session persistence). Ownership
+  is enforced before the code is consumed: an IAM user may only use a device
+  assigned to that user, root may only use a root-assigned device, assumed-role
+  and federated-user sessions are rejected, and request validation, ownership,
+  and trust-policy failures do not burn a valid TOTP step. The code step is
+  consumed only after validation and trust evaluation pass, and concurrent
+  requests racing on the same code have exactly one winner. Validation goes
+  through the IAM MFA seam in `internal/aws/seams`, so registry/plugin IAM
+  overrides are honored. Requests without MFA record `MFAPresent=false`;
+  sessions inherit MFA context on role chaining. A valid MFA `AssumeRole`
+  request sets `aws:MultiFactorAuthPresent=true` for trust-policy evaluation,
+  and `aws:MultiFactorAuthAge` is derived from `MFAAuthenticatedAt`, so trust
+  conditions such as `Bool` on `aws:MultiFactorAuthPresent` or
+  `NumericLessThan` on `aws:MultiFactorAuthAge` work without changing
+  default-off behavior.
+- `ListMFADevices` with omitted `UserName` lists only the calling IAM user's
+  devices (root/default callers list no IAM-user devices); `DeactivateMFADevice`
+  with omitted `UserName` defaults to the calling IAM user and rejects root
+  callers without an explicit `UserName`. Authorization resource resolution maps
+  `CreateVirtualMFADevice` path-qualified names and MFA serial ARNs (including
+  bare store names) to the `arn:...:iam::<account>:mfa/...` resource, resolves
+  omitted user-scoped MFA request `UserName` to the caller user ARN, and applies
+  IAM MFA request/resource tag conditions. `ListVirtualMFADevices` intentionally
+  omits tags and secrets, matching AWS; use `ListMFADeviceTags` or create output.
+  `MFAOTPAUTHURI` percent-encodes the label path segment and query values.
+- Federated `GetFederationToken`, `AssumeRoleWithWebIdentity`, and
+  `AssumeRoleWithSAML` sessions do not set an MFA context: requests made with
+  them omit both `aws:MultiFactorAuthPresent` and `aws:MultiFactorAuthAge`
+  rather than emitting a false value. Non-federated IAM user/root/session-token
+  and non-federated assumed-role sessions continue to expose
+  `aws:MultiFactorAuthPresent=false` when MFA was not used.
+- **Scope:** virtual MFA devices only. Hardware MFA, SMS MFA, FIDO security
+  keys, and the FIDO-only `GetMFADevice` API are not modeled. With auth flags
+  off, all existing requests remain byte-for-byte unchanged; explicit bad MFA
+  parameters continue to fail closed rather than being ignored.
 
 ## Enforcement filter (IAM7)
 
@@ -1513,12 +1584,16 @@ not be read as covering them:
   protocol-specific authorizers are not modelled. `execute-api` management
   invoke resolution exists, but domain-name authorizer semantics and
   `execute-api:viaDomainArn` are not populated.
-- **MFA hardware/TOTP validation is not implemented.** MFA condition keys come
-  from persisted session data; TrustPolicy TokenCode requests fail closed
-  because no TOTP validator is configured. Federated trust enforcement uses
-  configured OIDC issuer/JWKS verification and rejects unsigned SAML
-  assertions; it is not a general JWT/OIDC/SAML federation implementation
-  beyond existing STS behavior.
+- **MFA is virtual-device only.** IAM virtual MFA device APIs plus RFC 6238
+  TOTP validation for `EnableMFADevice`/`ResyncMFADevice` and STS
+  `SerialNumber`/`TokenCode` are implemented, with one-use time-step tracking,
+  MFA session fields (`aws:MultiFactorAuthPresent`/`aws:MultiFactorAuthAge`)
+  and trust-policy conditions. Hardware MFA, SMS MFA, FIDO security keys, and
+  the FIDO-only `GetMFADevice` API are not modeled; the QR PNG is a valid
+  deterministic image carrying the otpauth URI rather than a scannable QR
+  encoder. Federated trust enforcement uses configured OIDC issuer/JWKS
+  verification and rejects unsigned SAML assertions; it is not a general
+  JWT/OIDC/SAML federation implementation beyond existing STS behavior.
 - **Resource-policy providers exist for S3 buckets and access points, ECR
   repository/registry policies, AWS Backup vaults, ACM Private CA certificate
   authorities, Glue Data Catalog policies, SQS, SNS, KMS, Secrets Manager, SSM

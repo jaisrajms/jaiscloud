@@ -41,6 +41,8 @@ func iamNR(params map[string]any) *model.NormalizedRequest {
 				return "arn:aws:iam::000000000000:group/" + name
 			case "iam-oidc-provider":
 				return "arn:aws:iam::000000000000:oidc-provider/" + name
+			case "iam-mfa":
+				return "arn:aws:iam::000000000000:mfa/" + name
 			}
 			return "arn:aws:iam::000000000000:policy/" + name
 		},

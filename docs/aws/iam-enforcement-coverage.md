@@ -13,13 +13,13 @@ Sources:
 ## Summary
 
 - Services in matrix: 47 (47 registered in `services.go`, plus any inventory service)
-- Inventory operations: 1249
-  - mapped to an IAM action: 1232
+- Inventory operations: 1259
+  - mapped to an IAM action: 1242
   - inventory operations explicitly known-unmapped (permissive + logged): 3
   - unsigned/no-auth: 12
   - permissionless (credentials required, no IAM grant): 2
   - uncovered: 0
-- Covered inventory operations: 1249/1249
+- Covered inventory operations: 1259/1259
 - Known-unmapped operations recorded in `known-unmapped.json` (registry-wide, including operations outside the inventory): 82
 
 Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation built-in mappings do not resolve to the exact catalog action/resource, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.
@@ -56,7 +56,7 @@ Inventory freshness checks here are service-level: every registered service has 
 | `execute-api` | `execute-api` | yes | 1 | 1 | 0 | 0 | 0 | 0 | hookExecuteAPI |
 | `firehose` | `firehose` | yes | 12 | 12 | 0 | 0 | 0 | 0 | hookFirehose |
 | `glue` | `glue` | yes | 51 | 51 | 0 | 0 | 0 | 0 | hookGlueSweep |
-| `iam` | `iam` | yes | 85 | 85 | 0 | 0 | 0 | 0 | hookIAM |
+| `iam` | `iam` | yes | 95 | 95 | 0 | 0 | 0 | 0 | hookIAM |
 | `kinesis` | `kinesis` | yes | 32 | 32 | 0 | 0 | 0 | 0 | hookKinesis |
 | `kms` | `kms` | yes | 44 | 44 | 0 | 0 | 0 | 0 | hookKMS |
 | `lakeformation` | `lakeformation` | yes | 0 | 0 | 0 | 0 | 0 | 0 | hookLakeFormation |

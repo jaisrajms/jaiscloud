@@ -70,6 +70,9 @@ var awsServices = []ServiceDescriptor{
 			"CreateInstanceProfile", "DeleteInstanceProfile", "GetInstanceProfile",
 			"AddRoleToInstanceProfile", "RemoveRoleFromInstanceProfile",
 			"ListInstanceProfiles", "ListInstanceProfilesForRole",
+			"CreateVirtualMFADevice", "DeleteVirtualMFADevice", "ListVirtualMFADevices",
+			"EnableMFADevice", "DeactivateMFADevice", "ResyncMFADevice", "ListMFADevices",
+			"TagMFADevice", "UntagMFADevice", "ListMFADeviceTags",
 		},
 	},
 	{

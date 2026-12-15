@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"jaiscloud/internal/clock"
@@ -26,6 +27,9 @@ import (
 // IAMProvider handles IAM and STS operations.
 type IAMProvider struct {
 	resources store.ResourceStore
+	// mfaMu serializes virtual MFA device state transitions and TOTP code
+	// consumption so a time-step code cannot be replayed concurrently.
+	mfaMu sync.Mutex
 	// deployer seed configuration (opt-in startup flag). Configure before the
 	// emulator serves requests; Reset/OnRestore reseed the deployer when set.
 	seedDeployer  bool
@@ -184,6 +188,17 @@ func (p *IAMProvider) Routes() map[string]provider.HandlerFunc {
 		"IAM.TagOpenIDConnectProvider":                p.TagOpenIDConnectProvider,
 		"IAM.UntagOpenIDConnectProvider":              p.UntagOpenIDConnectProvider,
 		"IAM.ListOpenIDConnectProviderTags":           p.ListOpenIDConnectProviderTags,
+		// Virtual MFA devices
+		"IAM.CreateVirtualMFADevice": p.CreateVirtualMFADevice,
+		"IAM.DeleteVirtualMFADevice": p.DeleteVirtualMFADevice,
+		"IAM.ListVirtualMFADevices":  p.ListVirtualMFADevices,
+		"IAM.EnableMFADevice":        p.EnableMFADevice,
+		"IAM.DeactivateMFADevice":    p.DeactivateMFADevice,
+		"IAM.ResyncMFADevice":        p.ResyncMFADevice,
+		"IAM.ListMFADevices":         p.ListMFADevices,
+		"IAM.TagMFADevice":           p.TagMFADevice,
+		"IAM.UntagMFADevice":         p.UntagMFADevice,
+		"IAM.ListMFADeviceTags":      p.ListMFADeviceTags,
 	}
 }
 
@@ -1606,6 +1621,20 @@ func (p *IAMProvider) DeleteUser(ctx context.Context, nr *model.NormalizedReques
 		var ak accessKeyData
 		if json.Unmarshal(e.Data, &ak) == nil && ak.UserName == name {
 			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must delete access keys first", 409)
+		}
+	}
+	// Enabled virtual MFA devices must be deactivated/deleted first. Coordinate
+	// with MFA mutations so an EnableMFADevice cannot race user deletion.
+	p.mfaMu.Lock()
+	defer p.mfaMu.Unlock()
+	mfaEntries, err := p.resources.List(ctx, nr.AccountID, store.GlobalRegion, rtVirtualMFADevice, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range mfaEntries {
+		var device virtualMFADeviceData
+		if json.Unmarshal(e.Data, &device) == nil && device.UserName == name {
+			return nil, model.NewProviderError("DeleteConflict", "Cannot delete entity, must delete MFA device first.", 409)
 		}
 	}
 	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, "iam_users", arn)
