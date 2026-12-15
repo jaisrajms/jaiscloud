@@ -471,6 +471,70 @@ func (d *Data) IsNoAuthOperation(serviceOrNamespace, operation, targetPrefix, en
 	return false
 }
 
+func (d *Data) returnedOnlyIfNamespace(serviceOrNamespace string) string {
+	ns := serviceOrNamespace
+	if resolved, ok := d.NamespaceForService(serviceOrNamespace); ok {
+		ns = resolved
+	}
+	return ns
+}
+
+// ReturnedOnlyFields returns copies of the response fields gated by
+// returnedOnlyIf for an operation.
+func (d *Data) ReturnedOnlyFields(serviceOrNamespace, operation string) []ReturnedOnlyIfField {
+	if d == nil || d.ReturnedOnlyIf == nil {
+		return nil
+	}
+	ns := d.returnedOnlyIfNamespace(serviceOrNamespace)
+	op, ok := d.ReturnedOnlyIf.Operations[ns+":"+operation]
+	if !ok || len(op.Fields) == 0 {
+		return nil
+	}
+	out := make([]ReturnedOnlyIfField, len(op.Fields))
+	copy(out, op.Fields)
+	return out
+}
+
+// ReturnedOnlyFieldsForPath returns the returnedOnlyIf entries for one response
+// field path (a member body path or a header field path).
+func (d *Data) ReturnedOnlyFieldsForPath(serviceOrNamespace, operation, path string) []ReturnedOnlyIfField {
+	fields := d.ReturnedOnlyFields(serviceOrNamespace, operation)
+	var out []ReturnedOnlyIfField
+	for _, field := range fields {
+		if field.Path == path {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
+// ReturnedOnlyFieldsForAction returns the returnedOnlyIf entries guarded by an
+// action for an operation.
+func (d *Data) ReturnedOnlyFieldsForAction(serviceOrNamespace, operation, action string) []ReturnedOnlyIfField {
+	fields := d.ReturnedOnlyFields(serviceOrNamespace, operation)
+	var out []ReturnedOnlyIfField
+	for _, field := range fields {
+		if field.Action == action {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
+// ReturnedOnlyOperations returns the sorted operation keys that carry
+// returnedOnlyIf field metadata.
+func (d *Data) ReturnedOnlyOperations() []string {
+	if d == nil || d.ReturnedOnlyIf == nil {
+		return nil
+	}
+	out := make([]string, 0, len(d.ReturnedOnlyIf.Operations))
+	for key := range d.ReturnedOnlyIf.Operations {
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Namespaces returns a copy of all published IAM service namespaces.
 func (d *Data) Namespaces() []string {
 	out := make([]string, len(d.ServiceNamespaces.ServiceNamespaces))

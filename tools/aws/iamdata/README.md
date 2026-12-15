@@ -102,6 +102,31 @@ tables and checksums untouched.
   naive substring matching), no-auth operations, service namespaces, and REST
   routes (multiple models per service, adapter operation aliases, literal
   query suffixes, required query/header discriminators for shared routes).
+- `returnedOnlyIf` response-field metadata in `iam-returned-only-if.json`.
+  Automatic entries are deliberately narrow: they require both the Service
+  Authorization Reference `AuthorizedActions` list (an extra action beyond the
+  primary action) and a botocore response member documentation statement that
+  the member is returned only with the named action/permission. Field paths
+  use dot nesting, `[]` list suffixes and `*` map-value wildcard segments
+  (`Map.*` / `Map.*.Field`), or wire header names (`in: body|header`,
+  `wireName`), with the required action and evidence. Collection paths also
+  carry a relative `resourcePath` (for example `ARN` on Secrets Manager
+  `BatchGetSecretValue` items). Service-specific entries live in
+  `RETURNED_ONLY_IF_OVERRIDES` with explicit source/evidence strings. Their
+  actions are checked against the Service Authorization Reference `Actions`
+  list, and their paths/wire names/locations are validated against the pinned
+  botocore output member shape where that member exists in the model;
+  provider/wire fields absent from botocore are allowed only as
+  `service-specific` entries with evidence. Representative entries cover
+  Lambda tags, S3 object-lock retention/legal-hold and tagging response
+  headers, and Secrets Manager `BatchGetSecretValue` secret values. S3
+  event-hold response members (`ObjectLockEventHold*`) are excluded until the
+  provider/AWS object model supports them. Provider enforcement per service is
+  tracked separately in `docs/aws/iam-enforcement.md` (existing Lambda/S3
+  gates remain compatible). Regeneration stamps the pinned botocore version
+  and retrieval date and validates override shapes against the pinned
+  botocore output model where the member exists; `--check` validates
+  checked-in checksums/shapes offline.
 - An explicit `known-unmapped.json` containing inventory operations without
   mappings plus every Service Authorization Reference operation that publishes
   no `AuthorizedActions` and has no same-name action. The generator fails if
@@ -122,8 +147,10 @@ tables and checksums untouched.
 ## Deferred tables
 
 The package README lists the deliberate deferrals: request-conditional
-companion tables (`perEntry`, `preconditions`, `returnedOnlyIf`,
-`conditionallyRequired`), service-documentation condition-key value formats,
-service-documentation role lookup rules, non-botocore/legacy REST routes,
-tag-on-create tables, and request-condition key member matching beyond exact
-normalized member names.
+companion tables (`perEntry`, `preconditions`, `conditionallyRequired`,
+`always` companions, tagging companions), service-documentation condition-key
+value formats, service-documentation role lookup rules, non-botocore/legacy
+REST routes, tag-on-create tables, and request-condition key member matching
+beyond exact normalized member names. `returnedOnlyIf` metadata is generated
+(see above); applying it in data/sweep service providers is a separate
+enforcement session.

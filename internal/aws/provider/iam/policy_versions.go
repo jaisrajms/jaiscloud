@@ -155,7 +155,7 @@ func (p *IAMProvider) ListPolicyVersions(ctx context.Context, nr *model.Normaliz
 	arn := strParam(nr.Params, "PolicyArn")
 	if def, ok := lookupManagedPolicy(arn); ok {
 		return provider.OK(map[string]any{
-			"Versions":    []map[string]any{managedPolicyVersionWire(def)},
+			"Versions":    []map[string]any{managedPolicyVersionListWire(def)},
 			"IsTruncated": false,
 		}), nil
 	}
@@ -173,7 +173,7 @@ func (p *IAMProvider) ListPolicyVersions(ctx context.Context, nr *model.Normaliz
 		}
 		var v policyVersionData
 		if json.Unmarshal(e.Data, &v) == nil {
-			versions = append(versions, policyVersionMap(v))
+			versions = append(versions, policyVersionListMap(v))
 		}
 	}
 	if versions == nil {
@@ -228,6 +228,14 @@ func policyVersionMap(v policyVersionData) map[string]any {
 		"IsDefaultVersion": v.IsDefaultVersion,
 		"CreateDate":       v.CreateDate.UTC().Format(time.RFC3339),
 	}
+}
+
+// policyVersionListMap is the ListPolicyVersions shape: AWS omits the policy
+// document from version summaries (use GetPolicyVersion to read it).
+func policyVersionListMap(v policyVersionData) map[string]any {
+	m := policyVersionMap(v)
+	delete(m, "Document")
+	return m
 }
 
 // ensurePolicyVersionV1 creates the initial v1 version for a policy that has a

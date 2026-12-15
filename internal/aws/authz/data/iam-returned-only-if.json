@@ -1,0 +1,140 @@
+{
+  "_source": {
+    "botocoreSource": "pinned-wheel",
+    "botocoreVersion": "1.44.22",
+    "botocoreWheel": "https://files.pythonhosted.org/packages/86/20/8221d03c7af7a8f8a6f323858938fdcd63ec81cbff7de9409a360f3b1834/botocore-1.44.22-py3-none-any.whl",
+    "botocoreWheelSha256": "fa327eefd8859c23fd0c0bc9868044f7ae60c180044c88fca077f54d37679d54",
+    "generator": "tools/aws/iamdata/generate.py",
+    "note": "Response members and headers returned only when the caller is allowed the listed IAM action (returnedOnlyIf). Automatic entries come from the AWS Service Authorization Reference AuthorizedActions list combined with botocore response member documentation; explicit service-specific entries carry their source/evidence. Field paths use dot nesting, [] for list elements and * map-value wildcard segments (Map.* / Map.*.Field); collection fields carry resourcePath for per-item resource authorization; header entries name the wire header in wireName. Per-service provider enforcement is tracked separately in docs/aws/iam-enforcement.md.",
+    "retrieved": "2026-12-15",
+    "serviceReference": "https://servicereference.us-east-1.amazonaws.com/"
+  },
+  "operations": {
+    "lambda:GetFunction": {
+      "fields": [
+        {
+          "action": "lambda:ListTags",
+          "evidence": "AWS Lambda GetFunction response Configuration includes Tags; the existing provider gate removes Configuration.Tags and top-level Tags unless lambda:ListTags is allowed (botocore lambda 2015-03-31 GetFunctionResponse.Tags documentation).",
+          "in": "body",
+          "path": "Configuration.Tags",
+          "source": "service-specific",
+          "wireName": "Tags"
+        },
+        {
+          "action": "lambda:ListTags",
+          "evidence": "botocore lambda GetFunction Tags.* documentation: \"The function's tags . Lambda returns tag data only if you have explicit allow permissions for lambda:ListTags .\" (AWS Service Authorization Reference AuthorizedActions includes lambda:ListTags)",
+          "in": "body",
+          "path": "Tags",
+          "source": "aws-service-reference+botocore-documentation",
+          "wireName": "Tags"
+        }
+      ]
+    },
+    "lambda:GetFunctionConfiguration": {
+      "fields": [
+        {
+          "action": "lambda:ListTags",
+          "evidence": "AWS Lambda GetFunctionConfiguration response carries Tags; the existing provider gate removes Tags unless lambda:ListTags is allowed (wire response shape retained by the control-services wave).",
+          "in": "body",
+          "path": "Tags",
+          "source": "service-specific",
+          "wireName": "Tags"
+        }
+      ]
+    },
+    "s3:GetObject": {
+      "fields": [
+        {
+          "action": "s3:GetObjectLegalHold",
+          "evidence": "AWS S3 x-amz-object-lock-legal-hold is returned only to callers with s3:GetObjectLegalHold; botocore s3 HeadObjectOutput.ObjectLockLegalHoldStatus documentation and GetObject response header reference.",
+          "in": "header",
+          "path": "ObjectLockLegalHoldStatus",
+          "source": "service-specific",
+          "wireName": "x-amz-object-lock-legal-hold"
+        },
+        {
+          "action": "s3:GetObjectRetention",
+          "evidence": "AWS S3 GetObject/HeadObject object-lock headers are returned only with s3:GetObjectRetention; botocore s3 GetObjectOutput.ObjectLockMode and HeadObjectOutput.ObjectLockMode documentation.",
+          "in": "header",
+          "path": "ObjectLockMode",
+          "source": "service-specific",
+          "wireName": "x-amz-object-lock-mode"
+        },
+        {
+          "action": "s3:GetObjectRetention",
+          "evidence": "AWS S3 object-lock retain-until-date header is returned only with s3:GetObjectRetention; botocore s3 HeadObjectOutput.ObjectLockRetainUntilDate documentation and GetObject response header reference.",
+          "in": "header",
+          "path": "ObjectLockRetainUntilDate",
+          "source": "service-specific",
+          "wireName": "x-amz-object-lock-retain-until-date"
+        },
+        {
+          "action": "s3:GetObjectTagging",
+          "evidence": "AWS S3 x-amz-tagging-count is returned when the caller has permission to read object tags (s3:GetObjectTagging); botocore s3 GetObjectOutput.TagCount documentation and S3 GetObject API reference.",
+          "in": "header",
+          "path": "TagCount",
+          "source": "service-specific",
+          "wireName": "x-amz-tagging-count"
+        }
+      ]
+    },
+    "s3:HeadObject": {
+      "fields": [
+        {
+          "action": "s3:GetObjectLegalHold",
+          "evidence": "AWS S3 HeadObject exposes x-amz-object-lock-legal-hold only with s3:GetObjectLegalHold; botocore s3 HeadObjectOutput.ObjectLockLegalHoldStatus documentation.",
+          "in": "header",
+          "path": "ObjectLockLegalHoldStatus",
+          "source": "service-specific",
+          "wireName": "x-amz-object-lock-legal-hold"
+        },
+        {
+          "action": "s3:GetObjectRetention",
+          "evidence": "AWS S3 HeadObject exposes x-amz-object-lock-mode only with s3:GetObjectRetention; botocore s3 HeadObjectOutput.ObjectLockMode documentation.",
+          "in": "header",
+          "path": "ObjectLockMode",
+          "source": "service-specific",
+          "wireName": "x-amz-object-lock-mode"
+        },
+        {
+          "action": "s3:GetObjectRetention",
+          "evidence": "AWS S3 HeadObject exposes x-amz-object-lock-retain-until-date only with s3:GetObjectRetention; botocore s3 HeadObjectOutput.ObjectLockRetainUntilDate documentation.",
+          "in": "header",
+          "path": "ObjectLockRetainUntilDate",
+          "source": "service-specific",
+          "wireName": "x-amz-object-lock-retain-until-date"
+        },
+        {
+          "action": "s3:GetObjectTagging",
+          "evidence": "AWS S3 HeadObject exposes x-amz-tagging-count when the caller has permission to read object tags (s3:GetObjectTagging); botocore s3 HeadObjectOutput.TagCount documentation.",
+          "in": "header",
+          "path": "TagCount",
+          "source": "service-specific",
+          "wireName": "x-amz-tagging-count"
+        }
+      ]
+    },
+    "secretsmanager:BatchGetSecretValue": {
+      "fields": [
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "evidence": "AWS Secrets Manager BatchGetSecretValue API reference Required permissions: BatchGetSecretValue and GetSecretValue for each secret; botocore secretsmanager BatchGetSecretValue SecretValueEntry SecretBinary and item ARN used for per-secret authorization.",
+          "in": "body",
+          "path": "SecretValues[].SecretBinary",
+          "resourcePath": "ARN",
+          "source": "service-specific",
+          "wireName": "SecretBinary"
+        },
+        {
+          "action": "secretsmanager:GetSecretValue",
+          "evidence": "AWS Secrets Manager BatchGetSecretValue API reference Required permissions: BatchGetSecretValue and GetSecretValue for each secret; botocore secretsmanager BatchGetSecretValue SecretValueEntry SecretString and item ARN used for per-secret authorization.",
+          "in": "body",
+          "path": "SecretValues[].SecretString",
+          "resourcePath": "ARN",
+          "source": "service-specific",
+          "wireName": "SecretString"
+        }
+      ]
+    }
+  }
+}

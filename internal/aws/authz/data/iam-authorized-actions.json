@@ -5,7 +5,7 @@
     "botocoreWheel": "https://files.pythonhosted.org/packages/86/20/8221d03c7af7a8f8a6f323858938fdcd63ec81cbff7de9409a360f3b1834/botocore-1.44.22-py3-none-any.whl",
     "botocoreWheelSha256": "fa327eefd8859c23fd0c0bc9868044f7ae60c180044c88fca077f54d37679d54",
     "generator": "tools/aws/iamdata/generate.py",
-    "note": "operationActions is the verbatim AWS Service Authorization Reference AuthorizedActions list for each operation. authorizedActions maps operations authorized under a single differently named action. companions lists additional authorized actions beyond the primary action (conditionally required; iam:PassRole is in iam-passed-roles.json). Advanced request-conditional tables (per-entry, preconditions, returnedOnlyIf) are deferred; see the package README.",
+    "note": "operationActions is the verbatim AWS Service Authorization Reference AuthorizedActions list for each operation. authorizedActions maps operations authorized under a single differently named action. companions lists additional authorized actions beyond the primary action (conditionally required; iam:PassRole is in iam-passed-roles.json). Advanced request-conditional tables (per-entry, preconditions, conditionallyRequired) are deferred; returnedOnlyIf response fields are in iam-returned-only-if.json. See the package README.",
     "retrieved": "2026-12-15",
     "serviceReference": "https://servicereference.us-east-1.amazonaws.com/"
   },

@@ -266,6 +266,142 @@ class GeneratorHelperTests(unittest.TestCase):
             self.assertEqual(before, after)
             self.assertEqual(list(Path(tmp).glob("tables.stage-*")), [])
 
+    def test_derive_returned_only_fields_from_botocore_documentation(self):
+        model = {
+            "operations": {
+                "GetThing": {"output": {"shape": "GetThingOutput"}},
+            },
+            "shapes": {
+                "GetThingOutput": {
+                    "type": "structure",
+                    "members": {
+                        "Tags": {"shape": "TagsMap"},
+                        "Other": {"shape": "String"},
+                        "Hidden": {"shape": "String", "location": "header", "locationName": "x-hidden"},
+                    },
+                },
+                "TagsMap": {"type": "map", "value": {"shape": "String"}},
+                "String": {"type": "string"},
+            },
+        }
+        # Attach documentation as botocore models do.
+        model["shapes"]["GetThingOutput"]["members"]["Tags"]["documentation"] = (
+            "The tags. Lambda returns tag data only if you have explicit allow permissions for lambda:ListTags."
+        )
+        model["shapes"]["GetThingOutput"]["members"]["Hidden"]["documentation"] = (
+            "This header is only returned if the requester has the svc:ViewHidden permission."
+        )
+        model["shapes"]["GetThingOutput"]["members"]["Other"]["documentation"] = (
+            "This field is returned only when the request included a filter."
+        )
+        leaves = generate.operation_output_leaves(model, "GetThing")
+        fields = generate.derive_returned_only_fields(
+            ["lambda:GetThing", "lambda:ListTags", "svc:ViewHidden"],
+            "lambda:GetThing",
+            leaves,
+            "lambda",
+            "GetThing",
+        )
+        by_key = {(f["path"], f["in"], f["action"]): f for f in fields}
+        if ("Tags", "body", "lambda:ListTags") not in by_key:
+            self.fail(f"missing Tags returnedOnlyIf field: {fields}")
+        self.assertEqual(by_key[("Tags", "body", "lambda:ListTags")]["wireName"], "Tags")
+        self.assertEqual(by_key[("Tags", "body", "lambda:ListTags")]["source"], "aws-service-reference+botocore-documentation")
+        self.assertIn("lambda:ListTags", by_key[("Tags", "body", "lambda:ListTags")]["evidence"])
+        self.assertIn(("Hidden", "header", "svc:ViewHidden"), by_key)
+        self.assertEqual(by_key[("Hidden", "header", "svc:ViewHidden")]["wireName"], "x-hidden")
+        self.assertFalse(any(f["path"] == "Other" for f in fields))
+        # An action not published on the operation is not derived.
+        self.assertFalse(any(f["action"] == "svc:ViewHidden" for f in generate.derive_returned_only_fields(
+            ["lambda:GetThing", "lambda:ListTags"], "lambda:GetThing", leaves, "lambda", "GetThing"
+        )))
+
+    def test_returned_only_if_path_and_field_validation(self):
+        valid = [
+            "Tags",
+            "Configuration.Tags",
+            "SecretValues[].SecretString",
+            "Map.*.Field",
+            "Map.*",
+            "Map[].Nested.*.Field",
+        ]
+        invalid = [
+            "",
+            " Tags",
+            "Tags.",
+            ".Tags",
+            "Tags..Key",
+            "Tags[",
+            "Tags[]x",
+            "Tags.**",
+            "Tags.*[]",
+            "[]",
+        ]
+        for path in valid:
+            self.assertTrue(generate.valid_response_path(path), path)
+        for path in invalid:
+            self.assertFalse(generate.valid_response_path(path), path)
+        self.assertTrue(generate.response_path_has_wildcard("SecretValues[].SecretString"))
+        self.assertTrue(generate.response_path_has_wildcard("Map.*.Field"))
+        self.assertFalse(generate.response_path_has_wildcard("Configuration.Tags"))
+
+        base = {
+            "path": "SecretValues[].SecretString",
+            "in": "body",
+            "wireName": "SecretString",
+            "action": "secretsmanager:GetSecretValue",
+            "source": "service-specific",
+            "evidence": "x",
+        }
+        errors = generate.validate_returned_only_field(base, "test")
+        self.assertTrue(any("requires resourcePath" in e for e in errors), errors)
+        good = dict(base, resourcePath="ARN")
+        self.assertEqual(generate.validate_returned_only_field(good, "test"), [])
+        for bad in [
+            dict(good, path="SecretValues..SecretString"),
+            dict(good, resourcePath="ARN[]"),
+            {**good, "in": "header", "wireName": "bad header"},
+            dict(good, wireName="bad name"),
+            dict(good, action="not-an-action"),
+            dict(good, source="unknown"),
+        ]:
+            self.assertTrue(generate.validate_returned_only_field(bad, "test"), bad)
+
+    def test_returned_only_if_table_has_representative_provenance(self):
+        doc = json.loads((generate.OUTPUT_DIR / "iam-returned-only-if.json").read_text(encoding="utf-8"))
+        ops = doc["operations"]
+        def fields(key):
+            return {(f["path"], f["in"], f["action"]): f for f in ops[key]["fields"]}
+        lambda_fields = fields("lambda:GetFunction")
+        self.assertIn(("Tags", "body", "lambda:ListTags"), lambda_fields)
+        self.assertIn(("Configuration.Tags", "body", "lambda:ListTags"), lambda_fields)
+        self.assertEqual(lambda_fields[("Tags", "body", "lambda:ListTags")]["source"],
+                         "aws-service-reference+botocore-documentation")
+        self.assertIn(("Tags", "body", "lambda:ListTags"),
+                      fields("lambda:GetFunctionConfiguration"))
+        for op in ("s3:GetObject", "s3:HeadObject"):
+            sf = fields(op)
+            self.assertIn(("ObjectLockMode", "header", "s3:GetObjectRetention"), sf)
+            self.assertEqual(sf[("ObjectLockMode", "header", "s3:GetObjectRetention")]["wireName"],
+                             "x-amz-object-lock-mode")
+            self.assertIn(("ObjectLockRetainUntilDate", "header", "s3:GetObjectRetention"), sf)
+            self.assertIn(("ObjectLockLegalHoldStatus", "header", "s3:GetObjectLegalHold"), sf)
+            self.assertIn(("TagCount", "header", "s3:GetObjectTagging"), sf)
+            self.assertFalse(any(path.startswith("ObjectLockEventHold") for path, _, _ in sf))
+        sm = fields("secretsmanager:BatchGetSecretValue")
+        self.assertIn(("SecretValues[].SecretString", "body", "secretsmanager:GetSecretValue"), sm)
+        self.assertEqual(sm[("SecretValues[].SecretString", "body", "secretsmanager:GetSecretValue")]["resourcePath"], "ARN")
+        # IAM ListPolicyVersions never returns Document and must not carry a
+        # returnedOnlyIf entry for it.
+        self.assertNotIn("iam:ListPolicyVersions", ops)
+        self.assertFalse(any(f["path"] == "Versions[].Document"
+                             for entry in ops.values() for f in entry["fields"]))
+        for key, entry in ops.items():
+            self.assertTrue(entry["fields"], key)
+            for field in entry["fields"]:
+                self.assertTrue(field["source"], key)
+                self.assertTrue(field["evidence"], key)
+
     def test_wire_service_mapping_covers_inventory(self):
         with generate.INVENTORY_PATH.open(encoding="utf-8") as f:
             inventory = list(csv.DictReader(f))
@@ -300,6 +436,59 @@ class OfflineValidationTests(unittest.TestCase):
             manifest_path.write_text(generate.render_json(manifest), encoding="utf-8")
             errors = generate.validate_offline(copy_dir)
             self.assertTrue(any("sqs:SendMessage" in e for e in errors), errors)
+
+    def test_offline_validation_detects_returned_only_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dir = Path(tmp) / "data"
+            shutil.copytree(generate.OUTPUT_DIR, copy_dir)
+            path = copy_dir / "iam-returned-only-if.json"
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            fields = doc["operations"]["lambda:GetFunction"]["fields"]
+            fields[0]["source"] = "made-up"
+            path.write_text(generate.render_json(doc), encoding="utf-8")
+            manifest_path = copy_dir / generate.CHECKSUM_FILE
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["files"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            manifest_path.write_text(generate.render_json(manifest), encoding="utf-8")
+            errors = generate.validate_offline(copy_dir)
+            self.assertTrue(any("iam-returned-only-if.json" in e and "invalid source" in e for e in errors), errors)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            copy_dir = Path(tmp) / "data"
+            shutil.copytree(generate.OUTPUT_DIR, copy_dir)
+            path = copy_dir / "iam-returned-only-if.json"
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            fields = doc["operations"]["lambda:GetFunction"]["fields"]
+            fields.reverse()
+            path.write_text(generate.render_json(doc), encoding="utf-8")
+            manifest_path = copy_dir / generate.CHECKSUM_FILE
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["files"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            manifest_path.write_text(generate.render_json(manifest), encoding="utf-8")
+            errors = generate.validate_offline(copy_dir)
+            self.assertTrue(any("iam-returned-only-if.json" in e and "not sorted" in e for e in errors), errors)
+
+        for mutate, want in [
+            (lambda f: f.update(path="SecretValues..SecretString"), "invalid field path"),
+            (lambda f: f.update(resourcePath="ARN[]"), "resourcePath"),
+            (lambda f: f.pop("resourcePath", None), "requires resourcePath"),
+            (lambda f: f.update(action="secretsmanager:NoSuchAction"), "known authorized action"),
+            (lambda f: f.update(wireName="bad name"), "body wireName"),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp:
+                copy_dir = Path(tmp) / "data"
+                shutil.copytree(generate.OUTPUT_DIR, copy_dir)
+                path = copy_dir / "iam-returned-only-if.json"
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                field = doc["operations"]["secretsmanager:BatchGetSecretValue"]["fields"][0]
+                mutate(field)
+                path.write_text(generate.render_json(doc), encoding="utf-8")
+                manifest_path = copy_dir / generate.CHECKSUM_FILE
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest["files"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                manifest_path.write_text(generate.render_json(manifest), encoding="utf-8")
+                errors = generate.validate_offline(copy_dir)
+                self.assertTrue(any("iam-returned-only-if.json" in e and want in e for e in errors), (want, errors))
 
     def test_checksum_manifest_lists_all_tables(self):
         manifest = json.loads((generate.OUTPUT_DIR / generate.CHECKSUM_FILE).read_text(encoding="utf-8"))

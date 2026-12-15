@@ -19,6 +19,7 @@ parses every table strictly, and validates shapes and sorted/deduplicated lists.
 | `iam-global-condition-keys.json` | Global condition keys parsed from the AWS IAM User Guide page (71 keys at the pinned retrieval; generator/loader require at least 60 and the core required keys). Includes section, data type, value type, availability text, and derived `always`/`anonymous` flags. `always` is set only for unconditionally always-included keys (not qualified/excluded keys such as `aws:ResourceAccount` or `aws:username`); trailing `/tag-key` placeholders are normalized to `/${TagKey}`. |
 | `request-condition-keys.json` | Service condition keys whose value can be read from a request member by exact normalized member-name match against the botocore request shape, with key types, member paths and protocol. |
 | `iam-passed-roles.json` | Operations whose Service Authorization Reference `AuthorizedActions` include `iam:PassRole`. `passedTo` holds the operation's full `iam:PassedToService` service principals from the reference `Context`; `roles` lists request member paths mapped to one of those principals (for example EC2 `CreateFlowLogs` → `DeliverLogsPermissionArn` / `vpc-flow-logs.amazonaws.com`; ECS task roles/task definitions → `ecs-tasks.amazonaws.com` and service roles → `ecs.amazonaws.com`; IAM `AddRoleToInstanceProfile` → `ec2.amazonaws.com`). Instance-profile members are marked `instanceProfile`; ECS task-definition references are marked `taskDefinition`. `notRead` records explicit reasons for `iam:PassRole` operations with no `iam:PassedToService` context or no readable role member. |
+| `iam-returned-only-if.json` | Response members and headers returned only when the caller is allowed the listed IAM action (`returnedOnlyIf`). Each entry under `operations` holds sorted `fields` with `path` (body member path using dot nesting, `[]` list suffixes and `*` map-value wildcard segments such as `Map.*.Field`/`Map.*`, or a header field path), `in` (`body` or `header`), `wireName` (JSON member or HTTP header name), `action` (required IAM action), optional `resourcePath` (relative response path to the per-item resource ARN, required for collection fields such as `SecretValues[].SecretString` → `ARN`), `source` (`aws-service-reference+botocore-documentation` for automatic entries combining the Service Authorization Reference `AuthorizedActions` list with botocore response documentation, or `service-specific` for documented overrides), and `evidence` text. Covers Lambda `GetFunction`/`GetFunctionConfiguration` `Tags` (`lambda:ListTags`, including `Configuration.Tags`), S3 `GetObject`/`HeadObject` object-lock retention/legal-hold headers (`x-amz-object-lock-mode`, `x-amz-object-lock-retain-until-date`, `x-amz-object-lock-legal-hold`; `s3:GetObjectRetention`/`s3:GetObjectLegalHold`) and `x-amz-tagging-count` (`s3:GetObjectTagging`), and Secrets Manager `BatchGetSecretValue` secret values (`secretsmanager:GetSecretValue`, per-secret `ARN` resource path). S3 event-hold response members (`ObjectLockEventHold*`) are excluded until the provider/AWS object model supports them. The loader validates mapped operations, path/resourcePath grammar, wildcard fields have a resourcePath, header/body wire-name shape, field sorting/uniqueness, allowed source values, action syntax, known authorized actions, and that automatic entries name an action in the operation's AuthorizedActions. |
 | `iam-no-auth-operations.json` | Operations botocore marks unsigned (`authtype: none` / `smithy.api#noAuth`), grouped by target prefix, Query protocol, and REST endpoint prefix; plus `permissionless` (`sts:GetCallerIdentity`, `sts:GetSessionToken`) for operations that still need credentials but no IAM permission grant. |
 | `iam-service-namespaces.json` | The sorted, deduplicated list of IAM service namespaces published by the Service Authorization Reference index (476 at the pinned retrieval). |
 | `rest-routes.json` | REST route metadata derived from botocore models. `services` maps each wire service to one or more model names (`s3` → `["s3", "s3control"]`); `aliases` maps adapter operation names such as `lambda:InvokeFunction` → `Invoke` and `s3:ListObjectsV1` → `ListObjects`; `models` carries credential scope, API version, protocol, HTTP method, URI template (including literal query suffixes such as `?uploads`), and required query/header parameters where they distinguish shared routes (for example S3 `CopyObject`/`UploadPart`). The Go matcher honors query/header discriminators and preserves trailing slashes in S3 keys. |
@@ -46,8 +47,11 @@ per-service AWS documentation rules beyond the Service Authorization Reference
 and botocore shapes:
 
 - Request-conditional companion tables (`perEntry`, `preconditions`,
-  `returnedOnlyIf`, `conditionallyRequired`, `always` companions, tagging
-  companions) beyond the Service Authorization Reference extra actions.
+  `conditionallyRequired`, `always` companions, tagging companions) beyond the
+  Service Authorization Reference extra actions. `returnedOnlyIf` response-field
+  metadata is generated in `iam-returned-only-if.json`; provider-side
+  enforcement for data/sweep services beyond the existing Lambda/S3 gates is
+  deferred to the enforcement session (`docs/aws/iam-enforcement.md`).
 - Service-documentation condition-key formats and value transformations
   (ARN given by name/alias, map keys, formatted/concatenated values, elapsed
   time keys, and service-specific keys whose names differ from request
@@ -97,6 +101,8 @@ lookup, ok := tables.LookupOperation("email", "SendEmail")
 // lookup.Namespace == "ses", lookup.Mapping.Action == "ses:SendEmail"
 roles, _ := tables.PassedRolesForOperation("lambda", "CreateFunction")
 // roles.PassedTo == ["lambda.amazonaws.com"]
+fields := tables.ReturnedOnlyFields("lambda", "GetFunction")
+// fields includes Tags -> lambda:ListTags (body) and Configuration.Tags
 
 key, ok := tables.ConditionKey("aws:ResourceTag/team", "sqs")
 // key.Scope == "sqs" (service-scoped definition preferred)
@@ -112,9 +118,19 @@ route, ok := tables.MatchRestRoute("s3", data.RestRouteRequest{
 Lookup helpers also cover authorized/companion actions, service/global/request
 condition keys (including `${TagKey}`/`<key>` placeholder matching), no-auth/
 permissionless operations, known-unmapped reporting, inventory coverage
-(`UncoveredOperations`), and REST route matching with query/header
+(`UncoveredOperations`), returned-only response fields (`ReturnedOnlyFields`,
+`ReturnedOnlyFieldsForPath`, `ReturnedOnlyFieldsForAction`,
+`ReturnedOnlyOperations`), and REST route matching with query/header
 discriminators (`RESTRouteForOperation`, `MatchRestRoutesRequest`,
-`MatchRestRoute`).
+`MatchRestRoute`). The shared `authz.ResponseFieldGate` helpers apply the
+returned-only metadata to body maps and headers using the request-context field
+authorizer (call-context authorizer takes precedence over construction), with
+default-off parity and compatibility with the existing Lambda/S3 gates.
+`FilterWithResource` preserves the single-resource callback API while resolving
+per-item resources from metadata `resourcePath`; `FilterWithItemResource`
+exposes the containing list/map item context. Constructors and filters return
+errors/fail closed for missing tables, nil resolvers, malformed metadata paths,
+and empty resolved resources.
 
 ## Validation
 

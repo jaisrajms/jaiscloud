@@ -47,6 +47,7 @@ type serviceRow struct {
 	ServiceConds   int
 	RequestConds   int
 	ResourceTypes  int
+	ReturnedOnly   int
 	ProviderWired  bool
 	Note           string
 }
@@ -251,6 +252,11 @@ func build(root string) ([]serviceRow, []string, map[string]int, map[string]stri
 		row.ServiceConds = len(tables.ConditionKeys.NamespaceKeys[ns])
 		row.RequestConds = requestConditionKeyCount(tables, ns)
 		row.ResourceTypes = len(tables.RequestResources.Resources[ns])
+		for key, op := range tables.ReturnedOnlyIf.Operations {
+			if strings.HasPrefix(key, ns+":") {
+				row.ReturnedOnly += len(op.Fields)
+			}
+		}
 		if hook, ok := hooks[strings.ToLower(svc)]; ok {
 			row.ResourceHook = hook
 		} else if hook, ok := hooks[strings.ToLower(ns)]; ok {
@@ -317,6 +323,12 @@ func build(root string) ([]serviceRow, []string, map[string]int, map[string]stri
 		"permissionless":           0,
 		"uncovered":                0,
 		"covered":                  0,
+		"returned_only_operations": 0,
+		"returned_only_fields":     0,
+	}
+	for _, op := range tables.ReturnedOnlyIf.Operations {
+		totals["returned_only_operations"]++
+		totals["returned_only_fields"] += len(op.Fields)
 	}
 	for _, row := range rows {
 		if row.Registered {
@@ -678,6 +690,7 @@ func render(rows []serviceRow, totals map[string]int, known map[string]string) [
 	fmt.Fprintf(&b, "  - uncovered: %d\n", totals["uncovered"])
 	fmt.Fprintf(&b, "- Covered inventory operations: %d/%d\n", totals["covered"], totals["inventory"])
 	fmt.Fprintf(&b, "- Known-unmapped operations recorded in `known-unmapped.json` (registry-wide, including operations outside the inventory): %d\n", totals["known_unmapped_registry"])
+	fmt.Fprintf(&b, "- Returned-only response field metadata in `iam-returned-only-if.json`: %d fields across %d operations (provider enforcement per service deferred to IAM24/W7.4; see `docs/aws/iam-enforcement.md`)\n", totals["returned_only_fields"], totals["returned_only_operations"])
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation built-in mappings do not resolve to the exact catalog action/resource, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.")
 	fmt.Fprintln(&b)
@@ -706,10 +719,10 @@ func render(rows []serviceRow, totals map[string]int, known map[string]string) [
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "## Service table and provider details")
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "`Service condition keys` counts keys published for the service namespace; `Request condition keys` counts keys whose values can be read from request members; `Resource types` counts resource definitions in the operation table; `Provider wired` reports a namespace provider registered at startup for resource-policy or tag lookups (see `docs/aws/iam-enforcement.md` for per-service limits).")
+	fmt.Fprintln(&b, "`Service condition keys` counts keys published for the service namespace; `Request condition keys` counts keys whose values can be read from request members; `Resource types` counts resource definitions in the operation table; `Returned-only fields` counts generated returnedOnlyIf response fields for the namespace; `Provider wired` reports a namespace provider registered at startup for resource-policy or tag lookups (see `docs/aws/iam-enforcement.md` for per-service limits).")
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "| Wire service | Service condition keys | Request condition keys | Resource types | Provider wired | Notes |")
-	fmt.Fprintln(&b, "|---|---:|---:|---:|---|---|")
+	fmt.Fprintln(&b, "| Wire service | Service condition keys | Request condition keys | Resource types | Returned-only fields | Provider wired | Notes |")
+	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---|---|")
 	for _, row := range rows {
 		notes := "—"
 		if row.Note != "" {
@@ -721,8 +734,8 @@ func render(rows []serviceRow, totals map[string]int, known map[string]string) [
 		if row.ProviderWired {
 			wired = "yes"
 		}
-		fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %s | %s |\n",
-			row.Wire, row.ServiceConds, row.RequestConds, row.ResourceTypes, wired, notes)
+		fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d | %s | %s |\n",
+			row.Wire, row.ServiceConds, row.RequestConds, row.ResourceTypes, row.ReturnedOnly, wired, notes)
 	}
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "## Known-unmapped operations")

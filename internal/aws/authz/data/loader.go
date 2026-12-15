@@ -23,6 +23,7 @@ var tableFiles = []string{
 	"iam-no-auth-operations.json",
 	"iam-passed-roles.json",
 	"iam-request-resources.json",
+	"iam-returned-only-if.json",
 	"iam-service-namespaces.json",
 	"known-unmapped.json",
 	"request-condition-keys.json",
@@ -128,6 +129,8 @@ func decodeTable(name string, raw []byte, d *Data) error {
 		target = &PassedRoles{}
 	case "iam-request-resources.json":
 		target = &RequestResources{}
+	case "iam-returned-only-if.json":
+		target = &ReturnedOnlyIf{}
 	case "iam-service-namespaces.json":
 		target = &ServiceNamespaces{}
 	case "known-unmapped.json":
@@ -155,6 +158,8 @@ func decodeTable(name string, raw []byte, d *Data) error {
 		d.PassedRoles = v
 	case *RequestResources:
 		d.RequestResources = v
+	case *ReturnedOnlyIf:
+		d.ReturnedOnlyIf = v
 	case *ServiceNamespaces:
 		d.ServiceNamespaces = v
 	case *KnownUnmapped:

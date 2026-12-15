@@ -844,7 +844,9 @@ func policyInline(p map[string]any) string {
 
 func policyVersionInline(v map[string]any) string {
 	var sb strings.Builder
-	sb.WriteString(xmlTag("Document", str(v["Document"])))
+	if doc, ok := v["Document"].(string); ok {
+		sb.WriteString(xmlTag("Document", doc))
+	}
 	sb.WriteString(xmlTag("VersionId", str(v["VersionId"])))
 	sb.WriteString(xmlTag("IsDefaultVersion", str(v["IsDefaultVersion"])))
 	sb.WriteString(xmlTag("CreateDate", str(v["CreateDate"])))
