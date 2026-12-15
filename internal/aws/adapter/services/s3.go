@@ -231,8 +231,10 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	if v := r.Header.Get("x-amz-copy-source-if-unmodified-since"); v != "" {
 		params["_copy_source_if_unmodified_since"] = v
 	}
-	// P2-7: Tagging
+	// P2-7: Tagging (the header wins over the signed query parameter)
 	if v := r.Header.Get("x-amz-tagging"); v != "" {
+		params["_tagging"] = v
+	} else if v := query.Get("x-amz-tagging"); v != "" {
 		params["_tagging"] = v
 	}
 	if v := r.Header.Get("x-amz-tagging-directive"); v != "" {

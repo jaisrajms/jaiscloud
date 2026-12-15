@@ -64,6 +64,14 @@ type IAMEntityResolver interface {
 	ResolveEntityARN(ctx context.Context, accountID, entityType, identifier string) (string, error)
 }
 
+// PermissionsBoundaryResolver resolves the permissions boundary ARN stored on
+// an IAM role or user. It supplies the iam:PermissionsBoundary condition key
+// for actions on an existing entity (for example AttachRolePolicy or
+// PutUserPolicy) when the request does not carry a PermissionsBoundary member.
+type PermissionsBoundaryResolver interface {
+	PermissionsBoundaryForARN(ctx context.Context, resourceARN string) (string, error)
+}
+
 // IAMServiceLinkedRoleResolver derives/returns the ARN of a service-linked role
 // before it is created.
 type IAMServiceLinkedRoleResolver interface {

@@ -286,9 +286,22 @@ func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedReques
 		}
 	}
 
-	// Build merged tag set.
+	// Build merged tag set. Role tags are the base principal tags of the
+	// session; inherited transitive tags and request tags override them.
 	merged := make(map[string]Tag)
 	mergedTransitive := make([]string, 0)
+	if tagResolver, ok := p.trustResolver.(interface {
+		RoleTags(ctx context.Context, account, roleARN string) (map[string]string, error)
+	}); ok {
+		if roleTags, terr := tagResolver.RoleTags(ctx, targetAccount, roleArn); terr == nil {
+			for k, v := range roleTags {
+				if k == "" {
+					continue
+				}
+				merged[strings.ToLower(k)] = Tag{Key: k, Value: v}
+			}
+		}
+	}
 	if hasExisting {
 		for _, tk := range existing.TransitiveTags {
 			merged[tk] = existing.Tags[tk]
@@ -761,6 +774,12 @@ func applyCallerToSession(cfg *SessionConfig, caller CallerIdentity) {
 	cfg.PolicyArns = append([]string(nil), caller.PolicyArns...)
 	cfg.PermissionsBoundary = caller.PermissionsBoundary
 	cfg.SourceIdentity = caller.SourceIdentity
+	if len(caller.Tags) > 0 {
+		cfg.Tags = make(map[string]Tag, len(caller.Tags))
+		for k, v := range caller.Tags {
+			cfg.Tags[k] = Tag{Key: k, Value: v}
+		}
+	}
 	if caller.MFAKnown {
 		cfg.MFAKnown = true
 		cfg.MFAPresent = caller.MFAPresent

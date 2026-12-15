@@ -619,6 +619,9 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 		if app.FuncP != nil {
 			resourcePolicies.RegisterNamespace("lambda", app.FuncP)
 		}
+		if app.IAMP != nil {
+			resourcePolicies.RegisterNamespace("iam", app.IAMP)
+		}
 		if evp, ok := app.EventsProvider.(*eventsprovider.EventBridgeProvider); ok && evp != nil {
 			resourcePolicies.RegisterNamespace("events", evp)
 		}

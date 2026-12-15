@@ -147,10 +147,20 @@ func (p *STSProvider) checkTrustPolicy(ctx context.Context, nr *model.Normalized
 	if req.AccountID == "" {
 		req.AccountID = nr.AccountID
 	}
+	roleTags := map[string]string{}
+	if tagResolver, ok := p.trustResolver.(interface {
+		RoleTags(ctx context.Context, account, roleARN string) (map[string]string, error)
+	}); ok {
+		if tags, terr := tagResolver.RoleTags(ctx, targetAccount, ev.RoleArn); terr == nil {
+			roleTags = tags
+		}
+	}
 	base, err := authz.BuildConditionContext(req, authz.ConditionOptions{
-		Action:    ev.Action,
-		Principal: azPrincipal,
-		Now:       clock.Now(),
+		Action:       ev.Action,
+		Principal:    azPrincipal,
+		Resource:     ev.RoleArn,
+		ResourceTags: roleTags,
+		Now:          clock.Now(),
 	})
 	if err != nil {
 		return stsErr("AccessDenied", "failed to build trust condition context: "+err.Error(), 403)

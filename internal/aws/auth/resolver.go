@@ -272,7 +272,22 @@ func (r *Resolver) credentialFromSession(ctx context.Context, accessKeyID, prese
 				cred.UserName = parsed
 			}
 		}
-		if r.Resources != nil && (cred.ARN == "" || cred.UserID == "") {
+		if r.Resources != nil && cred.Source == "sts" && cred.UserName != "" {
+			user, ok := r.lookupIAMUser(ctx, account, cred.UserName)
+			if !ok {
+				return Credential{}, invalidAccessKeyError(accessKeyID, "session_user_missing")
+			}
+			if cred.UserID != "" && user.UserID != "" && cred.UserID != user.UserID {
+				return Credential{}, invalidAccessKeyError(accessKeyID, "session_user_recreated")
+			}
+			if user.UserID != "" {
+				cred.UserID = user.UserID
+			}
+			if user.Arn != "" {
+				cred.ARN = user.Arn
+			}
+			cred.Tags = copyStringMap(user.Tags)
+		} else if r.Resources != nil && (cred.ARN == "" || cred.UserID == "") {
 			r.populateIAMUser(ctx, &cred)
 		}
 		if cred.ARN == "" && cred.UserName != "" {
@@ -315,10 +330,11 @@ type iamAccessKeyRecord struct {
 }
 
 type iamUserRecord struct {
-	UserName string `json:"UserName"`
-	UserID   string `json:"UserID"`
-	Arn      string `json:"Arn"`
-	Path     string `json:"Path"`
+	UserName string            `json:"UserName"`
+	UserID   string            `json:"UserID"`
+	Arn      string            `json:"Arn"`
+	Path     string            `json:"Path"`
+	Tags     map[string]string `json:"Tags"`
 }
 
 func (r *Resolver) resolveIAMAccessKey(ctx context.Context, accessKeyID, sessionToken string) (*Credential, *Error) {
@@ -408,10 +424,22 @@ func (r *Resolver) populateIAMUser(ctx context.Context, cred *Credential) {
 		if u.Arn != "" {
 			cred.ARN = u.Arn
 		}
+		cred.Tags = copyStringMap(u.Tags)
 	}
 	if cred.ARN == "" {
 		cred.ARN = arn.ResourceID("", cred.AccountID)("iam-user", cred.UserName)
 	}
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func constantTimeEqual(a, b string) bool {

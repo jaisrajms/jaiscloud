@@ -828,6 +828,41 @@ func (p *ObjectProvider) S3KMSRequirements(ctx context.Context, req authz.Reques
 	return out, nil
 }
 
+// s3ExistingObjectTagActions are the S3 actions whose condition-key table
+// includes s3:ExistingObjectTag/<key>. Object tags are supplied only to these
+// actions; a delete or a write does not read the target object's current tags,
+// and the GetObject read a conditional write performs omits them as well.
+var s3ExistingObjectTagActions = map[string]bool{
+	"s3:deleteobjectannotation":        true,
+	"s3:deleteobjecttagging":           true,
+	"s3:deleteobjectversionannotation": true,
+	"s3:deleteobjectversiontagging":    true,
+	"s3:getincompleteupload":           true,
+	"s3:getobject":                     true,
+	"s3:getobjectacl":                  true,
+	"s3:getobjectannotation":           true,
+	"s3:getobjectattributes":           true,
+	"s3:getobjecttagging":              true,
+	"s3:getobjectversion":              true,
+	"s3:getobjectversionacl":           true,
+	"s3:getobjectversionannotation":    true,
+	"s3:getobjectversionattributes":    true,
+	"s3:getobjectversiontagging":       true,
+	"s3:listobjectannotations":         true,
+	"s3:listobjectversionannotations":  true,
+	"s3:putobjectacl":                  true,
+	"s3:putobjectannotation":           true,
+	"s3:putobjecttagging":              true,
+	"s3:putobjectversionacl":           true,
+	"s3:putobjectversionannotation":    true,
+	"s3:putobjectversiontagging":       true,
+	"s3:updateobjectencryption":        true,
+}
+
+func s3ActionTakesExistingObjectTag(action string) bool {
+	return s3ExistingObjectTagActions[strings.ToLower(strings.TrimSpace(action))]
+}
+
 // ResourceTagsForARN implements authz.ResourceTagLookup for S3 buckets and
 // current objects. Missing buckets/objects yield no tags.
 func (p *ObjectProvider) ResourceTagsForARN(ctx context.Context, resourceARN string) (map[string]string, error) {
@@ -865,6 +900,9 @@ func (p *ObjectProvider) TagsForRequest(ctx context.Context, action, resource st
 	}
 	if key == "" {
 		return bucketTags, nil, bucketTags, true, nil
+	}
+	if !s3ActionTakesExistingObjectTag(action) {
+		return map[string]string{}, map[string]string{}, bucketTags, true, nil
 	}
 	versionID := s3RequestVersionID(req)
 	var objTags map[string]string

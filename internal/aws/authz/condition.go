@@ -384,6 +384,15 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 			if i := strings.IndexByte(opts.Action, ':'); i > 0 {
 				aliasService = strings.ToLower(opts.Action[:i])
 			}
+			resourceNamespace := ""
+			if strings.HasPrefix(opts.Resource, "arn:") {
+				if parts := strings.SplitN(opts.Resource, ":", 6); len(parts) == 6 {
+					resourceNamespace = strings.ToLower(parts[2])
+				}
+			}
+			if aliasService == "iam" || resourceNamespace == "iam" {
+				set("iam:ResourceTag/"+k, v)
+			}
 			switch aliasService {
 			case "ssm":
 				set("ssm:resourceTag/"+k, v)
@@ -945,9 +954,17 @@ func requestTags(m *Members) map[string]string {
 			}
 		}
 	}
-	headers := m.RawHeaders()
-	if headers != nil {
-		parseTaggingString(headers.Get("x-amz-tagging"))
+	headerTagging := ""
+	if headers := m.RawHeaders(); headers != nil {
+		headerTagging = strings.TrimSpace(headers.Get("x-amz-tagging"))
+		if headerTagging != "" {
+			parseTaggingString(headerTagging)
+		}
+	}
+	if headerTagging == "" {
+		if q := m.RawQuery(); q != nil {
+			parseTaggingString(q.Get("x-amz-tagging"))
+		}
 	}
 	addPairs := func(v any) {
 		switch x := v.(type) {
@@ -1006,8 +1023,16 @@ func requestTags(m *Members) map[string]string {
 			}
 			switch lk {
 			case "_tagging":
-				if str, ok := v.(string); ok {
-					parseTaggingString(str)
+				if headerTagging == "" {
+					if str, ok := v.(string); ok {
+						parseTaggingString(str)
+					}
+				}
+			case "x-amz-tagging":
+				if headerTagging == "" {
+					if str, ok := v.(string); ok {
+						parseTaggingString(str)
+					}
 				}
 			case "_s3_post_fields":
 				switch fields := v.(type) {

@@ -248,6 +248,22 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 			result.Denials = append(result.Denials, denial)
 			return f.finishDenial(input, result)
 		}
+		if pair.SkipObjectTags && len(s3ObjectTags) > 0 {
+			for k, v := range s3ObjectTags {
+				if base, ok := input.ResourceTags[k]; ok {
+					resourceTags[k] = base
+					continue
+				}
+				if bv, ok := s3BucketTags[k]; ok {
+					resourceTags[k] = bv
+					continue
+				}
+				if resourceTags[k] == v {
+					delete(resourceTags, k)
+				}
+			}
+			s3ObjectTags = nil
+		}
 		condOpts := ConditionOptions{
 			Action:                pair.Action,
 			Principal:             input.Principal,
@@ -277,6 +293,16 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 			denial.Message = notAuthorizedMessage(input.Principal, denial)
 			result.Denials = append(result.Denials, denial)
 			return f.finishDenial(input, result)
+		}
+		if res.Namespace == "iam" && f.Resolver != nil && f.Resolver.Data != nil {
+			if _, present := condCtx.Get("iam:PermissionsBoundary"); !present &&
+				actionHasConditionKey(f.Resolver.Data, pair.Action, "iam:PermissionsBoundary") {
+				if resolver, ok := f.Policies.(PermissionsBoundaryResolver); ok {
+					if boundary, berr := resolver.PermissionsBoundaryForARN(ctx, pair.Resource); berr == nil && boundary != "" {
+						condCtx.SetString("iam:PermissionsBoundary", boundary)
+					}
+				}
+			}
 		}
 		evalReq := policy.Request{
 			Action:               pair.Action,
@@ -721,6 +747,18 @@ func notAuthorizedMessage(principal Principal, d Denial) string {
 		msg += " " + d.Reason
 	}
 	return msg
+}
+
+func actionHasConditionKey(tables *data.Data, action, key string) bool {
+	if tables == nil || action == "" || key == "" {
+		return false
+	}
+	for _, candidate := range tables.ActionConditionKeys(action) {
+		if strings.EqualFold(candidate, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func resourceOwnerAccount(resource string) string {
