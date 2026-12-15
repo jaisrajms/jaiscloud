@@ -151,6 +151,7 @@ var formatters = map[string]func(region, accountID, name string) string{
 	"iam-instance-profile": func(_, a, n string) string { return fmt.Sprintf("arn:aws:iam::%s:instance-profile/%s", a, n) },
 	"iam-managed-policy":   func(_, a, n string) string { return fmt.Sprintf("arn:aws:iam::%s:policy/%s", a, n) },
 	"iam-oidc-provider":    func(_, a, n string) string { return fmt.Sprintf("arn:aws:iam::%s:oidc-provider/%s", a, n) },
+	"iam-mfa":              func(_, a, n string) string { return fmt.Sprintf("arn:aws:iam::%s:mfa/%s", a, n) },
 	// CloudFormation changeset
 	"cfn-changeset": func(r, a, n string) string {
 		return fmt.Sprintf("arn:aws:cloudformation:%s:%s:changeSet/%s", r, a, n)

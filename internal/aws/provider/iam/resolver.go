@@ -26,7 +26,7 @@ func (p *IAMProvider) ResolveEntityARN(ctx context.Context, account, entityType,
 		return identifier, nil
 	}
 	switch entityType {
-	case "role", "user", "group", "instance-profile", "policy":
+	case "role", "user", "group", "instance-profile", "policy", "mfa":
 	default:
 		return "", nil
 	}
@@ -71,6 +71,15 @@ func (p *IAMProvider) ResolveEntityARN(ctx context.Context, account, entityType,
 				continue
 			}
 			arn, name = pol.Arn, pol.PolicyName
+		case "mfa":
+			var device virtualMFADeviceData
+			if json.Unmarshal(e.Data, &device) != nil {
+				continue
+			}
+			arn, name = device.SerialNumber, device.VirtualMFADeviceName
+			if arn == "" {
+				arn = e.ID
+			}
 		}
 		if arn == "" {
 			arn = e.ID
@@ -95,6 +104,8 @@ func entityResType(entityType string) string {
 		return "iam_instance_profiles"
 	case "policy":
 		return "iam_policies"
+	case "mfa":
+		return rtVirtualMFADevice
 	}
 	return ""
 }

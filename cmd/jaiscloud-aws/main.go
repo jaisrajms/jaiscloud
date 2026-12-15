@@ -1136,6 +1136,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	stsP := stsprovider.NewWithOIDC(s.stsSession, cfg.OIDCIssuers)
 	stsP.SetCallerResolver(callerResolver)
 	stsP.SetTrustPolicyResolver(seamSet.TrustPolicyResolver())
+	stsP.SetMFADeviceVerifier(seamSet.MFADeviceVerifier())
 	stsP.SetEnforceTrustPolicies(cfg.AWSIAMEnforcement)
 	stsP.SetTrustPolicySoftMode(cfg.AWSIAMSoftMode)
 	kinesisP := buildKinesisProvider(ctx, cfg, s)
@@ -1207,6 +1208,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(esmProvider).
 		Register(queueP).
 		Register(iamP).
+		RegisterAll(iamP.InternalHandlers()).
 		Register(accountP).
 		Register(stsP).
 		Register(kinesisP).

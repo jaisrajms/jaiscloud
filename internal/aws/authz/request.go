@@ -57,6 +57,12 @@ type Request struct {
 	// resource (for example an S3 bucket owner) for ResourceAccount keys.
 	ResourceAccount string
 
+	// CallerUserName/CallerARN identify an authenticated IAM user caller for
+	// operations whose request member (for example UserName) is omitted and
+	// defaults to the calling principal. The filter fills them from Principal.
+	CallerUserName string
+	CallerARN      string
+
 	// S3ObjectTags/S3BucketTags carry split S3 tag maps for S3 condition keys.
 	S3ObjectTags map[string]string
 	S3BucketTags map[string]string

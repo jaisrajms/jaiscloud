@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -478,7 +479,7 @@ func buildIAMResult(action string, data map[string]any) string {
 		}
 		sb.WriteString("</AccessKeyMetadata>")
 		sb.WriteString(xmlPaginationFields(data))
-	case "ListRoleTags", "ListPolicyTags", "ListInstanceProfileTags":
+	case "ListRoleTags", "ListPolicyTags", "ListInstanceProfileTags", "ListMFADeviceTags":
 		sb.WriteString("<Tags>")
 		if tags, ok := data["Tags"].([]map[string]any); ok {
 			for _, t := range tags {
@@ -554,6 +555,56 @@ func buildIAMResult(action string, data map[string]any) string {
 		sb.WriteString(xmlTag("DecodedMessage", str(data["DecodedMessage"])))
 	case "GetAccessKeyInfo":
 		sb.WriteString(xmlTag("Account", str(data["Account"])))
+
+	// Virtual MFA devices
+	case "CreateVirtualMFADevice":
+		if v, ok := data["VirtualMFADevice"].(map[string]any); ok {
+			sb.WriteString("<VirtualMFADevice>")
+			sb.WriteString(virtualMFADeviceInline(v, true))
+			sb.WriteString("</VirtualMFADevice>")
+		}
+	case "ListVirtualMFADevices":
+		sb.WriteString("<VirtualMFADevices>")
+		if devices, ok := data["VirtualMFADevices"].([]map[string]any); ok {
+			for _, d := range devices {
+				sb.WriteString("<member>")
+				sb.WriteString(virtualMFADeviceInline(d, false))
+				sb.WriteString("</member>")
+			}
+		} else if devices, ok := data["VirtualMFADevices"].([]any); ok {
+			for _, raw := range devices {
+				if d, ok := raw.(map[string]any); ok {
+					sb.WriteString("<member>")
+					sb.WriteString(virtualMFADeviceInline(d, false))
+					sb.WriteString("</member>")
+				}
+			}
+		}
+		sb.WriteString("</VirtualMFADevices>")
+		sb.WriteString(xmlPaginationFields(data))
+	case "ListMFADevices":
+		sb.WriteString("<MFADevices>")
+		if devices, ok := data["MFADevices"].([]map[string]any); ok {
+			for _, d := range devices {
+				sb.WriteString("<member>")
+				sb.WriteString(xmlTag("UserName", str(d["UserName"])))
+				sb.WriteString(xmlTag("SerialNumber", str(d["SerialNumber"])))
+				sb.WriteString(xmlTag("EnableDate", str(d["EnableDate"])))
+				sb.WriteString("</member>")
+			}
+		} else if devices, ok := data["MFADevices"].([]any); ok {
+			for _, raw := range devices {
+				if d, ok := raw.(map[string]any); ok {
+					sb.WriteString("<member>")
+					sb.WriteString(xmlTag("UserName", str(d["UserName"])))
+					sb.WriteString(xmlTag("SerialNumber", str(d["SerialNumber"])))
+					sb.WriteString(xmlTag("EnableDate", str(d["EnableDate"])))
+					sb.WriteString("</member>")
+				}
+			}
+		}
+		sb.WriteString("</MFADevices>")
+		sb.WriteString(xmlPaginationFields(data))
 
 	// Service-linked role deletion
 	case "DeleteServiceLinkedRole":
@@ -860,6 +911,39 @@ func instanceProfileInline(ip map[string]any) string {
 	}
 	sb.WriteString("</Roles>")
 	sb.WriteString(tagsInline(ip["Tags"]))
+	return sb.String()
+}
+
+func xmlBlob(v any) string {
+	switch b := v.(type) {
+	case []byte:
+		return base64.StdEncoding.EncodeToString(b)
+	case string:
+		return base64.StdEncoding.EncodeToString([]byte(b))
+	}
+	return ""
+}
+
+func virtualMFADeviceInline(d map[string]any, includeSecret bool) string {
+	var sb strings.Builder
+	sb.WriteString(xmlTag("SerialNumber", str(d["SerialNumber"])))
+	if includeSecret {
+		if v, ok := d["Base32StringSeed"]; ok {
+			sb.WriteString(xmlTag("Base32StringSeed", xmlBlob(v)))
+		}
+		if v, ok := d["QRCodePNG"]; ok {
+			sb.WriteString(xmlTag("QRCodePNG", xmlBlob(v)))
+		}
+	}
+	if ed, ok := d["EnableDate"]; ok && str(ed) != "" {
+		sb.WriteString(xmlTag("EnableDate", str(ed)))
+	}
+	if u, ok := d["User"].(map[string]any); ok && len(u) > 0 {
+		sb.WriteString("<User>")
+		sb.WriteString(userInline(u, false))
+		sb.WriteString("</User>")
+	}
+	sb.WriteString(tagsInline(d["Tags"]))
 	return sb.String()
 }
 

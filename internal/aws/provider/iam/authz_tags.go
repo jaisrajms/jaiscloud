@@ -82,6 +82,14 @@ func (p *IAMProvider) ResourceTagsForARN(ctx context.Context, resourceARN string
 			}
 			return candidate.Arn == resourceARN, candidate.Tags, nil
 		})
+	case strings.HasPrefix(resource, "mfa/"):
+		return list(rtVirtualMFADevice, func(data []byte) (bool, map[string]string, error) {
+			var candidate virtualMFADeviceData
+			if err := json.Unmarshal(data, &candidate); err != nil {
+				return false, nil, err
+			}
+			return candidate.SerialNumber == resourceARN, candidate.Tags, nil
+		})
 	}
 	return nil, nil
 }
