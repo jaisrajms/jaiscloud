@@ -3,6 +3,7 @@ package policy
 import (
 	"fmt"
 	"math/big"
+	"net"
 	"strconv"
 	"strings"
 )
@@ -48,6 +49,8 @@ var canonicalOperators = map[string]struct {
 	"arnnotlike":                {"ARNNotLike", true},
 	"bool":                      {"Bool", false},
 	"null":                      {"Null", false},
+	"ipaddress":                 {"IpAddress", false},
+	"notipaddress":              {"NotIpAddress", true},
 }
 
 func parseConditionOperator(op string) (parsedOperator, error) {
@@ -227,6 +230,22 @@ func matchesConditionValue(op parsedOperator, ctxValue string, policyValues []st
 			}
 		}
 		return false, nil
+	case "IpAddress", "NotIpAddress":
+		ip := net.ParseIP(strings.TrimSpace(ctxValue))
+		if ip == nil {
+			return false, nil
+		}
+		inRange := false
+		for _, pv := range policyValues {
+			if ipMatchesPolicyValue(ip, strings.TrimSpace(pv)) {
+				inRange = true
+				break
+			}
+		}
+		if op.base == "NotIpAddress" {
+			return !inRange, nil
+		}
+		return inRange, nil
 	}
 	return false, nil
 }
@@ -376,4 +395,22 @@ func arnPartsLike(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func ipMatchesPolicyValue(ip net.IP, value string) bool {
+	if value == "" {
+		return false
+	}
+	if strings.Contains(value, "/") {
+		_, network, err := net.ParseCIDR(value)
+		if err != nil {
+			return false
+		}
+		return network.Contains(ip)
+	}
+	policyIP := net.ParseIP(value)
+	if policyIP == nil {
+		return false
+	}
+	return policyIP.Equal(ip)
 }
