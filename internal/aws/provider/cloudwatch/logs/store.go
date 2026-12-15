@@ -212,15 +212,30 @@ type cwlSnapshot struct {
 	SeqToken            map[string]map[string]int64               `json:"seq_token"`
 	SubscriptionFilters map[string]map[string]*SubscriptionFilter `json:"subscription_filters"`
 	MetricFilters       map[string]map[string]*MetricFilter       `json:"metric_filters"`
+	Queries             map[string]*LogQuery                      `json:"queries,omitempty"`
 	QueryDefinitions    map[string]*QueryDefinition               `json:"query_definitions"`
+	ExportTasks         map[string]*ExportTask                    `json:"export_tasks,omitempty"`
 	ResourcePolicies    map[string]*ResourcePolicy                `json:"resource_policies"`
 }
 
-// IsEmpty returns true when no log groups have been created.
+// IsEmpty returns true when no snapshotted CloudWatch Logs state exists. It
+// checks every collection carried by Snapshot, not only log groups, so stores
+// holding only saved queries, query definitions, export tasks, filters, tags or
+// resource policies are still treated as non-empty by the import guard.
 func (s *memStore) IsEmpty(_ context.Context) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return len(s.groups) == 0, nil
+	return len(s.groups) == 0 &&
+		len(s.streams) == 0 &&
+		len(s.events) == 0 &&
+		len(s.tags) == 0 &&
+		len(s.seqToken) == 0 &&
+		len(s.subscriptionFilters) == 0 &&
+		len(s.metricFilters) == 0 &&
+		len(s.queries) == 0 &&
+		len(s.queryDefinitions) == 0 &&
+		len(s.exportTasks) == 0 &&
+		len(s.resourcePolicies) == 0, nil
 }
 
 // Snapshot serialises all persistent CWL state to w as JSON.
@@ -245,7 +260,9 @@ func (s *memStore) Snapshot(_ context.Context, w io.Writer) error {
 		SeqToken:            s.seqToken,
 		SubscriptionFilters: s.subscriptionFilters,
 		MetricFilters:       s.metricFilters,
+		Queries:             s.queries,
 		QueryDefinitions:    s.queryDefinitions,
+		ExportTasks:         s.exportTasks,
 		ResourcePolicies:    s.resourcePolicies,
 	}
 	return json.NewEncoder(w).Encode(snap)
@@ -291,8 +308,14 @@ func (s *memStore) Restore(_ context.Context, r io.Reader) error {
 	if snap.MetricFilters != nil {
 		s.metricFilters = snap.MetricFilters
 	}
+	if snap.Queries != nil {
+		s.queries = snap.Queries
+	}
 	if snap.QueryDefinitions != nil {
 		s.queryDefinitions = snap.QueryDefinitions
+	}
+	if snap.ExportTasks != nil {
+		s.exportTasks = snap.ExportTasks
 	}
 	if snap.ResourcePolicies != nil {
 		s.resourcePolicies = snap.ResourcePolicies

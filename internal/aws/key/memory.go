@@ -279,6 +279,8 @@ func (s *MemoryKeyStore) Restore(_ context.Context, r io.Reader) error {
 	if snap.Grants != nil {
 		s.grants = snap.Grants
 	}
-	s.dek = snap.DEK
+	if snap.DEK != nil {
+		s.dek = snap.DEK
+	}
 	return nil
 }

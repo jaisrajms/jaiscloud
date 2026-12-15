@@ -178,7 +178,7 @@ JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
         test-e2e-lambda-docker test-e2e-lambda-k8s \
         test-e2e-cloudformation test-e2e-kms test-e2e-ssm test-e2e-dynamodb test-e2e-persistence \
         test-e2e-s3-streaming test-e2e-kinesis test-e2e-ecr test-e2e-sfn \
-        test-e2e-gcp-persistence test-e2e-iceberg test-e2e-iceberg-gcp \
+        test-e2e-gcp-persistence test-export-import test-e2e-iceberg test-e2e-iceberg-gcp \
         test-e2e-iceberg-k3d \
         test-e2e-iceberg-streaming-k3d \
         test-e2e-lakehouse-k3d \
@@ -922,6 +922,13 @@ test-e2e-gcp-persistence: postgres-up build-gcp ## GCP Postgres persistence test
 	  go test -tags gcp_persistence -p 1 -count=1 -timeout 5m ./...
 	cd tests/persistent_mode/gcp/hms && JAISCLOUD_DSN=$(JAISCLOUD_DSN) \
 	  go test -tags gcp_persistence -p 1 -count=1 -timeout 5m ./...
+
+test-export-import: build build-gcp postgres-up ## Full export/import matrix: AWS + GCP across memory, file and Postgres backends (WARNING: drops aws/gcp schemas in JAISCLOUD_DSN)
+	JAISCLOUD_DSN=$(JAISCLOUD_DSN) \
+	JAISCLOUD_AWS_BINARY=$(CURDIR)/jaiscloud-aws \
+	JAISCLOUD_GCP_BINARY=$(CURDIR)/jaiscloud-gcp \
+	  go test -count=1 -timeout 10m -run "$(TEST_RUN)" ./tests/exportimport/
+	JAISCLOUD_DSN=$(JAISCLOUD_DSN) go test -count=1 ./internal/aws/key/...
 
 test-e2e-functions-docker: _check-docker-prereq build-gcp ## Cloud Functions source execution under Docker — tests/persistent_mode/gcp/functions/ (tag: functions_e2e)
 	@docker --context default pull $(LAMBDA_IMAGE) > /dev/null

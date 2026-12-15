@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,6 +39,27 @@ func TestMemStore_SnapshotRoundTrip(t *testing.T) {
 		QueryDefinitionID: "qd-1",
 		Name:              "find-errors",
 		QueryString:       "fields @message",
+	}
+	s.queries["q-1"] = &LogQuery{
+		QueryID:       "q-1",
+		QueryString:   "fields @message",
+		LogGroupNames: []string{"grp-a"},
+		Status:        "Complete",
+		CreatedAt:     time.Unix(1234, 0).UTC(),
+		Results:       [][]map[string]string{{{"@message": "msg-one"}}},
+	}
+	s.exportTasks["task-1"] = &ExportTask{
+		TaskID:            "task-1",
+		TaskName:          "export-a",
+		LogGroupName:      "grp-a",
+		From:              1,
+		To:                2,
+		Destination:       "bucket-a",
+		DestinationPrefix: "logs/",
+		StatusCode:        "COMPLETED",
+	}
+	s.resourcePolicies["policy-1"] = &ResourcePolicy{
+		PolicyName: "policy-1", PolicyDocument: `{"Version":"2012-10-17"}`,
 	}
 
 	// Snapshot.
@@ -83,20 +105,54 @@ func TestMemStore_SnapshotRoundTrip(t *testing.T) {
 	qd := s2.queryDefinitions["qd-1"]
 	require.NotNil(t, qd)
 	assert.Equal(t, "find-errors", qd.Name)
+
+	// Verify active queries, export tasks and resource policies.
+	q := s2.queries["q-1"]
+	require.NotNil(t, q)
+	assert.Equal(t, "Complete", q.Status)
+	assert.Equal(t, "fields @message", q.QueryString)
+	et := s2.exportTasks["task-1"]
+	require.NotNil(t, et)
+	assert.Equal(t, "grp-a", et.LogGroupName)
+	assert.Equal(t, "bucket-a", et.Destination)
+	assert.Equal(t, "logs/", et.DestinationPrefix)
+	assert.Equal(t, "COMPLETED", et.StatusCode)
+	require.Len(t, q.Results, 1)
+	assert.Equal(t, "msg-one", q.Results[0][0]["@message"])
+	rp := s2.resourcePolicies["policy-1"]
+	require.NotNil(t, rp)
+	assert.Equal(t, `{"Version":"2012-10-17"}`, rp.PolicyDocument)
 }
 
 func TestMemStore_IsEmpty(t *testing.T) {
 	ctx := context.Background()
 	s := newMemStore()
-
 	empty, err := s.IsEmpty(ctx)
 	require.NoError(t, err)
 	assert.True(t, empty)
 
-	s.groups["grp"] = &LogGroup{LogGroupName: "grp"}
-	empty, err = s.IsEmpty(ctx)
-	require.NoError(t, err)
-	assert.False(t, empty)
+	// Every collection the snapshotter owns must make the store non-empty.
+	for name, mark := range map[string]func(*memStore){
+		"groups":              func(s *memStore) { s.groups["grp"] = &LogGroup{LogGroupName: "grp"} },
+		"streams":             func(s *memStore) { s.streams["grp"] = map[string]*LogStream{"s": {}} },
+		"events":              func(s *memStore) { s.events["grp"] = map[string]*eventRing{"s": newEventRing()} },
+		"tags":                func(s *memStore) { s.tags["arn"] = map[string]string{"k": "v"} },
+		"seq_token":           func(s *memStore) { s.seqToken["grp"] = map[string]int64{"s": 1} },
+		"subscriptionFilters": func(s *memStore) { s.subscriptionFilters["grp"] = map[string]*SubscriptionFilter{"f": {}} },
+		"metricFilters":       func(s *memStore) { s.metricFilters["grp"] = map[string]*MetricFilter{"f": {}} },
+		"queries":             func(s *memStore) { s.queries["q"] = &LogQuery{QueryID: "q"} },
+		"queryDefinitions":    func(s *memStore) { s.queryDefinitions["qd"] = &QueryDefinition{QueryDefinitionID: "qd"} },
+		"exportTasks":         func(s *memStore) { s.exportTasks["t"] = &ExportTask{TaskID: "t"} },
+		"resourcePolicies":    func(s *memStore) { s.resourcePolicies["p"] = &ResourcePolicy{PolicyName: "p"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newMemStore()
+			mark(s)
+			empty, err := s.IsEmpty(ctx)
+			require.NoError(t, err)
+			assert.False(t, empty)
+		})
+	}
 }
 
 func TestMemStore_SnapshotThenReset(t *testing.T) {

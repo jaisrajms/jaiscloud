@@ -34,7 +34,12 @@ type KeyProvider struct {
 	store KeyStore
 	rm    *resourcemgr.Manager
 	// serverDEK is the server data-encryption key used to protect per-KMS-key material.
+	// dekMu guards replacement of serverDEK when a snapshot/import or file-mode
+	// state restore brings in a different DEK; kekHex is the optional configured
+	// KEK used to unwrap a wrapped DEK blob.
+	dekMu     sync.RWMutex
 	serverDEK []byte
+	kekHex    string
 	// seedAccountID/seedRegion scope the AWS-managed keys and aliases the
 	// provider materializes at startup and after a reset.
 	seedAccountID string
@@ -49,6 +54,62 @@ type KeyProvider struct {
 // serverDEK is the 32-byte DEK from the bootstrap process.
 func New(store KeyStore, rm *resourcemgr.Manager, serverDEK []byte) *KeyProvider {
 	return &KeyProvider{store: store, rm: rm, serverDEK: serverDEK}
+}
+
+// SetKEK records the configured KEK (32-byte hex string, empty when dev
+// plaintext mode) used to decode a wrapped DEK blob on ReloadDEK.
+func (p *KeyProvider) SetKEK(kekHex string) {
+	p.dekMu.Lock()
+	p.kekHex = kekHex
+	p.dekMu.Unlock()
+}
+
+func (p *KeyProvider) currentDEK() []byte {
+	dek, _ := p.dekState()
+	return dek
+}
+
+// dekState returns a copy of the active DEK together with the configured KEK
+// under one lock snapshot.
+func (p *KeyProvider) dekState() ([]byte, string) {
+	p.dekMu.RLock()
+	defer p.dekMu.RUnlock()
+	return append([]byte(nil), p.serverDEK...), p.kekHex
+}
+
+// ReloadDEK refreshes the in-memory server DEK from the backing KeyStore. It is
+// called after an import and after the file-backend state restore so key
+// material restored from a snapshot stays decryptable. If the store has no DEK
+// (e.g. a legacy snapshot without one), the current DEK is persisted so the
+// store and memory stay consistent.
+func (p *KeyProvider) ReloadDEK(ctx context.Context) error {
+	if p.store == nil {
+		return nil
+	}
+	blob, err := p.store.LoadDEK(ctx)
+	if errors.Is(err, ErrKeyNotFound) {
+		dek, kekHex := p.dekState()
+		encoded, encErr := EncodeDEKBlob(dek, kekHex)
+		if encErr != nil {
+			return fmt.Errorf("kms: reload dek: re-encode missing store DEK: %w", encErr)
+		}
+		if storeErr := p.store.StoreDEK(ctx, encoded); storeErr != nil {
+			return fmt.Errorf("kms: reload dek: re-store missing DEK: %w", storeErr)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("kms: reload dek: %w", err)
+	}
+	_, kekHex := p.dekState()
+	raw, err := decodeDEKBlob(blob, kekHex)
+	if err != nil {
+		return fmt.Errorf("kms: reload dek: %w", err)
+	}
+	p.dekMu.Lock()
+	p.serverDEK = raw
+	p.dekMu.Unlock()
+	return nil
 }
 
 // Routes returns all KMS handler registrations.
@@ -154,7 +215,7 @@ func (p *KeyProvider) CreateKey(ctx context.Context, nr *model.NormalizedRequest
 		if err != nil {
 			return nil, model.NewProviderError("ValidationException", err.Error(), 400)
 		}
-		encPriv, err := encryptData(p.serverDEK, privDER, []byte(keyID))
+		encPriv, err := encryptData(p.currentDEK(), privDER, []byte(keyID))
 		if err != nil {
 			return nil, fmt.Errorf("kms: encrypt private key: %w", err)
 		}
@@ -166,7 +227,7 @@ func (p *KeyProvider) CreateKey(ctx context.Context, nr *model.NormalizedRequest
 		if err != nil {
 			return nil, fmt.Errorf("kms: generate key material: %w", err)
 		}
-		encMaterial, err := encryptData(p.serverDEK, keyMaterial, []byte(keyID))
+		encMaterial, err := encryptData(p.currentDEK(), keyMaterial, []byte(keyID))
 		if err != nil {
 			return nil, fmt.Errorf("kms: encrypt key material: %w", err)
 		}
@@ -818,7 +879,7 @@ func (p *KeyProvider) Encrypt(ctx context.Context, nr *model.NormalizedRequest) 
 	aad := marshalEncCtx(encCtx)
 
 	// Decrypt per-key material, then encrypt the plaintext.
-	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, err := decryptData(p.currentDEK(), e.KeyMaterial, []byte(keyID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", err)
 	}
@@ -887,7 +948,7 @@ func (p *KeyProvider) Decrypt(ctx context.Context, nr *model.NormalizedRequest) 
 		if algo == "" {
 			algo = "RSAES_OAEP_SHA_256"
 		}
-		pt, err := rsaDecryptOAEP(p.serverDEK, e.PrivateKey, keyID, ct, algo)
+		pt, err := rsaDecryptOAEP(p.currentDEK(), e.PrivateKey, keyID, ct, algo)
 		if err != nil {
 			return nil, model.NewProviderError("InvalidCiphertextException", "decryption failed", 400)
 		}
@@ -905,7 +966,7 @@ func (p *KeyProvider) Decrypt(ctx context.Context, nr *model.NormalizedRequest) 
 	allMaterials := append([][]byte{e.KeyMaterial}, e.PreviousKeyMaterials...)
 	var pt []byte
 	for _, mat := range allMaterials {
-		keyMat, matErr := decryptData(p.serverDEK, mat, []byte(keyID))
+		keyMat, matErr := decryptData(p.currentDEK(), mat, []byte(keyID))
 		if matErr != nil {
 			continue
 		}
@@ -964,7 +1025,7 @@ func (p *KeyProvider) generateDataKeyAction(ctx context.Context, nr *model.Norma
 
 	encCtx := extractEncCtx(nr.Params)
 	aad := marshalEncCtx(encCtx)
-	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, err := decryptData(p.currentDEK(), e.KeyMaterial, []byte(keyID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", err)
 	}
@@ -1021,7 +1082,7 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 	}
 	srcEncCtx := extractEncCtxFrom(nr.Params, "SourceEncryptionContext")
 	srcAAD := marshalEncCtx(srcEncCtx)
-	srcMat, err := decryptData(p.serverDEK, srcKey.KeyMaterial, []byte(srcKeyID))
+	srcMat, err := decryptData(p.currentDEK(), srcKey.KeyMaterial, []byte(srcKeyID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: reencrypt load src material: %w", err)
 	}
@@ -1053,7 +1114,7 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 	}
 	dstEncCtx := extractEncCtxFrom(nr.Params, "DestinationEncryptionContext")
 	dstAAD := marshalEncCtx(dstEncCtx)
-	dstMat, err := decryptData(p.serverDEK, dstKey.KeyMaterial, []byte(dstKeyID))
+	dstMat, err := decryptData(p.currentDEK(), dstKey.KeyMaterial, []byte(dstKeyID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: reencrypt load dst material: %w", err)
 	}
@@ -1254,7 +1315,7 @@ func (p *KeyProvider) RotateKeyOnDemand(ctx context.Context, nr *model.Normalize
 	if err != nil {
 		return nil, fmt.Errorf("kms: generate rotation material: %w", err)
 	}
-	encNew, err := encryptData(p.serverDEK, newMat, []byte(keyID))
+	encNew, err := encryptData(p.currentDEK(), newMat, []byte(keyID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: encrypt new material: %w", err)
 	}
@@ -1300,7 +1361,7 @@ func (p *KeyProvider) Sign(ctx context.Context, nr *model.NormalizedRequest) (*m
 	if msgType == "" {
 		msgType = "RAW"
 	}
-	privDER, err := decryptData(p.serverDEK, e.PrivateKey, []byte(keyID))
+	privDER, err := decryptData(p.currentDEK(), e.PrivateKey, []byte(keyID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load private key: %w", err)
 	}
@@ -1434,7 +1495,7 @@ func (p *KeyProvider) GenerateDataKeyPair(ctx context.Context, nr *model.Normali
 	encCtx := extractEncCtx(nr.Params)
 	aad := marshalEncCtx(encCtx)
 
-	keyMat, matErr := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, matErr := decryptData(p.currentDEK(), e.KeyMaterial, []byte(keyID))
 	if matErr != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", matErr)
 	}
@@ -1503,7 +1564,7 @@ func (p *KeyProvider) GenerateMac(ctx context.Context, nr *model.NormalizedReque
 		return nil, model.NewProviderError("ValidationException", valErr.Error(), 400)
 	}
 
-	keyMat, matErr := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, matErr := decryptData(p.currentDEK(), e.KeyMaterial, []byte(keyID))
 	if matErr != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", matErr)
 	}
@@ -1554,7 +1615,7 @@ func (p *KeyProvider) VerifyMac(ctx context.Context, nr *model.NormalizedRequest
 		return nil, model.NewProviderError("ValidationException", valErr.Error(), 400)
 	}
 
-	keyMat, matErr := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, matErr := decryptData(p.currentDEK(), e.KeyMaterial, []byte(keyID))
 	if matErr != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", matErr)
 	}
@@ -1634,7 +1695,7 @@ func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, enc
 		return nil, fmt.Errorf("kms: key disabled")
 	}
 	aad := marshalEncCtx(encCtx)
-	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(resolvedID))
+	keyMat, err := decryptData(p.currentDEK(), e.KeyMaterial, []byte(resolvedID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", err)
 	}
@@ -1659,7 +1720,7 @@ func (p *KeyProvider) Decrypt2(ctx context.Context, _ string, ctBlob []byte, enc
 		return nil, fmt.Errorf("kms: key disabled")
 	}
 	aad := marshalEncCtx(encCtx)
-	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, err := decryptData(p.currentDEK(), e.KeyMaterial, []byte(keyID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", err)
 	}
@@ -2028,7 +2089,7 @@ func (p *KeyProvider) DeriveSharedSecret(ctx context.Context, nr *model.Normaliz
 	if err != nil {
 		return nil, model.NewProviderError("ValidationException", "PublicKey must be base64-encoded DER", 400)
 	}
-	shared, err := ecdhSharedSecret(p.serverDEK, e.PrivateKey, keyID, peerPubDER)
+	shared, err := ecdhSharedSecret(p.currentDEK(), e.PrivateKey, keyID, peerPubDER)
 	if err != nil {
 		return nil, model.NewProviderError("InvalidKeyUsageException", "ECDH key agreement failed: "+err.Error(), 400)
 	}

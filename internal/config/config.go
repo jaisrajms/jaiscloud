@@ -234,6 +234,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		viper.SetDefault("oidc_issuers", "")
 		viper.SetDefault("saml_providers", "")
 	case model.CloudGCP:
+		viper.SetDefault("kms_master_key", "")
 		viper.SetDefault("gcp_project_id", "jaiscloud-project")
 		viper.SetDefault("gcp_service_account", "jaiscloud@example.iam.gserviceaccount.com")
 		viper.SetDefault("gcp_metadata_enabled", false)
@@ -305,10 +306,12 @@ func Load(cloud model.Cloud) (*Config, error) {
 		K8sSparkSqlPath:     viper.GetString("k8s_spark_sql_path"),
 	}
 
+	// KMS envelope-encryption master key is supported by both clouds.
+	cfg.KMSMasterKey = viper.GetString("kms_master_key")
+
 	// Cloud-specific fields — only the active cloud's keys are read.
 	switch cloud {
 	case model.CloudAWS:
-		cfg.KMSMasterKey = viper.GetString("kms_master_key")
 		cfg.SparkEMRImage = viper.GetString("spark_emr_image")
 		cfg.SparkEMREKSImage = viper.GetString("spark_emreks_image")
 		cfg.AWSEmulatorEndpoint = viper.GetString("aws_emulator_endpoint")

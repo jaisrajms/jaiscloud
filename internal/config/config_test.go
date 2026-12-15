@@ -69,6 +69,20 @@ func TestConfig_CloudSpecificIsolation(t *testing.T) {
 	}
 }
 
+func TestConfig_KMSMasterKeyBothClouds(t *testing.T) {
+	const key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	t.Setenv("JAISCLOUD_KMS_MASTER_KEY", key)
+	for _, cloud := range []model.Cloud{model.CloudAWS, model.CloudGCP} {
+		cfg, err := config.Load(cloud)
+		if err != nil {
+			t.Fatalf("Load(%s): %v", cloud, err)
+		}
+		if cfg.KMSMasterKey != key {
+			t.Errorf("Load(%s).KMSMasterKey = %q, want %q", cloud, cfg.KMSMasterKey, key)
+		}
+	}
+}
+
 func unsetEnv(t *testing.T, key string) {
 	t.Helper()
 	old, ok := os.LookupEnv(key)
