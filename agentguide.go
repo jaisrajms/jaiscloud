@@ -28,6 +28,7 @@ const AgentGuideContractAPIVersion = "jaiscloud.dev/integration/v1"
 //go:embed llms.txt
 //go:embed README.md
 //go:embed README-GCP.md
+//go:embed docs/aws/iam-enforcement.md
 //go:embed DEVELOPER_GUIDE.md
 //go:embed docs/gcp/ci.md
 //go:embed all:docs/gcp/integration
@@ -87,6 +88,11 @@ func AgentGuideText(cloud, version, commit, date string) string {
 	}
 	install += "  images: ':latest' is the interim policy (a node cache decides the digest); pin a release tag when one is cut\n"
 	install += "  (the kit has no source tree: --skip-build deploys an image you already have; --gcp never builds)\n"
+	authLine := ""
+	if !isGCP {
+		authLine = "  aws auth (opt-in, all default off): --aws-validate-signatures, --aws-iam-enforcement, --aws-iam-soft-mode, --aws-iam-seed-deployer\n" +
+			"  (see docs/aws/iam-enforcement.md; soft mode requires enforcement; deployer seed credentials are deterministic)\n"
+	}
 	return fmt.Sprintf(`JaisCloud %s — agent integration guide
   binary   %s %s (commit %s, built %s)
   contract %s   (full facts: --json)
@@ -106,7 +112,7 @@ A. No Kubernetes: run the emulator
   lifecycle: POST /_jaiscloud/park + /resume   deploy.sh --park/--resume/--switch (compute stops, data survives)
   deterministic: --deterministic --time 2026-01-01T00:00:00Z --seed 1
   persistence: --dsn postgres://...:5432/%s --blob-dir /tmp/blobs (one database per cloud)
-
+%s
 B. Existing Kubernetes cluster
   %s agent-guide --emit ./kit && cd kit
 %s
@@ -132,7 +138,7 @@ docs/gcp/ci.md, llms.txt. Read AGENTS.md first; act on deploy.sh --check --json,
 `, label, binary, version, commit, date, AgentGuideContractAPIVersion,
 		binary, binary, workload,
 		workload, runPorts, image, runArgs, firstPort(isGCP),
-		clientEnv, database,
+		clientEnv, database, authLine,
 		binary, install)
 }
 

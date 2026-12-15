@@ -514,7 +514,13 @@ The most common flags — all have an equivalent `JAISCLOUD_*` env var. The name
 | `--fresh-start` | `JAISCLOUD_FRESH_START` | `false` | Skip loading `state.json` on startup |
 | `--deterministic` | `JAISCLOUD_DETERMINISTIC` | `false` | Seeded random source and a fixed starting time (with `--seed`, `--time`, `--time-mode frozen\|offset`) |
 | `--plugin` | `JAISCLOUD_PLUGINS` | — | Load a plugin (repeatable); see [docs/PLUGINS.md](docs/PLUGINS.md#configuration) |
+| `--aws-validate-signatures` | `JAISCLOUD_AWS_VALIDATE_SIGNATURES` | `false` | Verify AWS SigV4 request signatures (authentication only) |
+| `--aws-iam-enforcement` | `JAISCLOUD_AWS_IAM_ENFORCEMENT` | `false` | Evaluate IAM policies and deny unauthorized AWS requests |
+| `--aws-iam-soft-mode` | `JAISCLOUD_AWS_IAM_SOFT_MODE` | `false` | With enforcement enabled, log would-be denials without denying requests |
+| `--aws-iam-seed-deployer` | `JAISCLOUD_AWS_IAM_SEED_DEPLOYER` | `false` | Seed the documented local `jaiscloud-deployer` user/key with AdministratorAccess at startup |
 | `--ui` | — | `false` | Serve the console on `--ui-port` (default `4567`) |
+
+**AWS auth flags** — all four flags above default to `false`; enabling enforcement alone does not verify signatures, and soft mode requires enforcement. See [docs/aws/iam-enforcement.md](docs/aws/iam-enforcement.md) for precedence, supported policies/conditions, error envelopes, deployer seed credentials, limitations, and how to run the enforcement acceptance suite.
 
 **Default (no flags)** — state lives in memory and is saved to `state.json` in `--data-dir` every 30 seconds (`JAISCLOUD_SNAPSHOT_INTERVAL`). Survives restarts. No external dependencies.
 

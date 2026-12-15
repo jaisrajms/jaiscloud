@@ -216,7 +216,7 @@ JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
         demo-sdk-tour-streaming \
         test-gcp-differential record-gcp-differential record-gcp-differential-grpc \
         test-gcp-differential-bigquery record-gcp-differential-bigquery \
-        test-aws-terraform aws-iamdata aws-iamdata-check \
+        test-aws-terraform aws-iamdata aws-iamdata-check aws-iam-coverage aws-iam-coverage-check test-aws-iam-enforcement \
         test-gcp-terraform test-gcp-terraform-all test-gcp-terraform-lifecycle test-gcp-terraform-patterns test-gcp-terraform-pattern test-gcp-opentofu test-gcp-terraform-pubsub test-gcp-terraform-pubsub-topic test-gcp-terraform-storage test-gcp-terraform-memorystore test-gcp-terraform-functions test-gcp-terraform-clouddns test-gcp-terraform-cloud-operations test-gcp-terraform-kms test-gcp-terraform-firestore test-gcp-terraform-cloudrun test-gcp-terraform-bigquery test-gcp-terraform-secret-manager test-gcp-terraform-workflows test-gcp-terraform-scheduler test-gcp-terraform-tasks test-gcp-terraform-dataproc test-gcp-terraform-service-accounts test-gcp-terraform-iam test-gcp-terraform-sql-db test-gcp-terraform-gke test-gcp-terraform-datastore test-gcp-terraform-plan-only \
         gen-gcp-fidelity-matrix check-gcp-fidelity-matrix ga-check \
         gen-gcp-field-coverage gen-gcp-reference-coverage check-gcp-field-coverage \
@@ -486,7 +486,7 @@ test: ## Run all unit tests with the race detector  (no server needed)
 	go clean -testcache
 	go test -race ./internal/...
 
-test-aws: ## Run AWS + shared unit tests (excludes internal/gcp — mirrors CI test-aws)
+test-aws: ## Run AWS + shared unit tests (excludes internal/gcp; CI test-aws also runs plugin, integration and IAM acceptance/coverage gates)
 	go test -race $$(go list ./internal/... | grep -v '/internal/gcp/')
 
 aws-conformance: ## Regenerate docs/aws/conformance/{inventory.csv,gap-report.md} from the AWS tree
@@ -502,6 +502,16 @@ aws-iamdata-check: ## Validate embedded AWS IAM data tables, generator tests and
 	python3 -B tools/aws/iamdata/generate.py --check
 	python3 -B -m unittest discover -s tools/aws/iamdata -p 'test_*.py'
 	go test ./internal/aws/authz/data/ -count=1
+
+aws-iam-coverage: ## Regenerate docs/aws/iam-enforcement-coverage.md from registration, inventory and authz tables
+	go run ./tools/awsiamcoverage
+
+aws-iam-coverage-check: ## Fail if registered services or inventory operations lack mapped/known-unmapped IAM authz coverage or the matrix is stale
+	go test -count=1 ./tools/awsiamcoverage/
+	go run ./tools/awsiamcoverage -check
+
+test-aws-iam-enforcement: aws-iam-coverage-check ## Standalone AWS IAM enforcement acceptance suite (flags off/on, soft mode, cross-account, service calls)
+	go test -count=1 -timeout 600s ./tests/integration/aws/iam/
 
 test-sdk: ## Plugin SDK (nested module sdk/): vet + race tests
 	cd sdk && go vet ./... && go test -race -count=1 ./...

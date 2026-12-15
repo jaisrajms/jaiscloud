@@ -100,10 +100,16 @@ func TestAgentGuideTextMatchesContract(t *testing.T) {
 	for _, want := range []string{
 		"JaisCloud AWS", "http://127.0.0.1:4566/_jaiscloud/health",
 		"AWS_ENDPOINT_URL", "jaisraj/jaiscloud-aws:latest",
+		"--aws-validate-signatures", "--aws-iam-enforcement",
+		"--aws-iam-soft-mode", "--aws-iam-seed-deployer",
+		"docs/aws/iam-enforcement.md",
 	} {
 		if !strings.Contains(aws, want) {
 			t.Errorf("AWS guide is missing %q", want)
 		}
+	}
+	if strings.Contains(gcp, "--aws-iam-enforcement") {
+		t.Error("GCP guide must not print AWS-only auth flags")
 	}
 	if !images["jaisraj/jaiscloud-aws:latest"] {
 		t.Errorf("contract does not carry the AWS image the guide prints")
@@ -141,6 +147,7 @@ func TestAgentGuideFiles(t *testing.T) {
 		"llms.txt",
 		"README.md",
 		"README-GCP.md",
+		"docs/aws/iam-enforcement.md",
 		"DEVELOPER_GUIDE.md",
 		"deploy/deploy.sh",
 		"deploy/k8s/namespace-aws.yaml",

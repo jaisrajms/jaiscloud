@@ -63,6 +63,10 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 		service = "s3"
 		source = SourceS3Post
 	}
+	if service == "" && a.authPipelineEnabled() && isAnonymousS3Request(r) {
+		service = "s3"
+		source = SourceS3Anonymous
+	}
 	if service == "" {
 		slog.Error("aws: service detection failed",
 			"method", r.Method,
@@ -177,6 +181,33 @@ func (a *AWSAdapter) EnrichRequest(r *http.Request, defaultRegion, defaultAccoun
 		}
 	}
 	return
+}
+
+// isAnonymousS3Request recognizes an unsigned S3-compatible request once an
+// auth pipeline is enabled. Default-off behavior keeps the legacy UnknownService
+// response for arbitrary unsigned paths; with authentication/enforcement
+// enabled, unsigned bucket/key requests must reach the S3 codec so they can be
+// evaluated as the anonymous principal against bucket policies and ACLs.
+func isAnonymousS3Request(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	if r.Header.Get("Authorization") != "" || r.Header.Get("X-Amz-Target") != "" {
+		return false
+	}
+	q := r.URL.Query()
+	if q.Get("X-Amz-Credential") != "" || q.Get("AWSAccessKeyId") != "" || q.Get("Action") != "" {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/_jaiscloud") || strings.Trim(r.URL.Path, "/") == "listRegions" {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 func isSigV4Request(r *http.Request) bool {

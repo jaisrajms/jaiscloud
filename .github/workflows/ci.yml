@@ -58,6 +58,12 @@ jobs:
       - name: Run unit tests (AWS + shared packages)
         run: go test -race -count=1 $(go list ./internal/... | grep -v '/internal/gcp/')
 
+      - name: AWS IAM authorization coverage gate
+        run: go test -count=1 ./tools/awsiamcoverage/ && go run ./tools/awsiamcoverage -check
+
+      - name: AWS IAM enforcement acceptance suite (flags off + on)
+        run: go test -count=1 -timeout 600s ./tests/integration/aws/iam/
+
       # The SDK is a nested module (sdk/go.mod), so ./... above never covers it.
       - name: Plugin SDK tests (nested module)
         run: cd sdk && go vet ./... && go test -race -count=1 ./...
