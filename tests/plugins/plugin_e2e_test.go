@@ -932,7 +932,7 @@ var internalSeams = []struct {
 		if st, out := e.call(t, "secretsmanager.CreateSecret", map[string]any{"Name": "seam-secret", "SecretString": "s3cr3t"}); st != 200 {
 			t.Fatalf("CreateSecret: %d %v", st, out)
 		}
-		st, out := e.call(t, "AmazonSSM.GetParameter", map[string]any{"Name": "/aws/reference/secretsmanager/seam-secret"})
+		st, out := e.call(t, "AmazonSSM.GetParameter", map[string]any{"Name": "/aws/reference/secretsmanager/seam-secret", "WithDecryption": true})
 		if st != 200 {
 			t.Fatalf("GetParameter: %d %v", st, out)
 		}
@@ -1069,7 +1069,7 @@ func TestInternalCallerUsesThePluginsAnswer(t *testing.T) {
 	defer s.Close()
 	e := startEmulator(t, "--plugin", s.URL)
 
-	st, out := e.call(t, "AmazonSSM.GetParameter", map[string]any{"Name": "/aws/reference/secretsmanager/anything"})
+	st, out := e.call(t, "AmazonSSM.GetParameter", map[string]any{"Name": "/aws/reference/secretsmanager/anything", "WithDecryption": true})
 	if st != 200 {
 		t.Fatalf("GetParameter: %d %v\n%s", st, out, e.logs())
 	}

@@ -46,6 +46,7 @@ type SQSMessageAttribute struct {
 // SQSSourceContext carries caller identity for internal SQS deliveries.
 type SQSSourceContext struct {
 	SourceArn        string
+	SourceAccount    string
 	ServicePrincipal string
 }
 
@@ -127,6 +128,14 @@ func strParam(params map[string]any, key string) string {
 		if s, ok := v.(string); ok {
 			return s
 		}
+	}
+	return ""
+}
+
+func arnAccount(arn string) string {
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) == 6 {
+		return parts[4]
 	}
 	return ""
 }
@@ -555,6 +564,12 @@ func (p *SNSProvider) CreateTopic(ctx context.Context, nr *model.NormalizedReque
 		})
 	if err != nil {
 		return nil, err
+	}
+	if policy := strParam(nr.Params, "DataProtectionPolicy"); policy != "" {
+		raw, _ := json.Marshal(map[string]string{"policy": policy})
+		_ = p.resources.Upsert(ctx, nr.AccountID, nr.Region, store.ResourceEntry{
+			Type: rtDataProtection, ID: arn, Data: raw,
+		})
 	}
 	return provider.OK(map[string]any{"TopicArn": arn}), nil
 }
@@ -1033,6 +1048,7 @@ func (p *SNSProvider) deliverToSQS(ctx context.Context, queueURL, tArn, messageI
 		}
 		return p.sqsSender.InternalSend(ctx, queueURL, bodyStr, sqsAttrs, SQSSourceContext{
 			SourceArn:        tArn,
+			SourceAccount:    arnAccount(tArn),
 			ServicePrincipal: "sns.amazonaws.com",
 		})
 	}
@@ -1125,6 +1141,7 @@ func (p *SNSProvider) sendToDLQ(ctx context.Context, redrivePolicy, topicARN, bo
 	}
 	if err := p.sqsSender.InternalSend(ctx, dlqARN, body, nil, SQSSourceContext{
 		SourceArn:        topicARN,
+		SourceAccount:    arnAccount(topicARN),
 		ServicePrincipal: "sns.amazonaws.com",
 	}); err != nil {
 		slog.Warn("sns: failed to send message to DLQ", "dlq", dlqARN, "err", err)

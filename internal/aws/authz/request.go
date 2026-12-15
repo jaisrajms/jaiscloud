@@ -72,6 +72,7 @@ func RequestFromNormalized(nr *model.NormalizedRequest, body []byte) Request {
 	req.Params = nr.Params
 	req.Body = body
 	req.SourceArn = nr.SourceArn
+	req.SourceAccount = nr.SourceAccount
 	req.ServicePrincipal = nr.ServicePrincipal
 	// Internal/service-to-service dispatches (seams set OriginInternal and/or a
 	// service principal) are marked aws:ViaAWSService=true; direct client

@@ -167,6 +167,9 @@ type ConditionOptions struct {
 	CiphertextKeyResolver CiphertextKeyResolver
 	// Context is used for optional store lookups in condition context.
 	Context context.Context
+	// Resource is the evaluated resource ARN. When set, aws:ResourceAccount is
+	// derived from its account when no explicit ResourceAccount is supplied.
+	Resource string
 }
 
 func normalizePrincipal(p Principal, req Request) Principal {
@@ -215,8 +218,23 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	set("aws:PrincipalType", string(kind))
 	if kind == PrincipalAnonymous {
 		set("aws:PrincipalAccount", "anonymous")
-	} else if account := p.Account(); account != "" {
-		set("aws:PrincipalAccount", account)
+	} else {
+		if account := p.Account(); account != "" {
+			set("aws:PrincipalAccount", account)
+		}
+		if kind == PrincipalService {
+			set("aws:PrincipalIsAWSService", "true")
+			serviceName := p.Service
+			if serviceName == "" {
+				serviceName = p.ARN
+			}
+			if serviceName != "" {
+				set("aws:PrincipalServiceName", serviceName)
+				set("aws:PrincipalServiceNamesList", serviceName)
+			}
+		} else {
+			set("aws:PrincipalIsAWSService", "false")
+		}
 	}
 	// For assumed-role sessions AWS reports the underlying role ARN in
 	// aws:PrincipalArn (not the sts:assumed-role session ARN).
@@ -262,6 +280,14 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	}
 	set("aws:ViaAWSService", strconv.FormatBool(req.ViaAWSService))
 	set("aws:ViaAWSMCPService", strconv.FormatBool(req.ViaAWSMCPService))
+	// Legacy SNS default policies use AWS:SourceOwner to restrict access to the
+	// caller's account; keep it aligned with the principal account (not the
+	// resource owner) so cross-account principals do not inherit the default.
+	if strings.EqualFold(req.Service, "sns") {
+		if account := p.Account(); account != "" {
+			set("aws:SourceOwner", account)
+		}
+	}
 	if req.SourceArn != "" {
 		set("aws:SourceArn", req.SourceArn)
 	}
@@ -278,6 +304,9 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	resourceAccount := opts.ResourceAccount
 	if resourceAccount == "" {
 		resourceAccount = req.ResourceAccount
+	}
+	if resourceAccount == "" {
+		resourceAccount = resourceAccountFromARN(opts.Resource)
 	}
 	if resourceAccount == "" {
 		resourceAccount = req.AccountID
@@ -335,6 +364,24 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	for k, v := range resourceTags {
 		if k != "" {
 			set("aws:ResourceTag/"+k, v)
+			aliasService := strings.ToLower(req.Service)
+			if i := strings.IndexByte(opts.Action, ':'); i > 0 {
+				aliasService = strings.ToLower(opts.Action[:i])
+			}
+			switch aliasService {
+			case "ssm":
+				set("ssm:resourceTag/"+k, v)
+			case "secretsmanager":
+				set("secretsmanager:ResourceTag/"+k, v)
+			case "dynamodb":
+				set("dynamodb:ResourceTag/"+k, v)
+			case "kinesis":
+				set("kinesis:ResourceTag/"+k, v)
+			case "sqs":
+				set("sqs:ResourceTag/"+k, v)
+			case "sns":
+				set("sns:ResourceTag/"+k, v)
+			}
 		}
 	}
 
@@ -391,6 +438,9 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 		populateS3ConditionKeys(members, set, resourceTags, rtags)
 		populateS3AuthConditionKeys(req, members, set, now)
 		populateS3ListDefaults(action, ctx, set)
+	}
+	if strings.EqualFold(req.Service, "dynamodb") {
+		populateDynamoDBConditionKeys(members, req, action, set)
 	}
 	return ctx, nil
 }
@@ -786,6 +836,21 @@ func uniqueStringsSorted(in []string) []string {
 	return out
 }
 
+func resourceAccountFromARN(resource string) string {
+	if !strings.HasPrefix(resource, "arn:") {
+		return ""
+	}
+	parts := strings.SplitN(resource, ":", 6)
+	if len(parts) != 6 {
+		return ""
+	}
+	account := parts[4]
+	if account == "" || account == "aws" || strings.Contains(account, "*") {
+		return ""
+	}
+	return account
+}
+
 func requestSourceIP(req Request) string {
 	remote := strings.TrimSpace(req.RemoteAddr)
 	var remoteIP net.IP
@@ -860,11 +925,23 @@ func requestTags(m *Members) map[string]string {
 		case map[string]any:
 			if key, value, ok := tagPairFromAny(x); ok {
 				out[key] = value
-			} else {
-				for k, val := range x {
-					if k != "" {
-						out[k] = fmt.Sprint(val)
-					}
+				return
+			}
+			for k, v := range x {
+				if k == "" {
+					continue
+				}
+				switch val := v.(type) {
+				case string:
+					out[k] = val
+				case bool:
+					out[k] = strconv.FormatBool(val)
+				case json.Number:
+					out[k] = val.String()
+				case float64:
+					out[k] = strconv.FormatFloat(val, 'f', -1, 64)
+				default:
+					out[k] = fmt.Sprint(val)
 				}
 			}
 		case map[string]string:
@@ -1213,4 +1290,122 @@ func (o *overlayContext) Get(key string) (policy.ContextValue, bool) {
 // String returns a compact diagnostic representation (used by tests/logs).
 func (p Principal) String() string {
 	return fmt.Sprintf("%s(%s)", p.PrincipalType(), p.ARN)
+}
+
+func populateDynamoDBConditionKeys(members *Members, req Request, action string, set func(string, ...string)) {
+	if members == nil {
+		return
+	}
+	params := members.RawParams()
+	if params == nil {
+		return
+	}
+	op := req.Action
+	if i := strings.IndexByte(op, ':'); i >= 0 {
+		op = op[i+1:]
+	}
+	switch op {
+	case "TransactWriteItems", "TransactGetItems":
+		set("dynamodb:EnclosingOperation", op)
+	}
+	effectiveOp := strings.TrimSpace(action)
+	if i := strings.IndexByte(effectiveOp, ':'); i >= 0 {
+		effectiveOp = effectiveOp[i+1:]
+	}
+	if effectiveOp == "" {
+		effectiveOp = op
+	}
+	selectApplicable := false
+	switch effectiveOp {
+	case "GetItem", "Query", "Scan", "BatchGetItem", "PartiQLSelect":
+		selectApplicable = true
+	}
+	// ReturnValues from single-item writes and transaction failure-image choices.
+	var returnValues []string
+	for _, key := range []string{"ReturnValues", "ReturnValuesOnConditionCheckFailure"} {
+		if v, ok := rawParamAnyCase(params, key); ok {
+			if s, ok := v.(string); ok && s != "" {
+				returnValues = append(returnValues, s)
+			}
+		}
+	}
+	if rawItems, ok := rawParamAnyCase(params, "TransactItems"); ok {
+		for _, rawItem := range asAnySlice(rawItems) {
+			item, ok := rawItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, opKey := range []string{"Put", "Update", "Delete", "ConditionCheck"} {
+				if sub := nestedMap(item, opKey); sub != nil {
+					for _, key := range []string{"ReturnValuesOnConditionCheckFailure", "ReturnValues"} {
+						if v, ok := rawParamAnyCase(sub, key); ok {
+							if s, ok := v.(string); ok && s != "" {
+								returnValues = append(returnValues, s)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(returnValues) > 0 {
+		set("dynamodb:ReturnValues", uniqueStringsSorted(returnValues)...)
+	}
+	// Select defaults to ALL_ATTRIBUTES unless a projection is requested.
+	selectVal := ""
+	if v, ok := rawParamAnyCase(params, "Select"); ok {
+		selectVal, _ = v.(string)
+	}
+	projection := ""
+	if v, ok := rawParamAnyCase(params, "ProjectionExpression"); ok {
+		projection, _ = v.(string)
+	}
+	var attrs []string
+	if rawAttrs, ok := rawParamAnyCase(params, "AttributesToGet"); ok {
+		for _, item := range asAnySlice(rawAttrs) {
+			if s, ok := item.(string); ok && s != "" {
+				attrs = append(attrs, s)
+			}
+		}
+	}
+	if projection != "" {
+		names := map[string]string{}
+		if rawNames, ok := rawParamAnyCase(params, "ExpressionAttributeNames"); ok {
+			if m, ok := rawNames.(map[string]any); ok {
+				for k, v := range m {
+					if s, ok := v.(string); ok {
+						names[k] = s
+					}
+				}
+			}
+		}
+		for _, part := range strings.Split(projection, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if idx := strings.IndexByte(part, '.'); idx > 0 {
+				part = part[:idx]
+			}
+			if mapped, ok := names[part]; ok {
+				part = mapped
+			}
+			if part != "" {
+				attrs = append(attrs, part)
+			}
+		}
+	}
+	if len(attrs) > 0 {
+		set("dynamodb:Attributes", uniqueStringsSorted(attrs)...)
+	}
+	if selectApplicable {
+		if selectVal == "" {
+			if projection != "" || len(attrs) > 0 {
+				selectVal = "SPECIFIC_ATTRIBUTES"
+			} else {
+				selectVal = "ALL_ATTRIBUTES"
+			}
+		}
+		set("dynamodb:Select", selectVal)
+	}
 }

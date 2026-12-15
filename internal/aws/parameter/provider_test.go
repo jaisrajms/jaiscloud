@@ -538,15 +538,24 @@ func TestParameterProvider_SMBridge(t *testing.T) {
 
 	// GetParameter with /aws/reference/secretsmanager/ prefix.
 	out := callParam(t, routes, "GetParameter", map[string]any{
-		"Name": "/aws/reference/secretsmanager/my-secret",
+		"Name":           "/aws/reference/secretsmanager/my-secret",
+		"WithDecryption": true,
 	})
 	param := out["Parameter"].(map[string]any)
 	assert.Equal(t, "supersecret", param["Value"])
 	assert.Equal(t, "String", param["Type"])
 
-	// Missing secret → ParameterNotFound error.
+	// WithDecryption is required for the Secrets Manager reference bridge even
+	// when IAM enforcement is off.
 	_, err := routes["Parameter.GetParameter"](context.Background(), pnr(map[string]any{
-		"Name": "/aws/reference/secretsmanager/no-such-secret",
+		"Name": "/aws/reference/secretsmanager/my-secret",
+	}))
+	require.Error(t, err)
+
+	// Missing secret → ParameterNotFound error.
+	_, err = routes["Parameter.GetParameter"](context.Background(), pnr(map[string]any{
+		"Name":           "/aws/reference/secretsmanager/no-such-secret",
+		"WithDecryption": true,
 	}))
 	require.Error(t, err)
 }

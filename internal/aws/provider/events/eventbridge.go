@@ -703,48 +703,52 @@ func (p *EventBridgeProvider) deliverEvent(ctx context.Context, envelope map[str
 				continue
 			}
 			wg.Add(1)
-			go func(td targetData) {
+			go func(td targetData, ruleARN string) {
 				defer wg.Done()
-				p.deliverToTarget(context.Background(), td, envelope)
-			}(td)
+				p.deliverToTarget(context.Background(), td, envelope, ruleARN)
+			}(td, rule.Arn)
 		}
 		wg.Wait()
 	}
 
-	// Archive matching.
-	archiveEntries, _ := p.resources.List(ctx, account, region, resTypeArchive, "")
-	for _, e := range archiveEntries {
-		var arch ebArchive
-		if err := json.Unmarshal(e.Data, &arch); err != nil {
-			continue
-		}
-		if arch.State != "ENABLED" {
-			continue
-		}
-		pat, err := p.compiledPattern(arch.EventPattern)
-		if err != nil {
-			continue
-		}
-		if !pat.Match(envelope) {
-			continue
-		}
-		b, _ := json.Marshal(envelope)
-		arch.EventCount++
-		arch.SizeBytes += int64(len(b))
-		data, _ := json.Marshal(arch)
-		_ = p.resources.Update(ctx, account, region, store.ResourceEntry{Type: resTypeArchive, ID: arch.Name, Data: data})
+	// Archive matching. Replayed events carry replay-name and are not
+	// re-archived (EventBridge's managed archive rule excludes them).
+	if _, replayed := envelope["replay-name"]; !replayed {
+		archiveEntries, _ := p.resources.List(ctx, account, region, resTypeArchive, "")
+		for _, e := range archiveEntries {
+			var arch ebArchive
+			if err := json.Unmarshal(e.Data, &arch); err != nil {
+				continue
+			}
+			if arch.State != "ENABLED" {
+				continue
+			}
+			pat, err := p.compiledPattern(arch.EventPattern)
+			if err != nil {
+				continue
+			}
+			if !pat.Match(envelope) {
+				continue
+			}
+			b, _ := json.Marshal(envelope)
+			arch.EventCount++
+			arch.SizeBytes += int64(len(b))
+			data, _ := json.Marshal(arch)
+			_ = p.resources.Update(ctx, account, region, store.ResourceEntry{Type: resTypeArchive, ID: arch.Name, Data: data})
 
-		p.archiveMu.Lock()
-		p.archiveEvents[arch.Name] = append(p.archiveEvents[arch.Name], envelope)
-		p.archiveMu.Unlock()
+			p.archiveMu.Lock()
+			p.archiveEvents[arch.Name] = append(p.archiveEvents[arch.Name], envelope)
+			p.archiveMu.Unlock()
+		}
 	}
 }
 
 // deliverToTarget sends the event to the target using the dispatcher if available,
 // falling back to the legacy SQS-only path for backward compatibility.
-func (p *EventBridgeProvider) deliverToTarget(ctx context.Context, td targetData, envelope map[string]any) {
+func (p *EventBridgeProvider) deliverToTarget(ctx context.Context, td targetData, envelope map[string]any, ruleARN string) {
 	if p.dispatcher != nil {
 		tgt := buildTarget(td)
+		tgt.SourceArn = ruleARN
 		_ = p.dispatcher.Send(ctx, tgt, envelope)
 		return
 	}
@@ -1373,12 +1377,11 @@ func (p *EventBridgeProvider) replayArchive(ctx context.Context, replayName, arc
 		batch := evts[i:end]
 		for _, ev := range batch {
 			ev["replay-name"] = replayName
-			if p.dispatcher != nil && destARN != "" {
-				t := targets.Target{ID: "replay", Arn: destARN}
-				_ = p.dispatcher.Send(ctx, t, ev)
-			} else {
-				p.deliverEvent(ctx, ev)
-			}
+			// Replayed events return to the event bus and are matched by its
+			// rules; each target delivery carries that rule's ARN as
+			// aws:SourceArn. _ = destARN documents the replay destination bus.
+			_ = destARN
+			p.deliverEvent(ctx, ev)
 		}
 	}
 

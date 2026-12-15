@@ -295,7 +295,7 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 		respData["_version_id"] = versionID
 	}
 	sseResponseData(respData, enc, kmsKey, ssecMD5)
-	p.dispatchNotification(ctx, bucket, key, "s3:ObjectCreated:Put")
+	p.dispatchNotification(ctx, bucket, key, "s3:ObjectCreated:Put", nr.Region, nr.AccountID)
 	return &model.ProviderResponse{HTTPStatus: 200, Data: respData}, nil
 }
 
@@ -725,7 +725,7 @@ func (p *ObjectProvider) DeleteObject(ctx context.Context, nr *model.NormalizedR
 	if err := p.blobs.Delete(ctx, bucket, key); err != nil {
 		slog.Warn("object: blob delete failed after metadata delete", "bucket", bucket, "key", key, "err", err)
 	}
-	p.dispatchNotification(ctx, bucket, key, "s3:ObjectRemoved:Delete")
+	p.dispatchNotification(ctx, bucket, key, "s3:ObjectRemoved:Delete", nr.Region, nr.AccountID)
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }
 

@@ -75,6 +75,22 @@ func (s *MemoryParameterStore) GetParameter(_ context.Context, accountID, name s
 	return e, nil
 }
 
+// SetParameterResourcePolicy updates only the resource policy attached to an
+// existing parameter, preserving its version, UpdatedAt and history.
+func (s *MemoryParameterStore) SetParameterResourcePolicy(_ context.Context, accountID, name, policy, policyID string) (ParameterEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pk := paramKey(accountID, name)
+	e, ok := s.params[pk]
+	if !ok {
+		return ParameterEntry{}, ErrParameterNotFound
+	}
+	e.ResourcePolicy = policy
+	e.ResourcePolicyID = policyID
+	s.params[pk] = e
+	return e, nil
+}
+
 func (s *MemoryParameterStore) DeleteParameter(_ context.Context, accountID, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

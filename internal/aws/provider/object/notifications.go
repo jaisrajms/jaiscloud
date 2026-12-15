@@ -353,10 +353,10 @@ func (p *ObjectProvider) GetBucketNotificationConfiguration(ctx context.Context,
 
 // dispatchNotification is the legacy entry point called from PutObject/etc. with only
 // event name. It delegates to dispatchS3Notification when the fanout is wired.
-func (p *ObjectProvider) dispatchNotification(ctx context.Context, bucket, key, eventName string) {
+func (p *ObjectProvider) dispatchNotification(ctx context.Context, bucket, key, eventName, region, accountID string) {
 	// Use new fanout path if wired.
 	if p.fanout.SQS != nil || p.fanout.SNSPublisher != nil || p.fanout.Lambda != nil || p.fanout.EventBridge != nil {
-		p.dispatchS3Notification(ctx, bucket, key, eventName, "", 0, "", "")
+		p.dispatchS3Notification(ctx, bucket, key, eventName, "", 0, region, accountID)
 		return
 	}
 	// Legacy bus path (no-op if bus is nil).

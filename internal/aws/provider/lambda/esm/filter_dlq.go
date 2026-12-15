@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	"jaiscloud/internal/aws/provider/events/pattern"
+	"jaiscloud/internal/clock"
 )
 
 // applyESMFilterCriteria filters messages using the ESM filter criteria pattern.
@@ -108,8 +108,10 @@ func (p *Provider) sendToFailureDestination(ctx context.Context, esm EventSource
 	}
 
 	if isSQSARN(dest) {
+		mappingARN := esmResourceARN(esm)
 		if err := p.sqsSender.InternalSend(ctx, dest, string(body), nil, SQSSourceContext{
-			SourceArn:        esm.EventSourceArn,
+			SourceArn:        mappingARN,
+			SourceAccount:    esm.AccountID,
 			ServicePrincipal: "lambda.amazonaws.com",
 		}); err != nil {
 			p.logger.Warn("esm: failed to send to DLQ", "destination", dest, "err", err)

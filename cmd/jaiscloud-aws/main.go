@@ -214,6 +214,9 @@ func startCmd() *cobra.Command {
 					return fmt.Errorf("aws iam enforcement: %w", err)
 				}
 				cloudAdapter.SetIAMEnforcement(resolver, enforcement)
+				if app.SetServiceCallAuthorizer != nil {
+					app.SetServiceCallAuthorizer(awsiamauthz.NewServiceCallAuthorizer(enforcement))
+				}
 			}
 
 			// Wire Step Functions execution engine — provides real ASL execution.
@@ -615,7 +618,38 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 		if app.ObjectP != nil {
 			policyProviders.Register(app.ObjectP)
 		}
+		if app.QueueP != nil {
+			authzResolver.QueueResolver = app.QueueP
+		}
+		if app.KinesisP != nil {
+			authzResolver.KinesisStreamResolver = app.KinesisP
+		}
+		if app.TableP != nil {
+			authzResolver.DynamoDBStreamResolver = app.TableP
+		}
 	}
+	resourcePolicies := awsiamauthz.NewResourcePolicyProviders()
+	if app != nil {
+		if app.QueueP != nil {
+			resourcePolicies.Register("sqs", app.QueueP)
+		}
+		if app.NotifP != nil {
+			resourcePolicies.Register("sns", app.NotifP)
+		}
+		if app.TableP != nil {
+			resourcePolicies.Register("dynamodb", app.TableP)
+		}
+		if app.KinesisP != nil {
+			resourcePolicies.Register("kinesis", app.KinesisP)
+		}
+		if app.SecretP != nil {
+			resourcePolicies.Register("secretsmanager", app.SecretP)
+		}
+		if app.ParamP != nil {
+			resourcePolicies.Register("ssm", app.ParamP)
+		}
+	}
+	policyProviders.Register(resourcePolicies)
 	enforcement := awsiamauthz.NewFilter(authzResolver)
 	enforcement.ResourcePolicies = policyProviders
 	if cfg != nil {
@@ -739,6 +773,9 @@ type AppContext struct {
 	Sched          *ebscheduler.Scheduler
 	// Start launches the background workers; call it once plugins are loaded.
 	Start func()
+	// SetServiceCallAuthorizer wires the optional in-process service-call
+	// authorizer into the cross-service seam set.
+	SetServiceCallAuthorizer func(seams.ServiceCallAuthorizer)
 }
 
 // appStores holds all store instances that the server depends on.
@@ -1170,6 +1207,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	secretProv.SetInvoker(lambdaSeam)
 	paramProv.SetEventPublisher(ebSeam)
 	paramProv.SetSecretGetter(seamSet.Secrets())
+	paramProv.SetSecretARNResolver(seamSet.Secrets())
 
 	// Wire EventBridge target dispatcher and scheduler.
 	tgtDisp := targets.New(sqsSeam, lambdaSeam, snsSeam, &logsWriterAdapter{logsSeam}, ebSeam)
@@ -1178,9 +1216,10 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	eventsP.SetScheduler(sched)
 
 	// Wire SQS DLQ sender into the async queue.
-	funcP.SetAsyncSQSSend(func(ctx context.Context, arn string, body string) error {
+	funcP.SetAsyncSQSSend(func(ctx context.Context, arn string, body string, sourceARN string) error {
 		return sqsSeam.InternalSend(ctx, arn, body, nil, queue.SourceContext{
-			SourceArn:        "lambda.amazonaws.com",
+			SourceArn:        sourceARN,
+			SourceAccount:    arnAccountID(sourceARN),
 			ServicePrincipal: "lambda.amazonaws.com",
 		})
 	})
@@ -1244,6 +1283,9 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 			esmProvider.RehydratePollers(ctx)
 			firehoseP.Start()
 			workerReg.Start(ctx)
+		},
+		SetServiceCallAuthorizer: func(a seams.ServiceCallAuthorizer) {
+			seamSet.SetServiceCallAuthorizer(a)
 		},
 	}
 }
@@ -2115,6 +2157,7 @@ func (a sqsSenderAdapter) InternalSend(ctx context.Context, queueARNorURL string
 	}
 	return a.q.InternalSend(ctx, queueARNorURL, body, queueAttrs, queue.SourceContext{
 		SourceArn:        src.SourceArn,
+		SourceAccount:    src.SourceAccount,
 		ServicePrincipal: src.ServicePrincipal,
 	})
 }
@@ -2129,6 +2172,16 @@ func (a esmSQSSenderAdapter) InternalSend(ctx context.Context, queueARNorURL str
 	}
 	return a.q.InternalSend(ctx, queueARNorURL, body, queueAttrs, queue.SourceContext{
 		SourceArn:        src.SourceArn,
+		SourceAccount:    src.SourceAccount,
 		ServicePrincipal: src.ServicePrincipal,
 	})
+}
+
+// arnAccountID extracts the 12-digit account ID (field 5) from an ARN.
+func arnAccountID(arn string) string {
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) == 6 {
+		return parts[4]
+	}
+	return ""
 }

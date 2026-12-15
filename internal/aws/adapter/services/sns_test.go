@@ -3,6 +3,7 @@ package services_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -106,4 +107,15 @@ func TestSNSPlatformApplicationAttributesEncode(t *testing.T) {
 		Data:       map[string]any{"Attributes": map[string]string{"Enabled": "true"}},
 	})
 	assert.Contains(t, string(encoded), "<key>Enabled</key><value>true</value>")
+}
+
+func TestSNSCreateTopicDataProtectionPolicyWireParse(t *testing.T) {
+	codec := &services.SNSCodec{}
+	policy := `{"Version":"2021-06-01","Statement":[]}`
+	body := []byte("Action=CreateTopic&Name=protected&DataProtectionPolicy=" + url.QueryEscape(policy))
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	nr, err := codec.Decode(req, body)
+	require.NoError(t, err)
+	assert.Equal(t, policy, nr.Params["DataProtectionPolicy"])
 }

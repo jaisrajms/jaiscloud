@@ -163,6 +163,23 @@ func (p *TableProvider) GetRecords(ctx context.Context, nr *model.NormalizedRequ
 	}), nil
 }
 
+// ResolveStreamARNForIterator resolves a Dynamics Streams shard iterator token
+// to its owning stream ARN. It implements authz.StreamARNResolver.
+func (p *TableProvider) ResolveStreamARNForIterator(ctx context.Context, iterator, accountID, region string) (string, error) {
+	if p == nil || p.streams == nil || iterator == "" {
+		return "", nil
+	}
+	tableName, _ := decodeIterator(iterator)
+	if tableName == "" {
+		return "", nil
+	}
+	info, ok := p.streams.GetStreamInfo(tableName)
+	if !ok || !info.Enabled || info.StreamArn == "" {
+		return "", nil
+	}
+	return info.StreamArn, nil
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 func encodeIterator(tableName string, pos int) string {

@@ -118,13 +118,13 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 		action, handler := action, handler
 		if kinesisReadOnly[action] {
 			routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-				p.ensureLoaded(ctx, nr)
+				_ = p.ensureLoaded(ctx, nr)
 				return handler(ctx, nr)
 			}
 			continue
 		}
 		routes[action] = func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-			p.ensureLoaded(ctx, nr)
+			_ = p.ensureLoaded(ctx, nr)
 			resp, err := handler(ctx, nr)
 			if err == nil {
 				p.persist(ctx, nr)
@@ -921,11 +921,16 @@ func streamIdentifiers(nr *model.NormalizedRequest) (name, arn string) {
 
 func parseTagMap(params map[string]any, key string) map[string]string {
 	out := make(map[string]string)
-	if m, ok := params[key].(map[string]any); ok {
+	switch m := params[key].(type) {
+	case map[string]any:
 		for k, v := range m {
 			if s, ok := v.(string); ok {
 				out[k] = s
 			}
+		}
+	case map[string]string:
+		for k, v := range m {
+			out[k] = v
 		}
 	}
 	return out

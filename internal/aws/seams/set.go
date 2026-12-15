@@ -33,6 +33,7 @@ import (
 	lambdaesm "jaiscloud/internal/aws/provider/lambda/esm"
 	"jaiscloud/internal/aws/provider/notification"
 	"jaiscloud/internal/aws/provider/queue"
+	"jaiscloud/internal/aws/servicecall"
 	streamstore "jaiscloud/internal/aws/store/stream"
 	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
@@ -57,6 +58,23 @@ type Set struct {
 	reg   *provider.Registry
 	sp    func(service string) string
 	scope Scope
+	// authorizer, when set (IAM enforcement enabled), authorizes explicit
+	// service-to-service calls with their service principal and source context.
+	authorizer ServiceCallAuthorizer
+}
+
+// ServiceCallAuthorizer evaluates in-process service calls against IAM and
+// resource policies.
+type ServiceCallAuthorizer interface {
+	AuthorizeServiceCall(ctx context.Context, service, action string, params map[string]any,
+		accountID, region, sourceArn, sourceAccount, servicePrincipal, requestID string) error
+}
+
+// SetServiceCallAuthorizer wires the optional service-call authorizer.
+func (s *Set) SetServiceCallAuthorizer(a ServiceCallAuthorizer) {
+	if s != nil {
+		s.authorizer = a
+	}
 }
 
 func NewSet(reg *provider.Registry, serviceToProvider func(string) string, scope Scope) *Set {
@@ -65,9 +83,41 @@ func NewSet(reg *provider.Registry, serviceToProvider func(string) string, scope
 
 func (s *Set) key(service, action string) string { return s.sp(service) + "." + action }
 
+func mergeServiceSource(ctx context.Context, src queue.SourceContext) queue.SourceContext {
+	if cs, ok := servicecall.FromContext(ctx); ok {
+		if src.SourceArn == "" {
+			src.SourceArn = cs.SourceArn
+		}
+		if src.SourceAccount == "" {
+			src.SourceAccount = cs.SourceAccount
+		}
+		if src.ServicePrincipal == "" {
+			src.ServicePrincipal = cs.ServicePrincipal
+		}
+	}
+	if src.SourceAccount == "" && src.SourceArn != "" {
+		if parts := strings.SplitN(src.SourceArn, ":", 6); len(parts) == 6 && parts[4] != "" {
+			src.SourceAccount = parts[4]
+		}
+	}
+	return src
+}
+
+func (s *Set) authorizeCall(ctx context.Context, service, action string, params map[string]any, account, region string, src queue.SourceContext) error {
+	if s.authorizer == nil || src.ServicePrincipal == "" {
+		return nil
+	}
+	return s.authorizer.AuthorizeServiceCall(ctx, service, action, params, account, region,
+		src.SourceArn, src.SourceAccount, src.ServicePrincipal, "")
+}
+
 // call dispatches one internal request: the same key a client request would use.
 func (s *Set) call(ctx context.Context, service, action, target string, params map[string]any, src queue.SourceContext) (*model.ProviderResponse, error) {
 	account, region := scopeOf(target, s.scope)
+	src = mergeServiceSource(ctx, src)
+	if err := s.authorizeCall(ctx, service, action, params, account, region, src); err != nil {
+		return nil, err
+	}
 	return s.reg.Dispatch(ctx, s.key(service, action), s.request(service, action, account, region, params, src))
 }
 
@@ -76,7 +126,7 @@ func (s *Set) request(service, action, account, region string, params map[string
 	return &model.NormalizedRequest{
 		Service: service, Action: action, Cloud: model.CloudAWS, Origin: model.OriginInternal,
 		AccountID: account, Region: region, Params: params,
-		SourceArn: src.SourceArn, ServicePrincipal: src.ServicePrincipal,
+		SourceArn: src.SourceArn, SourceAccount: src.SourceAccount, ServicePrincipal: src.ServicePrincipal,
 		Clock: s.scope.Clock, Port: s.scope.Port, ResourceID: arn.ResourceID(region, account),
 	}
 }
@@ -571,12 +621,36 @@ type Secrets struct{ s *Set }
 
 func (s *Set) Secrets() *Secrets { return &Secrets{s} }
 
+// ResolveSecretARN resolves a secret name/id to its stored ARN through the
+// registry so authorization of SSM's secret references checks the exact ARN.
+func (g *Secrets) ResolveSecretARN(ctx context.Context, accountID, region, secretID string) (string, error) {
+	if region == "" {
+		region = g.s.scope.Region
+	}
+	nr := g.s.request("secretsmanager", "DescribeSecret", accountID, region,
+		map[string]any{"SecretId": secretID}, queue.SourceContext{})
+	resp, err := g.s.reg.Dispatch(ctx, g.s.key("secretsmanager", "DescribeSecret"), nr)
+	if err != nil {
+		return "", err
+	}
+	if resp != nil {
+		if arn, ok := resp.Data["ARN"].(string); ok && arn != "" {
+			return arn, nil
+		}
+	}
+	return "", fmt.Errorf("secret %s has no ARN", secretID)
+}
+
 func (g *Secrets) InternalGetSecretValue(ctx context.Context, accountID, region, secretID string) (string, error) {
 	if region == "" {
 		region = g.s.scope.Region
 	}
-	nr := g.s.request("secretsmanager", "GetSecretValue", accountID, region,
-		map[string]any{"SecretId": secretID}, queue.SourceContext{})
+	params := map[string]any{"SecretId": secretID}
+	src := mergeServiceSource(ctx, queue.SourceContext{})
+	if err := g.s.authorizeCall(ctx, "secretsmanager", "GetSecretValue", params, accountID, region, src); err != nil {
+		return "", err
+	}
+	nr := g.s.request("secretsmanager", "GetSecretValue", accountID, region, params, src)
 	resp, err := g.s.reg.Dispatch(ctx, g.s.key("secretsmanager", "GetSecretValue"), nr)
 	if err != nil {
 		return "", err

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
+	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/clock"
 )
 
@@ -61,15 +63,16 @@ func (p *Provider) fireAlarmActions(_ context.Context, alarmParams map[string]an
 		if arn == "" {
 			break
 		}
-		go p.dispatchAction(bgCtx, arn, payload)
+		go p.dispatchAction(bgCtx, arn, payload, alarmARN)
 	}
 }
 
-func (p *Provider) dispatchAction(ctx context.Context, arn string, payload []byte) {
+func (p *Provider) dispatchAction(ctx context.Context, arn string, payload []byte, sourceARN string) {
 	switch {
 	case isSNSArn(arn):
 		if p.snsPublisher != nil {
-			if err := p.snsPublisher.InternalPublishRaw(ctx, arn, string(payload)); err != nil {
+			sourceCtx := servicecall.WithSource(ctx, sourceARN, arnAccount(sourceARN), "cloudwatch.amazonaws.com")
+			if err := p.snsPublisher.InternalPublishRaw(sourceCtx, arn, string(payload)); err != nil {
 				slog.Warn("cloudwatch: alarm SNS action failed", "arn", arn, "err", err)
 			}
 		}
@@ -82,6 +85,14 @@ func (p *Provider) dispatchAction(ctx context.Context, arn string, payload []byt
 	default:
 		slog.Warn("cloudwatch: unsupported alarm action ARN", "arn", arn)
 	}
+}
+
+func arnAccount(arn string) string {
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) == 6 {
+		return parts[4]
+	}
+	return ""
 }
 
 func isSNSArn(arn string) bool {

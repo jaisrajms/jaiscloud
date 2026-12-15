@@ -26,14 +26,21 @@ type SecretValueGetter interface {
 	InternalGetSecretValue(ctx context.Context, accountID, region, secretID string) (string, error)
 }
 
+// SecretARNResolver resolves a secret reference to its stored ARN for
+// per-request authorization of the Secrets Manager reference bridge.
+type SecretARNResolver interface {
+	ResolveSecretARN(ctx context.Context, accountID, region, secretID string) (string, error)
+}
+
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
 // ParameterProvider handles SSM Parameter Store API operations.
 type ParameterProvider struct {
-	store        ParameterStore
-	kms          model.KeyEncryptor // nil → plaintext (lite/dev mode)
-	eventPub     ParameterEventPublisher
-	secretGetter SecretValueGetter
+	store             ParameterStore
+	kms               model.KeyEncryptor // nil → plaintext (lite/dev mode)
+	eventPub          ParameterEventPublisher
+	secretGetter      SecretValueGetter
+	secretARNResolver SecretARNResolver
 }
 
 // New constructs a ParameterProvider.
@@ -46,6 +53,39 @@ func (p *ParameterProvider) SetEventPublisher(pub ParameterEventPublisher) { p.e
 
 // SetSecretGetter wires the SecretsManager getter for /aws/reference/secretsmanager/ bridge.
 func (p *ParameterProvider) SetSecretGetter(sg SecretValueGetter) { p.secretGetter = sg }
+
+// SetSecretARNResolver wires ARN resolution for authorization of secret references.
+func (p *ParameterProvider) SetSecretARNResolver(r SecretARNResolver) { p.secretARNResolver = r }
+
+func (p *ParameterProvider) authorizeSecretReference(ctx context.Context, nr *model.NormalizedRequest, secretName string) error {
+	if nr == nil || nr.AuthorizeResource == nil {
+		return nil
+	}
+	resourceARN := ""
+	base := secretName
+	if i := strings.LastIndexByte(base, ':'); i > 0 {
+		base = base[:i]
+	}
+	if p.secretARNResolver != nil {
+		for _, candidate := range []string{secretName, base} {
+			if resolved, err := p.secretARNResolver.ResolveSecretARN(ctx, nr.AccountID, nr.Region, candidate); err == nil && resolved != "" {
+				resourceARN = resolved
+				break
+			}
+		}
+	}
+	if resourceARN == "" {
+		if nr.ResourceID != nil {
+			resourceARN = nr.ResourceID(model.RTSecretsManagerSecret, base+"-??????")
+		} else {
+			resourceARN = fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s-??????", nr.Region, nr.AccountID, base)
+		}
+	}
+	if allowed, _ := nr.AuthorizeResource(ctx, "secretsmanager:GetSecretValue", resourceARN); !allowed {
+		return model.NewProviderError("ValidationException", "An error occurred while calling one AWS dependency service.", 400)
+	}
+	return nil
+}
 
 // Routes returns all SSM handler registrations.
 func (p *ParameterProvider) Routes() map[string]provider.HandlerFunc {
@@ -63,6 +103,9 @@ func (p *ParameterProvider) Routes() map[string]provider.HandlerFunc {
 		"Parameter.ListTagsForResource":     p.ListTagsForResource,
 		"Parameter.LabelParameterVersion":   p.LabelParameterVersion,
 		"Parameter.UnlabelParameterVersion": p.UnlabelParameterVersion,
+		"Parameter.PutResourcePolicy":       p.PutResourcePolicy,
+		"Parameter.GetResourcePolicies":     p.GetResourcePolicies,
+		"Parameter.DeleteResourcePolicy":    p.DeleteResourcePolicy,
 	}
 }
 
@@ -104,24 +147,30 @@ func (p *ParameterProvider) PutParameter(ctx context.Context, nr *model.Normaliz
 	existing, existsErr := p.store.GetParameter(ctx, nr.AccountID, name)
 	isCreate := errors.Is(existsErr, ErrParameterNotFound)
 
-	// PutParameter does not touch the tags of an existing parameter: the API
-	// reference points callers at AddTagsToResource to tag an existing
-	// parameter, so request tags are ignored on an overwrite and the held tags
-	// survive. Without this an overwrite silently cleared them.
+	// PutParameter does not touch the tags or resource policy of an existing
+	// parameter: the API reference points callers at AddTagsToResource to tag
+	// an existing parameter, so request tags are ignored on an overwrite and
+	// the held tags survive. Without this an overwrite silently cleared them.
+	resourcePolicy := ""
+	resourcePolicyID := ""
 	if !isCreate && existsErr == nil {
 		tags = existing.Tags
+		resourcePolicy = existing.ResourcePolicy
+		resourcePolicyID = existing.ResourcePolicyID
 	}
 
 	e := ParameterEntry{
-		AccountID:   nr.AccountID,
-		Region:      nr.Region,
-		Name:        name,
-		Type:        paramType,
-		Description: desc,
-		KMSKeyID:    kmsKeyID,
-		Value:       raw,
-		Tier:        tier,
-		Tags:        tags,
+		AccountID:        nr.AccountID,
+		Region:           nr.Region,
+		Name:             name,
+		Type:             paramType,
+		Description:      desc,
+		KMSKeyID:         kmsKeyID,
+		Value:            raw,
+		Tier:             tier,
+		Tags:             tags,
+		ResourcePolicy:   resourcePolicy,
+		ResourcePolicyID: resourcePolicyID,
 	}
 	if err := p.store.PutParameter(ctx, &e, overwrite); err != nil {
 		if errors.Is(err, ErrAlreadyExists) {
@@ -160,6 +209,17 @@ func (p *ParameterProvider) GetParameter(ctx context.Context, nr *model.Normaliz
 	const smPrefix = "/aws/reference/secretsmanager/"
 	if strings.HasPrefix(normalized, smPrefix) && p.secretGetter != nil {
 		secretName := strings.TrimPrefix(normalized, smPrefix)
+		if strings.Count(secretName, ":") > 1 {
+			return nil, model.NewProviderError("ValidationException",
+				"Invalid parameter name. Please use correct syntax for referencing a version/label  <name>:<version/label>", 400)
+		}
+		if !withDecryption {
+			return nil, model.NewProviderError("ValidationException",
+				"WithDecryption flag must be True for retrieving a Secret Manager secret.", 400)
+		}
+		if err := p.authorizeSecretReference(ctx, nr, secretName); err != nil {
+			return nil, err
+		}
 		val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, nr.Region, secretName)
 		if err != nil {
 			return nil, model.NewProviderError("ParameterNotFound", "secret reference not found: "+secretName, 400)
@@ -208,6 +268,17 @@ func (p *ParameterProvider) GetParameters(ctx context.Context, nr *model.Normali
 		// /aws/reference/secretsmanager/ bridge.
 		if strings.HasPrefix(normalized, smPrefix) && p.secretGetter != nil {
 			secretName := strings.TrimPrefix(normalized, smPrefix)
+			if strings.Count(secretName, ":") > 1 {
+				return nil, model.NewProviderError("ValidationException",
+					"Invalid parameter name. Please use correct syntax for referencing a version/label  <name>:<version/label>", 400)
+			}
+			if !withDecryption {
+				return nil, model.NewProviderError("ValidationException",
+					"WithDecryption flag must be True for retrieving a Secret Manager secret.", 400)
+			}
+			if err := p.authorizeSecretReference(ctx, nr, secretName); err != nil {
+				return nil, err
+			}
 			val, err := p.secretGetter.InternalGetSecretValue(ctx, nr.AccountID, nr.Region, secretName)
 			if err != nil {
 				invalid = append(invalid, rawName)

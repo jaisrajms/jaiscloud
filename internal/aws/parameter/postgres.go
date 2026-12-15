@@ -107,6 +107,45 @@ func (s *PostgresParameterStore) GetParameter(ctx context.Context, accountID, na
 	return e, nil
 }
 
+// SetParameterResourcePolicy updates only the resource policy attached to an
+// existing parameter, preserving its version, UpdatedAt and history.
+func (s *PostgresParameterStore) SetParameterResourcePolicy(ctx context.Context, accountID, name, policy, policyID string) (ParameterEntry, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return ParameterEntry{}, fmt.Errorf("ssm postgres: begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var e ParameterEntry
+	var data []byte
+	err = tx.QueryRow(ctx, `
+		SELECT account_id, region, name, param_data, param_value, version, created_at, updated_at
+		FROM jc_ssm_parameters WHERE account_id=$1 AND name=$2 FOR UPDATE`, accountID, name,
+	).Scan(&e.AccountID, &e.Region, &e.Name, &data, &e.Value, &e.Version, &e.CreatedAt, &e.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ParameterEntry{}, ErrParameterNotFound
+	}
+	if err != nil {
+		return ParameterEntry{}, fmt.Errorf("ssm postgres: get parameter: %w", err)
+	}
+	unmarshalParamMeta(&e, data)
+	e.ResourcePolicy = policy
+	e.ResourcePolicyID = policyID
+	updated, err := json.Marshal(paramMeta(e))
+	if err != nil {
+		return ParameterEntry{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE jc_ssm_parameters SET param_data=$3
+		WHERE account_id=$1 AND name=$2`, accountID, name, updated); err != nil {
+		return ParameterEntry{}, fmt.Errorf("ssm postgres: update resource policy: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ParameterEntry{}, fmt.Errorf("ssm postgres: commit resource policy: %w", err)
+	}
+	return e, nil
+}
+
 func (s *PostgresParameterStore) DeleteParameter(ctx context.Context, accountID, name string) error {
 	ct, err := s.pool.Exec(ctx, `DELETE FROM jc_ssm_parameters WHERE account_id=$1 AND name=$2`, accountID, name)
 	if err != nil {
@@ -206,21 +245,25 @@ func (s *PostgresParameterStore) ResetAccount(account string) {
 
 func paramMeta(e ParameterEntry) map[string]any {
 	return map[string]any{
-		"type":        e.Type,
-		"description": e.Description,
-		"kms_key_id":  e.KMSKeyID,
-		"tier":        e.Tier,
-		"tags":        e.Tags,
+		"type":               e.Type,
+		"description":        e.Description,
+		"kms_key_id":         e.KMSKeyID,
+		"tier":               e.Tier,
+		"tags":               e.Tags,
+		"resource_policy":    e.ResourcePolicy,
+		"resource_policy_id": e.ResourcePolicyID,
 	}
 }
 
 func unmarshalParamMeta(e *ParameterEntry, data []byte) {
 	var meta struct {
-		Type        string            `json:"type"`
-		Description string            `json:"description"`
-		KMSKeyID    string            `json:"kms_key_id"`
-		Tier        string            `json:"tier"`
-		Tags        map[string]string `json:"tags"`
+		Type             string            `json:"type"`
+		Description      string            `json:"description"`
+		KMSKeyID         string            `json:"kms_key_id"`
+		Tier             string            `json:"tier"`
+		Tags             map[string]string `json:"tags"`
+		ResourcePolicy   string            `json:"resource_policy"`
+		ResourcePolicyID string            `json:"resource_policy_id"`
 	}
 	_ = json.Unmarshal(data, &meta)
 	e.Type = meta.Type
@@ -228,6 +271,8 @@ func unmarshalParamMeta(e *ParameterEntry, data []byte) {
 	e.KMSKeyID = meta.KMSKeyID
 	e.Tier = meta.Tier
 	e.Tags = meta.Tags
+	e.ResourcePolicy = meta.ResourcePolicy
+	e.ResourcePolicyID = meta.ResourcePolicyID
 }
 
 func isPgUnique(err error) bool {

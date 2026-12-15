@@ -215,10 +215,22 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 				}
 			}
 		}
+		resourceTags := map[string]string{}
+		for k, v := range input.ResourceTags {
+			resourceTags[k] = v
+		}
+		if tp, ok := f.ResourcePolicies.(ResourceTagProvider); ok {
+			if extra, terr := tp.TagsFor(ctx, pair.Action, pair.Resource); terr == nil {
+				for k, v := range extra {
+					resourceTags[k] = v
+				}
+			}
+		}
 		condCtx, err := BuildConditionContext(ctxBuilderReq, ConditionOptions{
 			Action:                pair.Action,
 			Principal:             input.Principal,
-			ResourceTags:          input.ResourceTags,
+			Resource:              pair.Resource,
+			ResourceTags:          resourceTags,
 			ResourceAccount:       ctxBuilderReq.ResourceAccount,
 			Now:                   now,
 			Data:                  f.Resolver.Data,
@@ -697,4 +709,107 @@ func sanitizeLogValue(value string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// AuthorizeActionResource evaluates one additional action/resource pair for an
+// already-authenticated request. Providers use it for per-entry batch
+// authorization where AWS returns per-entry errors instead of denying the
+// whole request (for example Secrets Manager BatchGetSecretValue or the SSM
+// Secrets Manager reference bridge). Soft mode allows and logs the denial.
+func (f *Filter) AuthorizeActionResource(ctx context.Context, request Request, principal Principal, action, resource, requestID string) (bool, string) {
+	if f == nil {
+		return true, ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if principal.PrincipalType() == PrincipalRoot {
+		return true, ""
+	}
+	if strings.TrimSpace(action) == "" || strings.TrimSpace(resource) == "" {
+		return true, ""
+	}
+	identities, err := f.collectIdentities(ctx, principal)
+	if err != nil {
+		denial := Denial{
+			Action:         action,
+			Resource:       resource,
+			EvalDecision:   "implicitDeny",
+			PolicyType:     "identity-based policy",
+			Reason:         implicitDenyPhrase(action, "identity-based policy"),
+			DecisionReason: "identity policies: " + err.Error(),
+		}
+		denial.Message = notAuthorizedMessage(principal, denial)
+		return f.finishPerActionDenial(request, principal, denial, requestID)
+	}
+	evaluator := f.Evaluator
+	if evaluator == nil {
+		evaluator = &policy.Evaluator{}
+	}
+	now := f.now()
+	resourceTags := map[string]string{}
+	if tp, ok := f.ResourcePolicies.(ResourceTagProvider); ok {
+		if extra, terr := tp.TagsFor(ctx, action, resource); terr == nil {
+			for k, v := range extra {
+				resourceTags[k] = v
+			}
+		}
+	}
+	var data *data.Data
+	if f.Resolver != nil {
+		data = f.Resolver.Data
+	}
+	condCtx, err := BuildConditionContext(request, ConditionOptions{
+		Action:       action,
+		Principal:    principal,
+		Resource:     resource,
+		ResourceTags: resourceTags,
+		Now:          now,
+		Data:         data,
+	})
+	if err != nil {
+		denial := Denial{
+			Action:         action,
+			Resource:       resource,
+			EvalDecision:   "implicitDeny",
+			PolicyType:     "identity-based policy",
+			Reason:         implicitDenyPhrase(action, "identity-based policy"),
+			DecisionReason: "condition context: " + err.Error(),
+		}
+		denial.Message = notAuthorizedMessage(principal, denial)
+		return f.finishPerActionDenial(request, principal, denial, requestID)
+	}
+	dec := evaluator.Evaluate(policy.EvaluationInput{
+		Request: policy.Request{
+			Action:               action,
+			Resource:             resource,
+			Principal:            principal.ToPolicyContext(),
+			Context:              condCtx,
+			ResourceOwnerAccount: resourceOwnerAccount(resource),
+		},
+		Identity:               identities,
+		ResourcePolicyProvider: f.ResourcePolicies,
+		SCP:                    f.SCP,
+		GoContext:              ctx,
+	})
+	if dec.Allowed {
+		return true, ""
+	}
+	pair := ActionResource{Action: action, Resource: resource}
+	denial := buildDenial(principal, pair, dec)
+	return f.finishPerActionDenial(request, principal, denial, requestID)
+}
+
+// finishPerActionDenial applies the filter's hard/soft denial policy to one
+// per-entry action/resource check. Soft mode logs the denial and reports allow.
+func (f *Filter) finishPerActionDenial(request Request, principal Principal, denial Denial, requestID string) (bool, string) {
+	input := FilterInput{Request: request, Principal: principal, RequestID: requestID}
+	result := FilterResult{Allowed: false, Denials: []Denial{denial}, Reason: denial.Message,
+		Resolution: Resolution{Service: request.Service, Operation: request.Action}}
+	if f.SoftMode {
+		f.logDenial(input, result, denial, true)
+		return true, ""
+	}
+	f.logDenial(input, result, denial, false)
+	return false, denial.Message
 }

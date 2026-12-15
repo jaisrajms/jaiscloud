@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -211,6 +212,9 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 			denial := result.Denials[0]
 			middleware.RecordAuthDenial("aws", nr.Service, authDenialActionLabel(nr, result, denial),
 				denial.EvalDecision, "authz", true)
+		}
+		nr.AuthorizeResource = func(ctx context.Context, action, resource string) (bool, string) {
+			return filter.AuthorizeActionResource(ctx, req, principal, action, resource, requestID)
 		}
 		return nil
 	}

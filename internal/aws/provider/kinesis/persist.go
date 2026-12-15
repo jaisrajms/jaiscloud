@@ -3,6 +3,7 @@ package kinesis
 import (
 	"bytes"
 	"context"
+	"errors"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
@@ -31,28 +32,35 @@ func scopeKeyFor(nr *model.NormalizedRequest) string {
 
 // ensureLoaded merges the persisted stream snapshot for this account/region
 // into the in-memory store on the first request in that scope.
-func (p *Provider) ensureLoaded(ctx context.Context, nr *model.NormalizedRequest) {
+func (p *Provider) ensureLoaded(ctx context.Context, nr *model.NormalizedRequest) error {
 	if p.resources == nil {
-		return
+		return nil
 	}
 	key := scopeKeyFor(nr)
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
 	if p.loadedScopes[key] {
-		return
+		return nil
 	}
 	// An admin import restores the store directly; do not overwrite it with a
 	// staler ResourceStore snapshot.
 	if p.store.HasStreamsInScope(nr.AccountID, nr.Region) {
 		p.loadedScopes[key] = true
-		return
+		return nil
 	}
-	p.loadedScopes[key] = true
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtKinesisState, key)
 	if err != nil {
-		return
+		if errors.Is(err, store.ErrNotFound) {
+			p.loadedScopes[key] = true
+			return nil
+		}
+		return err
 	}
-	_ = p.store.RestoreMerge(ctx, bytes.NewReader(e.Data))
+	if err := p.store.RestoreMerge(ctx, bytes.NewReader(e.Data)); err != nil {
+		return err
+	}
+	p.loadedScopes[key] = true
+	return nil
 }
 
 // persist writes the account/region subset of the in-memory store through the

@@ -5,8 +5,13 @@ import (
 	"strings"
 )
 
-// Normalize ensures a parameter name starts with "/".
+// Normalize trims surrounding whitespace, converts a full parameter ARN to its
+// name, and ensures a parameter name starts with "/".
 func Normalize(name string) string {
+	name = strings.TrimSpace(name)
+	if idx := strings.Index(name, ":parameter/"); idx >= 0 && strings.HasPrefix(name, "arn:") {
+		name = name[idx+len(":parameter"):]
+	}
 	if name == "" || name[0] == '/' {
 		return name
 	}

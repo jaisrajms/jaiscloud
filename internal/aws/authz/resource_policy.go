@@ -90,6 +90,36 @@ func (r *ResourcePolicyRegistry) ResourceOwnerAccount(ctx context.Context, resou
 	return "", nil
 }
 
+// TagsFor implements ResourceTagProvider by collecting resource tags from any
+// registered providers that support tag lookup (for example the data-service
+// ResourcePolicyProviders composite).
+func (r *ResourcePolicyRegistry) TagsFor(ctx context.Context, action, resource string) (map[string]string, error) {
+	if r == nil {
+		return nil, nil
+	}
+	r.mu.RLock()
+	providers := append([]policy.ResourcePolicyProvider(nil), r.providers...)
+	r.mu.RUnlock()
+	out := map[string]string{}
+	for _, p := range providers {
+		tp, ok := p.(ResourceTagProvider)
+		if !ok {
+			continue
+		}
+		tags, err := tp.TagsFor(ctx, action, resource)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range tags {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
 // RequiresResourcePolicyAllow reports whether any registered provider requires
 // a matching resource-policy allow for the request.
 func (r *ResourcePolicyRegistry) RequiresResourcePolicyAllow(ctx context.Context, req policy.Request) bool {

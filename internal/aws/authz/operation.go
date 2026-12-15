@@ -53,13 +53,16 @@ type Resolver struct {
 
 	// Optional service-store resolvers for aliases/names that cannot be mapped
 	// from the request alone.
-	KMSKeyResolver        KMSKeyResolver
-	CiphertextKeyResolver CiphertextKeyResolver
-	KMSGrantKeyResolver   KMSGrantKeyResolver
-	SecretResolver        SecretARNResolver
-	IAMResolver           IAMEntityResolver
-	IAMSLRResolver        IAMServiceLinkedRoleResolver
-	IAMDeletionResolver   IAMDeletionTaskResolver
+	KMSKeyResolver         KMSKeyResolver
+	CiphertextKeyResolver  CiphertextKeyResolver
+	KMSGrantKeyResolver    KMSGrantKeyResolver
+	SecretResolver         SecretARNResolver
+	IAMResolver            IAMEntityResolver
+	IAMSLRResolver         IAMServiceLinkedRoleResolver
+	IAMDeletionResolver    IAMDeletionTaskResolver
+	QueueResolver          QueueResolver
+	KinesisStreamResolver  StreamARNResolver
+	DynamoDBStreamResolver StreamARNResolver
 
 	resourceHooks map[string]ResourceHook
 }
@@ -231,21 +234,24 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 	// unchanged, but keeping the structure simple costs nothing).
 	members = res.Members
 	rctx := ResourceContext{
-		Context:               ctx,
-		Request:               &input,
-		Members:               members,
-		Service:               input.Service,
-		Namespace:             res.Namespace,
-		Operation:             res.Operation,
-		Mapping:               mapping,
-		MatchedRoute:          route,
-		KMSKeyResolver:        r.KMSKeyResolver,
-		CiphertextKeyResolver: r.CiphertextKeyResolver,
-		KMSGrantKeyResolver:   r.KMSGrantKeyResolver,
-		SecretResolver:        r.SecretResolver,
-		IAMResolver:           r.IAMResolver,
-		IAMSLRResolver:        r.IAMSLRResolver,
-		IAMDeletionResolver:   r.IAMDeletionResolver,
+		Context:                ctx,
+		Request:                &input,
+		Members:                members,
+		Service:                input.Service,
+		Namespace:              res.Namespace,
+		Operation:              res.Operation,
+		Mapping:                mapping,
+		MatchedRoute:           route,
+		KMSKeyResolver:         r.KMSKeyResolver,
+		CiphertextKeyResolver:  r.CiphertextKeyResolver,
+		KMSGrantKeyResolver:    r.KMSGrantKeyResolver,
+		SecretResolver:         r.SecretResolver,
+		IAMResolver:            r.IAMResolver,
+		IAMSLRResolver:         r.IAMSLRResolver,
+		IAMDeletionResolver:    r.IAMDeletionResolver,
+		QueueResolver:          r.QueueResolver,
+		KinesisStreamResolver:  r.KinesisStreamResolver,
+		DynamoDBStreamResolver: r.DynamoDBStreamResolver,
 	}
 	var resolved []ResolvedResource
 	handled := false
@@ -258,6 +264,15 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 	resolved = dedupeResources(resolved)
 	if len(resolved) == 0 {
 		resolved = []ResolvedResource{{ARN: "*", Type: "*"}}
+	}
+	if custom, ok := dataServiceActionResources(rctx); ok {
+		for _, pair := range custom {
+			res.Actions = appendUniqueActionResource(res.Actions, pair)
+		}
+		if len(res.Actions) == 0 {
+			res.Actions = append(res.Actions, ActionResource{Action: primaryAction(mapping), Resource: "*", ResourceType: "*"})
+		}
+		return res
 	}
 
 	// KMS ReEncrypt authorizes two distinct actions on two keys.
@@ -323,6 +338,9 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 		for _, extra := range s3DependentPairs(rctx, resolved) {
 			res.Actions = appendUniqueActionResource(res.Actions, extra)
 		}
+	}
+	for _, extra := range dataServiceDependentPairs(rctx, resolved) {
+		res.Actions = appendUniqueActionResource(res.Actions, extra)
 	}
 	return res
 }
@@ -395,6 +413,10 @@ func chooseRestRoute(tables *data.Data, service, namespace, action string, match
 	return nil
 }
 
+func primaryAction(mapping data.OperationMapping) string {
+	return mapping.Action
+}
+
 func appendUniqueActionResource(list []ActionResource, pair ActionResource) []ActionResource {
 	if pair.Action == "" || pair.Resource == "" {
 		return list
@@ -443,6 +465,9 @@ func companionApplies(ctx ResourceContext, comp data.CompanionAction) bool {
 		if handled, applies := s3CompanionApplies(ctx, comp); handled {
 			return applies
 		}
+	}
+	if ctx.Namespace == "secretsmanager" && ctx.Operation == "BatchGetSecretValue" {
+		return false
 	}
 	// Tag-on-create companions (iam:TagRole, iam:TagUser, sqs:TagQueue, etc.)
 	// authorize tagging only when the request actually supplies tags; the
