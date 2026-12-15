@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"hash/crc32"
@@ -63,6 +64,7 @@ func (p *ObjectProvider) Routes() map[string]provider.HandlerFunc {
 		"Object.HeadBucket":        p.HeadBucket,
 		// Object operations
 		"Object.PutObject":    p.PutObject,
+		"Object.PostObject":   p.PostObject,
 		"Object.GetObject":    p.GetObject,
 		"Object.HeadObject":   p.HeadObject,
 		"Object.DeleteObject": p.DeleteObject,
@@ -332,8 +334,13 @@ func (p *ObjectProvider) writeChecksums(ctx context.Context, bucket, key string,
 }
 
 // bodyReader returns an io.Reader for the request body, decoding aws-chunked
-// framing when present. Used by the streaming upload path.
+// framing when present. Used by the streaming upload path. When signature
+// verification already wrapped r.Body with an aws-chunked decoder/verifier,
+// the decoded marker tells the provider to read that stream directly.
 func bodyReader(nr *model.NormalizedRequest) io.Reader {
+	if decoded, _ := nr.Params["_decoded_body"].(bool); decoded {
+		return nr.Raw.Body
+	}
 	r := nr.Raw.Body
 	if strings.Contains(strings.ToLower(nr.Raw.Header.Get("Content-Encoding")), "aws-chunked") ||
 		strings.HasPrefix(nr.Raw.Header.Get("x-amz-content-sha256"), "STREAMING-") ||
@@ -341,6 +348,16 @@ func bodyReader(nr *model.NormalizedRequest) io.Reader {
 		return newAWSChunkedReader(r)
 	}
 	return r
+}
+
+// unwrapProviderError returns a *model.ProviderError wrapped by an io stream
+// (for example a payload-hash mismatch raised while streaming to blobfs).
+func unwrapProviderError(err error) error {
+	var pe *model.ProviderError
+	if errors.As(err, &pe) {
+		return pe
+	}
+	return err
 }
 
 // ─── aws-chunked streaming decoder ───────────────────────────────────────────
@@ -365,6 +382,9 @@ func (a *awsChunkedReader) Read(p []byte) (int, error) {
 	for a.chunkLeft == 0 {
 		line, err := a.r.ReadString('\n')
 		if err != nil {
+			if err == io.EOF || errors.Is(err, io.ErrUnexpectedEOF) {
+				return 0, s3ProviderIncompleteBody()
+			}
 			return 0, err
 		}
 		line = strings.TrimRight(line, "\r\n")
@@ -376,8 +396,8 @@ func (a *awsChunkedReader) Read(p []byte) (int, error) {
 			continue
 		}
 		size, err := strconv.ParseInt(line, 16, 64)
-		if err != nil {
-			return 0, fmt.Errorf("aws-chunked: invalid chunk size %q: %w", line, err)
+		if err != nil || size < 0 {
+			return 0, s3ProviderIncompleteBody()
 		}
 		if size == 0 {
 			a.done = true
@@ -390,11 +410,30 @@ func (a *awsChunkedReader) Read(p []byte) (int, error) {
 	}
 	n, err := a.r.Read(p)
 	a.chunkLeft -= int64(n)
+	if err != nil {
+		if err == io.EOF || errors.Is(err, io.ErrUnexpectedEOF) {
+			return n, s3ProviderIncompleteBody()
+		}
+		return n, err
+	}
+	if n == 0 {
+		return 0, s3ProviderIncompleteBody()
+	}
 	if a.chunkLeft == 0 && err == nil {
 		// Consume the trailing \r\n after the chunk data.
-		a.r.ReadString('\n')
+		if _, lerr := a.r.ReadString('\n'); lerr != nil {
+			if lerr == io.EOF || errors.Is(lerr, io.ErrUnexpectedEOF) {
+				return n, s3ProviderIncompleteBody()
+			}
+			return n, lerr
+		}
 	}
 	return n, err
+}
+
+func s3ProviderIncompleteBody() *model.ProviderError {
+	return model.NewProviderError("IncompleteBody",
+		"You did not provide the number of bytes specified by the Content-Length HTTP header.", 400)
 }
 
 // ─── shared helpers used across files ────────────────────────────────────────

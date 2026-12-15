@@ -275,27 +275,45 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 		}
 		canonicalURIs = []string{CanonicalURI(uriService, requestRawPath(r))}
 	}
-	payloadHashes, payloadErr := payloadHashCandidates(r, parsed, opts)
+	isS3 := strings.EqualFold(scope.Service, "s3")
+	payloadHashes, s3DeclaredHash, payloadErr := payloadHashCandidates(r, parsed, opts, isS3)
 	if payloadErr != nil {
 		return nil, payloadErr
 	}
 
+	matched := false
 	for _, payloadHash := range payloadHashes {
 		for _, canonicalURI := range canonicalURIs {
 			if SignatureMatches(cred.SecretAccessKey, scope, amzDate, r.Method,
 				canonicalURI, canonicalQuery, canonicalHeaders, parsed.signedHeaders,
 				payloadHash, parsed.signature) {
-				return &cred, nil
+				matched = true
+				break
+			}
+		}
+		if matched {
+			break
+		}
+	}
+	if !matched {
+		return nil, &Error{
+			Kind:        KindSignatureMismatch,
+			Message:     messageSignatureMismatch,
+			Reason:      "signature_mismatch",
+			AccessKeyID: scope.AccessKeyID,
+		}
+	}
+	if s3DeclaredHash != "" && opts.BodyHash == "" {
+		if !constantTimeStringEqual(strings.ToLower(SHA256Hex(opts.Body)), strings.ToLower(s3DeclaredHash)) {
+			return nil, &Error{
+				Kind:        KindPayloadMismatch,
+				Message:     messagePayloadMismatch,
+				Reason:      "payload_hash_mismatch",
+				AccessKeyID: scope.AccessKeyID,
 			}
 		}
 	}
-
-	return nil, &Error{
-		Kind:        KindSignatureMismatch,
-		Message:     messageSignatureMismatch,
-		Reason:      "signature_mismatch",
-		AccessKeyID: scope.AccessKeyID,
-	}
+	return &cred, nil
 }
 
 func hasPresignMarker(rawQuery string) bool {
@@ -461,22 +479,29 @@ func requestTimeFromHeaders(r *http.Request) (time.Time, string, bool) {
 	return time.Time{}, "", false
 }
 
-func payloadHashCandidates(r *http.Request, parsed *parsedSigV4, opts VerifyOptions) ([]string, *Error) {
+func payloadHashCandidates(r *http.Request, parsed *parsedSigV4, opts VerifyOptions, isS3 bool) ([]string, string, *Error) {
 	if opts.BodyHash != "" {
 		if !IsValidPayloadHash(opts.BodyHash) {
-			return nil, incompleteError("invalid_payload_hash", messageInvalidPayloadHash)
+			return nil, "", incompleteError("invalid_payload_hash", messageInvalidPayloadHash)
 		}
-		return []string{opts.BodyHash}, nil
+		return []string{opts.BodyHash}, "", nil
 	}
 	declared := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256"))
 	if declared != "" && ContainsSignedHeader(parsed.signedHeaders, "x-amz-content-sha256") {
 		switch {
 		case IsSHA256Hex(declared):
-			// Use the actual buffered body hash; a swapped body must not verify.
+			if isS3 {
+				// S3 signs the declared digest in the canonical request, then
+				// checks the payload separately so a mismatch is reported as
+				// XAmzContentSHA256Mismatch rather than SignatureDoesNotMatch.
+				return []string{declared}, declared, nil
+			}
+			// Other services use the actual buffered body hash; a swapped
+			// body must not verify.
 		case IsValidPayloadSentinel(declared):
-			return []string{declared}, nil
+			return []string{declared}, "", nil
 		default:
-			return nil, incompleteError("invalid_payload_hash", messageInvalidPayloadHash)
+			return nil, "", incompleteError("invalid_payload_hash", messageInvalidPayloadHash)
 		}
 	}
 	body := opts.Body
@@ -485,7 +510,14 @@ func payloadHashCandidates(r *http.Request, parsed *parsedSigV4, opts VerifyOpti
 	if parsed.presigned && hash != "UNSIGNED-PAYLOAD" {
 		candidates = append(candidates, "UNSIGNED-PAYLOAD")
 	}
-	return candidates, nil
+	return candidates, "", nil
+}
+
+func constantTimeStringEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 func incompleteError(reason, message string) *Error {

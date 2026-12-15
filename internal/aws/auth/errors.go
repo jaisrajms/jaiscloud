@@ -32,6 +32,21 @@ const (
 	// KindScopeMismatch is a credential-scope date, region, or service that
 	// does not match the request.
 	KindScopeMismatch
+	// KindPayloadMismatch is an S3 payload whose bytes do not match the
+	// signed x-amz-content-sha256 digest.
+	KindPayloadMismatch
+	// KindChecksumMismatch is a streaming upload whose trailing checksum does
+	// not match the decoded payload.
+	KindChecksumMismatch
+	// KindIncompleteBody is a truncated or malformed aws-chunked body.
+	KindIncompleteBody
+	// KindAccessDenied is an authentication-stage denial with a specific
+	// client-facing message (for example a presigned POST policy failure).
+	KindAccessDenied
+	// KindEntityTooSmall and KindEntityTooLarge are presigned POST
+	// content-length-range policy failures.
+	KindEntityTooSmall
+	KindEntityTooLarge
 )
 
 // Error is a structured authentication failure. Message is client-facing AWS
@@ -63,6 +78,9 @@ const (
 	messageInvalidPresignExpiry = "Presigned request requires X-Amz-Expires between 1 and 604800."
 	messageInvalidPresignAlg    = "Presigned request requires X-Amz-Algorithm=AWS4-HMAC-SHA256."
 	messageInvalidPayloadHash   = "x-amz-content-sha256 must be a SHA-256 hex digest or a valid AWS payload marker."
+	messagePayloadMismatch      = "The provided 'x-amz-content-sha256' header does not match what was computed."
+	messageAccessDenied         = "Access Denied"
+	messageIncompleteBody       = "You did not provide the number of bytes specified by the Content-Length HTTP header."
 )
 
 func invalidAccessKeyError(accessKeyID, reason string) *Error {
@@ -90,4 +108,11 @@ func expiredCredentialError(accessKeyID string) *Error {
 		Reason:      "expired_session",
 		AccessKeyID: accessKeyID,
 	}
+}
+
+func accessDeniedError(message, reason string) *Error {
+	if message == "" {
+		message = messageAccessDenied
+	}
+	return &Error{Kind: KindAccessDenied, Message: message, Reason: reason}
 }

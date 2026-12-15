@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"jaiscloud/internal/adapter"
+	awsservices "jaiscloud/internal/aws/adapter/services"
 	"jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/aws/auth"
 	"jaiscloud/internal/aws/identity"
@@ -57,6 +58,10 @@ func (a *AWSAdapter) ServiceToProvider(service string) string {
 // Identifies the service, selects the codec, and decodes the request.
 func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.NormalizedRequest, adapter.Codec, error) {
 	service, source := DetectService(r, body)
+	if service == "" && a.verifier != nil && isS3BrowserPostRequest(r) {
+		service = "s3"
+		source = SourceS3Post
+	}
 	if service == "" {
 		slog.Error("aws: service detection failed",
 			"method", r.Method,
@@ -75,40 +80,59 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 		slog.Error("aws: no codec for service", "service", service, "err", err)
 		return nil, nil, err
 	}
-	if a.verifier != nil && !s3ChunkedUpload(service, r) {
-		opts := auth.VerifyOptions{ExpectedService: service, Body: body}
-		if service == "s3" && body == nil && r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") == "" {
-			// The gateway left this streaming PUT body unread. Verify the
-			// signature from the signed declared payload hash when present; an
-			// ordinary non-chunked upload without one cannot be authenticated
-			// without consuming the stream, so fail closed.
-			declared := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256"))
-			if declared != "" {
-				opts.BodyHash = declared
-			} else if r.ContentLength != 0 {
-				aerr := &auth.Error{
-					Kind:    auth.KindIncomplete,
-					Message: "Streaming S3 upload requires a signed X-Amz-Content-Sha256 payload hash.",
-					Reason:  "missing_declared_payload_hash",
+	if a.verifier != nil && service == "s3" && isS3BrowserPostRequest(r) {
+		*r = *awsservices.WithS3PostObjectRequest(r)
+	}
+	if a.verifier != nil {
+		if service == "s3" && s3ChunkedUpload("s3", r) {
+			if body != nil {
+				decoded, cred, aerr := a.verifyS3BufferedChunked(r, body)
+				if aerr != nil {
+					pe := authErrorToProviderError(aerr, service, r)
+					logAuthFailure(r, service, aerr, pe)
+					return nil, wrapAuthErrorCodec(codec, r, body, service), pe
 				}
+				if cred != nil {
+					*r = *r.WithContext(auth.ContextWithCredential(r.Context(), cred))
+				}
+				body = decoded
+				*r = *awsservices.WithDecodedS3BodyRequest(r)
+			}
+		} else {
+			opts := auth.VerifyOptions{ExpectedService: service, Body: body}
+			if service == "s3" && body == nil && r.Method == http.MethodPut && r.Header.Get("X-Amz-Copy-Source") == "" {
+				// The gateway left this streaming PUT body unread. Verify the
+				// signature from the signed declared payload hash when present; an
+				// ordinary non-chunked upload without one cannot be authenticated
+				// without consuming the stream, so fail closed.
+				declared := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256"))
+				if declared != "" {
+					opts.BodyHash = declared
+				} else if r.ContentLength != 0 && !isSigV4PresignRequest(r) {
+					aerr := &auth.Error{
+						Kind:    auth.KindIncomplete,
+						Message: "Streaming S3 upload requires a signed X-Amz-Content-Sha256 payload hash.",
+						Reason:  "missing_declared_payload_hash",
+					}
+					pe := authErrorToProviderError(aerr, service, r)
+					logAuthFailure(r, service, aerr, pe)
+					return nil, wrapAuthErrorCodec(codec, r, body, service), pe
+				}
+			}
+			cred, aerr := a.verifier.VerifyRequest(r.Context(), r, opts)
+			if aerr != nil {
 				pe := authErrorToProviderError(aerr, service, r)
 				logAuthFailure(r, service, aerr, pe)
 				return nil, wrapAuthErrorCodec(codec, r, body, service), pe
 			}
-		}
-		cred, aerr := a.verifier.VerifyRequest(r.Context(), r, opts)
-		if aerr != nil {
-			pe := authErrorToProviderError(aerr, service, r)
-			logAuthFailure(r, service, aerr, pe)
-			return nil, wrapAuthErrorCodec(codec, r, body, service), pe
-		}
-		if cred != nil {
-			*r = *r.WithContext(auth.ContextWithCredential(r.Context(), cred))
-			slog.Debug("aws: request authenticated",
-				"service", service,
-				"principal_kind", string(cred.Kind),
-				"account", cred.AccountID,
-			)
+			if cred != nil {
+				*r = *r.WithContext(auth.ContextWithCredential(r.Context(), cred))
+				slog.Debug("aws: request authenticated",
+					"service", service,
+					"principal_kind", string(cred.Kind),
+					"account", cred.AccountID,
+				)
+			}
 		}
 	}
 	nr, err := codec.Decode(r, body)
@@ -157,11 +181,13 @@ func isSigV4Request(r *http.Request) bool {
 	return q.Get("X-Amz-Credential") != "" || q.Get("X-Amz-Signature") != ""
 }
 
-// AuthorizeRequest implements gateway.RequestAuthorizer as a no-op until the
-// opt-in SigV4/IAM enforcement sessions wire real authenticators here. It must
-// stay behavior-neutral while all auth flags are disabled.
-func (a *AWSAdapter) AuthorizeRequest(*http.Request, []byte, *model.NormalizedRequest) *model.ProviderError {
-	return nil
+// AuthorizeRequest implements gateway.RequestAuthorizer. With signature
+// validation enabled it completes the S3 authentication checks that need the
+// decoded action or a streaming body (presigned POST, aws-chunked uploads, and
+// payload-integrity wrapping for deferred streaming PUTs). It is a no-op while
+// signature validation is disabled, preserving default wire behavior.
+func (a *AWSAdapter) AuthorizeRequest(r *http.Request, body []byte, nr *model.NormalizedRequest) *model.ProviderError {
+	return a.authorizeS3Request(r, body, nr)
 }
 
 // DecorateAuthorizationError implements gateway.RequestAuthorizer. The no-op
