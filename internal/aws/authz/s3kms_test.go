@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -375,4 +376,189 @@ func TestFilterS3KMSForwardedKeyResourceTagConditions(t *testing.T) {
 	if res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user}); !res.Allowed {
 		t.Fatalf("non-matching KMS key tag deny blocked request: %+v", res)
 	}
+}
+
+type fakeKMSGrantProvider struct {
+	fakeKMSInfoProvider
+	policies   []policy.Policy
+	err        error
+	lastKeyARN string
+	lastAction string
+	lastParams map[string]any
+	calls      int
+}
+
+func (f *fakeKMSGrantProvider) KMSGrantPolicies(_ context.Context, keyARN, action string, params map[string]any) ([]policy.Policy, error) {
+	f.lastKeyARN = keyARN
+	f.lastAction = action
+	f.lastParams = params
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.policies, nil
+}
+
+func s3KMSGrantPolicy(t *testing.T, name, action, principal, keyARN string) policy.Policy {
+	t.Helper()
+	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"` + principal + `"},"Action":"` + action + `","Resource":"` + keyARN + `"}]}`
+	pol, err := policy.ParsePolicy(doc, policy.PolicyIdentity{Kind: policy.PolicyKindResource, ARN: keyARN, Name: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pol
+}
+
+func TestFilterS3KMSGrantEvaluationAndContext(t *testing.T) {
+	user := Principal{Kind: PrincipalUser, AccountID: "000000000000", ARN: "arn:aws:iam::000000000000:user/alice", UserName: "alice"}
+	keyARN := "arn:aws:kms:us-east-1:000000000000:key/33333333-3333-4333-8333-333333333333"
+	objARN := "arn:aws:s3:::bucket/key"
+	req := Request{Service: "s3", Action: "PutObject", Method: "PUT", Path: "/bucket/key", AccountID: "000000000000", Region: "us-east-1"}
+	reqs := &fakeS3KMSResolver{reqs: []KMSRequirement{{
+		Action: "kms:GenerateDataKey", KeyRef: keyARN, ObjectARN: objARN,
+		EncryptionContext: map[string]string{"tenant": "blue"},
+	}}}
+	identityS3Only := policy.IdentityPolicies{Identity: []policy.Policy{
+		allowPolicy(t, policy.PolicyKindInline, "s3", "s3:PutObject", "*"),
+	}}
+	baseInfo := KMSKeyInfo{ARN: keyARN, Exists: true, Enabled: true, KeyUsage: "ENCRYPT_DECRYPT", KeySpec: "SYMMETRIC_DEFAULT"}
+
+	t.Run("grant allows caller without identity KMS policy", func(t *testing.T) {
+		provider := &fakeKMSGrantProvider{
+			fakeKMSInfoProvider: fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{keyARN: baseInfo}},
+			policies:            []policy.Policy{s3KMSGrantPolicy(t, "Grant:g1", "kms:GenerateDataKey", user.ARN, keyARN)},
+		}
+		f := kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, reqs)
+		res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user})
+		if !res.Allowed || len(res.Denials) != 0 {
+			t.Fatalf("grant allow result = %+v", res)
+		}
+		if provider.lastKeyARN != keyARN || provider.lastAction != "kms:GenerateDataKey" {
+			t.Fatalf("grant lookup key/action = %q/%q", provider.lastKeyARN, provider.lastAction)
+		}
+		ctxMap, _ := provider.lastParams["EncryptionContext"].(map[string]any)
+		if ctxMap["aws:s3:arn"] != objARN || ctxMap["tenant"] != "blue" {
+			t.Fatalf("grant encryption context = %#v", provider.lastParams)
+		}
+	})
+
+	t.Run("grant lookup error fails closed", func(t *testing.T) {
+		provider := &fakeKMSGrantProvider{
+			fakeKMSInfoProvider: fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{keyARN: baseInfo}},
+			err:                 errors.New("grant store down"),
+		}
+		f := kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, reqs)
+		res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user})
+		if res.Allowed || len(res.Denials) == 0 {
+			t.Fatalf("grant lookup error result = %+v", res)
+		}
+		d := res.Denials[0]
+		if d.Action != "kms:GenerateDataKey" || d.Resource != keyARN || d.PolicyType != "resource-based policy" ||
+			!strings.Contains(d.DecisionReason, "KMS grant lookup failed: grant store down") {
+			t.Fatalf("grant lookup denial = %+v", d)
+		}
+	})
+
+	t.Run("key policy explicit deny overrides grant allow", func(t *testing.T) {
+		captureLogs(t)
+		denyInfo := baseInfo
+		denyInfo.Policy = `{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"kms:GenerateDataKey","Resource":"*"}]}`
+		provider := &fakeKMSGrantProvider{
+			fakeKMSInfoProvider: fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{keyARN: denyInfo}},
+			policies:            []policy.Policy{s3KMSGrantPolicy(t, "Grant:g1", "kms:GenerateDataKey", user.ARN, keyARN)},
+		}
+		f := kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, reqs)
+		res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user})
+		if res.Allowed || len(res.Denials) == 0 || !res.Denials[0].Explicit || res.Denials[0].PolicyType != "resource-based policy" {
+			t.Fatalf("key policy deny with grant = %+v", res)
+		}
+	})
+
+	t.Run("key policy condition sees requirement encryption context", func(t *testing.T) {
+		condInfo := baseInfo
+		condInfo.Policy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:user/alice"},"Action":"kms:GenerateDataKey","Resource":"*","Condition":{"StringEquals":{"kms:EncryptionContext:tenant":"blue"}}}]}`
+		provider := &fakeKMSGrantProvider{fakeKMSInfoProvider: fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{keyARN: condInfo}}}
+		f := kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, reqs)
+		if res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user}); !res.Allowed {
+			t.Fatalf("matching tenant encryption context denied: %+v", res)
+		}
+		otherReqs := &fakeS3KMSResolver{reqs: []KMSRequirement{{
+			Action: "kms:GenerateDataKey", KeyRef: keyARN, ObjectARN: objARN,
+			EncryptionContext: map[string]string{"tenant": "red"},
+		}}}
+		f = kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, otherReqs)
+		if res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user}); res.Allowed {
+			t.Fatalf("mismatched tenant encryption context allowed: %+v", res)
+		}
+	})
+}
+
+func TestFilterS3KMSProtectsBuiltinContextAndDedup(t *testing.T) {
+	user := Principal{Kind: PrincipalUser, AccountID: "000000000000", ARN: "arn:aws:iam::000000000000:user/alice", UserName: "alice"}
+	keyARN := "arn:aws:kms:us-east-1:000000000000:key/44444444-4444-4444-8444-444444444444"
+	objARN := "arn:aws:s3:::bucket/key"
+	identityS3Only := policy.IdentityPolicies{Identity: []policy.Policy{
+		allowPolicy(t, policy.PolicyKindInline, "s3", "s3:PutObject", "*"),
+	}}
+	baseInfo := KMSKeyInfo{ARN: keyARN, Exists: true, Enabled: true, KeyUsage: "ENCRYPT_DECRYPT", KeySpec: "SYMMETRIC_DEFAULT"}
+	req := Request{Service: "s3", Action: "PutObject", Method: "PUT", Path: "/bucket/key", AccountID: "000000000000", Region: "us-east-1"}
+
+	t.Run("requirement cannot overwrite built-in aws:s3:arn", func(t *testing.T) {
+		info := baseInfo
+		info.Policy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:user/alice"},"Action":"kms:GenerateDataKey","Resource":"*","Condition":{"StringEquals":{"aws:s3:arn":"` + objARN + `","kms:EncryptionContext:aws:s3:arn":"` + objARN + `","kms:EncryptionContext:tenant":"blue"}}}]}`
+		provider := &fakeKMSGrantProvider{fakeKMSInfoProvider: fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{keyARN: info}}}
+		reqs := &fakeS3KMSResolver{reqs: []KMSRequirement{{
+			Action: "kms:GenerateDataKey", KeyRef: keyARN, ObjectARN: objARN,
+			EncryptionContext: map[string]string{"aws:s3:arn": "arn:aws:s3:::evil/other", "tenant": "blue"},
+		}}}
+		f := kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, reqs)
+		res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user})
+		if !res.Allowed {
+			t.Fatalf("protected built-in context denied: %+v", res)
+		}
+		ctxMap, _ := provider.lastParams["EncryptionContext"].(map[string]any)
+		if ctxMap["aws:s3:arn"] != objARN || ctxMap["tenant"] != "blue" {
+			t.Fatalf("grant context = %#v, want built-in aws:s3:arn preserved", provider.lastParams)
+		}
+	})
+
+	t.Run("bucket key context uses bucket ARN and protects it", func(t *testing.T) {
+		bucketARN := "arn:aws:s3:::bucket"
+		info := baseInfo
+		info.Policy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:user/alice"},"Action":"kms:GenerateDataKey","Resource":"*","Condition":{"StringEquals":{"aws:s3:arn":"` + bucketARN + `","kms:EncryptionContext:aws:s3:arn":"` + bucketARN + `","kms:EncryptionContext:tenant":"blue"}}}]}`
+		provider := &fakeKMSGrantProvider{fakeKMSInfoProvider: fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{keyARN: info}}}
+		reqs := &fakeS3KMSResolver{reqs: []KMSRequirement{{
+			Action: "kms:GenerateDataKey", KeyRef: keyARN, ObjectARN: objARN,
+			BucketKeyEnabled:  true,
+			EncryptionContext: map[string]string{"aws:s3:arn": "arn:aws:s3:::evil/other", "tenant": "blue"},
+		}}}
+		f := kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, reqs)
+		res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user})
+		if !res.Allowed {
+			t.Fatalf("bucket key context denied: %+v", res)
+		}
+		ctxMap, _ := provider.lastParams["EncryptionContext"].(map[string]any)
+		if ctxMap["aws:s3:arn"] != bucketARN || ctxMap["tenant"] != "blue" {
+			t.Fatalf("bucket key grant context = %#v", provider.lastParams)
+		}
+	})
+
+	t.Run("requirements differing only in context are both evaluated", func(t *testing.T) {
+		captureLogs(t)
+		info := baseInfo
+		info.Policy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:user/alice"},"Action":"kms:GenerateDataKey","Resource":"*","Condition":{"StringEquals":{"kms:EncryptionContext:tenant":"blue"}}}]}`
+		provider := &fakeKMSGrantProvider{fakeKMSInfoProvider: fakeKMSInfoProvider{infos: map[string]KMSKeyInfo{keyARN: info}}}
+		reqs := &fakeS3KMSResolver{reqs: []KMSRequirement{
+			{Action: "kms:GenerateDataKey", KeyRef: keyARN, ObjectARN: objARN, EncryptionContext: map[string]string{"tenant": "blue"}},
+			{Action: "kms:GenerateDataKey", KeyRef: keyARN, ObjectARN: objARN, EncryptionContext: map[string]string{"tenant": "red"}},
+		}}
+		f := kmsTestFilter(t, &staticPolicySource{identity: identityS3Only}, provider, reqs)
+		res := f.Authorize(context.Background(), FilterInput{Request: req, Principal: user})
+		if res.Allowed || len(res.Denials) == 0 || res.Denials[0].Action != "kms:GenerateDataKey" {
+			t.Fatalf("second context requirement was not evaluated: %+v", res)
+		}
+		if provider.calls != 2 {
+			t.Fatalf("grant lookup calls = %d, want 2", provider.calls)
+		}
+	})
 }

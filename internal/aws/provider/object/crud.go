@@ -131,10 +131,11 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 		}
 	}
 	// P2-1: SSE
-	enc, kmsKey, ssecMD5, sseErr := p.resolveSSE(ctx, nr, bucket)
+	sse, sseErr := p.resolveSSE(ctx, nr, bucket)
 	if sseErr != nil {
 		return nil, sseErr
 	}
+	enc, kmsKey, ssecMD5 := sse.Encryption, sse.KMSKeyID, sse.SSECKeyMD5
 
 	var etagVal, crc32Val string
 	var size int64
@@ -210,6 +211,8 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 	meta.Encryption = enc
 	meta.KMSKeyID = kmsKey
 	meta.SSECKeyMD5 = ssecMD5
+	setS3BucketKeyEnabledMeta(&meta, sse.BucketKeyEnabled)
+	setS3EncryptionContextMeta(&meta, sse.EncryptionContext)
 	// P2-4: ACL
 	if cannedACL != "" {
 		meta.ACL = resolveACLWithBucketOwner(cannedACL, nr.AccountID, bucketOwnerID)
@@ -294,7 +297,7 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 	if versionID != "" {
 		respData["_version_id"] = versionID
 	}
-	sseResponseData(respData, enc, kmsKey, ssecMD5)
+	sseResponseData(respData, enc, kmsKey, ssecMD5, sse.BucketKeyEnabled)
 	p.dispatchNotification(ctx, bucket, key, "s3:ObjectCreated:Put", nr.Region, nr.AccountID)
 	return &model.ProviderResponse{HTTPStatus: 200, Data: respData}, nil
 }
@@ -507,7 +510,7 @@ func (p *ObjectProvider) GetObject(ctx context.Context, nr *model.NormalizedRequ
 		data["_tagging_count"] = len(m.Tags)
 	}
 	// P2-1: SSE headers
-	sseResponseData(data, m.Encryption, m.KMSKeyID, m.SSECKeyMD5)
+	sseResponseData(data, m.Encryption, m.KMSKeyID, m.SSECKeyMD5, s3BucketKeyEnabledFromMeta(m))
 	objectLockResponseData(data, m)
 	// P2-2: version-id
 	if m.VersionID != "" {
@@ -642,7 +645,7 @@ func (p *ObjectProvider) HeadObject(ctx context.Context, nr *model.NormalizedReq
 	if len(m.Tags) > 0 {
 		data["_tagging_count"] = len(m.Tags)
 	}
-	sseResponseData(data, m.Encryption, m.KMSKeyID, m.SSECKeyMD5)
+	sseResponseData(data, m.Encryption, m.KMSKeyID, m.SSECKeyMD5, s3BucketKeyEnabledFromMeta(m))
 	objectLockResponseData(data, m)
 	if m.VersionID != "" {
 		data["_version_id"] = m.VersionID
@@ -805,10 +808,11 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 
 	// P2-1: SSE on destination. Resolved before any bytes are written so an
 	// invalid request leaves no orphaned destination blob.
-	enc, kmsKey, ssecMD5, sseErr := p.resolveSSE(ctx, nr, dstBucket)
+	sse, sseErr := p.resolveSSE(ctx, nr, dstBucket)
 	if sseErr != nil {
 		return nil, sseErr
 	}
+	enc, kmsKey, ssecMD5 := sse.Encryption, sse.KMSKeyID, sse.SSECKeyMD5
 
 	// P2-2: Determine dest blob key before writing.
 	dstVStatus, _ := p.meta.GetBucketVersioning(ctx, dstBucket)
@@ -852,7 +856,7 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 		dstMeta.Metadata = mergeS3ObjectMetadata(extractUserMetadata(nr.Params), extractS3StandardMetadata(nr.Params))
 	} else {
 		dstMeta.ContentType = srcMeta.ContentType
-		dstMeta.Metadata = srcMeta.Metadata
+		dstMeta.Metadata = cloneMetadataMap(srcMeta.Metadata)
 	}
 	if sc := strParam(nr.Params, "_storage_class"); sc != "" {
 		dstMeta.StorageClass = sc
@@ -870,6 +874,8 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	dstMeta.Encryption = enc
 	dstMeta.KMSKeyID = kmsKey
 	dstMeta.SSECKeyMD5 = ssecMD5
+	setS3BucketKeyEnabledMeta(&dstMeta, sse.BucketKeyEnabled)
+	setS3EncryptionContextMeta(&dstMeta, sse.EncryptionContext)
 	// P2-4: ACL
 	if cannedACL != "" {
 		dstMeta.ACL = resolveACLWithBucketOwner(cannedACL, nr.AccountID, dstBucketOwnerID)
@@ -907,7 +913,7 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	if versionID != "" {
 		respData["_version_id"] = versionID
 	}
-	sseResponseData(respData, enc, kmsKey, ssecMD5)
+	sseResponseData(respData, enc, kmsKey, ssecMD5, sse.BucketKeyEnabled)
 	return provider.OK(respData), nil
 }
 

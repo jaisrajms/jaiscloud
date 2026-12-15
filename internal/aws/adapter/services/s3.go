@@ -260,6 +260,7 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	for _, hdr := range []string{
 		"x-amz-server-side-encryption",
 		"x-amz-server-side-encryption-aws-kms-key-id",
+		"x-amz-server-side-encryption-context",
 		"x-amz-server-side-encryption-bucket-key-enabled",
 		"x-amz-server-side-encryption-customer-algorithm",
 		"x-amz-server-side-encryption-customer-key",
@@ -1134,6 +1135,9 @@ func s3EmitVersionSSEHeaders(h http.Header, data map[string]any) {
 	}
 	if kmsKey, ok := data["_sse_kms_key_id"].(string); ok && kmsKey != "" {
 		h.Set("x-amz-server-side-encryption-aws-kms-key-id", kmsKey)
+	}
+	if bke, ok := data["_sse_bucket_key_enabled"].(bool); ok && bke {
+		h.Set("x-amz-server-side-encryption-bucket-key-enabled", "true")
 	}
 	if algo, ok := data["_ssec_algo"].(string); ok && algo != "" {
 		h.Set("x-amz-server-side-encryption-customer-algorithm", algo)

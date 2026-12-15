@@ -2,7 +2,9 @@ package authz
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,6 +29,14 @@ type KMSKeyInfoProvider interface {
 	KMSKeyInfo(ctx context.Context, accountID, region, keyRef string) (KMSKeyInfo, error)
 }
 
+// KMSGrantPolicyProvider optionally supplies KMS grant-derived resource
+// policies for a forwarded KMS action. The KMS provider implements it using
+// the same grant operation, encryption-context constraint and grantee/retiring
+// principal evaluation as direct KMS requests.
+type KMSGrantPolicyProvider interface {
+	KMSGrantPolicies(ctx context.Context, keyARN, action string, params map[string]any) ([]policy.Policy, error)
+}
+
 // KMSRequirement is one KMS action S3 performs on behalf of the caller (for
 // example kms:GenerateDataKey for SSE-KMS PutObject or kms:Decrypt for a
 // KMS-encrypted GetObject/copy source).
@@ -36,8 +46,11 @@ type KMSRequirement struct {
 	ObjectARN string
 	// AccountID/Region identify the account/region used to resolve key aliases
 	// (for example the bucket owner's region when S3 makes a service call).
-	AccountID         string
-	Region            string
+	AccountID string
+	Region    string
+	// BucketKeyEnabled selects S3 Bucket Key context: the forwarded encryption
+	// context aws:s3:arn is the bucket ARN instead of ObjectARN.
+	BucketKeyEnabled  bool
 	EncryptionContext map[string]string
 }
 
@@ -196,7 +209,8 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 		if keyARN == "" {
 			keyARN = keyRef
 		}
-		key := action + "|" + keyARN + "|" + requirement.ObjectARN
+		encryptionContext := forwardedEncryptionContext(requirement)
+		key := action + "|" + keyARN + "|" + requirement.ObjectARN + "|" + forwardedContextKey(encryptionContext)
 		if seen[key] {
 			continue
 		}
@@ -223,6 +237,25 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 			denial.Message = notAuthorizedMessage(input.Principal, denial)
 			result.Denials = append(result.Denials, denial)
 			return f.finishForwardedDenial(input, "s3", result)
+		}
+
+		resourcePolicies := []policy.Policy{keyPolicy}
+		if grantProvider, ok := f.KMSKeys.(KMSGrantPolicyProvider); ok {
+			grantPolicies, gerr := grantProvider.KMSGrantPolicies(ctx, keyARN, action, forwardedGrantParams(action, encryptionContext))
+			if gerr != nil {
+				denial := Denial{
+					Action:         action,
+					Resource:       keyARN,
+					EvalDecision:   "implicitDeny",
+					PolicyType:     "resource-based policy",
+					Reason:         implicitDenyPhrase(action, "resource-based policy"),
+					DecisionReason: "KMS grant lookup failed: " + gerr.Error(),
+				}
+				denial.Message = notAuthorizedMessage(input.Principal, denial)
+				result.Denials = append(result.Denials, denial)
+				return f.finishForwardedDenial(input, "s3", result)
+			}
+			resourcePolicies = append(resourcePolicies, grantPolicies...)
 		}
 
 		condInput := req
@@ -281,21 +314,23 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 			partition = partitionForRegion(viaRegion)
 		}
 		extra := map[string][]string{
-			"aws:ViaAWSService":                {"true"},
-			"kms:ViaService":                   {kmsViaServiceHost(viaRegion, partition)},
-			"aws:s3:arn":                       {requirement.ObjectARN},
-			"kms:EncryptionContext:aws:s3:arn": {requirement.ObjectARN},
-			"kms:EncryptionContextKeys":        {"aws:s3:arn"},
+			"aws:ViaAWSService": {"true"},
+			"kms:ViaService":    {kmsViaServiceHost(viaRegion, partition)},
+		}
+		if arn := encryptionContext["aws:s3:arn"]; arn != "" {
+			extra["aws:s3:arn"] = []string{arn}
 		}
 		if acct := input.Principal.Account(); acct != "" {
 			extra["kms:CallerAccount"] = []string{acct}
 		}
-		for k, v := range requirement.EncryptionContext {
-			if k == "" || v == "" {
-				continue
-			}
+		encCtxKeys := make([]string, 0, len(encryptionContext))
+		for k, v := range encryptionContext {
 			extra["kms:EncryptionContext:"+k] = []string{v}
-			extra["kms:EncryptionContextKeys"] = append(extra["kms:EncryptionContextKeys"], k)
+			encCtxKeys = append(encCtxKeys, k)
+		}
+		sort.Strings(encCtxKeys)
+		if len(encCtxKeys) > 0 {
+			extra["kms:EncryptionContextKeys"] = encCtxKeys
 		}
 		condCtx := NewOverlayContext(baseCtx, extra)
 		ownerAccount := resourceOwnerAccount(keyARN)
@@ -318,7 +353,7 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 				RequireResourceAllow: true,
 			},
 			Identity:         identities,
-			ResourcePolicies: []policy.Policy{keyPolicy},
+			ResourcePolicies: resourcePolicies,
 			GoContext:        ctx,
 		})
 		if !keyDec.Allowed {
@@ -357,7 +392,7 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 				RequireResourceAllow: true,
 			},
 			Identity:         identities,
-			ResourcePolicies: []policy.Policy{keyPolicy},
+			ResourcePolicies: resourcePolicies,
 			GoContext:        ctx,
 		})
 		result.Decisions = append(result.Decisions, PolicyDecision{
@@ -469,6 +504,105 @@ func (f *Filter) CheckAction(ctx context.Context, input FilterInput, action, res
 		GoContext:              ctx,
 	})
 	return dec.Allowed
+}
+
+// forwardedEncryptionContext returns the effective S3 SSE-KMS encryption
+// context for a forwarded call: S3's built-in aws:s3:arn key (the object ARN,
+// or the bucket ARN for an S3 Bucket Key) plus any additional pairs supplied
+// by the request. Requirement context cannot overwrite the built-in key. It is
+// used both for KMS condition keys and for grant EncryptionContextEquals/
+// EncryptionContextSubset matching.
+func forwardedEncryptionContext(requirement KMSRequirement) map[string]string {
+	out := map[string]string{}
+	builtinARN := requirement.ObjectARN
+	if requirement.BucketKeyEnabled {
+		if bucketARN := s3BucketARNForObjectARN(builtinARN); bucketARN != "" {
+			builtinARN = bucketARN
+		}
+	}
+	if builtinARN != "" {
+		out["aws:s3:arn"] = builtinARN
+	}
+	for k, v := range requirement.EncryptionContext {
+		if k == "" || v == "" || k == "aws:s3:arn" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func s3BucketARNForObjectARN(objectARN string) string {
+	parts := strings.SplitN(strings.TrimSpace(objectARN), ":", 6)
+	if len(parts) != 6 || parts[2] != "s3" || parts[5] == "" {
+		return ""
+	}
+	bucket := parts[5]
+	if i := strings.IndexByte(bucket, '/'); i >= 0 {
+		bucket = bucket[:i]
+	}
+	if bucket == "" {
+		return ""
+	}
+	return strings.Join(parts[:5], ":") + ":" + bucket
+}
+
+func forwardedContextKey(encryptionContext map[string]string) string {
+	raw, err := json.Marshal(encryptionContext)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// ParseS3KMSEncryptionContext decodes the base64-encoded JSON object used by
+// the S3 x-amz-server-side-encryption-context header/form field. It returns
+// nil,false for empty or malformed values so callers omit the extra pairs and
+// condition/grant matching fails closed rather than matching attacker data.
+func ParseS3KMSEncryptionContext(raw string) (map[string]string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, false
+	}
+	var values map[string]string
+	if err := json.Unmarshal(decoded, &values); err != nil {
+		return nil, false
+	}
+	out := map[string]string{}
+	for k, v := range values {
+		if k == "" || v == "" {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func forwardedGrantParams(action string, encryptionContext map[string]string) map[string]any {
+	if len(encryptionContext) == 0 {
+		return nil
+	}
+	params := map[string]any{}
+	encCtxKey := "EncryptionContext"
+	lowerAction := strings.ToLower(action)
+	if strings.Contains(lowerAction, "reencryptfrom") {
+		encCtxKey = "SourceEncryptionContext"
+	} else if strings.Contains(lowerAction, "reencryptto") {
+		encCtxKey = "DestinationEncryptionContext"
+	}
+	ctx := make(map[string]any, len(encryptionContext))
+	for k, v := range encryptionContext {
+		ctx[k] = v
+	}
+	params[encCtxKey] = ctx
+	return params
 }
 
 func partitionForRegion(region string) string {

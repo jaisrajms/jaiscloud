@@ -445,7 +445,14 @@ the key or policy as absent.
 Grants are stored with optional `EncryptionContextEquals`/
 `EncryptionContextSubset` constraints (persisted in memory snapshots and
 PostgreSQL) and authorize only their grantee for their listed operations and
-matching encryption context. `ListGrants` returns stored constraints. The
+matching encryption context. `ListGrants` returns stored constraints. The same
+grant operation/constraint/grantee evaluation is reused for S3-forwarded
+SSE-KMS calls through `KeyProvider.KMSGrantPolicies` (effective encryption
+context `aws:s3:arn` plus additional request/object context pairs; for an S3
+Bucket Key the built-in value is the bucket ARN and requirement-supplied
+context cannot override it), so grants retired/revoked in the KMS store stop
+authorizing forwarded calls immediately while explicit key-policy or identity
+denies still win. The
 request condition context supplies `kms:CallerAccount`, `kms:ViaService` (from
 an internal service-principal call), `kms:EncryptionContext:<key>`,
 `kms:EncryptionContextKeys` (including `ReEncrypt`'s source/destination
@@ -627,7 +634,7 @@ mode, bypass rules, protocol-correct denials, structured logs), and the opt-in
 deployer seed are implemented. S3 authorization (bucket policies, bucket/object
 ACLs and public access settings, object/version/multipart/copy/tagging/ACL/
 object-lock companion actions, presigned URL/POST credentials, anonymous/public
-access, and SSE-KMS key-policy/identity forwarding) is implemented.
+access, and SSE-KMS key-policy/grant/identity forwarding) is implemented.
 Control-service enforcement for IAM, KMS, Lambda, CloudWatch Logs, CloudWatch,
 EventBridge, Step Functions and STS — including KMS key policies/grants and
 condition context, Lambda PassRole change detection and `returnedOnlyIf` tags,
@@ -996,10 +1003,11 @@ and scoped by account/region and optional `policyScope=RESOURCE`/`resourceArn`
 with same-name isolation across accounts/regions; service-call authorization
 for targets with no resource-policy model (CloudWatch metrics,
 Step Functions/Glue/ECS targets) uses their prior service-specific behavior;
-S3 SSE-KMS forwarded requests and the internally forwarded
-Secrets Manager/SSM KMS encrypt/decrypt calls evaluate key policies/grants and
-KMS key `aws:ResourceTag/*` tags through the enforcement filter; Lambda and ESM
-async destinations support
+S3 SSE-KMS forwarded requests evaluate key policies, grants with
+encryption-context constraints, and KMS key `aws:ResourceTag/*` tags through the
+S3 filter, and the internally forwarded Secrets Manager/SSM KMS encrypt/decrypt
+calls evaluate key policies/grants and KMS key `aws:ResourceTag/*` tags through
+the enforcement filter; Lambda and ESM async destinations support
 SQS/SNS/EventBridge/Lambda routing where wired, with S3 destinations not
 modelled; and CloudWatch Logs destinations (`PutDestination`/destination
 access policies) are not modelled.
@@ -1082,31 +1090,51 @@ resource policies supplied by the S3 provider:
   decrypt the requested version and skip delete markers/missing versions.
   Copy-source parsing handles `/bucket/key`, URL-encoded keys and absolute
   `arn:aws:s3:::bucket/key` forms. The key ARN is resolved from key
-  ID/ARN/alias, and the key policy plus the caller's identity policy are
-  evaluated with `aws:ViaAWSService=true`,
+  ID/ARN/alias, and the key policy, matching KMS grants, and the caller's
+  identity policy are evaluated with `aws:ViaAWSService=true`,
   `kms:ViaService=s3.<bucket-region>.<partition-suffix>` (for example
   `amazonaws.com.cn` in `aws-cn`), `kms:CallerAccount`, and the S3 encryption
-  context (`aws:s3:arn` / `kms:EncryptionContext:aws:s3:arn`). Empty key
-  policies model the account-root delegation policy rather than a public `*`
-  grant; account/wildcard/conditional-wildcard key-policy grants delegate to IAM
-  and still require an identity allow (key-policy implicit denies are attributed
-  to the resource-based policy in logs/messages); a direct key-policy grant to
-  the caller suffices. AWS-managed aliases are lazily materialized only for the
-  specific reserved alias and seeded account/region, with caching and cache
-  invalidation on reset/restore. Missing keys return `400
-  KMS.NotFoundException`, disabled keys `400 KMS.DisabledException`,
-  pending-deletion keys `400 KMS.KMSInvalidStateException`, and HMAC/asymmetric/
-  SIGN_VERIFY keys that are not symmetric ENCRYPT_DECRYPT
-  `400 KMSInvalidKeyUsage` in the S3 XML envelope.
+  context (`aws:s3:arn` / `kms:EncryptionContext:aws:s3:arn` plus additional
+  pairs). When `x-amz-server-side-encryption-bucket-key-enabled: true` or the
+  bucket default encryption has `BucketKeyEnabled: true` (and not explicitly
+  disabled by the request), the S3 Bucket Key is selected and the built-in
+  `aws:s3:arn` context key is the bucket ARN instead of the object ARN; the
+  selection and any `x-amz-server-side-encryption-context` base64-JSON pairs
+  are stored on objects/multipart uploads and replayed on reads, copy sources
+  and multipart continuation. The built-in `aws:s3:arn` value always wins over
+  any supplied context value, and the merged context and `aws:s3:arn`
+  condition key use the same effective value. Grant operations must include
+  the forwarded KMS action (`GenerateDataKey`/`Decrypt` and related KMS actions
+  used by the S3 flow), and `EncryptionContextEquals`/`EncryptionContextSubset`
+  constraints are matched against the effective encryption context; a grant
+  authorizes only its grantee (a retiring principal is not a use-grantee for
+  forwarded actions), a grant to an account/root principal delegates and still
+  requires an identity allow, retired/revoked grants no longer match, and a
+  malformed or failing grant lookup fails closed as a resource-based policy
+  denial. Explicit key-policy or identity-policy denies still override grant
+  allows. Empty key policies model the account-root delegation policy rather
+  than a public `*` grant; account/wildcard/conditional-wildcard key-policy
+  grants delegate to IAM and still require an identity allow (key-policy
+  implicit denies are attributed to the resource-based policy in
+  logs/messages); a direct key-policy grant to the caller suffices.
+  AWS-managed aliases are lazily materialized only for the specific reserved
+  alias and seeded account/region, with caching and cache invalidation on
+  reset/restore. Missing keys return `400 KMS.NotFoundException`, disabled keys
+  `400 KMS.DisabledException`, pending-deletion keys
+  `400 KMS.KMSInvalidStateException`, and HMAC/asymmetric/SIGN_VERIFY keys that
+  are not symmetric ENCRYPT_DECRYPT `400 KMSInvalidKeyUsage` in the S3 XML
+  envelope.
 
 Versioned current-object tag/ACL/lock metadata updates use the metadata
 store's atomic update path (`UpdateObjectMetaAtomic`/`UpdateObjectVersionAtomic`
 in memory and PostgreSQL) to keep version records in sync without lost updates.
 
 Known gaps recorded for later waves: S3 object annotations are not served by
-the provider (so annotation actions are table-mapped only), S3 Control access
-point policies are not evaluated as resource policies, and KMS grants (as
-opposed to key policies) are not modeled for forwarded SSE-KMS calls. S3
+the provider (so annotation actions are table-mapped only), and S3 Control
+access point policies are not evaluated as resource policies. Malformed
+`x-amz-server-side-encryption-context` values are omitted rather than rejected
+by the SSE metadata path, so positive conditions/constraints relying on those
+pairs fail closed. S3
 bucket tags feed `aws:ResourceTag/*` and `s3:BucketTag/*`, while version-aware
 object tags feed `aws:ResourceTag/*` and `s3:ExistingObjectTag/*` through the
 split tag provider on the shared resource registry. S3 event notification
@@ -1487,9 +1515,10 @@ not be read as covering them:
   their prior service-specific behavior while resource-policy targets without a
   policy deny; Lambda/ESM async destinations support SQS/SNS/EventBridge/Lambda
   routing where wired but S3 destinations are not modelled; CloudWatch Logs
-  destinations/`PutDestination` are not modelled. S3 object annotations,
-  S3 Control access-point policies and KMS grants for S3-forwarded SSE-KMS calls
-  are not modelled (S3 SSE-KMS forwards key policy and identity evaluation).
+  destinations/`PutDestination` are not modelled. S3 object annotations and
+  S3 Control access-point policies are not modelled (S3 SSE-KMS forwards key
+  policy, grant and identity evaluation including Bucket Key/encryption-context
+  request context).
 - **Unserved APIs** (including HTTP/WebSocket API Gateway management under
   `/apis`, many extended RDS/Redshift/Glue/SES v2/S3 Control operations and
   other AWS operations absent from the emulator) are not available regardless
