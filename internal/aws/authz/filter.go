@@ -271,16 +271,19 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 			s3ObjectTags = nil
 		}
 		condOpts := ConditionOptions{
-			Action:                pair.Action,
-			Principal:             input.Principal,
-			Resource:              pair.Resource,
-			ResourceTags:          resourceTags,
-			ResourceAccount:       ctxBuilderReq.ResourceAccount,
-			Now:                   now,
-			Data:                  f.Resolver.Data,
-			KMSKeyResolver:        f.Resolver.KMSKeyResolver,
-			CiphertextKeyResolver: f.Resolver.CiphertextKeyResolver,
-			Context:               ctx,
+			Action:                           pair.Action,
+			Principal:                        input.Principal,
+			Resource:                         pair.Resource,
+			ResourceType:                     pair.ResourceType,
+			ResourceTags:                     resourceTags,
+			ResourceAccount:                  ctxBuilderReq.ResourceAccount,
+			Now:                              now,
+			Data:                             f.Resolver.Data,
+			KMSKeyResolver:                   f.Resolver.KMSKeyResolver,
+			CiphertextKeyResolver:            f.Resolver.CiphertextKeyResolver,
+			ServiceResourceConditionResolver: f.Resolver.ServiceResourceConditionResolver,
+			ExecuteAPIDomainResolver:         f.Resolver.ExecuteAPIDomainResolver,
+			Context:                          ctx,
 		}
 		if s3Split {
 			condOpts.S3ObjectTags = s3ObjectTags
@@ -437,6 +440,8 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 	condOpts := ConditionOptions{
 		Action:          action,
 		Principal:       input.Principal,
+		Resource:        resource,
+		ResourceType:    f.actionResourceType(ctx, input.Request, action, resource),
 		ResourceTags:    resourceTags,
 		ResourceAccount: ownerAccount,
 		Now:             f.now(),
@@ -450,6 +455,8 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 	if f.Resolver != nil {
 		condOpts.KMSKeyResolver = f.Resolver.KMSKeyResolver
 		condOpts.CiphertextKeyResolver = f.Resolver.CiphertextKeyResolver
+		condOpts.ServiceResourceConditionResolver = f.Resolver.ServiceResourceConditionResolver
+		condOpts.ExecuteAPIDomainResolver = f.Resolver.ExecuteAPIDomainResolver
 	}
 	condCtx, err := BuildConditionContext(input.Request, condOpts)
 	if err != nil {
@@ -482,6 +489,22 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 		GoContext:              ctx,
 	})
 	return dec.Allowed
+}
+
+// actionResourceType infers the ResourceType of a single action/resource pair
+// from the original request resolution when available. It lets per-action and
+// field-authorizer paths populate stored resource condition keys consistently.
+func (f *Filter) actionResourceType(ctx context.Context, request Request, action, resource string) string {
+	if f == nil || f.Resolver == nil || f.Resolver.Data == nil || request.Service == "" {
+		return ""
+	}
+	res := f.Resolver.ResolveContext(ctx, request)
+	for _, pair := range res.Actions {
+		if strings.EqualFold(pair.Action, action) && pair.Resource == resource {
+			return pair.ResourceType
+		}
+	}
+	return ""
 }
 
 func (f *Filter) collectIdentities(ctx context.Context, principal Principal) (policy.IdentityPolicies, error) {
@@ -872,10 +895,16 @@ func (f *Filter) AuthorizeActionResource(ctx context.Context, request Request, p
 		Action:          action,
 		Principal:       principal,
 		Resource:        resource,
+		ResourceType:    f.actionResourceType(ctx, request, action, resource),
 		ResourceAccount: ownerAccount,
 		ResourceTags:    resourceTags,
 		Now:             now,
 		Data:            data,
+		Context:         ctx,
+	}
+	if f.Resolver != nil {
+		condOpts.ServiceResourceConditionResolver = f.Resolver.ServiceResourceConditionResolver
+		condOpts.ExecuteAPIDomainResolver = f.Resolver.ExecuteAPIDomainResolver
 	}
 	if s3Split {
 		condOpts.S3ObjectTags = s3ObjectTags

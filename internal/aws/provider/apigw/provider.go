@@ -128,11 +128,14 @@ func (p *GatewayProvider) Routes() map[string]provider.HandlerFunc {
 // ─── REST API CRUD ────────────────────────────────────────────────────────────
 
 type restAPI struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	CreatedDate time.Time         `json:"createdDate"`
-	Tags        map[string]string `json:"tags,omitempty"`
+	ID                        string            `json:"id"`
+	Name                      string            `json:"name"`
+	Description               string            `json:"description"`
+	CreatedDate               time.Time         `json:"createdDate"`
+	Tags                      map[string]string `json:"tags,omitempty"`
+	EndpointTypes             []string          `json:"endpointTypes,omitempty"`
+	DisableExecuteApiEndpoint bool              `json:"disableExecuteApiEndpoint,omitempty"`
+	SecurityPolicy            string            `json:"securityPolicy,omitempty"`
 }
 
 func (p *GatewayProvider) CreateRestApi(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -141,11 +144,19 @@ func (p *GatewayProvider) CreateRestApi(ctx context.Context, nr *model.Normalize
 		return nil, model.NewProviderError("BadRequestException", "name is required", 400)
 	}
 	apiID := shortID()
+	endpointTypes := paramStringList(nr.Params["endpointConfiguration"], "types")
+	if len(endpointTypes) == 0 {
+		endpointTypes = []string{"EDGE"}
+	}
+	disableExecuteEndpoint, _ := nr.Params["disableExecuteApiEndpoint"].(bool)
 	api := restAPI{
-		ID:          apiID,
-		Name:        name,
-		Description: strParam(nr.Params, "description"),
-		CreatedDate: clock.Now(),
+		ID:                        apiID,
+		Name:                      name,
+		Description:               strParam(nr.Params, "description"),
+		CreatedDate:               clock.Now(),
+		EndpointTypes:             endpointTypes,
+		DisableExecuteApiEndpoint: disableExecuteEndpoint,
+		SecurityPolicy:            strParam(nr.Params, "securityPolicy"),
 	}
 	if err := p.save(ctx, nr.AccountID, nr.Region, rtAPI, apiID, api); err != nil {
 		return nil, fmt.Errorf("apigw: create api: %w", err)
@@ -228,6 +239,8 @@ type apiResource struct {
 type resourceMethod struct {
 	HTTPMethod        string             `json:"httpMethod"`
 	AuthorizationType string             `json:"authorizationType"`
+	ApiKeyRequired    bool               `json:"apiKeyRequired"`
+	AuthorizerID      string             `json:"authorizerId,omitempty"`
 	Integration       *methodIntegration `json:"methodIntegration,omitempty"`
 	MethodResponses   map[string]any     `json:"methodResponses,omitempty"`
 }
@@ -298,6 +311,8 @@ func (p *GatewayProvider) PutMethod(ctx context.Context, nr *model.NormalizedReq
 	resourceID, _ := nr.Params["resourceId"].(string)
 	httpMethod, _ := nr.Params["httpMethod"].(string)
 	authType, _ := nr.Params["authorizationType"].(string)
+	apiKeyRequired, _ := nr.Params["apiKeyRequired"].(bool)
+	authorizerID, _ := nr.Params["authorizerId"].(string)
 
 	var r apiResource
 	if err := p.load(ctx, nr.AccountID, nr.Region, rtResource, resourceID, &r); err != nil {
@@ -308,11 +323,19 @@ func (p *GatewayProvider) PutMethod(ctx context.Context, nr *model.NormalizedReq
 	}
 	r.ResourceMethods[httpMethod] = resourceMethod{
 		HTTPMethod: httpMethod, AuthorizationType: authType,
+		ApiKeyRequired: apiKeyRequired, AuthorizerID: authorizerID,
 	}
-	p.save(ctx, nr.AccountID, nr.Region, rtResource, resourceID, r)
-	return &model.ProviderResponse{HTTPStatus: 201, Data: map[string]any{
+	if err := p.save(ctx, nr.AccountID, nr.Region, rtResource, resourceID, r); err != nil {
+		return nil, fmt.Errorf("apigw: put method: %w", err)
+	}
+	wire := map[string]any{
 		"httpMethod": httpMethod, "authorizationType": authType,
-	}}, nil
+		"apiKeyRequired": apiKeyRequired,
+	}
+	if authorizerID != "" {
+		wire["authorizerId"] = authorizerID
+	}
+	return &model.ProviderResponse{HTTPStatus: 201, Data: wire}, nil
 }
 
 func (p *GatewayProvider) GetMethod(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -326,7 +349,14 @@ func (p *GatewayProvider) GetMethod(ctx context.Context, nr *model.NormalizedReq
 	if !ok {
 		return nil, model.NewProviderError("NotFoundException", "Method not found: "+httpMethod, 404)
 	}
-	return provider.OK(map[string]any{"httpMethod": m.HTTPMethod, "authorizationType": m.AuthorizationType}), nil
+	wire := map[string]any{
+		"httpMethod": m.HTTPMethod, "authorizationType": m.AuthorizationType,
+		"apiKeyRequired": m.ApiKeyRequired,
+	}
+	if m.AuthorizerID != "" {
+		wire["authorizerId"] = m.AuthorizerID
+	}
+	return provider.OK(wire), nil
 }
 
 func (p *GatewayProvider) DeleteMethod(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -486,21 +516,25 @@ func (p *GatewayProvider) DeleteDeployment(ctx context.Context, nr *model.Normal
 // ─── Stages ───────────────────────────────────────────────────────────────────
 
 type apiStage struct {
-	Name         string            `json:"stageName"`
-	APIID        string            `json:"apiId"`
-	DeploymentID string            `json:"deploymentId"`
-	Description  string            `json:"description"`
-	Variables    map[string]string `json:"variables,omitempty"`
-	CreatedDate  time.Time         `json:"createdDate"`
+	Name                     string            `json:"stageName"`
+	APIID                    string            `json:"apiId"`
+	DeploymentID             string            `json:"deploymentId"`
+	Description              string            `json:"description"`
+	Variables                map[string]string `json:"variables,omitempty"`
+	AccessLoggingDestination string            `json:"accessLoggingDestination,omitempty"`
+	AccessLoggingFormat      string            `json:"accessLoggingFormat,omitempty"`
+	CreatedDate              time.Time         `json:"createdDate"`
 }
 
 func (p *GatewayProvider) CreateStage(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	apiID, _ := nr.Params["restApiId"].(string)
 	stageName, _ := nr.Params["stageName"].(string)
 	deploymentID, _ := nr.Params["deploymentId"].(string)
+	accessDest, accessFormat := stageAccessLogSettings(nr.Params["accessLogSettings"])
 
 	st := apiStage{
 		Name: stageName, APIID: apiID, DeploymentID: deploymentID,
+		AccessLoggingDestination: accessDest, AccessLoggingFormat: accessFormat,
 		CreatedDate: clock.Now(),
 	}
 	stageKey := apiID + "/" + stageName
@@ -553,6 +587,8 @@ func (p *GatewayProvider) DeleteStage(ctx context.Context, nr *model.NormalizedR
 
 // ─── Execute-API invoke ───────────────────────────────────────────────────────
 
+var errAPIGatewayResourceNotFound = errors.New("resource not found")
+
 // Invoke handles execute-api requests: routes the incoming HTTP call to the
 // configured integration (currently HTTP_PROXY and MOCK are supported).
 func (p *GatewayProvider) Invoke(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -561,10 +597,42 @@ func (p *GatewayProvider) Invoke(ctx context.Context, nr *model.NormalizedReques
 	resourcePath, _ := nr.Params["_resourcePath"].(string)
 	httpMethod, _ := nr.Params["_httpMethod"].(string)
 	body, _ := nr.Params["_body"].([]byte)
+	if domainHost, _ := nr.Params["_domainName"].(string); strings.TrimSpace(domainHost) != "" {
+		requestPath, _ := nr.Params["_requestPath"].(string)
+		if requestPath == "" {
+			requestPath = "/"
+		}
+		partition := strings.TrimSpace(nr.GetMeta("aws_partition"))
+		if partition == "" {
+			partition = "aws"
+		}
+		resolution, resErr := p.ResolveExecuteAPIDomain(ctx, partition, nr.AccountID, nr.Region, domainHost, requestPath)
+		if resErr == nil {
+			apiID = resolution.APIID
+			stageName = resolution.Stage
+			resourcePath = resolution.ResourcePath
+		} else {
+			_, hasLegacyAPI := nr.Params["_apiId"]
+			_, hasLegacyStage := nr.Params["_stageName"]
+			_, hasLegacyPath := nr.Params["_resourcePath"]
+			hasLegacyParams := hasLegacyAPI || hasLegacyStage || hasLegacyPath
+			var domainErr *domainResolutionError
+			legacyFallback := hasLegacyParams &&
+				errors.As(resErr, &domainErr) &&
+				(domainErr.kind == domainResolutionNotFound || domainErr.kind == domainResolutionInvalid) &&
+				nr.GetMeta("aws_iam_enforcement") != "true"
+			if !legacyFallback {
+				return nil, executeAPIDomainProviderError(resErr)
+			}
+		}
+	}
 
 	r, err := p.findResource(ctx, nr.AccountID, nr.Region, apiID, resourcePath)
 	if err != nil {
-		return nil, model.NewProviderError("NotFoundException", "no matching resource for "+resourcePath, 404)
+		if errors.Is(err, errAPIGatewayResourceNotFound) {
+			return nil, model.NewProviderError("NotFoundException", "no matching resource for "+resourcePath, 404)
+		}
+		return nil, model.NewProviderError("InternalServerErrorException", "resource lookup failed", 500)
 	}
 
 	m, ok := r.ResourceMethods[httpMethod]
@@ -581,7 +649,9 @@ func (p *GatewayProvider) Invoke(ctx context.Context, nr *model.NormalizedReques
 	// Stage variable interpolation.
 	stageKey := apiID + "/" + stageName
 	var st apiStage
-	p.load(ctx, nr.AccountID, nr.Region, rtStage, stageKey, &st)
+	if err := p.load(ctx, nr.AccountID, nr.Region, rtStage, stageKey, &st); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, model.NewProviderError("InternalServerErrorException", "stage lookup failed", 500)
+	}
 	uri := interpolateStageVars(m.Integration.URI, st.Variables)
 
 	switch strings.ToUpper(m.Integration.Type) {
@@ -598,7 +668,7 @@ func (p *GatewayProvider) Invoke(ctx context.Context, nr *model.NormalizedReques
 func (p *GatewayProvider) invokeHTTP(ctx context.Context, method, uri string, body []byte, orig *http.Request) (*model.ProviderResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, method, uri, nil)
 	if err != nil {
-		return nil, model.NewProviderError("InternalServerErrorException", "build upstream request: "+err.Error(), 500)
+		return nil, model.NewProviderError("InternalServerErrorException", "build upstream request failed", 500)
 	}
 	if len(body) > 0 {
 		req.Body = io.NopCloser(strings.NewReader(string(body)))
@@ -614,10 +684,13 @@ func (p *GatewayProvider) invokeHTTP(ctx context.Context, method, uri string, bo
 	}
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return nil, model.NewProviderError("InternalServerErrorException", "upstream call failed: "+err.Error(), 502)
+		return nil, model.NewProviderError("InternalServerErrorException", "upstream call failed", 502)
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, model.NewProviderError("InternalServerErrorException", "upstream response read failed", 502)
+	}
 	return &model.ProviderResponse{
 		HTTPStatus: resp.StatusCode,
 		Data: map[string]any{
@@ -631,28 +704,33 @@ func (p *GatewayProvider) invokeHTTP(ctx context.Context, method, uri string, bo
 // findResource matches a request path against stored resources for an API,
 // supporting path parameters ({param}) and greedy {proxy+} variables.
 func (p *GatewayProvider) findResource(ctx context.Context, account, region, apiID, requestPath string) (apiResource, error) {
-	entries, _ := p.resources.List(ctx, account, region, rtResource, "")
-	// First pass: exact match.
+	entries, err := p.resources.List(ctx, account, region, rtResource, "")
+	if err != nil {
+		return apiResource{}, err
+	}
+	resources := make([]apiResource, 0, len(entries))
 	for _, e := range entries {
 		var r apiResource
-		if json.Unmarshal(e.Data, &r) != nil || r.APIID != apiID {
-			continue
+		if err := json.Unmarshal(e.Data, &r); err != nil {
+			return apiResource{}, err
 		}
+		if r.APIID == apiID {
+			resources = append(resources, r)
+		}
+	}
+	// First pass: exact match.
+	for _, r := range resources {
 		if r.Path == requestPath {
 			return r, nil
 		}
 	}
 	// Second pass: pattern match ({param} and {proxy+}).
-	for _, e := range entries {
-		var r apiResource
-		if json.Unmarshal(e.Data, &r) != nil || r.APIID != apiID {
-			continue
-		}
+	for _, r := range resources {
 		if pathMatches(r.Path, requestPath) {
 			return r, nil
 		}
 	}
-	return apiResource{}, errors.New("not found")
+	return apiResource{}, errAPIGatewayResourceNotFound
 }
 
 // pathMatches returns true if pattern (e.g. /items/{id} or /files/{proxy+})
@@ -711,10 +789,18 @@ func (p *GatewayProvider) notFound(err error, msg string) error {
 // ─── wire helpers ─────────────────────────────────────────────────────────────
 
 func apiToWire(a restAPI) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"id": a.ID, "name": a.Name, "description": a.Description,
-		"createdDate": a.CreatedDate.Unix(),
+		"createdDate":               a.CreatedDate.Unix(),
+		"disableExecuteApiEndpoint": a.DisableExecuteApiEndpoint,
 	}
+	if len(a.EndpointTypes) > 0 {
+		out["endpointConfiguration"] = map[string]any{"types": append([]string(nil), a.EndpointTypes...)}
+	}
+	if a.SecurityPolicy != "" {
+		out["securityPolicy"] = a.SecurityPolicy
+	}
+	return out
 }
 
 func resourceToWire(r apiResource) map[string]any {
@@ -735,11 +821,18 @@ func integrationToWire(i *methodIntegration) map[string]any {
 }
 
 func stageToWire(st apiStage) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"stageName": st.Name, "deploymentId": st.DeploymentID,
 		"description": st.Description, "createdDate": st.CreatedDate.Unix(),
 		"variables": st.Variables,
 	}
+	if st.AccessLoggingDestination != "" || st.AccessLoggingFormat != "" {
+		out["accessLogSettings"] = map[string]any{
+			"destinationArn": st.AccessLoggingDestination,
+			"format":         st.AccessLoggingFormat,
+		}
+	}
+	return out
 }
 
 func strParam(params map[string]any, key string) string {
@@ -747,40 +840,113 @@ func strParam(params map[string]any, key string) string {
 	return v
 }
 
-func applyPatchOps(api *restAPI, params map[string]any) {
-	if ops, ok := params["patchOperations"].([]any); ok {
+func patchOperations(params map[string]any) []map[string]any {
+	raw, ok := params["patchOperations"]
+	if !ok {
+		return nil
+	}
+	switch ops := raw.(type) {
+	case []any:
+		out := make([]map[string]any, 0, len(ops))
 		for _, op := range ops {
 			if m, ok := op.(map[string]any); ok {
-				path, _ := m["path"].(string)
-				value, _ := m["value"].(string)
-				switch path {
-				case "/name":
-					api.Name = value
-				case "/description":
-					api.Description = value
-				}
+				out = append(out, m)
+			}
+		}
+		return out
+	case []map[string]any:
+		return ops
+	}
+	return nil
+}
+
+func applyPatchOps(api *restAPI, params map[string]any) {
+	for _, m := range patchOperations(params) {
+		path, _ := m["path"].(string)
+		value, _ := m["value"].(string)
+		op, _ := m["op"].(string)
+		switch {
+		case path == "/name":
+			api.Name = value
+		case path == "/description":
+			api.Description = value
+		case path == "/disableExecuteApiEndpoint":
+			api.DisableExecuteApiEndpoint = strings.EqualFold(strings.TrimSpace(value), "true")
+		case path == "/securityPolicy":
+			api.SecurityPolicy = value
+		case path == "/endpointConfiguration/types" || strings.HasPrefix(path, "/endpointConfiguration/types/"):
+			if value != "" {
+				api.EndpointTypes = []string{value}
+			} else if strings.EqualFold(op, "remove") {
+				api.EndpointTypes = nil
 			}
 		}
 	}
 }
 
-func applyPatchOpsStage(st *apiStage, params map[string]any) {
-	if ops, ok := params["patchOperations"].([]any); ok {
-		for _, op := range ops {
-			if m, ok := op.(map[string]any); ok {
-				path, _ := m["path"].(string)
-				value, _ := m["value"].(string)
-				switch {
-				case path == "/description":
-					st.Description = value
-				case strings.HasPrefix(path, "/variables/"):
-					key := strings.TrimPrefix(path, "/variables/")
-					if st.Variables == nil {
-						st.Variables = make(map[string]string)
-					}
-					st.Variables[key] = value
+func paramStringList(value any, key string) []string {
+	m, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for k, v := range m {
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		switch items := v.(type) {
+		case []any:
+			out := make([]string, 0, len(items))
+			for _, item := range items {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					out = append(out, s)
 				}
 			}
+			return out
+		case []string:
+			return append([]string(nil), items...)
+		case string:
+			if items != "" {
+				return []string{items}
+			}
+		}
+	}
+	return nil
+}
+
+func stageAccessLogSettings(value any) (destination, format string) {
+	m, ok := value.(map[string]any)
+	if !ok {
+		return "", ""
+	}
+	for k, v := range m {
+		s, _ := v.(string)
+		switch strings.ToLower(k) {
+		case "destinationarn", "destination":
+			destination = s
+		case "format":
+			format = s
+		}
+	}
+	return destination, format
+}
+
+func applyPatchOpsStage(st *apiStage, params map[string]any) {
+	for _, m := range patchOperations(params) {
+		path, _ := m["path"].(string)
+		value, _ := m["value"].(string)
+		switch {
+		case path == "/description":
+			st.Description = value
+		case path == "/accessLogSettings/destinationArn":
+			st.AccessLoggingDestination = value
+		case path == "/accessLogSettings/format":
+			st.AccessLoggingFormat = value
+		case strings.HasPrefix(path, "/variables/"):
+			key := strings.TrimPrefix(path, "/variables/")
+			if st.Variables == nil {
+				st.Variables = make(map[string]string)
+			}
+			st.Variables[key] = value
 		}
 	}
 }
@@ -902,6 +1068,10 @@ type domainName struct {
 	CertificateARN         string `json:"certificateArn,omitempty"`
 	DistributionDomainName string `json:"distributionDomainName"`
 	EndpointType           string `json:"endpointType"`
+	SecurityPolicy         string `json:"securityPolicy,omitempty"`
+	RoutingMode            string `json:"routingMode,omitempty"`
+	MtlsTrustStoreURI      string `json:"mtlsTruststoreUri,omitempty"`
+	MtlsTrustStoreVersion  string `json:"mtlsTruststoreVersion,omitempty"`
 }
 
 type basePathMapping struct {
@@ -913,21 +1083,25 @@ type basePathMapping struct {
 
 func (p *GatewayProvider) CreateDomainName(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["domainName"].(string)
+	name = normalizeDomainName(name)
 	if name == "" {
 		return nil, model.NewProviderError("BadRequestException", "domainName is required", 400)
 	}
 	certARN, _ := nr.Params["certificateArn"].(string)
 	endpointType := "EDGE"
-	if ep, ok := nr.Params["endpointConfiguration"].(map[string]any); ok {
-		if types, ok := ep["types"].([]any); ok && len(types) > 0 {
-			endpointType, _ = types[0].(string)
-		}
+	if types := paramStringList(nr.Params["endpointConfiguration"], "types"); len(types) > 0 {
+		endpointType = types[0]
 	}
+	mtlsURI, mtlsVersion := domainMutualTLS(nr.Params["mutualTlsAuthentication"])
 	d := domainName{
 		DomainName:             name,
 		CertificateARN:         certARN,
 		DistributionDomainName: randLower(16) + ".cloudfront.net",
 		EndpointType:           endpointType,
+		SecurityPolicy:         strParam(nr.Params, "securityPolicy"),
+		RoutingMode:            strParam(nr.Params, "routingMode"),
+		MtlsTrustStoreURI:      mtlsURI,
+		MtlsTrustStoreVersion:  mtlsVersion,
 	}
 	if err := p.save(ctx, nr.AccountID, nr.Region, rtDomainName, name, d); err != nil {
 		return nil, fmt.Errorf("apigw: create domain: %w", err)
@@ -937,6 +1111,7 @@ func (p *GatewayProvider) CreateDomainName(ctx context.Context, nr *model.Normal
 
 func (p *GatewayProvider) GetDomainName(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["domainName"].(string)
+	name = normalizeDomainName(name)
 	var d domainName
 	if err := p.load(ctx, nr.AccountID, nr.Region, rtDomainName, name, &d); err != nil {
 		return nil, p.notFound(err, "Domain name not found: "+name)
@@ -958,33 +1133,54 @@ func (p *GatewayProvider) GetDomainNames(ctx context.Context, nr *model.Normaliz
 
 func (p *GatewayProvider) UpdateDomainName(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["domainName"].(string)
+	name = normalizeDomainName(name)
 	var d domainName
 	if err := p.load(ctx, nr.AccountID, nr.Region, rtDomainName, name, &d); err != nil {
 		return nil, p.notFound(err, "Domain name not found: "+name)
 	}
-	if ops, ok := nr.Params["patchOperations"].([]any); ok {
-		for _, op := range ops {
-			if m, ok := op.(map[string]any); ok {
-				path, _ := m["path"].(string)
-				value, _ := m["value"].(string)
-				if path == "/certificateArn" {
-					d.CertificateARN = value
-				}
+	if stored := normalizeDomainName(d.DomainName); stored == "" || stored != name {
+		return nil, model.NewProviderError("NotFoundException", "Domain name not found: "+name, 404)
+	}
+	for _, m := range patchOperations(nr.Params) {
+		path, _ := m["path"].(string)
+		value, _ := m["value"].(string)
+		op, _ := m["op"].(string)
+		switch path {
+		case "/certificateArn":
+			d.CertificateARN = value
+		case "/securityPolicy":
+			d.SecurityPolicy = value
+		case "/routingMode":
+			d.RoutingMode = value
+		case "/mutualTlsAuthentication/truststoreUri":
+			d.MtlsTrustStoreURI = value
+		case "/mutualTlsAuthentication/truststoreVersion":
+			d.MtlsTrustStoreVersion = value
+		case "/endpointConfiguration/types/0", "/endpointConfiguration/types":
+			if value != "" {
+				d.EndpointType = value
+			} else if strings.EqualFold(op, "remove") {
+				d.EndpointType = ""
 			}
 		}
 	}
-	_ = p.save(ctx, nr.AccountID, nr.Region, rtDomainName, name, d)
+	d.DomainName = name
+	if err := p.save(ctx, nr.AccountID, nr.Region, rtDomainName, name, d); err != nil {
+		return nil, fmt.Errorf("apigw: update domain: %w", err)
+	}
 	return provider.OK(domainToWire(d)), nil
 }
 
 func (p *GatewayProvider) DeleteDomainName(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["domainName"].(string)
+	name = normalizeDomainName(name)
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDomainName, name)
 	return &model.ProviderResponse{HTTPStatus: 202, Data: map[string]any{}}, nil
 }
 
 func (p *GatewayProvider) CreateBasePathMapping(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	domName, _ := nr.Params["domainName"].(string)
+	domName = normalizeDomainName(domName)
 	basePath, _ := nr.Params["basePath"].(string)
 	if basePath == "" {
 		basePath = "(none)"
@@ -1007,6 +1203,7 @@ func (p *GatewayProvider) CreateBasePathMapping(ctx context.Context, nr *model.N
 
 func (p *GatewayProvider) GetBasePathMapping(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	domName, _ := nr.Params["domainName"].(string)
+	domName = normalizeDomainName(domName)
 	basePath, _ := nr.Params["basePath"].(string)
 	var bpm basePathMapping
 	if err := p.load(ctx, nr.AccountID, nr.Region, rtBasePathMapping, domName+"/"+basePath, &bpm); err != nil {
@@ -1017,6 +1214,7 @@ func (p *GatewayProvider) GetBasePathMapping(ctx context.Context, nr *model.Norm
 
 func (p *GatewayProvider) GetBasePathMappings(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	domName, _ := nr.Params["domainName"].(string)
+	domName = normalizeDomainName(domName)
 	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtBasePathMapping, domName+"/")
 	var items []map[string]any
 	for _, e := range entries {
@@ -1030,18 +1228,53 @@ func (p *GatewayProvider) GetBasePathMappings(ctx context.Context, nr *model.Nor
 
 func (p *GatewayProvider) DeleteBasePathMapping(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	domName, _ := nr.Params["domainName"].(string)
+	domName = normalizeDomainName(domName)
 	basePath, _ := nr.Params["basePath"].(string)
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtBasePathMapping, domName+"/"+basePath)
 	return &model.ProviderResponse{HTTPStatus: 202, Data: map[string]any{}}, nil
 }
 
+func domainMutualTLS(value any) (uri, version string) {
+	m, ok := value.(map[string]any)
+	if !ok {
+		return "", ""
+	}
+	for k, v := range m {
+		s, _ := v.(string)
+		switch strings.ToLower(k) {
+		case "truststoreuri":
+			uri = s
+		case "truststoreversion":
+			version = s
+		}
+	}
+	return uri, version
+}
+
 func domainToWire(d domainName) map[string]any {
-	return map[string]any{
-		"domainName":             d.DomainName,
+	name := normalizeDomainName(d.DomainName)
+	if name == "" {
+		name = d.DomainName
+	}
+	out := map[string]any{
+		"domainName":             name,
 		"certificateArn":         d.CertificateARN,
 		"distributionDomainName": d.DistributionDomainName,
 		"endpointConfiguration":  map[string]any{"types": []string{d.EndpointType}},
 	}
+	if d.SecurityPolicy != "" {
+		out["securityPolicy"] = d.SecurityPolicy
+	}
+	if d.RoutingMode != "" {
+		out["routingMode"] = d.RoutingMode
+	}
+	if d.MtlsTrustStoreURI != "" || d.MtlsTrustStoreVersion != "" {
+		out["mutualTlsAuthentication"] = map[string]any{
+			"truststoreUri":     d.MtlsTrustStoreURI,
+			"truststoreVersion": d.MtlsTrustStoreVersion,
+		}
+	}
+	return out
 }
 
 func bpmToWire(b basePathMapping) map[string]any {

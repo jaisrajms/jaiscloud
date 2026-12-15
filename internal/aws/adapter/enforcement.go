@@ -178,7 +178,9 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 	}
 	if partition := arnPartition(principal.ARN); partition != "" {
 		nr.SetMeta("aws_partition", partition)
+		req.Partition = partition
 	}
+	nr.SetMeta("aws_iam_enforcement", "true")
 	requestID := reqctx.GetRequestID(r.Context())
 	filterInput := authz.FilterInput{
 		Request:   req,

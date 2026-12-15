@@ -1829,6 +1829,18 @@ func hookExecuteAPI(ctx ResourceContext) ([]ResolvedResource, bool) {
 	stage := rawParamString(ctx.Members, "_stageName", "Stage", "stage")
 	method := rawParamString(ctx.Members, "_httpMethod", "HttpMethod", "method")
 	resourcePath := rawParamString(ctx.Members, "_resourcePath", "ResourcePath")
+	if host, path, custom := executeAPICustomDomainInfo(*ctx.Request); custom {
+		if ctx.ExecuteAPIDomainResolver == nil {
+			return nil, true
+		}
+		resolution, err := ctx.ExecuteAPIDomainResolver.ResolveExecuteAPIDomain(ctx.Context, part, account, region, host, path)
+		if err != nil {
+			return nil, true
+		}
+		apiID = resolution.APIID
+		stage = resolution.Stage
+		resourcePath = resolution.ResourcePath
+	}
 	if apiID == "" {
 		return nil, true
 	}

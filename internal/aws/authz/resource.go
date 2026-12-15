@@ -39,6 +39,7 @@ type ResourceContext struct {
 	KinesisStreamResolver      StreamARNResolver
 	DynamoDBStreamResolver     StreamARNResolver
 	StepFunctionsTokenResolver TaskTokenResolver
+	ExecuteAPIDomainResolver   ExecuteAPIDomainResolver
 }
 
 // KMSKeyResolver resolves a KMS key ID, ARN or alias to its key ARN. The KMS
@@ -105,6 +106,31 @@ type StreamARNResolver interface {
 // machine ARN that issued it.
 type TaskTokenResolver interface {
 	ResolveTaskTokenARN(token string) (string, error)
+}
+
+// ServiceResourceConditionResolver resolves service-specific condition keys
+// from stored resource state for an evaluated resource ARN (for example
+// apigateway:Resource/ApiName and apigateway:Resource/ApiKeyRequired). Keys
+// returned are complete condition key names and values. A missing resource
+// returns an empty map without an error; store/parse errors are returned so
+// condition evaluation fails closed.
+type ServiceResourceConditionResolver interface {
+	ResolveResourceConditionKeys(ctx context.Context, req Request, resourceARN, resourceType string) (map[string][]string, error)
+}
+
+// ExecuteAPIDomainResolution is the resolved custom-domain execute-api routing
+// target for one invocation.
+type ExecuteAPIDomainResolution struct {
+	APIID        string
+	Stage        string
+	ResourcePath string
+	DomainARN    string
+}
+
+// ExecuteAPIDomainResolver maps a custom-domain Host and request path to the
+// REST API, stage, resource path and execute-api domain ARN it invokes.
+type ExecuteAPIDomainResolver interface {
+	ResolveExecuteAPIDomain(ctx context.Context, partition, accountID, region, host, path string) (ExecuteAPIDomainResolution, error)
 }
 
 // ResourceHook resolves resource ARNs for a service. Returning handled=false

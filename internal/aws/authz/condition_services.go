@@ -781,11 +781,16 @@ func populateAPIGatewayConditionKeys(req Request, members *Members, set func(str
 	if v := first("httpMethod", "HttpMethod"); v != "" {
 		setIf("apigateway:Request/Method", v)
 	}
+	if v := first("routeAuthorizationType", "RouteAuthorizationType"); v != "" {
+		setIf("apigateway:Request/RouteAuthorizationType", v)
+	} else if v := first("authorizationType"); v != "" {
+		setIf("apigateway:Request/RouteAuthorizationType", v)
+	}
 	if v := first("domainName", "DomainName"); v != "" {
 		if isARN(v) {
 			setIf("apigateway:Request/DomainNameArn", v)
-		} else {
-			setIf("apigateway:Request/DomainNameArn", fmt.Sprintf("arn:%s:apigateway:%s::/domainnames/%s", part, region, v))
+		} else if domain := normalizeRequestCustomDomainHost(v); domain != "" {
+			setIf("apigateway:Request/DomainNameArn", fmt.Sprintf("arn:%s:apigateway:%s::/domainnames/%s", part, region, domain))
 		}
 	}
 	if v := first("accessLogSettings.destinationArn"); v != "" {

@@ -665,6 +665,8 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 			resourcePolicies.RegisterNamespace("ecr", app.ECRP)
 		}
 		if app.APIGWP != nil {
+			authzResolver.ServiceResourceConditionResolver = app.APIGWP
+			authzResolver.ExecuteAPIDomainResolver = app.APIGWP
 			resourcePolicies.RegisterNamespace("apigateway", app.APIGWP)
 		}
 		if app.FirehoseP != nil {

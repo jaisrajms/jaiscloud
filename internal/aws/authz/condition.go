@@ -173,6 +173,14 @@ type ConditionOptions struct {
 	// Resource is the evaluated resource ARN. When set, aws:ResourceAccount is
 	// derived from its account when no explicit ResourceAccount is supplied.
 	Resource string
+	// ResourceType is the resolved IAM resource type for Resource (for example
+	// RestApi or Method).
+	ResourceType string
+	// ServiceResourceConditionResolver resolves stored-resource condition keys
+	// such as apigateway:Resource/* for the evaluated Resource.
+	ServiceResourceConditionResolver ServiceResourceConditionResolver
+	// ExecuteAPIDomainResolver resolves custom-domain execute-api invocations.
+	ExecuteAPIDomainResolver ExecuteAPIDomainResolver
 	// S3ObjectTags/S3BucketTags carry split S3 tag maps for S3 condition keys.
 	S3ObjectTags map[string]string
 	S3BucketTags map[string]string
@@ -492,6 +500,9 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 		populateDynamoDBConditionKeys(members, req, action, set)
 	}
 	populateServiceConditionKeys(req, action, members, set, p, opts)
+	if err := populateStoredResourceConditionKeys(req, action, opts, set); err != nil {
+		return nil, err
+	}
 	return ctx, nil
 }
 
