@@ -649,6 +649,30 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 		if app.LogsP != nil {
 			resourcePolicies.RegisterNamespace("logs", app.LogsP)
 		}
+		if app.ComputeP != nil {
+			resourcePolicies.RegisterNamespace("ec2", app.ComputeP)
+		}
+		if app.ContainerP != nil {
+			resourcePolicies.RegisterNamespace("ecs", app.ContainerP)
+		}
+		if app.GlueP != nil {
+			resourcePolicies.RegisterNamespace("glue", app.GlueP)
+		}
+		if app.ECRP != nil {
+			resourcePolicies.RegisterNamespace("ecr", app.ECRP)
+		}
+		if app.APIGWP != nil {
+			resourcePolicies.RegisterNamespace("apigateway", app.APIGWP)
+		}
+		if app.FirehoseP != nil {
+			resourcePolicies.RegisterNamespace("firehose", app.FirehoseP)
+		}
+		if app.EMRP != nil {
+			resourcePolicies.RegisterNamespace("elasticmapreduce", app.EMRP)
+		}
+		for ns, lookup := range app.AuthzTagProviders {
+			resourcePolicies.RegisterNamespace(ns, lookup)
+		}
 	}
 	enforcement := awsiamauthz.NewFilter(authzResolver)
 	enforcement.ResourcePolicies = resourcePolicies
@@ -771,7 +795,11 @@ type AppContext struct {
 	CacheP         *cacheprovider.CacheProvider
 	DNSP           *dns.DNSProvider
 	StackP         *stackprovider.StackProvider
+	ECRP           *ecrprovider.Provider
 	Sched          *ebscheduler.Scheduler
+	// AuthzTagProviders holds optional provider lookups registered with the
+	// shared authz resource-policy/tag registry by IAM namespace.
+	AuthzTagProviders map[string]any
 	// Start launches the background workers; call it once plugins are loaded.
 	Start func()
 	// SetServiceCallAuthorizer wires the optional in-process service-call
@@ -1189,7 +1217,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(logsProvider).
 		Register(sesP).
 		Register(firehoseP)
-	dnsP, rdsP, cacheP, eksP, elbv2P := registerStatelessProviders(registry, s.resources)
+	dnsP, rdsP, cacheP, eksP, elbv2P, statelessAuthz := registerStatelessProviders(registry, s.resources)
 	// Route53 validates a VPC association against EC2, as AWS does.
 	dnsP.SetVPCValidator(computeP.VPCExists)
 
@@ -1262,46 +1290,48 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	registerCFNHandlers(stackP, seamSet.Invoke)
 
 	return &AppContext{
-		Registry:       registry,
-		StreamStore:    streams,
-		Bus:            bus,
-		KeyStore:       keyStore,
-		SecretStore:    s.secrets,
-		ParamStore:     s.parameters,
-		LambdaResetter: lambdaExec,
-		ESMProvider:    esmProvider,
-		EventsProvider: eventsP,
-		Cleanup:        cleanup,
-		ObjectP:        objectP,
-		CORSLookup:     s3Seam.BucketCORSRules,
-		LambdaCode:     seamSet.LambdaCode(),
-		QueueP:         queueP,
-		LogsP:          logsProvider,
-		SfnP:           sfnP,
-		CWP:            cwP,
-		FuncP:          funcP,
-		FirehoseP:      firehoseP,
-		KinesisP:       kinesisP,
-		SESP:           sesP,
-		ELBv2P:         elbv2P,
-		ComputeP:       computeP,
-		ContainerP:     ecsP,
-		TableP:         tableProvider,
-		NotifP:         notifP,
-		IAMP:           iamP,
-		KeyP:           keyProv,
-		SecretP:        secretProv,
-		ParamP:         paramProv,
-		APIGWP:         apigwP,
-		GlueP:          glueP,
-		EMRP:           emrP,
-		EMRCP:          emrcP,
-		EKSP:           eksP,
-		RDSP:           rdsP,
-		CacheP:         cacheP,
-		DNSP:           dnsP,
-		StackP:         stackP,
-		Sched:          sched,
+		Registry:          registry,
+		StreamStore:       streams,
+		Bus:               bus,
+		KeyStore:          keyStore,
+		SecretStore:       s.secrets,
+		ParamStore:        s.parameters,
+		LambdaResetter:    lambdaExec,
+		ESMProvider:       esmProvider,
+		EventsProvider:    eventsP,
+		Cleanup:           cleanup,
+		ObjectP:           objectP,
+		CORSLookup:        s3Seam.BucketCORSRules,
+		LambdaCode:        seamSet.LambdaCode(),
+		QueueP:            queueP,
+		LogsP:             logsProvider,
+		SfnP:              sfnP,
+		CWP:               cwP,
+		FuncP:             funcP,
+		FirehoseP:         firehoseP,
+		KinesisP:          kinesisP,
+		SESP:              sesP,
+		ELBv2P:            elbv2P,
+		ComputeP:          computeP,
+		ContainerP:        ecsP,
+		TableP:            tableProvider,
+		NotifP:            notifP,
+		IAMP:              iamP,
+		KeyP:              keyProv,
+		SecretP:           secretProv,
+		ParamP:            paramProv,
+		APIGWP:            apigwP,
+		GlueP:             glueP,
+		EMRP:              emrP,
+		EMRCP:             emrcP,
+		EKSP:              eksP,
+		RDSP:              rdsP,
+		CacheP:            cacheP,
+		DNSP:              dnsP,
+		StackP:            stackP,
+		ECRP:              ecrP,
+		AuthzTagProviders: statelessAuthz,
+		Sched:             sched,
 		// Start launches everything that dispatches on its own (event-source pollers,
 		// the Firehose flusher, the EventBridge scheduler, the alarm evaluator and the
 		// Lambda async queue). main calls it after plugins are loaded, so no
@@ -1324,31 +1354,61 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 // Invariant: every provider listed here must have a New(store.ResourceStore)
 // constructor and must NOT require any post-construction Set* calls. If a provider
 // grows cross-service dependencies, move it into buildRegistry with explicit wiring.
-func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider) {
+func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, authzLookups map[string]any) {
 	dnsP = dns.New(res)
 	rdsP = rdsprovider.New(res)
 	cacheP = cacheprovider.New(res)
 	eksP = eksprovider.New(res)
 	elbv2P = elbv2provider.New(res)
+	cognitoP := cognitoprovider.New(res)
+	cognitoIdentityP := cognitoidentityprovider.New(res)
+	acmP := acmprovider.New(res)
+	acmpcaP := acmpcaprovider.New(res)
+	cloudfrontP := cloudfrontprovider.New(res)
+	athenaP := athenaprovider.New(res)
+	redshiftP := redshiftprovider.New(res)
+	redshiftServerlessP := redshiftserverlessprovider.New(res)
+	redshiftDataP := redshiftdataprovider.New(res)
+	backupP := backupprovider.New(res)
+	configP := awsconfigprovider.New(res)
+	resourceGroupsP := resourcegroupsprovider.New(res)
+	taggingP := taggingprovider.New(res)
+	lakeformationP := lakeformationprovider.New(res)
 	reg.Register(dnsP)
 	reg.Register(rdsP)
 	reg.Register(cacheP)
 	reg.Register(eksP)
-	reg.Register(cognitoprovider.New(res))
-	reg.Register(cognitoidentityprovider.New(res))
-	reg.Register(acmprovider.New(res))
-	reg.Register(acmpcaprovider.New(res))
-	reg.Register(cloudfrontprovider.New(res))
-	reg.Register(athenaprovider.New(res))
-	reg.Register(redshiftprovider.New(res))
-	reg.Register(redshiftserverlessprovider.New(res))
-	reg.Register(redshiftdataprovider.New(res))
-	reg.Register(backupprovider.New(res))
+	reg.Register(cognitoP)
+	reg.Register(cognitoIdentityP)
+	reg.Register(acmP)
+	reg.Register(acmpcaP)
+	reg.Register(cloudfrontP)
+	reg.Register(athenaP)
+	reg.Register(redshiftP)
+	reg.Register(redshiftServerlessP)
+	reg.Register(redshiftDataP)
+	reg.Register(backupP)
 	reg.Register(elbv2P)
-	reg.Register(awsconfigprovider.New(res))
-	reg.Register(resourcegroupsprovider.New(res))
-	reg.Register(taggingprovider.New(res))
-	reg.Register(lakeformationprovider.New(res))
+	reg.Register(configP)
+	reg.Register(resourceGroupsP)
+	reg.Register(taggingP)
+	reg.Register(lakeformationP)
+	authzLookups = map[string]any{
+		"rds":                  rdsP,
+		"elasticache":          cacheP,
+		"elasticloadbalancing": elbv2P,
+		"cognito-idp":          cognitoP,
+		"cognito-identity":     cognitoIdentityP,
+		"acm":                  acmP,
+		"acm-pca":              acmpcaP,
+		"cloudfront":           cloudfrontP,
+		"athena":               athenaP,
+		"redshift":             redshiftP,
+		"redshift-serverless":  redshiftServerlessP,
+		"backup":               backupP,
+		"resource-groups":      resourceGroupsP,
+		"route53":              dnsP,
+	}
 	return
 }
 
