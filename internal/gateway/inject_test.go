@@ -144,3 +144,109 @@ func TestGatewayRequestFilterSkippedForAdapterWithoutCapability(t *testing.T) {
 		t.Fatalf("response = %d %q, want the encoded response", rec.Code, rec.Body.String())
 	}
 }
+
+// stubAuthorizerAdapter implements CloudAdapter plus the optional
+// RequestAuthorizer capability.
+type stubAuthorizerAdapter struct {
+	stubFilterAdapter
+	deny          bool
+	seenRaw       *http.Request
+	seenBody      string
+	seenNR        *model.NormalizedRequest
+	decoratedAuth bool
+}
+
+func (a *stubAuthorizerAdapter) AuthorizeRequest(r *http.Request, body []byte, nr *model.NormalizedRequest) *model.ProviderError {
+	a.seenRaw = r
+	a.seenBody = string(body)
+	a.seenNR = nr
+	if !a.deny {
+		return nil
+	}
+	return &model.ProviderError{Code: "AccessDenied", Message: "not authorized", HTTPStatus: http.StatusForbidden}
+}
+
+func (a *stubAuthorizerAdapter) DecorateAuthorizationError(_ *model.NormalizedRequest, _ *model.ProviderError, status int, headers http.Header, body []byte) (int, http.Header, []byte) {
+	a.decoratedAuth = true
+	if headers == nil {
+		headers = http.Header{}
+	}
+	headers.Set("X-Auth-Denied", "1")
+	return status, headers, append(body, []byte("-auth-denied")...)
+}
+
+func TestGatewayRequestAuthorizerDeniesBeforeDispatch(t *testing.T) {
+	adp := &stubAuthorizerAdapter{deny: true}
+	prov := &stubStorageProvider{}
+	s := newFilterServer(adp, prov)
+
+	req := httptest.NewRequest(http.MethodPost, "/storage/v1/b/bkt/o/x?q=1", strings.NewReader("raw-body"))
+	rec := httptest.NewRecorder()
+	s.handleCloudRequest(rec, req)
+
+	if prov.calls != 0 {
+		t.Fatalf("provider must not be dispatched when authorization denies, calls=%d", prov.calls)
+	}
+	if adp.seenRaw != req || adp.seenBody != "raw-body" {
+		t.Fatalf("authorizer did not receive raw request/body: raw=%v body=%q", adp.seenRaw == req, adp.seenBody)
+	}
+	if adp.seenNR == nil || adp.seenNR.Service != "storage" {
+		t.Fatalf("authorizer nr = %+v", adp.seenNR)
+	}
+	if !adp.decoratedAuth {
+		t.Fatal("DecorateAuthorizationError must run for a denied request")
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+	if got := rec.Header().Get("X-Auth-Denied"); got != "1" {
+		t.Fatalf("X-Auth-Denied = %q, want 1", got)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `{"error":true}`) || !strings.Contains(body, "-auth-denied") {
+		t.Fatalf("body = %q, want codec error plus decoration", body)
+	}
+}
+
+func TestGatewayRequestAuthorizerNilAllowsDispatch(t *testing.T) {
+	adp := &stubAuthorizerAdapter{deny: false}
+	prov := &stubStorageProvider{}
+	s := newFilterServer(adp, prov)
+
+	req := httptest.NewRequest(http.MethodPost, "/storage/v1/b/bkt/o/x", strings.NewReader("hello"))
+	rec := httptest.NewRecorder()
+	s.handleCloudRequest(rec, req)
+
+	if prov.calls != 1 {
+		t.Fatalf("provider calls = %d, want 1", prov.calls)
+	}
+	if adp.seenBody != "hello" {
+		t.Fatalf("authorizer body = %q, want hello", adp.seenBody)
+	}
+	if adp.decoratedAuth {
+		t.Fatal("DecorateAuthorizationError must not run when request is allowed")
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `{"ok":true}`) {
+		t.Fatalf("response = %d %q, want encoded response", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGatewayRequestAuthorizerSkippedWithoutCapability(t *testing.T) {
+	adp := &stubBatchAdapter{} // implements CloudAdapter but not RequestAuthorizer
+	prov := &stubStorageProvider{}
+	s := &Server{
+		cfg:          &config.Config{Region: "global", AccountID: "proj", LogLevel: "error"},
+		registry:     provider.NewRegistry().Register(prov),
+		cloudAdapter: adp,
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/storage/v1/b/bkt/o/x", nil)
+	rec := httptest.NewRecorder()
+	s.handleCloudRequest(rec, req)
+
+	if prov.calls != 1 {
+		t.Fatalf("provider calls = %d, want 1 (adapter without authorizer dispatches)", prov.calls)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hooked":true`) {
+		t.Fatalf("response = %d %q, want encoded response", rec.Code, rec.Body.String())
+	}
+}

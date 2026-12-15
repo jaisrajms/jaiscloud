@@ -135,3 +135,63 @@ func TestConfig_HTTPSPortExplicit(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_AWSAuthFlagsDefaultFalse(t *testing.T) {
+	for _, k := range []string{
+		"JAISCLOUD_AWS_VALIDATE_SIGNATURES",
+		"JAISCLOUD_AWS_IAM_ENFORCEMENT",
+		"JAISCLOUD_AWS_IAM_SOFT_MODE",
+	} {
+		t.Setenv(k, "")
+	}
+	cfg, err := config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if cfg.AWSValidateSignatures || cfg.AWSIAMEnforcement || cfg.AWSIAMSoftMode {
+		t.Errorf("AWS auth flags must default false: validate=%v enforcement=%v soft=%v",
+			cfg.AWSValidateSignatures, cfg.AWSIAMEnforcement, cfg.AWSIAMSoftMode)
+	}
+}
+
+func TestConfig_AWSAuthFlagsFromEnv(t *testing.T) {
+	t.Setenv("JAISCLOUD_AWS_VALIDATE_SIGNATURES", "true")
+	t.Setenv("JAISCLOUD_AWS_IAM_ENFORCEMENT", "true")
+	t.Setenv("JAISCLOUD_AWS_IAM_SOFT_MODE", "true")
+	cfg, err := config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if !cfg.AWSValidateSignatures || !cfg.AWSIAMEnforcement || !cfg.AWSIAMSoftMode {
+		t.Errorf("AWS auth flags not read from env: validate=%v enforcement=%v soft=%v",
+			cfg.AWSValidateSignatures, cfg.AWSIAMEnforcement, cfg.AWSIAMSoftMode)
+	}
+	if gcp, err := config.Load(model.CloudGCP); err != nil {
+		t.Fatalf("Load(gcp): %v", err)
+	} else if gcp.AWSValidateSignatures || gcp.AWSIAMEnforcement || gcp.AWSIAMSoftMode {
+		t.Errorf("GCP load must not set AWS auth flags: %+v", gcp)
+	}
+}
+
+func TestConfig_AWSAuthSoftModeRequiresEnforcement(t *testing.T) {
+	for _, k := range []string{
+		"JAISCLOUD_AWS_VALIDATE_SIGNATURES",
+		"JAISCLOUD_AWS_IAM_ENFORCEMENT",
+		"JAISCLOUD_AWS_IAM_SOFT_MODE",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("JAISCLOUD_AWS_IAM_SOFT_MODE", "true")
+	if _, err := config.Load(model.CloudAWS); err == nil {
+		t.Fatal("expected error when aws_iam_soft_mode is set without aws_iam_enforcement")
+	}
+
+	t.Setenv("JAISCLOUD_AWS_IAM_ENFORCEMENT", "true")
+	cfg, err := config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load() with enforcement+soft mode: %v", err)
+	}
+	if !cfg.AWSIAMEnforcement || !cfg.AWSIAMSoftMode {
+		t.Errorf("flags not set: enforcement=%v soft=%v", cfg.AWSIAMEnforcement, cfg.AWSIAMSoftMode)
+	}
+}
