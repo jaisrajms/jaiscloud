@@ -17,9 +17,14 @@ import (
 	"jaiscloud/internal/aws/authz"
 	keyprovider "jaiscloud/internal/aws/key"
 	paramprovider "jaiscloud/internal/aws/parameter"
+	acmpcaprovider "jaiscloud/internal/aws/provider/acmpca"
+	backupprovider "jaiscloud/internal/aws/provider/backup"
+	"jaiscloud/internal/aws/provider/catalog"
+	ecrprovider "jaiscloud/internal/aws/provider/ecr"
 	iamprovider "jaiscloud/internal/aws/provider/iam"
 	objectprovider "jaiscloud/internal/aws/provider/object"
 	secretprovider "jaiscloud/internal/aws/secret"
+	ecrstore "jaiscloud/internal/aws/store/ecr"
 	s3impl "jaiscloud/internal/aws/store/s3"
 	"jaiscloud/internal/aws/sts"
 	"jaiscloud/internal/blobfs"
@@ -37,6 +42,10 @@ type enforcementHarness struct {
 	secretP  *secretprovider.SecretProvider
 	paramP   *paramprovider.ParameterProvider
 	objectP  *objectprovider.ObjectProvider
+	ecrP     *ecrprovider.Provider
+	glueP    *catalog.GlueProvider
+	backupP  *backupprovider.Provider
+	acmpcaP  *acmpcaprovider.Provider
 	rs       store.ResourceStore
 	sessions *sts.MemorySessionStore
 	now      time.Time
@@ -53,7 +62,11 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	keyP := keyprovider.New(keyprovider.NewMemoryKeyStore(), nil, []byte("01234567890123456789012345678901"))
 	secretP := secretprovider.New(secretprovider.NewMemorySecretStore(), keyP.AsKeyEncryptor())
 	paramP := paramprovider.New(paramprovider.NewMemoryParameterStore(), keyP.AsKeyEncryptor())
-	objectP := objectprovider.New(s3impl.NewMemoryS3ObjectMetaStore(), blobfs.NewMemoryBlobStore())
+	objectP := objectprovider.New(s3impl.NewMemoryS3ObjectMetaStore(), blobfs.NewMemoryBlobStore()).WithResourceStore(rs)
+	ecrP := ecrprovider.New(ecrstore.NewMemoryECRStore()).WithResourceStore(rs)
+	glueP := catalog.New(rs)
+	backupP := backupprovider.New(rs)
+	acmpcaP := acmpcaprovider.New(rs)
 	authzResolver, err := authz.NewResolver(nil)
 	if err != nil {
 		t.Fatalf("authz.NewResolver: %v", err)
@@ -71,6 +84,10 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	resourcePolicies.RegisterNamespace("iam", iamP)
 	resourcePolicies.RegisterNamespace("secretsmanager", secretP)
 	resourcePolicies.RegisterNamespace("ssm", paramP)
+	resourcePolicies.RegisterNamespace("ecr", ecrP)
+	resourcePolicies.RegisterNamespace("glue", glueP)
+	resourcePolicies.RegisterNamespace("backup", backupP)
+	resourcePolicies.RegisterNamespace("acm-pca", acmpcaP)
 	filter.ResourcePolicies = resourcePolicies
 	filter.SoftMode = soft
 	filter.Now = func() time.Time { return now }
@@ -88,6 +105,7 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	return &enforcementHarness{
 		adapter: adp, resolver: resolver, filter: filter, iam: iamP,
 		keyP: keyP, secretP: secretP, paramP: paramP, objectP: objectP,
+		ecrP: ecrP, glueP: glueP, backupP: backupP, acmpcaP: acmpcaP,
 		rs: rs, sessions: sessions, now: now,
 	}
 }

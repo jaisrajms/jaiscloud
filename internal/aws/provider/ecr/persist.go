@@ -3,6 +3,7 @@ package ecr
 import (
 	"bytes"
 	"context"
+	"errors"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
@@ -35,26 +36,39 @@ var ecrReadOnly = map[string]bool{
 // Snapshot/Restore already do), so one blob is stored per account under the
 // global region, matching the Logs provider.
 func (p *Provider) ensureLoaded(ctx context.Context, nr *model.NormalizedRequest) {
+	_ = p.ensureLoadedRequired(ctx, nr)
+}
+
+// ensureLoadedRequired is ensureLoaded with store errors propagated so
+// authorization lookups fail closed when the snapshot cannot be read.
+func (p *Provider) ensureLoadedRequired(ctx context.Context, nr *model.NormalizedRequest) error {
 	if p.resources == nil {
-		return
+		return nil
 	}
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
 	if p.loaded {
-		return
+		return nil
 	}
 	// An admin import restores the store directly; do not overwrite it with a
 	// staler ResourceStore snapshot.
 	if empty, err := p.store.IsEmpty(ctx); err == nil && !empty {
 		p.loaded = true
-		return
+		return nil
 	}
-	p.loaded = true
 	e, err := p.resources.Get(ctx, nr.AccountID, store.GlobalRegion, rtECRState, "state")
 	if err != nil {
-		return
+		if errors.Is(err, store.ErrNotFound) {
+			p.loaded = true
+			return nil
+		}
+		return err
 	}
-	_ = p.store.Restore(ctx, bytes.NewReader(e.Data))
+	if err := p.store.RestoreWithScope(ctx, bytes.NewReader(e.Data), nr.AccountID, nr.Region); err != nil {
+		return err
+	}
+	p.loaded = true
+	return nil
 }
 
 // persist writes the current repository metadata snapshot through the

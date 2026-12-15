@@ -899,22 +899,6 @@ func hookGlueSweep(ctx ResourceContext) ([]ResolvedResource, bool) {
 	var out []ResolvedResource
 	add := func(arn, typ string) { addARN(&out, arn, typ, "glue") }
 
-	// Tag/resource-policy APIs carry the resource ARN directly.
-	switch ctx.Operation {
-	case "GetTags", "TagResource", "UntagResource":
-		arn := rawParamString(ctx.Members, "ResourceArn", "resourceArn")
-		if isARN(arn) {
-			add(arn, glueResourceTypeFromARN(arn))
-			return dedupeResources(out), true
-		}
-		return nil, false
-	case "GetResourcePolicy", "PutResourcePolicy", "DeleteResourcePolicy":
-		if arn := rawParamString(ctx.Members, "ResourceArn", "resourceArn"); isARN(arn) {
-			add(arn, glueResourceTypeFromARN(arn))
-			return dedupeResources(out), true
-		}
-	}
-
 	catalogAccount := account
 	if catalogID := strings.TrimSpace(memberValue(ctx, "CatalogId")); catalogID != "" {
 		if isARN(catalogID) {
@@ -924,6 +908,29 @@ func hookGlueSweep(ctx ResourceContext) ([]ResolvedResource, bool) {
 		} else if looksLikeAccountID(catalogID) {
 			catalogAccount = catalogID
 		}
+	}
+
+	// Tag/resource-policy APIs carry the resource ARN directly.
+	switch ctx.Operation {
+	case "GetTags", "TagResource", "UntagResource":
+		arn := rawParamString(ctx.Members, "ResourceArn", "resourceArn")
+		if isARN(arn) {
+			add(arn, glueResourceTypeFromARN(arn))
+			return dedupeResources(out), true
+		}
+		return nil, false
+	case "PutResourcePolicy":
+		// PutResourcePolicy's ResourceArn member is documented as internal-only;
+		// the public operation replaces the account Data Catalog policy.
+		add(fmt.Sprintf("arn:%s:glue:%s:%s:catalog", part, region, catalogAccount), "rootcatalog")
+		return dedupeResources(out), true
+	case "GetResourcePolicy", "DeleteResourcePolicy":
+		if arn := rawParamString(ctx.Members, "ResourceArn", "resourceArn"); isARN(arn) {
+			add(arn, glueResourceTypeFromARN(arn))
+			return dedupeResources(out), true
+		}
+		add(fmt.Sprintf("arn:%s:glue:%s:%s:catalog", part, region, catalogAccount), "rootcatalog")
+		return dedupeResources(out), true
 	}
 	hasType := func(t string) bool {
 		for _, rt := range ctx.Mapping.ResourceTypes {
@@ -2594,6 +2601,9 @@ func hookACMPCA(ctx ResourceContext) ([]ResolvedResource, bool) {
 		return nil, true
 	default:
 		arn := memberValue(ctx, "CertificateAuthorityArn")
+		if arn == "" {
+			arn = memberValue(ctx, "ResourceArn")
+		}
 		if arn == "" {
 			arn = memberValue(ctx, "Arn")
 		}

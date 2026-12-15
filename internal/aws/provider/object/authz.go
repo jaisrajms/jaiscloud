@@ -225,12 +225,49 @@ func validateS3BucketPolicy(raw string) error {
 // statements using their S3 action semantics; public access block settings
 // (IgnorePublicAcls, RestrictPublicBuckets) are honored for access evaluation.
 func (p *ObjectProvider) PoliciesFor(ctx context.Context, req authzpolicy.Request) ([]authzpolicy.Policy, error) {
+	if p == nil {
+		return nil, nil
+	}
+	if account, region, name, ok := parseS3AccessPointARN(req.Resource); ok {
+		apPolicies, err := p.accessPointPolicies(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		key, isObject := s3AccessPointObjectKey(req.Resource)
+		if !isObject {
+			return apPolicies, nil
+		}
+		// Requests through an access point are governed by both the access
+		// point policy and the underlying bucket policy.
+		ap, found, err := p.storedAccessPoint(ctx, account, region, name)
+		if err != nil {
+			return nil, err
+		}
+		if !found || ap.Bucket == "" {
+			return apPolicies, nil
+		}
+		bucketPolicies, err := p.bucketPoliciesForRequest(ctx, req, ap.Bucket, key)
+		if err != nil {
+			return nil, err
+		}
+		return append(apPolicies, bucketPolicies...), nil
+	}
+	return p.bucketPoliciesForRequest(ctx, req, "", "")
+}
+
+// bucketPoliciesForRequest evaluates the bucket policy, bucket ACL and object
+// ACL for the bucket/key named by req (or the explicitly supplied bucket/key
+// when an access point ARN names the underlying bucket).
+func (p *ObjectProvider) bucketPoliciesForRequest(ctx context.Context, req authzpolicy.Request, bucket, key string) ([]authzpolicy.Policy, error) {
 	if p == nil || p.meta == nil {
 		return nil, nil
 	}
-	bucket, key, ok := s3BucketFromResource(req.Resource)
-	if !ok {
-		return nil, nil
+	if bucket == "" {
+		var ok bool
+		bucket, key, ok = s3BucketFromResource(req.Resource)
+		if !ok {
+			return nil, nil
+		}
 	}
 	meta, err := p.meta.GetBucket(ctx, bucket)
 	if err != nil {

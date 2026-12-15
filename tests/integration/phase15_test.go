@@ -820,7 +820,7 @@ func TestS3AccessPoints_CRUD(t *testing.T) {
 	}
 
 	// Put access point policy
-	policy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}]}`
+	policy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"000000000000"},"Action":"s3:GetObject","Resource":"*"}]}`
 	_, err = s3ctrl.PutAccessPointPolicy(ctx, &awss3control.PutAccessPointPolicyInput{
 		AccountId: aws.String(accountID),
 		Name:      aws.String("my-ap"),
