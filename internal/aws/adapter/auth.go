@@ -126,6 +126,40 @@ func authErrorToProviderError(aerr *auth.Error, service string, r *http.Request)
 		}
 		return signatureMismatchError(message, proto)
 
+	case auth.KindPayloadMismatch:
+		if proto == protoS3 {
+			return model.NewProviderError("XAmzContentSHA256Mismatch",
+				"The provided 'x-amz-content-sha256' header does not match what was computed.", http.StatusBadRequest)
+		}
+		return signatureMismatchError(message, proto)
+
+	case auth.KindChecksumMismatch:
+		if proto == protoS3 {
+			return model.NewProviderError("BadDigest", message, http.StatusBadRequest)
+		}
+		return signatureMismatchError(message, proto)
+
+	case auth.KindIncompleteBody:
+		if proto == protoS3 {
+			return model.NewProviderError("IncompleteBody", message, http.StatusBadRequest)
+		}
+		return model.NewProviderError("IncompleteSignature", message, http.StatusBadRequest)
+
+	case auth.KindAccessDenied:
+		return model.NewProviderError("AccessDenied", message, http.StatusForbidden)
+
+	case auth.KindEntityTooSmall:
+		if proto == protoS3 {
+			return model.NewProviderError("EntityTooSmall", message, http.StatusBadRequest)
+		}
+		return model.NewProviderError("InvalidParameterValue", message, http.StatusBadRequest)
+
+	case auth.KindEntityTooLarge:
+		if proto == protoS3 {
+			return model.NewProviderError("EntityTooLarge", message, http.StatusBadRequest)
+		}
+		return model.NewProviderError("InvalidParameterValue", message, http.StatusBadRequest)
+
 	default:
 		if proto == protoEC2 {
 			return model.NewProviderError("SignatureDoesNotMatch", message, http.StatusForbidden)

@@ -97,7 +97,7 @@ func (p *ObjectProvider) UploadPart(ctx context.Context, nr *model.NormalizedReq
 		etagVal, crc32Val, _, size, err = p.writeChecksums(ctx, bucket+"/__parts__", partKey, bodyReader(nr), "")
 		_ = crc32Val
 		if err != nil {
-			return nil, err
+			return nil, unwrapProviderError(err)
 		}
 	} else {
 		body, _ := nr.Params["_body"].([]byte)

@@ -103,9 +103,10 @@ Both the `Authorization: AWS4-HMAC-SHA256` header form and SigV4 presigned
 query strings are verified:
 
 - the canonical URI is deterministic per service: S3 signs the wire path as
-  sent without a second encoding, while the other services URI-encode each
-  wire path segment once more, matching the AWS signers. A signature for one
-  encoded path cannot be replayed against another;
+  sent without a second encoding, normalization, or dot-segment collapsing,
+  while the other services URI-encode each wire path segment once more,
+  matching the AWS signers. A signature for one encoded path cannot be
+  replayed against another;
 - canonical query string, signed headers, and payload hash are checked along
   with the required `host` header and every present `x-amz-*` header (which
   must be covered by `SignedHeaders`);
@@ -113,7 +114,9 @@ query strings are verified:
   `x-amz-content-sha256` value is an explicit AWS payload marker
   (`UNSIGNED-PAYLOAD` or a known `STREAMING-AWS4-*` /
   `STREAMING-UNSIGNED-PAYLOAD-TRAILER` marker). Arbitrary non-hex values such
-  as `foo` are refused;
+  as `foo` are refused. For S3, a signed hex `x-amz-content-sha256` is verified
+  against the payload separately so a body mismatch is reported as
+  `XAmzContentSHA256Mismatch` rather than `SignatureDoesNotMatch`;
 - the credential scope must be
   `<access-key>/<date>/<region>/<service>/aws4_request`, with the scope date
   matching `X-Amz-Date`/`Date`, the scope service matching the routed service,
@@ -132,13 +135,73 @@ query strings are verified:
 - signature and session-token comparisons are constant time;
 - SigV4a (`AWS4-ECDSA-P256-SHA256`) is refused explicitly as unsupported.
 
+### S3 presigned URLs and POST uploads
+
+S3 presigned URLs (GET, PUT, and other object operations) are verified from
+the query-string credential scope, signed headers, expiration, and
+`X-Amz-Security-Token` when present; unsigned payloads use
+`UNSIGNED-PAYLOAD` and do not require reading the upload body. The signature
+bound to the raw wire path cannot be replayed against another path.
+
+S3 browser POST uploads (`multipart/form-data`) carry their credentials in
+form fields. When signature validation is enabled, the S3 codec streams the
+multipart form: it reads only the fields and the file part header, then the
+authentication hook verifies the `x-amz-credential`, `x-amz-algorithm`,
+`x-amz-date`, session token, policy document signature, policy expiration, and
+policy conditions (`eq`, `starts-with`, and `content-length-range`) before the
+file body is consumed or stored. A known `Content-Length` gives the file size
+before streaming and enforces content-length-range without buffering; unknown
+lengths are bounded while streaming. The form must cover every submitted field
+in policy conditions (excluding `file`, `policy`, the `x-amz-*` signing
+fields, and `x-ignore-*` fields), and malformed or incomplete policies fail
+closed. Forms carrying policy or signing fields without a complete valid SigV4
+POST are refused rather than treated as anonymous; unsupported SigV2/SigV4a
+signing fields are refused. An unsigned form with no signing fields passes
+through to authorization. `${filename}` is expanded to the uploaded file's
+basename, duplicate form fields are comma-joined, the file part must be single
+and last, and standard form fields (`acl`, tagging, cache/response headers,
+storage class, website redirect, metadata, SSE, and object-lock fields) are
+stored and returned like PutObject headers. Policy failure returns an S3 XML
+`AccessDenied` envelope; a content-length range failure returns
+`EntityTooSmall` or `EntityTooLarge`. Authorization (bucket policies and ACLs)
+remains a separate enforcement stage.
+
+### S3 streaming uploads
+
 Ordinary S3 streaming PUTs (non-chunked `PutObject`/`UploadPart`, including
 chunked-transfer requests with unknown `Content-Length`) are authenticated
 from the signed declared `x-amz-content-sha256` payload hash (or
 `UNSIGNED-PAYLOAD`) without consuming `r.Body`; an ordinary streaming upload
-without a signed declared payload hash fails closed. True `aws-chunked` /
-`STREAMING-*` chunk-signature uploads are deferred to the dedicated S3
-signature verifier, which owns chunk and body verification.
+without a signed declared payload hash fails closed. When the declared value
+is a hex digest, the S3 authentication hook wraps `r.Body` with a streaming
+hash verifier, so a body that does not match the signed digest is rejected
+with `XAmzContentSHA256Mismatch` while the blob still streams without full
+buffering.
+
+True `aws-chunked` uploads are verified in place before the provider reads
+`nr.Raw.Body` (for streaming PutObject/UploadPart) or before the codec parses a
+buffered XML-body request, without buffering the whole object:
+
+- `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` and
+  `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` verify the seed request
+  signature, each chunk's chained `chunk-signature`, the final zero-length
+  chunk signature, and (for the trailer variant) `x-amz-trailer-signature`;
+- `STREAMING-UNSIGNED-PAYLOAD-TRAILER` verifies the seed signature, the
+  declared trailing checksum (`CRC32`, `CRC32C`, `CRC64NVME`, `SHA1`, or
+  `SHA256`), and the decoded content length;
+- when `Content-Encoding: aws-chunked` is combined with a signed hex
+  `x-amz-content-sha256`, the framing is decoded strictly and the decoded
+  payload is verified against the signed digest; malformed framing or a
+  mismatch is rejected, so adding the header cannot bypass payload validation;
+- malformed or truncated framing (including transport
+  `io.ErrUnexpectedEOF`/short Content-Length reads) or a decoded length
+  mismatch returns `IncompleteBody`, a bad chunk/trailer signature returns
+  `SignatureDoesNotMatch`, and a bad trailing checksum returns `BadDigest`.
+
+Chunks are streamed as they are decoded; only a fixed-size read buffer and
+per-chunk/trailer checksum state are retained. Anonymous/public requests pass
+through authentication unchanged, and existing public bucket behavior is
+preserved.
 
 ### Authentication failure envelopes
 
@@ -147,7 +210,7 @@ signature verifier, which owns chunk and body verification.
 | Query / REST-XML | `403 InvalidClientTokenId` | `403 InvalidClientTokenId` | `403 ExpiredTokenException` | `403 SignatureDoesNotMatch` | `400 IncompleteSignature` |
 | JSON / REST-JSON | `403 UnrecognizedClientException` | `403 UnrecognizedClientException` | `403 ExpiredTokenException` | `403 InvalidSignatureException` | `400 IncompleteSignatureException` |
 | EC2 Query | `401 AuthFailure` | `401 AuthFailure` | `400 RequestExpired` | `403 SignatureDoesNotMatch` (clock skew/expiry: `400 RequestExpired`) | `400 IncompleteSignature` |
-| S3 XML | `403 InvalidAccessKeyId` | `400 InvalidToken` | `400 ExpiredToken` | `403 SignatureDoesNotMatch`; presigned expiry `403 AccessDenied`, clock skew `403 RequestTimeTooSkewed` | `400 IncompleteSignature` |
+| S3 XML | `403 InvalidAccessKeyId` | `400 InvalidToken` | `400 ExpiredToken` | `403 SignatureDoesNotMatch`; presigned expiry `403 AccessDenied`, clock skew `403 RequestTimeTooSkewed`, payload mismatch `400 XAmzContentSHA256Mismatch`, checksum mismatch `400 BadDigest` | `400 IncompleteSignature` / `400 IncompleteBody` |
 
 Failures are logged with the service, reason, sanitized access key ID, method,
 and path; secrets, session tokens, signatures, and presigned query strings are
@@ -158,8 +221,10 @@ never logged. Log values are truncated on UTF-8 boundaries.
 The configuration flags, pre-dispatch raw-request authorizer hook, startup
 banner, credential resolver (IAM access keys, persisted STS sessions, and the
 `test` root stand-in), SigV4 header/query verification, STS session persistence
-(memory snapshots and PostgreSQL), and S3 ordinary streaming-PUT credential
-authentication are implemented in this slice. IAM policy evaluation and true
-S3 `aws-chunked` / `STREAMING-*` chunk-signature verification are follow-up
-implementation sessions. Real AWS documentation and SDK wire behavior are
-authoritative where service behavior or error shapes are specified.
+(memory snapshots and PostgreSQL), and full S3 signature verification
+(header, presigned URL, presigned POST, ordinary streaming PUT payload
+integrity, and `aws-chunked` chunk/trailer verification) are implemented.
+IAM policy evaluation and S3 authorization (bucket policies and ACLs) are
+follow-up implementation sessions. Real AWS documentation and SDK wire
+behavior are authoritative where service behavior or error shapes are
+specified.
