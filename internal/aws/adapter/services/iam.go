@@ -551,6 +551,9 @@ func buildIAMResult(action string, data map[string]any) string {
 		sb.WriteString(xmlTag("Audience", str(data["Audience"])))
 		sb.WriteString(xmlTag("NameQualifier", str(data["NameQualifier"])))
 		sb.WriteString(xmlTag("PackedPolicySize", str(data["PackedPolicySize"])))
+		if sourceIdentity, ok := data["SourceIdentity"].(string); ok && sourceIdentity != "" {
+			sb.WriteString(xmlTag("SourceIdentity", sourceIdentity))
+		}
 	case "DecodeAuthorizationMessage":
 		sb.WriteString(xmlTag("DecodedMessage", str(data["DecodedMessage"])))
 	case "GetAccessKeyInfo":

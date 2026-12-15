@@ -759,9 +759,13 @@ the authorization filter:
   issuer-host:claim), IpAddress/NotIpAddress conditions, and basic SAML
   assertion keys are supported. Under trust enforcement OIDC requires
   configured issuer/JWKS verification and rejects malformed/unverifiable or
-  missing-exp tokens; unsigned SAML assertions are rejected as unsupported
-  (default-off keeps legacy behavior). Federated principal matching uses only
-  provider ARN/issuer host candidates (partition-aware), not token audiences.
+  missing-exp tokens; SAML assertions are signature- and claims-verified
+  against configured provider trust anchors and reject unsigned, malformed,
+  signature-invalid, wrong-issuer/audience/recipient, expired and not-yet-valid
+  assertions fail-closed (default-off keeps legacy behavior; see "SAML assertion
+  signature and claims verification (IAM21)" below). Federated principal
+  matching uses only provider ARN/issuer host candidates (partition-aware), not
+  token audiences.
   STS trust enforcement defaults off and is enabled with IAM enforcement
   (`SetEnforceTrustPolicies`/`SetTrustPolicyResolver`); soft mode
   (`SetTrustPolicySoftMode`) logs denials and allows the request instead of
@@ -852,6 +856,146 @@ control-plane persistence (`iam_virtual_mfa_devices` in the shared
   keys, and the FIDO-only `GetMFADevice` API are not modeled. With auth flags
   off, all existing requests remain byte-for-byte unchanged; explicit bad MFA
   parameters continue to fail closed rather than being ignored.
+
+### SAML assertion signature and claims verification (IAM21)
+
+With `--aws-iam-enforcement` enabled (trust enforcement on), `sts:AssumeRoleWithSAML`
+verifies the presented assertion before minting credentials. The request must
+name a valid `PrincipalArn` (`arn:<partition>:iam::<account>:saml-provider/<name>`)
+whose trust anchor is configured; an unconfigured or mismatched provider fails
+closed with HTTP 400 `InvalidIdentityToken`. With enforcement off the existing
+permissive SAML handling is unchanged and no trust anchor is required.
+
+**Provider trust configuration.** IAM SAML provider management APIs
+(`CreateSAMLProvider` and related operations) are not modelled in this
+emulator, so SAML provider trust anchors are supplied explicitly, matching the
+existing STS OIDC issuer configuration approach:
+
+- configuration/viper key `saml_providers`, environment variable
+  `JAISCLOUD_SAML_PROVIDERS`;
+- comma-separated `providerArn=<value>` entries, where `<value>` is:
+  - a SAML 2.0 IdP metadata XML document (raw or base64-encoded) whose
+    `EntityDescriptor/@entityID` is the expected issuer and whose signing
+    `KeyDescriptor` `X509Certificate` is the trusted signing certificate; or
+  - `<issuer>|<certificate>`, where the certificate is PEM, base64-encoded PEM,
+    or base64-encoded DER (multiple PEM certificate blocks are accepted as a
+    rollover set).
+- Raw metadata XML values may contain commas: the parser terminates a raw XML
+  value at the closing tag of its root element, then expects a comma or the
+  end of the variable, so commas inside attributes, comments and text are
+  preserved. (Base64 metadata or `<issuer>|<certificate>` entries remain
+  comma-free.)
+- Example:
+  `JAISCLOUD_SAML_PROVIDERS=arn:aws:iam::123456789012:saml-provider/corp=<base64 metadata>`.
+
+Malformed entries (missing `=`, empty provider ARN/value, duplicate provider
+ARN, trailing/empty separators, unterminated XML) and invalid certificates or
+metadata are startup errors rather than silently ignored entries. Config is
+AWS-only; GCP and Azure configuration is unaffected.
+
+**Supported SAML/XML profile.** The `SAMLAssertion` input is base64-encoded XML
+(raw XML is also accepted) that is either a SAML 2.0 `Assertion` or a
+`Response` containing exactly one `Assertion`. The document must contain
+exactly one enveloped `ds:Signature` (direct child of the assertion, or direct
+child of a `Response` signing the response). The signature must contain one
+`SignedInfo`, one `Reference`, one `SignatureMethod`, one `DigestMethod` and one
+`SignatureValue`, with `Reference` naming the signed element's unique `ID`
+(duplicate IDs, multiple assertions, and multiple signatures are rejected).
+Supported XML Signature algorithms are RSA-SHA256/RSA-SHA384/RSA-SHA512 (and
+legacy RSA-SHA1) with SHA-256/SHA-384/SHA-512 (and legacy SHA-1) digests,
+exclusive canonicalization (with or without comments) and the
+`enveloped-signature` transform; XPath/inclusive reference transforms and
+unknown algorithms are rejected. Verification uses the configured provider
+certificate(s); embedded `KeyInfo` is not trusted. Configured signing
+certificates are checked against the emulator clock (`NotBefore`/`NotAfter`)
+and require the `DigitalSignature` key usage when a `KeyUsage` extension is
+present. RSA-SHA1/SHA-1 remain accepted only for compatibility with legacy
+providers; SHA-256/SHA-384/SHA-512 are recommended and SHA-1 signatures are
+cryptographically weak against collision attacks.
+
+The XML tokenizer is `encoding/xml` in raw-token mode with strict syntax and
+explicit limits (2 MiB document, 64 nesting depth, 20,000 nodes, 128 attributes
+per element). DTD/DOCTYPE directives, custom entity declarations/expansion,
+and processing instructions are rejected before parsing, so "billion laughs"
+style entity expansion cannot occur.
+
+**Validated claims.**
+
+- `Issuer` equals the configured provider entity ID (and a `Response` issuer,
+  when present, must match the assertion issuer).
+- `Conditions/@NotOnOrAfter` is required and must be in the future relative to
+  the emulator clock; `Conditions/@NotBefore`, when present, must not be in the
+  future and must precede `NotOnOrAfter`.
+- Every `AudienceRestriction` must contain an audience accepted for the
+  provider ARN's partition; unknown partitions fail closed. Partition values:
+  - `aws`: `https://signin.aws.amazon.com/saml` or `urn:amazon:webservices`;
+  - `aws-us-gov`: `https://signin.amazonaws-us-gov.com/saml` or
+    `urn:amazon:webservices:govcloud`;
+  - `aws-cn`: `https://signin.amazonaws.cn/saml`;
+  - `aws-iso`: `https://signin.c2shome.ic.gov/saml`;
+  - `aws-iso-b`: `https://signin.sc2shome.sgov.gov/saml`;
+  - `aws-iso-e`/`aws-iso-f`: the commercial sign-in URL/URN (documented
+    fallback where no partition sign-on URL is published);
+  - `aws-eusc`: `urn:amazon:webservices`.
+- `Subject/NameID` is required; its `Format` must be absent or a SAML NameID
+  format URI, and a `urn:oasis:names:tc:SAML:2.0:nameid-format:` (or SAML 1.1
+  `urn:oasis:names:tc:SAML:1.1:nameid-format:`) prefix is stripped for
+  `SubjectType`/`saml:sub_type` (`persistent`, `transient`, etc.; absent
+  defaults to `persistent`). At least one bearer `SubjectConfirmation` must
+  carry a `SubjectConfirmationData` with a `Recipient` accepted for the
+  provider ARN's partition and a future `NotOnOrAfter` (and a valid
+  `NotBefore` when present). Accepted recipients:
+  - `aws`: `https://signin.aws.amazon.com/saml` and regional
+    `https://<aws-region>.signin.aws.amazon.com/saml` or
+    `.../saml/acs/<provider-id>`;
+  - `aws-us-gov`: `https://signin.amazonaws-us-gov.com/saml`;
+  - `aws-cn`: `https://signin.amazonaws.cn/saml`;
+  - `aws-iso`: `https://signin.c2shome.ic.gov/saml`;
+  - `aws-iso-b`: `https://signin.sc2shome.sgov.gov/saml`;
+  - `aws-iso-e`/`aws-iso-f`: `https://signin.aws.amazon.com/saml`;
+  - `aws-eusc`: `https://eusc-<region>.signin.amazonaws-eusc.eu/saml` or
+    `.../saml/acs/<provider-id>`;
+  - unknown partitions fail closed. A correct audience/recipient for a
+    different partition is rejected.
+- Unsigned, malformed, tampered, expired, not-yet-valid, wrong-key,
+  wrong-issuer, wrong-audience and wrong-recipient assertions all fail closed
+  with HTTP 400 `InvalidIdentityToken` and mint no session. In soft mode
+  (`--aws-iam-soft-mode`) verification failures are logged and allowed through,
+  consistent with trust-policy soft mode. Soft mode logs the reason without
+  including assertion contents or secrets.
+
+**Condition keys and attributes.** The verified assertion populates the AWS
+trust condition keys `saml:sub`, `saml:name`, `saml:iss`, `saml:aud` (the
+SubjectConfirmationData `Recipient` endpoint), `saml:namequalifier`
+(`BASE64(SHA1(Issuer + AccountID + "/" + SAMLProviderFriendlyName))`), and
+`saml:sub_type` (stripped NameID Format, defaulting to `persistent`), plus
+every `AttributeStatement/Attribute/@Name` value as `saml:<Name>` (the first
+value is exposed for the condition context). In addition:
+
+- `https://aws.amazon.com/SAML/Attributes/RoleSessionName` names the session
+  (validated against `[a-zA-Z_0-9+=,.@-]{2,64}`) and feeds
+  `sts:RoleSessionName`; without it the session name defaults to `saml-session`.
+- `https://aws.amazon.com/SAML/Attributes/SourceIdentity` sets the session
+  source identity, appears in the response `<SourceIdentity>`, populates
+  `sts:SourceIdentity`, and requires the trust policy to allow
+  `sts:SetSourceIdentity`. It must be a single value of 2-256 characters from
+  `[a-zA-Z_0-9+=,.@-]` and must not use the reserved `aws:` prefix; invalid
+  values fail with `InvalidIdentityToken`.
+- `https://aws.amazon.com/SAML/Attributes/PrincipalTag:<Key>` values become
+  session tags (each requiring exactly one `AttributeValue`) and trust-policy
+  request-tag context (`aws:RequestTag/<Key>`, `aws:TagKeys`), requiring the
+  trust policy to allow `sts:TagSession` when tags are present.
+- `https://aws.amazon.com/SAML/Attributes/TransitiveTagKeys` values select
+  which session tags are stored as transitive.
+- The response returns verified `Subject`, `SubjectType`, `Issuer`, `Audience`
+  (the accepted SubjectConfirmationData `Recipient` value, matching
+  `saml:aud`) and `NameQualifier`, and minted credential expiration is capped
+  at the assertion's `Conditions/@NotOnOrAfter`.
+
+The AWS `Role` attribute is not used for automatic role discovery; the request
+`RoleArn`/`PrincipalArn` select the role and trust policy evaluates the
+federated provider principal. Encrypted assertions and signed assertion
+attribute mappings beyond the keys above remain deferred.
 
 ## Enforcement filter (IAM7)
 
@@ -1619,8 +1763,15 @@ not be read as covering them:
   the FIDO-only `GetMFADevice` API are not modeled; the QR PNG is a valid
   deterministic image carrying the otpauth URI rather than a scannable QR
   encoder. Federated trust enforcement uses configured OIDC issuer/JWKS
-  verification and rejects unsigned SAML assertions; it is not a general
+  verification and configured SAML provider trust anchors (signature and
+  claims verification for `AssumeRoleWithSAML`); it is not a general
   JWT/OIDC/SAML federation implementation beyond existing STS behavior.
+- **IAM SAML provider management APIs and encrypted assertions are deferred.**
+  SAML providers are configured via `JAISCLOUD_SAML_PROVIDERS`/`saml_providers`
+  rather than IAM `CreateSAMLProvider`/`GetSAMLProvider`/`ListSAMLProviders`/
+  `UpdateSAMLProvider`/`DeleteSAMLProvider`/tag APIs. Encrypted assertions,
+  XML Signature XPath transforms, and automatic Role-attribute discovery from
+  the assertion are not modelled.
 - **Resource-policy providers exist for S3 buckets and access points, ECR
   repository/registry policies, AWS Backup vaults, ACM Private CA certificate
   authorities, Glue Data Catalog policies, SQS, SNS, KMS, Secrets Manager, SSM
