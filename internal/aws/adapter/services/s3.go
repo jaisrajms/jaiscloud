@@ -1,12 +1,14 @@
 package services
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -110,10 +112,17 @@ func (c *S3Codec) extractVirtualHostedBucket(host string) string {
 
 func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest, error) {
 	// Decode AWS chunked body so ETag/checksum are computed over actual content.
-	if strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "aws-chunked") ||
-		strings.HasPrefix(r.Header.Get("x-amz-content-sha256"), "STREAMING-") ||
-		r.Header.Get("x-amz-decoded-content-length") != "" {
-		body = decodeAWSChunked(body)
+	// A streaming body (nil here) is decoded by the provider/verifier; a
+	// buffered body already verified and decoded by the adapter is left alone.
+	if body != nil && !S3BodyDecoded(r) &&
+		(strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "aws-chunked") ||
+			strings.HasPrefix(r.Header.Get("x-amz-content-sha256"), "STREAMING-") ||
+			r.Header.Get("x-amz-decoded-content-length") != "") {
+		decoded, err := decodeAWSChunkedStrict(body)
+		if err != nil {
+			return nil, err
+		}
+		body = decoded
 	}
 
 	var bucket, key string
@@ -145,7 +154,7 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 		}
 	}
 
-	action := s3DetectAction(r.Method, bucket, key, query, r.Header)
+	action := s3DetectAction(r.Method, bucket, key, query, r.Header, S3PostObjectRequest(r))
 
 	// A bucket-level sub-resource (for example "?policy") needs a bucket. When
 	// the host is not a configured virtual-host base the path-style branch
@@ -158,6 +167,9 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	if action == "InvalidRequest" {
 		return nil, model.NewProviderError("InvalidRequest",
 			fmt.Sprintf("Unsupported S3 Control request path %q", r.URL.Path), http.StatusBadRequest)
+	}
+	if action == "PostObject" {
+		return c.decodePostObject(r, bucket, body)
 	}
 
 	// The gateway skips io.ReadAll for streaming uploads (PutObject/UploadPart) so
@@ -446,6 +458,74 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	}, nil
 }
 
+// decodePostObject parses an S3 browser POST (multipart/form-data) into a
+// PutObject-compatible streaming request. Only the small form fields and the
+// file part header are read here; the file body remains streaming in r.Body for
+// the provider after the adapter verifies the policy and fields.
+func (c *S3Codec) decodePostObject(r *http.Request, bucket string, body []byte) (*model.NormalizedRequest, error) {
+	_, mediaParams, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return nil, model.NewProviderError("InvalidArgument",
+			"Could not determine multipart boundary from Content-Type.", http.StatusBadRequest)
+	}
+	boundary := mediaParams["boundary"]
+	if boundary == "" {
+		return nil, model.NewProviderError("InvalidArgument",
+			"Could not determine multipart boundary from Content-Type.", http.StatusBadRequest)
+	}
+	var source io.Reader
+	contentLength := int64(-1)
+	closer := io.Closer(r.Body)
+	if body != nil {
+		source = bytes.NewReader(body)
+		contentLength = int64(len(body))
+	} else {
+		if r.Body == nil {
+			return nil, model.NewProviderError("IncompleteBody",
+				"You did not provide the number of bytes specified by the Content-Length HTTP header.", http.StatusBadRequest)
+		}
+		source = r.Body
+		contentLength = r.ContentLength
+	}
+	parsed, err := parseS3PostMultipart(source, contentLength, boundary, closer)
+	if err != nil {
+		abandonS3PostRequestBody(r)
+		return nil, err
+	}
+	expandS3PostFilename(parsed.fields, parsed.filename)
+	key := parsed.fields["key"]
+	if key == "" {
+		_ = parsed.file.Close()
+		abandonS3PostRequestBody(r)
+		return nil, model.NewProviderError("InvalidArgument",
+			"Bucket POST must contain a field named 'key'.", http.StatusBadRequest)
+	}
+	contentType := parsed.fields["content-type"]
+	if contentType == "" {
+		contentType = parsed.fileContentType
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	r.Body = parsed.file
+	params := map[string]any{
+		"_bucket":                 bucket,
+		"_key":                    key,
+		"_content_type":           contentType,
+		"_streaming":              true,
+		"_s3_post_fields":         parsed.fields,
+		"_s3_post_content_length": parsed.fileSize,
+		"_s3_post_file_reader":    parsed.file,
+	}
+	applyS3PostFields(params, parsed.fields)
+	return &model.NormalizedRequest{
+		Service: "s3",
+		Action:  "PostObject",
+		Params:  params,
+		Raw:     r,
+	}, nil
+}
+
 // isValidBucketName enforces AWS S3 bucket naming rules:
 // 3–63 chars, lowercase alphanumeric/hyphens/dots, no leading/trailing hyphens or dots, no "..".
 func isValidBucketName(name string) bool {
@@ -487,7 +567,7 @@ func s3IsListBucketsRequest(method, key string, query url.Values) bool {
 	return true
 }
 
-func s3DetectAction(method, bucket, key string, query url.Values, headers http.Header) string {
+func s3DetectAction(method, bucket, key string, query url.Values, headers http.Header, allowPostObject bool) string {
 	hasCopySource := headers.Get("X-Amz-Copy-Source") != ""
 
 	if bucket == "" {
@@ -680,6 +760,11 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 			if query.Has("delete") {
 				return "DeleteObjects"
 			}
+			if allowPostObject &&
+				strings.HasPrefix(strings.ToLower(headers.Get("Content-Type")), "multipart/form-data") &&
+				!query.Has("uploads") {
+				return "PostObject"
+			}
 		}
 		return "ListObjectsV1"
 	}
@@ -753,6 +838,34 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 // ─── Encode ───────────────────────────────────────────────────────────────────
 
 func (c *S3Codec) Encode(nr *model.NormalizedRequest, resp *model.ProviderResponse) (int, http.Header, []byte) {
+	// Browser POST Object success response.
+	if nr.Action == "PostObject" {
+		h := http.Header{}
+		if etag, ok := resp.Data["ETag"].(string); ok {
+			h.Set("ETag", etag)
+		}
+		s3EmitVersionSSEHeaders(h, resp.Data)
+		status := 204
+		if s, ok := resp.Data["_post_status"].(int); ok {
+			status = s
+		}
+		if loc, ok := resp.Data["_post_redirect"].(string); ok && loc != "" {
+			h.Set("Location", loc)
+		}
+		if status == 201 {
+			h.Set("Content-Type", "application/xml")
+			body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>`+
+				`<PostResponse xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`+
+				`<Location>%s</Location><Bucket>%s</Bucket><Key>%s</Key><ETag>%s</ETag>`+
+				`</PostResponse>`,
+				xmlEscape(str(resp.Data["_post_location"])),
+				xmlEscape(str(resp.Data["_post_bucket"])),
+				xmlEscape(str(resp.Data["_post_key"])),
+				xmlEscape(str(resp.Data["ETag"])))
+			return status, h, []byte(body)
+		}
+		return status, h, nil
+	}
 	// Raw body passthrough (GetObject / range reads)
 	if pass, _ := resp.Data["_passthrough"].(bool); pass {
 		h := http.Header{}
@@ -776,6 +889,7 @@ func (c *S3Codec) Encode(nr *model.NormalizedRequest, resp *model.ProviderRespon
 				h.Set("x-amz-meta-"+k, v)
 			}
 		}
+		s3ApplyStoredObjectHeaders(h, resp.Data)
 		// Response header overrides (response-content-disposition etc.)
 		if overrides, ok := resp.Data["_response_overrides"].(map[string]string); ok {
 			for k, v := range overrides {
@@ -946,8 +1060,27 @@ func s3MetaHeaders(data map[string]any) http.Header {
 	if region, ok := data["_region"].(string); ok && region != "" {
 		h.Set("x-amz-bucket-region", region)
 	}
+	s3ApplyStoredObjectHeaders(h, data)
 	s3EmitVersionSSEHeaders(h, data)
 	return h
+}
+
+func s3ApplyStoredObjectHeaders(h http.Header, data map[string]any) {
+	for key, header := range map[string]string{
+		"_cache_control":             "Cache-Control",
+		"_content_disposition":       "Content-Disposition",
+		"_content_encoding":          "Content-Encoding",
+		"_content_language":          "Content-Language",
+		"_expires":                   "Expires",
+		"_website_redirect_location": "x-amz-website-redirect-location",
+	} {
+		if v, ok := data[key].(string); ok && v != "" {
+			h.Set(header, v)
+		}
+	}
+	if sc, ok := data["_storage_class"].(string); ok && sc != "" {
+		h.Set("x-amz-storage-class", sc)
+	}
 }
 
 // s3EmitVersionSSEHeaders emits x-amz-version-id, x-amz-delete-marker, SSE headers,

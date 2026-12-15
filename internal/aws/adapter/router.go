@@ -15,6 +15,7 @@ const (
 	SourceSigV4                      // Authorization: Credential=.../<service>/aws4_request
 	SourceSigV2                      // AWSAccessKeyId=... in query string (always S3)
 	SourceAction                     // Action=<value> query/form param
+	SourceS3Post                     // S3 browser multipart/form-data POST upload
 )
 
 // DetectService identifies the AWS service from the HTTP request and body.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	authzpolicy "jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -53,6 +54,9 @@ func (p *IAMProvider) CreatePolicyVersion(ctx context.Context, nr *model.Normali
 	}
 	if _, ok := lookupManagedPolicy(arn); ok {
 		return nil, model.NewProviderError("AccessDenied", "Cannot create a version of an AWS managed policy: "+arn, http.StatusBadRequest)
+	}
+	if err := validatePolicyDocumentKind(doc, authzpolicy.PolicyKindManaged); err != nil {
+		return nil, model.NewProviderError("MalformedPolicyDocument", err.Error(), http.StatusBadRequest)
 	}
 	var pol policyData
 	if err := loadEntry(ctx, p.resources, nr.AccountID, "iam_policies", arn, &pol); err != nil {
@@ -258,16 +262,22 @@ func (p *IAMProvider) ensurePolicyVersionV1(ctx context.Context, account string,
 }
 
 // defaultPolicyVersionID returns the version currently marked as default.
-func (p *IAMProvider) defaultPolicyVersionID(ctx context.Context, arn string) string {
-	entries, _ := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+func (p *IAMProvider) defaultPolicyVersionID(ctx context.Context, arn string) (string, error) {
+	entries, err := p.resources.List(ctx, "", "", rtPolicyVersion, "")
+	if err != nil {
+		return "", err
+	}
 	for _, e := range entries {
 		if !strings.HasPrefix(e.ID, arn+"|") {
 			continue
 		}
 		var v policyVersionData
-		if json.Unmarshal(e.Data, &v) == nil && v.IsDefaultVersion {
-			return v.VersionId
+		if err := json.Unmarshal(e.Data, &v); err != nil {
+			return "", fmt.Errorf("corrupt policy version record %s: %w", e.ID, err)
+		}
+		if v.IsDefaultVersion {
+			return v.VersionId, nil
 		}
 	}
-	return ""
+	return "", nil
 }
