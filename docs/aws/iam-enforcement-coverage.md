@@ -90,7 +90,7 @@ Inventory freshness checks here are service-level: every registered service has 
 | `apigateway` | 55 | 1 | 69 | yes | — |
 | `athena` | 3 | 1 | 5 | yes | — |
 | `backup` | 11 | 6 | 9 | yes | — |
-| `cloudformation` | 13 | 7 | 8 | no | — |
+| `cloudformation` | 13 | 7 | 8 | yes | — |
 | `cloudfront` | 3 | 0 | 19 | yes | — |
 | `cognito-identity` | 8 | 3 | 1 | yes | — |
 | `cognito-idp` | 3 | 1 | 2 | yes | — |
@@ -100,12 +100,12 @@ Inventory freshness checks here are service-level: every registered service has 
 | `ec2` | 150 | 0 | 115 | yes | — |
 | `ecr` | 5 | 1 | 1 | yes | — |
 | `ecs` | 31 | 13 | 15 | yes | — |
-| `eks` | 32 | 16 | 11 | no | — |
+| `eks` | 32 | 16 | 11 | yes | — |
 | `elasticache` | 26 | 6 | 12 | yes | — |
 | `elasticloadbalancing` | 11 | 2 | 12 | yes | — |
 | `email` | 19 | 0 | 20 | no | — |
 | `emr` | 6 | 2 | 5 | yes | — |
-| `emr-containers` | 5 | 2 | 5 | no | — |
+| `emr-containers` | 5 | 2 | 5 | yes | — |
 | `events` | 21 | 4 | 18 | yes | — |
 | `execute-api` | 1 | 0 | 2 | no | — |
 | `firehose` | 3 | 1 | 1 | yes | — |
@@ -116,7 +116,7 @@ Inventory freshness checks here are service-level: every registered service has 
 | `lakeformation` | 0 | 0 | 0 | no | explicit built-in `lakeformation:PutDataLakeSettings` / `GetDataLakeSettings` catalog mapping; no inventory rows |
 | `lambda` | 16 | 6 | 17 | yes | — |
 | `logs` | 7 | 1 | 9 | yes | — |
-| `monitoring` | 10 | 4 | 23 | no | — |
+| `monitoring` | 10 | 4 | 23 | yes | — |
 | `rds` | 34 | 11 | 30 | yes | — |
 | `redshift` | 12 | 7 | 21 | yes | — |
 | `redshift-data` | 4 | 0 | 3 | no | — |
@@ -128,9 +128,9 @@ Inventory freshness checks here are service-level: every registered service has 
 | `sns` | 5 | 3 | 1 | yes | — |
 | `sqs` | 3 | 1 | 1 | yes | — |
 | `ssm` | 22 | 8 | 22 | yes | — |
-| `states` | 6 | 1 | 9 | no | — |
+| `states` | 6 | 1 | 9 | yes | — |
 | `sts` | 134 | 8 | 5 | no | — |
-| `tagging` | 0 | 0 | 0 | no | — |
+| `tagging` | 0 | 0 | 0 | yes | — |
 
 ## Known-unmapped operations
 

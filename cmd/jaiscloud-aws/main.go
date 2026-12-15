@@ -679,6 +679,21 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 		if app.ACMPCAP != nil {
 			resourcePolicies.RegisterNamespace("acm-pca", app.ACMPCAP)
 		}
+		if app.CWP != nil {
+			resourcePolicies.RegisterNamespace("cloudwatch", app.CWP)
+		}
+		if app.SfnP != nil {
+			resourcePolicies.RegisterNamespace("states", app.SfnP)
+		}
+		if app.EMRCP != nil {
+			resourcePolicies.RegisterNamespace("emr-containers", app.EMRCP)
+		}
+		if app.StackP != nil {
+			resourcePolicies.RegisterNamespace("cloudformation", app.StackP)
+		}
+		if app.TaggingP != nil {
+			resourcePolicies.RegisterTagLookup(app.TaggingP)
+		}
 		for ns, lookup := range app.AuthzTagProviders {
 			resourcePolicies.RegisterNamespace(ns, lookup)
 		}
@@ -807,6 +822,7 @@ type AppContext struct {
 	DNSP           *dns.DNSProvider
 	StackP         *stackprovider.StackProvider
 	ECRP           *ecrprovider.Provider
+	TaggingP       *taggingprovider.Provider
 	Sched          *ebscheduler.Scheduler
 	// AuthzTagProviders holds optional provider lookups registered with the
 	// shared authz resource-policy/tag registry by IAM namespace.
@@ -1228,7 +1244,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(logsProvider).
 		Register(sesP).
 		Register(firehoseP)
-	dnsP, rdsP, cacheP, eksP, elbv2P, backupP, acmpcaP, statelessAuthz := registerStatelessProviders(registry, s.resources)
+	dnsP, rdsP, cacheP, eksP, elbv2P, backupP, acmpcaP, taggingP, statelessAuthz := registerStatelessProviders(registry, s.resources)
 	// Route53 validates a VPC association against EC2, as AWS does.
 	dnsP.SetVPCValidator(computeP.VPCExists)
 
@@ -1343,6 +1359,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		DNSP:              dnsP,
 		StackP:            stackP,
 		ECRP:              ecrP,
+		TaggingP:          taggingP,
 		AuthzTagProviders: statelessAuthz,
 		Sched:             sched,
 		// Start launches everything that dispatches on its own (event-source pollers,
@@ -1367,7 +1384,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 // Invariant: every provider listed here must have a New(store.ResourceStore)
 // constructor and must NOT require any post-construction Set* calls. If a provider
 // grows cross-service dependencies, move it into buildRegistry with explicit wiring.
-func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, backupP *backupprovider.Provider, acmpcaP *acmpcaprovider.Provider, authzLookups map[string]any) {
+func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, backupP *backupprovider.Provider, acmpcaP *acmpcaprovider.Provider, taggingP *taggingprovider.Provider, authzLookups map[string]any) {
 	dnsP = dns.New(res)
 	rdsP = rdsprovider.New(res)
 	cacheP = cacheprovider.New(res)
@@ -1385,7 +1402,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 	backupP = backupprovider.New(res)
 	configP := awsconfigprovider.New(res)
 	resourceGroupsP := resourcegroupsprovider.New(res)
-	taggingP := taggingprovider.New(res)
+	taggingP = taggingprovider.New(res)
 	lakeformationP := lakeformationprovider.New(res)
 	reg.Register(dnsP)
 	reg.Register(rdsP)
@@ -1421,6 +1438,8 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 		"backup":               backupP,
 		"resource-groups":      resourceGroupsP,
 		"route53":              dnsP,
+		"eks":                  eksP,
+		"tag":                  taggingP,
 	}
 	return
 }

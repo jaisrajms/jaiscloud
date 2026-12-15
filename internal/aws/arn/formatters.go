@@ -64,6 +64,12 @@ var formatters = map[string]func(region, accountID, name string) string{
 		}
 		return fmt.Sprintf("arn:aws:emr-containers:%s:%s:/virtualclusters/-/endpoints/%s", r, a, n)
 	},
+	"emr-job-template": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:emr-containers:%s:%s:/jobtemplates/%s", r, a, n)
+	},
+	"emr-containers-security-config": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:emr-containers:%s:%s:/securityconfigurations/%s", r, a, n)
+	},
 	// IAM root
 	"iam-root": func(_, a, _ string) string { return fmt.Sprintf("arn:aws:iam::%s:root", a) },
 	// KMS
@@ -200,8 +206,9 @@ var formatters = map[string]func(region, accountID, name string) string{
 	// S3 access points
 	"s3-accesspoint": func(r, a, n string) string { return fmt.Sprintf("arn:aws:s3:%s:%s:accesspoint/%s", r, a, n) },
 	// CloudWatch
-	"cloudwatch-alarm":     func(r, a, n string) string { return fmt.Sprintf("arn:aws:cloudwatch:%s:%s:alarm:%s", r, a, n) },
-	"cloudwatch-dashboard": func(_, a, n string) string { return fmt.Sprintf("arn:aws:cloudwatch::%s:dashboard/%s", a, n) },
+	"cloudwatch-alarm":         func(r, a, n string) string { return fmt.Sprintf("arn:aws:cloudwatch:%s:%s:alarm:%s", r, a, n) },
+	"cloudwatch-dashboard":     func(_, a, n string) string { return fmt.Sprintf("arn:aws:cloudwatch::%s:dashboard/%s", a, n) },
+	"cloudwatch-metric-stream": func(r, a, n string) string { return fmt.Sprintf("arn:aws:cloudwatch:%s:%s:metric-stream/%s", r, a, n) },
 	// Lambda code signing
 	"lambda-code-signing-config": func(r, a, n string) string {
 		return fmt.Sprintf("arn:aws:lambda:%s:%s:code-signing-config/%s", r, a, n)

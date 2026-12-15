@@ -15,15 +15,16 @@ import (
 )
 
 type eksAddon struct {
-	ClusterName           string    `json:"clusterName"`
-	AddonName             string    `json:"addonName"`
-	AddonVersion          string    `json:"addonVersion"`
-	Arn                   string    `json:"addonArn"`
-	Status                string    `json:"status"`
-	ServiceAccountRoleArn string    `json:"serviceAccountRoleArn"`
-	ConfigurationValues   string    `json:"configurationValues"`
-	CreatedAt             time.Time `json:"createdAt"`
-	ModifiedAt            time.Time `json:"modifiedAt"`
+	ClusterName           string            `json:"clusterName"`
+	AddonName             string            `json:"addonName"`
+	AddonVersion          string            `json:"addonVersion"`
+	Arn                   string            `json:"addonArn"`
+	Status                string            `json:"status"`
+	ServiceAccountRoleArn string            `json:"serviceAccountRoleArn"`
+	ConfigurationValues   string            `json:"configurationValues"`
+	CreatedAt             time.Time         `json:"createdAt"`
+	ModifiedAt            time.Time         `json:"modifiedAt"`
+	Tags                  map[string]string `json:"tags,omitempty"`
 }
 
 func addonKey(clusterName, addonName string) string {
@@ -31,7 +32,7 @@ func addonKey(clusterName, addonName string) string {
 }
 
 func addonToWire(a eksAddon) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"clusterName":           a.ClusterName,
 		"addonName":             a.AddonName,
 		"addonVersion":          a.AddonVersion,
@@ -42,6 +43,10 @@ func addonToWire(a eksAddon) map[string]any {
 		"createdAt":             a.CreatedAt.UTC().Format(time.RFC3339),
 		"modifiedAt":            a.ModifiedAt.UTC().Format(time.RFC3339),
 	}
+	if len(a.Tags) > 0 {
+		out["tags"] = a.Tags
+	}
+	return out
 }
 
 func (p *EKSProvider) CreateAddon(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -55,6 +60,10 @@ func (p *EKSProvider) CreateAddon(ctx context.Context, nr *model.NormalizedReque
 	}
 
 	now := clock.Now()
+	tags := strMapParam(nr.Params, "tags")
+	if len(tags) == 0 {
+		tags = nil
+	}
 	a := eksAddon{
 		ClusterName:           clusterName,
 		AddonName:             addonName,
@@ -65,6 +74,7 @@ func (p *EKSProvider) CreateAddon(ctx context.Context, nr *model.NormalizedReque
 		ConfigurationValues:   strParam(nr.Params, "configurationValues"),
 		CreatedAt:             now,
 		ModifiedAt:            now,
+		Tags:                  tags,
 	}
 	data, _ := json.Marshal(a)
 	key := addonKey(clusterName, addonName)

@@ -71,6 +71,30 @@ func str(params map[string]any, key string) string {
 	return v
 }
 
+// tagMapParam returns a tag map and whether the member was present at all so
+// Update* can distinguish an omitted member (preserve tags) from an empty map
+// (clear tags).
+func tagMapParam(params map[string]any, key string) (map[string]string, bool) {
+	raw, ok := params[key]
+	if !ok {
+		return nil, false
+	}
+	out := map[string]string{}
+	switch v := raw.(type) {
+	case map[string]any:
+		for k, val := range v {
+			if s, ok := val.(string); ok {
+				out[k] = s
+			}
+		}
+	case map[string]string:
+		for k, val := range v {
+			out[k] = val
+		}
+	}
+	return out, true
+}
+
 func ciErr(code, msg string) error {
 	return model.NewProviderError(code, msg, http.StatusBadRequest)
 }
@@ -119,6 +143,9 @@ func (p *Provider) CreateIdentityPool(ctx context.Context, nr *model.NormalizedR
 		AllowUnauthenticatedIdentities: allowUnauth,
 		Tags:                           map[string]string{},
 	}
+	if tags, ok := tagMapParam(nr.Params, "IdentityPoolTags"); ok {
+		pool.Tags = tags
+	}
 	p.savePool(ctx, nr.AccountID, nr.Region, pool)
 	return provider.OK(poolToWire(pool)), nil
 }
@@ -161,6 +188,9 @@ func (p *Provider) UpdateIdentityPool(ctx context.Context, nr *model.NormalizedR
 	}
 	if v := str(nr.Params, "IdentityPoolName"); v != "" {
 		pool.IdentityPoolName = v
+	}
+	if tags, ok := tagMapParam(nr.Params, "IdentityPoolTags"); ok {
+		pool.Tags = tags
 	}
 	p.savePool(ctx, nr.AccountID, nr.Region, pool)
 	return provider.OK(poolToWire(pool)), nil

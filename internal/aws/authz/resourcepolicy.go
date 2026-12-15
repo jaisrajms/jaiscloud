@@ -47,12 +47,16 @@ type RequiresResourcePolicyAllowProvider interface {
 
 type resourcePolicyEntry struct {
 	namespace string // empty means applicable to every service
-	policy    policy.ResourcePolicyProvider
-	doc       ResourcePolicyLookup
-	tagLookup ResourceTagLookup
-	tags      ResourceTagProvider
-	owner     policy.ResourceOwnerProvider
-	requires  RequiresResourcePolicyAllowProvider
+	// crossService marks a generic tag lookup registered via RegisterTagLookup
+	// (for example the Resource Groups Tagging store). Cross-service tags have
+	// lower precedence than service-provider tags on key conflicts.
+	crossService bool
+	policy       policy.ResourcePolicyProvider
+	doc          ResourcePolicyLookup
+	tagLookup    ResourceTagLookup
+	tags         ResourceTagProvider
+	owner        policy.ResourceOwnerProvider
+	requires     RequiresResourcePolicyAllowProvider
 }
 
 // resourcePolicyCore is the single, transport-neutral registry implementation
@@ -148,7 +152,7 @@ func sameProviderInstance(a, b any) bool {
 }
 
 func sameResourcePolicyEntry(a, b resourcePolicyEntry) bool {
-	if a.namespace != b.namespace {
+	if a.namespace != b.namespace || a.crossService != b.crossService {
 		return false
 	}
 	return sameProviderInstance(a.policy, b.policy) &&
@@ -286,30 +290,39 @@ func (c *resourcePolicyCore) tagsFor(ctx context.Context, action, resource strin
 	}
 	ns := actionNamespace(action)
 	resSvc := resourceService(resource)
-	out := map[string]string{}
+	// Generic (cross-service, e.g. Resource Groups Tagging) tags are collected
+	// separately and overlaid by namespace-specific provider tags so a stale
+	// generic tag never shadows the service's current tag state.
+	generic := map[string]string{}
+	specific := map[string]string{}
 	for _, entry := range c.snapshot() {
 		if entry.namespace != "" && entry.namespace != ns && entry.namespace != resSvc {
 			continue
 		}
+		var tags map[string]string
+		var err error
 		if entry.tags != nil {
-			tags, err := entry.tags.TagsFor(ctx, action, resource)
-			if err != nil {
-				return nil, err
-			}
-			for k, v := range tags {
-				out[k] = v
-			}
-			continue
+			tags, err = entry.tags.TagsFor(ctx, action, resource)
+		} else if entry.tagLookup != nil {
+			tags, err = entry.tagLookup.ResourceTagsForARN(ctx, resource)
 		}
-		if entry.tagLookup != nil {
-			tags, err := entry.tagLookup.ResourceTagsForARN(ctx, resource)
-			if err != nil {
-				return nil, err
-			}
-			for k, v := range tags {
-				out[k] = v
-			}
+		if err != nil {
+			return nil, err
 		}
+		target := specific
+		if entry.crossService {
+			target = generic
+		}
+		for k, v := range tags {
+			target[k] = v
+		}
+	}
+	out := map[string]string{}
+	for k, v := range generic {
+		out[k] = v
+	}
+	for k, v := range specific {
+		out[k] = v
 	}
 	if len(out) == 0 {
 		return nil, nil
@@ -346,10 +359,21 @@ func (c *resourcePolicyCore) tagsForRequest(ctx context.Context, action, resourc
 		}
 		return dst
 	}
+	// Collect generic (cross-service) tags separately from namespace-specific
+	// tags and split object/bucket maps. Service-specific tags always win over
+	// generic tags on key conflicts; generic tags only fill gaps.
+	var genericTags, specificTags map[string]string
+	var genericObj, specificObj map[string]string
+	var genericBucket, specificBucket map[string]string
+	splitHandled := false
+	resolved := false
+	sawObject := false
+	sawBucket := false
 	for _, entry := range c.snapshot() {
 		if entry.namespace != "" && entry.namespace != ns && entry.namespace != resSvc {
 			continue
 		}
+		isGeneric := entry.crossService
 		var splitter ResourceTagRequestProvider
 		if entry.tagLookup != nil {
 			splitter, _ = entry.tagLookup.(ResourceTagRequestProvider)
@@ -357,33 +381,109 @@ func (c *resourcePolicyCore) tagsForRequest(ctx context.Context, action, resourc
 		if splitter == nil && entry.tags != nil {
 			splitter, _ = entry.tags.(ResourceTagRequestProvider)
 		}
-		if splitter == nil {
+		if splitter != nil && !isGeneric {
+			t, o, b, ok, e := splitter.TagsForRequest(ctx, action, resource, req)
+			if e != nil {
+				return nil, nil, nil, false, e
+			}
+			if !ok {
+				continue
+			}
+			splitHandled = true
+			resolved = true
+			if o != nil {
+				sawObject = true
+				specificObj = mergeInto(specificObj, o)
+			}
+			if b != nil {
+				sawBucket = true
+				specificBucket = mergeInto(specificBucket, b)
+			}
+			specificTags = mergeInto(specificTags, t)
 			continue
 		}
-		t, o, b, ok, e := splitter.TagsForRequest(ctx, action, resource, req)
-		if e != nil {
-			return nil, nil, nil, false, e
+		var entryTags map[string]string
+		if splitter != nil {
+			// A generic provider may implement the request-aware interface too.
+			t, o, b, ok, e := splitter.TagsForRequest(ctx, action, resource, req)
+			if e != nil {
+				return nil, nil, nil, false, e
+			}
+			if ok {
+				resolved = true
+				entryTags = t
+				if o != nil {
+					sawObject = true
+					genericObj = mergeInto(genericObj, o)
+				}
+				if b != nil {
+					sawBucket = true
+					genericBucket = mergeInto(genericBucket, b)
+				}
+			}
 		}
-		if !ok {
-			continue
+		if entryTags == nil {
+			if entry.tags != nil {
+				t, e := entry.tags.TagsFor(ctx, action, resource)
+				if e != nil {
+					return nil, nil, nil, false, e
+				}
+				entryTags = t
+				resolved = true
+			} else if entry.tagLookup != nil {
+				t, e := entry.tagLookup.ResourceTagsForARN(ctx, resource)
+				if e != nil {
+					return nil, nil, nil, false, e
+				}
+				entryTags = t
+				resolved = true
+			} else {
+				continue
+			}
 		}
-		handled = true
-		tags = mergeInto(tags, t)
-		objectTags = mergeInto(objectTags, o)
-		bucketTags = mergeInto(bucketTags, b)
+		if isGeneric {
+			genericTags = mergeInto(genericTags, entryTags)
+		} else {
+			specificTags = mergeInto(specificTags, entryTags)
+		}
 	}
-	if handled {
-		if tags == nil {
-			tags = map[string]string{}
+	if !splitHandled && !resolved {
+		return nil, nil, nil, false, nil
+	}
+	tags = map[string]string{}
+	for k, v := range genericTags {
+		tags[k] = v
+	}
+	for k, v := range specificTags {
+		tags[k] = v
+	}
+	objectTags = map[string]string{}
+	if sawObject {
+		for k, v := range genericTags {
+			objectTags[k] = v
 		}
-		if objectTags == nil {
-			objectTags = map[string]string{}
+		for k, v := range genericObj {
+			objectTags[k] = v
 		}
-		if bucketTags == nil {
-			bucketTags = map[string]string{}
+		for k, v := range specificObj {
+			objectTags[k] = v
 		}
 	}
-	return tags, objectTags, bucketTags, handled, nil
+	bucketTags = map[string]string{}
+	if sawBucket {
+		if !sawObject {
+			for k, v := range genericTags {
+				bucketTags[k] = v
+			}
+		}
+		for k, v := range genericBucket {
+			bucketTags[k] = v
+		}
+		for k, v := range specificBucket {
+			bucketTags[k] = v
+		}
+	}
+	return tags, objectTags, bucketTags, true, nil
 }
 
 func (c *resourcePolicyCore) hasResourcePolicy(namespace string) bool {
@@ -439,6 +539,30 @@ func (r *ResourcePolicyRegistry) RegisterNamespace(namespace string, lookup any)
 		return
 	}
 	r.core.registerNamespace(namespace, lookup)
+}
+
+// RegisterTagLookup wires a generic (cross-service) resource-tag lookup, such
+// as the Resource Groups Tagging API store, that is consulted for every
+// resource ARN in addition to any namespace-scoped tag provider. Only the tag
+// interfaces are considered; nil or non-tag providers are ignored.
+func (r *ResourcePolicyRegistry) RegisterTagLookup(lookup any) {
+	if r == nil || lookup == nil {
+		return
+	}
+	entry := resourcePolicyEntry{crossService: true}
+	matched := false
+	if tl, ok := lookup.(ResourceTagLookup); ok {
+		entry.tagLookup = tl
+		matched = true
+	}
+	if tp, ok := lookup.(ResourceTagProvider); ok && entry.tagLookup == nil {
+		entry.tags = tp
+		matched = true
+	}
+	if !matched {
+		return
+	}
+	r.core.appendEntry(entry)
 }
 
 // PoliciesFor implements policy.ResourcePolicyProvider.
