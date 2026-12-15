@@ -207,6 +207,45 @@ func hookIAM(ctx ResourceContext) ([]ResolvedResource, bool) {
 			add(fmt.Sprintf("arn:%s:iam::%s:role/*", part, account), "role")
 		}
 		return dedupeResources(out), true
+	case "CreateVirtualMFADevice":
+		name := rawParamString(ctx.Members, "VirtualMFADeviceName")
+		if name == "" {
+			return nil, false
+		}
+		path := rawParamString(ctx.Members, "Path")
+		if path == "" {
+			path = "/"
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		if !strings.HasSuffix(path, "/") {
+			path += "/"
+		}
+		resource := strings.TrimPrefix(path, "/") + name
+		add(fmt.Sprintf("arn:%s:iam::%s:mfa/%s", part, account, resource), "mfa")
+		return dedupeResources(out), true
+	case "DeleteVirtualMFADevice", "TagMFADevice", "UntagMFADevice", "ListMFADeviceTags":
+		serial := strings.TrimSpace(rawParamString(ctx.Members, "SerialNumber"))
+		if serial == "" {
+			return nil, false
+		}
+		if isARN(serial) {
+			typ := iamResourceTypeFromARN(serial)
+			if typ == "" {
+				typ = "mfa"
+			}
+			add(serial, typ)
+			return dedupeResources(out), true
+		}
+		if ctx.IAMResolver != nil {
+			if arn, err := ctx.IAMResolver.ResolveEntityARN(ctx.Context, account, "mfa", serial); err == nil && arn != "" {
+				add(arn, "mfa")
+				return dedupeResources(out), true
+			}
+		}
+		add(fmt.Sprintf("arn:%s:iam::%s:mfa/%s", part, account, strings.TrimPrefix(serial, "/")), "mfa")
+		return dedupeResources(out), true
 	case "SimulatePrincipalPolicy":
 		value := rawParamString(ctx.Members, "PolicySourceArn")
 		if value == "" {
@@ -237,7 +276,7 @@ func hookIAM(ctx ResourceContext) ([]ResolvedResource, bool) {
 	recognized := false
 	for _, ref := range ctx.Mapping.Resources {
 		switch ref.Type {
-		case "role", "user", "group", "policy", "instance-profile":
+		case "role", "user", "group", "policy", "instance-profile", "mfa", "sms-mfa":
 		default:
 			continue
 		}
@@ -246,8 +285,30 @@ func hookIAM(ctx ResourceContext) ([]ResolvedResource, bool) {
 		for _, member := range ref.Members {
 			values = append(values, memberValues(ctx, member)...)
 		}
+		if ref.Type == "mfa" || ref.Type == "sms-mfa" {
+			if serial := strings.TrimSpace(rawParamString(ctx.Members, "SerialNumber")); serial != "" {
+				values = append(values, serial)
+			}
+		}
 		values = dedupeStrings(values)
 		if len(values) == 0 {
+			if ref.Type == "user" && ctx.Request != nil {
+				callerName := strings.TrimSpace(ctx.Request.CallerUserName)
+				callerARN := strings.TrimSpace(ctx.Request.CallerARN)
+				if callerARN != "" && strings.Contains(callerARN, ":user/") {
+					add(callerARN, "user")
+					continue
+				}
+				if callerName != "" {
+					if ctx.IAMResolver != nil {
+						if arn, err := ctx.IAMResolver.ResolveEntityARN(ctx.Context, account, "user", callerName); err == nil && arn != "" {
+							add(arn, "user")
+							continue
+						}
+					}
+					add(fmt.Sprintf("arn:%s:iam::%s:user/%s", part, account, strings.TrimPrefix(callerName, "/")), "user")
+				}
+			}
 			continue
 		}
 		unresolved := false
@@ -261,6 +322,10 @@ func hookIAM(ctx ResourceContext) ([]ResolvedResource, bool) {
 					add(arn, ref.Type)
 					continue
 				}
+			}
+			if ref.Type == "mfa" || ref.Type == "sms-mfa" {
+				add(fmt.Sprintf("arn:%s:iam::%s:%s/%s", part, account, ref.Type, strings.TrimPrefix(v, "/")), ref.Type)
+				continue
 			}
 			unresolved = true
 		}
@@ -294,6 +359,10 @@ func iamResourceTypeFromARN(arn string) string {
 		return "policy"
 	case strings.HasPrefix(resource, "instance-profile/"):
 		return "instance-profile"
+	case strings.HasPrefix(resource, "mfa/"):
+		return "mfa"
+	case strings.HasPrefix(resource, "sms-mfa/"):
+		return "sms-mfa"
 	}
 	return ""
 }

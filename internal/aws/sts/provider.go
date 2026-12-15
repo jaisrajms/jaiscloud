@@ -36,8 +36,22 @@ type STSProvider struct {
 	jwksCache            *JWKSCache
 	callerResolver       CallerResolver
 	trustResolver        TrustPolicyResolver
+	mfaVerifier          MFADeviceVerifier
 	enforceTrustPolicies bool
 	trustSoftMode        bool
+}
+
+// MFADeviceVerifier validates and consumes IAM virtual MFA TOTP codes. The
+// IAM provider implements it; the production wiring is the IAM MFA seam.
+type MFADeviceVerifier interface {
+	CheckMFACode(ctx context.Context, account, serialNumber, code string) (userName string, err error)
+	ConsumeMFACode(ctx context.Context, account, serialNumber, code string) error
+}
+
+// SetMFADeviceVerifier wires virtual MFA code validation for STS TokenCode
+// requests.
+func (p *STSProvider) SetMFADeviceVerifier(verifier MFADeviceVerifier) {
+	p.mfaVerifier = verifier
 }
 
 // SetCallerResolver wires the credential resolver used by GetCallerIdentity
@@ -214,9 +228,6 @@ func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedReques
 		roleName = parts[len(parts)-1]
 	}
 
-	if err := validateMFARequest(nr); err != nil {
-		return nil, err
-	}
 	callerKey := nr.AccessKey
 	existing, hasExisting := p.store.GetSession(callerKey)
 	requestSourceIdentity := strings.TrimSpace(strParam(nr.Params, "SourceIdentity"))
@@ -229,6 +240,15 @@ func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedReques
 		sourceIdentity = existing.SourceIdentity
 	}
 	callerCI, hasCaller := p.resolveCallerForTrust(ctx, nr)
+	mfaCheck, err := p.checkMFARequest(ctx, nr)
+	if err != nil {
+		return nil, err
+	}
+	if hasCaller && mfaCheck.Used && (!callerCI.MFAPresent || mfaCheck.AuthenticatedAt.After(callerCI.MFAAuthenticatedAt)) {
+		callerCI.MFAKnown = true
+		callerCI.MFAPresent = true
+		callerCI.MFAAuthenticatedAt = mfaCheck.AuthenticatedAt
+	}
 	if err := p.checkTrustPolicy(ctx, nr, trustEvaluation{
 		Action:         "sts:AssumeRole",
 		RoleArn:        roleArn,
@@ -332,6 +352,28 @@ func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedReques
 		PolicyArns:          policyArns,
 		PermissionsBoundary: permissionsBoundary,
 		SourceIdentity:      sourceIdentity,
+	}
+	if hasExisting && existing.MFAKnown {
+		sessionCfg.MFAKnown = true
+		if existing.MFAPresent {
+			sessionCfg.MFAPresent = true
+			sessionCfg.MFAAuthenticatedAt = existing.MFAAuthenticatedAt
+		}
+	}
+	if hasCaller && callerCI.MFAKnown {
+		sessionCfg.MFAKnown = true
+		if callerCI.MFAPresent && (!sessionCfg.MFAPresent || callerCI.MFAAuthenticatedAt.After(sessionCfg.MFAAuthenticatedAt)) {
+			sessionCfg.MFAPresent = true
+			sessionCfg.MFAAuthenticatedAt = callerCI.MFAAuthenticatedAt
+		}
+	}
+	if mfaCheck.Used {
+		sessionCfg.MFAKnown = true
+		sessionCfg.MFAPresent = true
+		sessionCfg.MFAAuthenticatedAt = mfaCheck.AuthenticatedAt
+		if err := p.consumeMFARequest(ctx, nr); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.persistSession(accessKey, sessionCfg); err != nil {
 		return nil, err
@@ -512,13 +554,14 @@ func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.Normaliz
 }
 
 func (p *STSProvider) GetSessionToken(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	if err := validateMFARequest(nr); err != nil {
-		return nil, err
-	}
 	durationSecs := intParam(nr.Params, "DurationSeconds", 43200)
 	if durationSecs < 900 || durationSecs > 129600 {
 		return nil, stsErr("ValidationError",
 			"1 validation error detected: Value at 'durationSeconds' failed to satisfy constraint: Member must have value greater than or equal to 900", 400)
+	}
+	mfaCheck, err := p.checkMFARequest(ctx, nr)
+	if err != nil {
+		return nil, err
 	}
 	creds := generateCredentials(durationSecs)
 	sessionCfg := SessionConfig{
@@ -527,6 +570,7 @@ func (p *STSProvider) GetSessionToken(ctx context.Context, nr *model.NormalizedR
 		SessionToken:    creds.SessionToken,
 		Expiration:      creds.Expiration,
 		SessionKind:     "session-token",
+		MFAKnown:        true,
 	}
 	if nr.AccessKey != "" {
 		if existing, ok := p.store.GetSession(nr.AccessKey); ok {
@@ -542,6 +586,14 @@ func (p *STSProvider) GetSessionToken(ctx context.Context, nr *model.NormalizedR
 	}
 	if sessionCfg.Account == "" {
 		sessionCfg.Account = nr.AccountID
+	}
+	if mfaCheck.Used {
+		sessionCfg.MFAKnown = true
+		sessionCfg.MFAPresent = true
+		sessionCfg.MFAAuthenticatedAt = mfaCheck.AuthenticatedAt
+		if err := p.consumeMFARequest(ctx, nr); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.persistSession(creds.AccessKeyId, sessionCfg); err != nil {
 		return nil, err

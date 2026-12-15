@@ -621,6 +621,8 @@ iam,IAM,CreatePolicyVersion,full,yes,yes,no,handler=internal/aws/provider/iam/po
 iam,IAM,CreateRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:329; route=internal/aws/provider/iam/iam.go:48; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,CreateServiceLinkedRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2358; route=internal/aws/provider/iam/iam.go:128; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,CreateUser,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1279; route=internal/aws/provider/iam/iam.go:72; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,CreateVirtualMFADevice,full,yes,yes,no,handler=internal/aws/provider/iam/mfa.go:307; route=internal/aws/provider/iam/iam.go:192
+iam,IAM,DeactivateMFADevice,full,yes,yes,no,handler=internal/aws/provider/iam/mfa.go:523; route=internal/aws/provider/iam/iam.go:196
 iam,IAM,DeleteAccessKey,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1471; route=internal/aws/provider/iam/iam.go:93
 iam,IAM,DeleteGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1884; route=internal/aws/provider/iam/iam.go:103
 iam,IAM,DeleteInstanceProfile,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:2029; route=internal/aws/provider/iam/iam.go:111; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
@@ -634,8 +636,10 @@ iam,IAM,DeleteServiceLinkedRole,full,yes,yes,yes,handler=internal/aws/provider/i
 iam,IAM,DeleteUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1332; route=internal/aws/provider/iam/iam.go:74; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,DeleteUserPermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1605; route=internal/aws/provider/iam/iam.go:78; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,DeleteUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1702; route=internal/aws/provider/iam/iam.go:85; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,DeleteVirtualMFADevice,full,yes,yes,no,handler=internal/aws/provider/iam/mfa.go:371; route=internal/aws/provider/iam/iam.go:193
 iam,IAM,DetachRolePolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1128; route=internal/aws/provider/iam/iam.go:65; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,DetachUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1628; route=internal/aws/provider/iam/iam.go:81; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,EnableMFADevice,full,yes,yes,no,handler=internal/aws/provider/iam/mfa.go:462; route=internal/aws/provider/iam/iam.go:195
 iam,IAM,GetGroup,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:1855; route=internal/aws/provider/iam/iam.go:102
 iam,IAM,GetInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2020; route=internal/aws/provider/iam/iam.go:110; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,GetOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:71; route=internal/aws/provider/iam/iam.go:139
@@ -655,6 +659,8 @@ iam,IAM,ListGroupsForUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.
 iam,IAM,ListInstanceProfileTags,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2196; route=internal/aws/provider/iam/iam.go:126; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListInstanceProfiles,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2073; route=internal/aws/provider/iam/iam.go:114; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListInstanceProfilesForRole,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:2102; route=internal/aws/provider/iam/iam.go:115; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListMFADeviceTags,full,yes,yes,yes,handler=internal/aws/provider/iam/mfa.go:744; route=internal/aws/provider/iam/iam.go:201; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListMFADevices,full,yes,yes,no,handler=internal/aws/provider/iam/mfa.go:605; route=internal/aws/provider/iam/iam.go:198
 iam,IAM,ListOpenIDConnectProviderTags,full,no,no,yes,handler=internal/aws/provider/iam/oidc.go:175; route=internal/aws/provider/iam/iam.go:147; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListOpenIDConnectProviders,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:80; route=internal/aws/provider/iam/iam.go:140
 iam,IAM,ListPolicies,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:869; route=internal/aws/provider/iam/iam.go:61
@@ -666,6 +672,7 @@ iam,IAM,ListRoles,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:546;
 iam,IAM,ListUserPolicies,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1709; route=internal/aws/provider/iam/iam.go:86; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListUserTags,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1767; route=internal/aws/provider/iam/iam.go:90; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,ListUsers,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1355; route=internal/aws/provider/iam/iam.go:75; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,ListVirtualMFADevices,full,yes,yes,no,handler=internal/aws/provider/iam/mfa.go:395; route=internal/aws/provider/iam/iam.go:194
 iam,IAM,PutRolePermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:712; route=internal/aws/provider/iam/iam.go:55; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,PutRolePolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1191; route=internal/aws/provider/iam/iam.go:67; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,PutUserPermissionsBoundary,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1592; route=internal/aws/provider/iam/iam.go:77; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
@@ -673,15 +680,18 @@ iam,IAM,PutUserPolicy,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1
 iam,IAM,RemoveClientIDFromOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:129; route=internal/aws/provider/iam/iam.go:144
 iam,IAM,RemoveRoleFromInstanceProfile,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:2055; route=internal/aws/provider/iam/iam.go:113
 iam,IAM,RemoveUserFromGroup,full,no,yes,no,handler=internal/aws/provider/iam/iam.go:1929; route=internal/aws/provider/iam/iam.go:106
+iam,IAM,ResyncMFADevice,full,yes,no,no,handler=internal/aws/provider/iam/mfa.go:564; route=internal/aws/provider/iam/iam.go:197
 iam,IAM,SetDefaultPolicyVersion,full,no,no,no,handler=internal/aws/provider/iam/policy_versions.go:181; route=internal/aws/provider/iam/iam.go:136
 iam,IAM,SimulateCustomPolicy,full,no,no,no,handler=internal/aws/provider/iam/iam.go:2289; route=internal/aws/provider/iam/iam.go:118
 iam,IAM,SimulatePrincipalPolicy,full,no,no,no,handler=internal/aws/provider/iam/iam.go:2253; route=internal/aws/provider/iam/iam.go:117
 iam,IAM,TagInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2163; route=internal/aws/provider/iam/iam.go:124; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,TagMFADevice,full,yes,no,yes,handler=internal/aws/provider/iam/mfa.go:685; route=internal/aws/provider/iam/iam.go:199; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,TagOpenIDConnectProvider,full,no,no,yes,handler=internal/aws/provider/iam/oidc.go:146; route=internal/aws/provider/iam/iam.go:145; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,TagPolicy,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:967; route=internal/aws/provider/iam/iam.go:120; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,TagRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1515; route=internal/aws/provider/iam/iam.go:97; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,TagUser,full,no,yes,yes,handler=internal/aws/provider/iam/iam.go:1740; route=internal/aws/provider/iam/iam.go:88; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
 iam,IAM,UntagInstanceProfile,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:2177; route=internal/aws/provider/iam/iam.go:125; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user
+iam,IAM,UntagMFADevice,full,yes,no,no,handler=internal/aws/provider/iam/mfa.go:717; route=internal/aws/provider/iam/iam.go:200
 iam,IAM,UntagOpenIDConnectProvider,full,no,no,no,handler=internal/aws/provider/iam/oidc.go:162; route=internal/aws/provider/iam/iam.go:146
 iam,IAM,UntagPolicy,full,yes,yes,no,handler=internal/aws/provider/iam/iam.go:981; route=internal/aws/provider/iam/iam.go:121
 iam,IAM,UntagRole,full,yes,yes,yes,handler=internal/aws/provider/iam/iam.go:1530; route=internal/aws/provider/iam/iam.go:98; tf=aws_iam_instance_profile|aws_iam_policy|aws_iam_role|aws_iam_service_linked_role|aws_iam_user

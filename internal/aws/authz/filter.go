@@ -148,7 +148,13 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 		return result
 	}
 
-	res := f.Resolver.ResolveContext(ctx, input.Request)
+	resolveReq := input.Request
+	if resolveReq.CallerUserName == "" && resolveReq.CallerARN == "" &&
+		input.Principal.PrincipalType() == PrincipalUser {
+		resolveReq.CallerUserName = input.Principal.UserName
+		resolveReq.CallerARN = input.Principal.ARN
+	}
+	res := f.Resolver.ResolveContext(ctx, resolveReq)
 	result.Resolution = res
 
 	if res.NoAuth {

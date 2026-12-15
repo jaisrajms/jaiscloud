@@ -23,7 +23,7 @@ func PrincipalFromCredential(cred *Credential) authz.Principal {
 		PolicyArns:          append([]string(nil), cred.PolicyArns...),
 		PermissionsBoundary: cred.PermissionsBoundary,
 		SourceIdentity:      cred.SourceIdentity,
-		MFAKnown:            true,
+		MFAKnown:            cred.MFAKnown || cred.MFAPresent,
 		MFAPresent:          cred.MFAPresent,
 		MFAAuthenticatedAt:  cred.MFAAuthenticatedAt,
 	}

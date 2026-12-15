@@ -5,10 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
+	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/aws/authz"
 	"jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/clock"
@@ -236,22 +239,129 @@ func (p *STSProvider) checkTrustPolicy(ctx context.Context, nr *model.Normalized
 	return nil
 }
 
-// validateMFARequest fails closed rather than forging MFA state: this
-// emulator has no MFA device/TOTP verifier, so any TokenCode/SerialNumber
-// request is rejected unless a real verifier is added.
-func validateMFARequest(nr *model.NormalizedRequest) error {
+type mfaCodeCheck struct {
+	Used            bool
+	AuthenticatedAt time.Time
+	DeviceUser      string
+}
+
+func mfaRequestParams(nr *model.NormalizedRequest) (tokenCode, serial string, present bool, err error) {
 	if nr == nil {
-		return nil
+		return "", "", false, nil
 	}
-	tokenCode := strings.TrimSpace(strParam(nr.Params, "TokenCode"))
-	serial := strings.TrimSpace(strParam(nr.Params, "SerialNumber"))
+	tokenCode = strings.TrimSpace(strParam(nr.Params, "TokenCode"))
+	serial = strings.TrimSpace(strParam(nr.Params, "SerialNumber"))
 	if tokenCode == "" && serial == "" {
-		return nil
+		return "", "", false, nil
 	}
 	if tokenCode == "" || serial == "" {
-		return stsErr("ValidationError", "Both SerialNumber and TokenCode are required for MFA authentication.", 400)
+		return "", "", false, stsErr("ValidationError", "Both SerialNumber and TokenCode are required for MFA authentication.", 400)
 	}
-	return stsErr("ValidationError", "Multi-factor authentication code validation is not configured.", 400)
+	return tokenCode, serial, true, nil
+}
+
+func (p *STSProvider) mfaVerifierRequired() (MFADeviceVerifier, error) {
+	if p.mfaVerifier == nil {
+		return nil, stsErr("ValidationError", "Multi-factor authentication code validation is not configured.", 400)
+	}
+	return p.mfaVerifier, nil
+}
+
+func mfaAccountForSerial(nr *model.NormalizedRequest, serial string) (string, error) {
+	account := ""
+	if nr != nil {
+		account = nr.AccountID
+	}
+	if parsed, perr := awsarn.Parse(serial); perr == nil && parsed.AccountID != "" {
+		if account != "" && parsed.AccountID != account {
+			return "", stsErr("ValidationError", "Multi-factor authentication failed with invalid MFA device.", 400)
+		}
+		account = parsed.AccountID
+	}
+	return account, nil
+}
+
+func translateMFAVerifyError(err error) error {
+	msg := "MultiFactorAuthentication failed with invalid MFA one time pass code."
+	var pe *model.ProviderError
+	if errors.As(err, &pe) && pe.Code == "NoSuchEntity" {
+		msg = "Multi-factor authentication failed with invalid MFA device."
+	}
+	return stsErr("ValidationError", msg, 400)
+}
+
+// validateMFAOwnership enforces which calling principal may use an MFA device.
+// IAM user callers may only use devices assigned to themselves; root callers
+// need a root-assigned device; role and federated sessions cannot use MFA
+// devices.
+func validateMFAOwnership(caller CallerIdentity, hasCaller bool, deviceUser string) error {
+	if !hasCaller || deviceUser == "" {
+		return stsErr("ValidationError", "Multi-factor authentication failed with invalid MFA device.", 400)
+	}
+	switch caller.Kind {
+	case "user":
+		if caller.UserName == "" || caller.UserName != deviceUser {
+			return stsErr("ValidationError", "Multi-factor authentication failed with invalid MFA device.", 400)
+		}
+	case "root":
+		if deviceUser != "root" {
+			return stsErr("ValidationError", "Multi-factor authentication failed with invalid MFA device.", 400)
+		}
+	case "assumed-role", "federated-user":
+		return stsErr("ValidationError", "Multi-factor authentication cannot be used with assumed-role or federated-user credentials.", 400)
+	default:
+		return stsErr("ValidationError", "Multi-factor authentication failed with invalid MFA device.", 400)
+	}
+	return nil
+}
+
+// checkMFARequest validates Optional TokenCode/SerialNumber MFA parameters
+// without consuming the TOTP step. Ownership, request validation and trust
+// policy checks happen before consumeMFARequest, so failed requests never burn
+// a valid code.
+func (p *STSProvider) checkMFARequest(ctx context.Context, nr *model.NormalizedRequest) (mfaCodeCheck, error) {
+	tokenCode, serial, present, err := mfaRequestParams(nr)
+	if err != nil || !present {
+		return mfaCodeCheck{}, err
+	}
+	verifier, err := p.mfaVerifierRequired()
+	if err != nil {
+		return mfaCodeCheck{}, err
+	}
+	account, err := mfaAccountForSerial(nr, serial)
+	if err != nil {
+		return mfaCodeCheck{}, err
+	}
+	deviceUser, verr := verifier.CheckMFACode(ctx, account, serial, tokenCode)
+	if verr != nil {
+		return mfaCodeCheck{}, translateMFAVerifyError(verr)
+	}
+	caller, hasCaller := p.resolveCallerForTrust(ctx, nr)
+	if oerr := validateMFAOwnership(caller, hasCaller, deviceUser); oerr != nil {
+		return mfaCodeCheck{}, oerr
+	}
+	return mfaCodeCheck{Used: true, AuthenticatedAt: clock.Now(), DeviceUser: deviceUser}, nil
+}
+
+// consumeMFARequest marks the validated TOTP time step consumed. It is called
+// only after all request validation, ownership and trust checks have passed.
+func (p *STSProvider) consumeMFARequest(ctx context.Context, nr *model.NormalizedRequest) error {
+	tokenCode, serial, present, err := mfaRequestParams(nr)
+	if err != nil || !present {
+		return err
+	}
+	verifier, err := p.mfaVerifierRequired()
+	if err != nil {
+		return err
+	}
+	account, err := mfaAccountForSerial(nr, serial)
+	if err != nil {
+		return err
+	}
+	if err := verifier.ConsumeMFACode(ctx, account, serial, tokenCode); err != nil {
+		return translateMFAVerifyError(err)
+	}
+	return nil
 }
 
 func (p *STSProvider) resolveCallerForTrust(ctx context.Context, nr *model.NormalizedRequest) (CallerIdentity, bool) {
