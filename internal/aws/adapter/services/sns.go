@@ -94,7 +94,7 @@ func flattenSNSParams(values url.Values) map[string]any {
 	for _, k := range []string{
 		"TopicArn", "Name", "SubscriptionArn", "Protocol", "Endpoint",
 		"Message", "Subject", "MessageStructure", "PhoneNumber",
-		"AttributeName", "AttributeValue", "ResourceArn",
+		"AttributeName", "AttributeValue", "ResourceArn", "DataProtectionPolicy",
 		// Platform applications and endpoints (mobile push)
 		"Platform", "PlatformApplicationArn", "EndpointArn", "CustomUserData",
 		// FIFO publish fields

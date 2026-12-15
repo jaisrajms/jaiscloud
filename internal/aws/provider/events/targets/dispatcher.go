@@ -15,6 +15,7 @@ import (
 	fnprovider "jaiscloud/internal/aws/provider/lambda"
 	notifprovider "jaiscloud/internal/aws/provider/notification"
 	"jaiscloud/internal/aws/provider/queue"
+	"jaiscloud/internal/aws/servicecall"
 )
 
 // LogsWriter is the narrow interface for writing logs to CW Logs.
@@ -39,6 +40,8 @@ type Target struct {
 		Arn string
 	}
 	HttpParameters *HttpParameters
+	// SourceArn is the EventBridge rule ARN that matched the event.
+	SourceArn string
 }
 
 // HttpParameters for API Gateway / API Destination targets.
@@ -86,9 +89,14 @@ func (d *Dispatcher) Send(ctx context.Context, t Target, envelope map[string]any
 	}
 
 	sendErr := d.route(ctx, t, payload)
+	sourceARN := t.SourceArn
+	if sourceARN == "" {
+		sourceARN = t.Arn
+	}
 	if sendErr != nil && t.DeadLetterConfig.Arn != "" {
 		dlqErr := d.sqs.InternalSend(ctx, t.DeadLetterConfig.Arn, string(payload), nil, queue.SourceContext{
-			SourceArn:        t.Arn,
+			SourceArn:        sourceARN,
+			SourceAccount:    arnAccount(sourceARN),
 			ServicePrincipal: "events.amazonaws.com",
 		})
 		if dlqErr != nil {
@@ -102,9 +110,13 @@ func (d *Dispatcher) route(ctx context.Context, t Target, payload []byte) error 
 	arn := t.Arn
 	switch {
 	case strings.Contains(arn, ":sqs:"):
-		return d.deliverSQS(ctx, arn, payload)
+		sourceARN := t.SourceArn
+		if sourceARN == "" {
+			sourceARN = t.Arn
+		}
+		return d.deliverSQSSource(ctx, arn, sourceARN, string(payload))
 	case strings.Contains(arn, ":sns:"):
-		return d.deliverSNS(ctx, arn, payload)
+		return d.deliverSNS(ctx, t, arn, payload)
 	case strings.Contains(arn, ":lambda:"):
 		return d.deliverLambda(ctx, arn, payload)
 	case strings.Contains(arn, ":logs:"):
@@ -132,20 +144,38 @@ func (d *Dispatcher) route(ctx context.Context, t Target, payload []byte) error 
 }
 
 func (d *Dispatcher) deliverSQS(ctx context.Context, arn string, payload []byte) error {
+	return d.deliverSQSSource(ctx, arn, arn, string(payload))
+}
+
+func (d *Dispatcher) deliverSQSSource(ctx context.Context, target, sourceARN, payload string) error {
 	if d.sqs == nil {
 		return nil
 	}
-	return d.sqs.InternalSend(ctx, arn, string(payload), nil, queue.SourceContext{
-		SourceArn:        arn,
+	return d.sqs.InternalSend(ctx, target, payload, nil, queue.SourceContext{
+		SourceArn:        sourceARN,
+		SourceAccount:    arnAccount(sourceARN),
 		ServicePrincipal: "events.amazonaws.com",
 	})
 }
 
-func (d *Dispatcher) deliverSNS(ctx context.Context, arn string, payload []byte) error {
+func (d *Dispatcher) deliverSNS(ctx context.Context, t Target, arn string, payload []byte) error {
 	if d.sns == nil {
 		return nil
 	}
-	return d.sns.InternalPublish(ctx, arn, string(payload), nil)
+	sourceARN := t.SourceArn
+	if sourceARN == "" {
+		sourceARN = t.Arn
+	}
+	pubCtx := servicecall.WithSource(ctx, sourceARN, arnAccount(sourceARN), "events.amazonaws.com")
+	return d.sns.InternalPublish(pubCtx, arn, string(payload), nil)
+}
+
+func arnAccount(arn string) string {
+	parts := strings.SplitN(arn, ":", 6)
+	if len(parts) == 6 {
+		return parts[4]
+	}
+	return ""
 }
 
 func (d *Dispatcher) deliverLambda(ctx context.Context, arn string, payload []byte) error {

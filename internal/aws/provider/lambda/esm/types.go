@@ -74,6 +74,7 @@ type SQSMessageAttribute struct {
 // SQSSourceContext carries caller identity for internal deliveries.
 type SQSSourceContext struct {
 	SourceArn        string
+	SourceAccount    string
 	ServicePrincipal string
 }
 

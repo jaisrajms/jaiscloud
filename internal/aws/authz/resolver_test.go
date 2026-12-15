@@ -709,6 +709,20 @@ func TestResolverAdditionalHookCases(t *testing.T) {
 	if !hasPair(res, "ssm:GetParametersByPath", "arn:aws:ssm:us-east-1:123456789012:parameter/*") {
 		t.Fatalf("SSM root path = %v", actionResourceStrings(res))
 	}
+	res = r.Resolve(Request{
+		Service: "ssm", Action: "GetParametersByPath", Region: region, AccountID: acct,
+	})
+	if !hasPair(res, "ssm:GetParametersByPath", "arn:aws:ssm:us-east-1:123456789012:parameter/*") ||
+		hasPair(res, "ssm:GetParametersByPath", "arn:aws:ssm:us-east-1:123456789012:parameter/") {
+		t.Fatalf("SSM missing path = %v", actionResourceStrings(res))
+	}
+	res = r.Resolve(Request{
+		Service: "ssm", Action: "GetParametersByPath", Region: region, AccountID: acct,
+		Params: map[string]any{"Path": "/app/prod"},
+	})
+	if !hasPair(res, "ssm:GetParametersByPath", "arn:aws:ssm:us-east-1:123456789012:parameter/app/prod/*") {
+		t.Fatalf("SSM nested path = %v", actionResourceStrings(res))
+	}
 }
 
 func TestS3PostObjectAndDeleteObjectsAndCompanions(t *testing.T) {

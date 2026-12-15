@@ -28,13 +28,16 @@ type ResourceContext struct {
 	Mapping      data.OperationMapping
 	MatchedRoute *data.RestRouteMatch
 
-	KMSKeyResolver        KMSKeyResolver
-	CiphertextKeyResolver CiphertextKeyResolver
-	KMSGrantKeyResolver   KMSGrantKeyResolver
-	SecretResolver        SecretARNResolver
-	IAMResolver           IAMEntityResolver
-	IAMSLRResolver        IAMServiceLinkedRoleResolver
-	IAMDeletionResolver   IAMDeletionTaskResolver
+	KMSKeyResolver         KMSKeyResolver
+	CiphertextKeyResolver  CiphertextKeyResolver
+	KMSGrantKeyResolver    KMSGrantKeyResolver
+	SecretResolver         SecretARNResolver
+	IAMResolver            IAMEntityResolver
+	IAMSLRResolver         IAMServiceLinkedRoleResolver
+	IAMDeletionResolver    IAMDeletionTaskResolver
+	QueueResolver          QueueResolver
+	KinesisStreamResolver  StreamARNResolver
+	DynamoDBStreamResolver StreamARNResolver
 }
 
 // KMSKeyResolver resolves a KMS key ID, ARN or alias to its key ARN. The KMS
@@ -76,6 +79,17 @@ type IAMDeletionTaskResolver interface {
 // secret ARN when available. The Secrets Manager provider implements it.
 type SecretARNResolver interface {
 	ResolveSecretARN(ctx context.Context, accountID, region, secretID string) (string, error)
+}
+
+// QueueResolver resolves the original source queues whose redrive policy
+// targets a dead-letter queue.
+type QueueResolver interface {
+	RedriveSourceQueueARNs(ctx context.Context, dlqARN string) ([]string, error)
+}
+
+// StreamARNResolver resolves an opaque shard iterator to its stream ARN.
+type StreamARNResolver interface {
+	ResolveStreamARNForIterator(ctx context.Context, iterator, accountID, region string) (string, error)
 }
 
 // ResourceHook resolves resource ARNs for a service. Returning handled=false

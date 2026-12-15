@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -41,11 +42,22 @@ func (p *QueueProvider) AddPermission(ctx context.Context, nr *model.NormalizedR
 		}
 		filtered = append(filtered, s)
 	}
+	actions := extractMemberList(nr.Params, "ActionName")
+	for i, action := range actions {
+		if action == "*" || action == "sqs:*" {
+			continue
+		}
+		if !strings.Contains(action, ":") {
+			actions[i] = "sqs:" + action
+		}
+	}
+	accounts := extractMemberList(nr.Params, "AWSAccountId")
 	stmts = append(filtered, map[string]any{
 		"Sid":       label,
 		"Effect":    "Allow",
-		"Action":    extractMemberList(nr.Params, "ActionName"),
-		"Principal": extractMemberList(nr.Params, "AWSAccountId"),
+		"Action":    actions,
+		"Principal": map[string]any{"AWS": accounts},
+		"Resource":  state["QueueArn"],
 	})
 	doc["Statement"] = stmts
 	raw, _ := json.Marshal(doc)

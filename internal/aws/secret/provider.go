@@ -105,7 +105,7 @@ func (p *SecretProvider) CreateSecret(ctx context.Context, nr *model.NormalizedR
 		return nil, fmt.Errorf("sm: create secret: %w", err)
 	}
 
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 
 	// Store initial value if provided.
 	if sv, _ := nr.Params["SecretString"].(string); sv != "" {
@@ -173,7 +173,7 @@ func (p *SecretProvider) UpdateSecret(ctx context.Context, nr *model.NormalizedR
 	if err := p.store.UpdateSecret(ctx, e); err != nil {
 		return nil, fmt.Errorf("sm: update secret: %w", err)
 	}
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 	resp := map[string]any{
 		"ARN":  secretARN,
 		"Name": e.Name,
@@ -211,7 +211,7 @@ func (p *SecretProvider) DeleteSecret(ctx context.Context, nr *model.NormalizedR
 		}
 	}
 
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 
 	if forceDelete {
 		if err := p.store.DeleteSecret(ctx, e.SecretID); err != nil {
@@ -248,7 +248,7 @@ func (p *SecretProvider) RestoreSecret(ctx context.Context, nr *model.Normalized
 	if err := p.store.UpdateSecret(ctx, e); err != nil {
 		return nil, fmt.Errorf("sm: restore secret: %w", err)
 	}
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 	return provider.OK(map[string]any{
 		"ARN":  secretARN,
 		"Name": e.Name,
@@ -311,7 +311,7 @@ func (p *SecretProvider) PutSecretValue(ctx context.Context, nr *model.Normalize
 		return nil, err
 	}
 
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 	return provider.OK(map[string]any{
 		"ARN":           secretARN,
 		"Name":          e.Name,
@@ -357,7 +357,7 @@ func (p *SecretProvider) GetSecretValue(ctx context.Context, nr *model.Normalize
 		_ = p.store.UpdateSecret(ctx, e)
 	}
 
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 	resp := map[string]any{
 		"ARN":           secretARN,
 		"Name":          e.Name,
@@ -390,7 +390,7 @@ func (p *SecretProvider) ListSecretVersionIds(ctx context.Context, nr *model.Nor
 			"CreatedDate":   v.CreatedAt.Unix(),
 		})
 	}
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 	return provider.OK(map[string]any{
 		"ARN":      secretARN,
 		"Name":     e.Name,
@@ -509,7 +509,7 @@ func (p *SecretProvider) RotateSecret(ctx context.Context, nr *model.NormalizedR
 		return nil, fmt.Errorf("sm: update secret rotation fields: %w", err)
 	}
 
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 
 	// Invoke rotation Lambda asynchronously when wired and rotating now.
 	if rotateNow && e.RotationLambdaARN != "" && p.invoker != nil {
@@ -543,7 +543,7 @@ func (p *SecretProvider) CancelRotateSecret(ctx context.Context, nr *model.Norma
 		return nil, fmt.Errorf("sm: cancel rotation: %w", err)
 	}
 
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 	return provider.OK(map[string]any{
 		"ARN":  secretARN,
 		"Name": e.Name,
@@ -561,7 +561,7 @@ func (p *SecretProvider) GetResourcePolicy(ctx context.Context, nr *model.Normal
 		return nil, model.NewProviderError("ResourceNotFoundException", "resource policy not found for secret: "+e.Name, 400)
 	}
 	return provider.OK(map[string]any{
-		"ARN":            nr.ResourceID(model.RTSecretsManagerSecret, e.arnName()),
+		"ARN":            secretEntryARN(e, nr),
 		"Name":           e.Name,
 		"ResourcePolicy": e.ResourcePolicy,
 	}), nil
@@ -578,7 +578,7 @@ func (p *SecretProvider) PutResourcePolicy(ctx context.Context, nr *model.Normal
 		return nil, fmt.Errorf("secretsmanager: put resource policy: %w", err)
 	}
 	return provider.OK(map[string]any{
-		"ARN":  nr.ResourceID(model.RTSecretsManagerSecret, e.arnName()),
+		"ARN":  secretEntryARN(e, nr),
 		"Name": e.Name,
 	}), nil
 }
@@ -593,7 +593,7 @@ func (p *SecretProvider) DeleteResourcePolicy(ctx context.Context, nr *model.Nor
 		return nil, fmt.Errorf("secretsmanager: delete resource policy: %w", err)
 	}
 	return provider.OK(map[string]any{
-		"ARN":  nr.ResourceID(model.RTSecretsManagerSecret, e.arnName()),
+		"ARN":  secretEntryARN(e, nr),
 		"Name": e.Name,
 	}), nil
 }
@@ -615,6 +615,25 @@ func (p *SecretProvider) resolveSecret(ctx context.Context, nr *model.Normalized
 	}
 	if !errors.Is(err, ErrSecretNotFound) {
 		return SecretEntry{}, fmt.Errorf("sm: resolve secret: %w", err)
+	}
+	// An ARN naming another Region or account resolves in the scope the ARN
+	// names so cross-region reads and cross-account resource policies work.
+	if strings.HasPrefix(id, "arn:") {
+		if parsed, perr := awsarn.Parse(id); perr == nil && strings.EqualFold(parsed.Service, "secretsmanager") {
+			arnName := strings.TrimPrefix(parsed.Resource, "secret:")
+			if parsed.AccountID != "" && arnName != "" {
+				if entries, lerr := p.store.ListSecrets(ctx, parsed.AccountID); lerr == nil {
+					for _, candidate := range entries {
+						if parsed.Region != "" && candidate.Region != "" && candidate.Region != parsed.Region {
+							continue
+						}
+						if candidate.arnName() == arnName || candidate.Name == arnName {
+							return candidate, nil
+						}
+					}
+				}
+			}
+		}
 	}
 	name, ok := secretNameFromReference(id, nr)
 	if ok {
@@ -734,7 +753,7 @@ func (p *SecretProvider) UpdateSecretVersionStage(ctx context.Context, nr *model
 		}
 	}
 
-	secretARN := nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	secretARN := secretEntryARN(e, nr)
 	return provider.OK(map[string]any{"ARN": secretARN, "Name": e.Name}), nil
 }
 
@@ -784,7 +803,7 @@ func (p *SecretProvider) secretDetail(e SecretEntry, versions []VersionEntry, nr
 	}
 	// 3.7.3 — full DescribeSecret shape.
 	d := map[string]any{
-		"ARN":                nr.ResourceID(model.RTSecretsManagerSecret, e.arnName()),
+		"ARN":                secretEntryARN(e, nr),
 		"Name":               e.Name,
 		"Description":        e.Description,
 		"KmsKeyId":           e.KMSKeyID,
@@ -819,7 +838,7 @@ func (p *SecretProvider) secretSummary(e SecretEntry, nr *model.NormalizedReques
 		tags = append(tags, map[string]string{"Key": k, "Value": v})
 	}
 	d := map[string]any{
-		"ARN":               nr.ResourceID(model.RTSecretsManagerSecret, e.arnName()),
+		"ARN":               secretEntryARN(e, nr),
 		"Name":              e.Name,
 		"Description":       e.Description,
 		"KmsKeyId":          e.KMSKeyID,
@@ -989,37 +1008,89 @@ func (p *SecretProvider) BatchGetSecretValue(ctx context.Context, nr *model.Norm
 		return nil, model.NewProviderError("ValidationException",
 			"1 validation error detected: Value at 'secretIdList' failed to satisfy constraint: Member must have length less than or equal to 20", 400)
 	}
+	filters, hasFilters := parseSecretFilters(nr.Params["Filters"])
+	if hasFilters && len(secretIDList) > 0 {
+		return nil, model.NewProviderError("InvalidParameterException", "You cannot specify both SecretIdList and Filters.", 400)
+	}
+	if hasFilters && len(filters) == 0 && len(secretIDList) == 0 {
+		return nil, model.NewProviderError("InvalidParameterException", "You must specify either SecretIdList or Filters.", 400)
+	}
+	if !hasFilters && len(secretIDList) == 0 {
+		return nil, model.NewProviderError("InvalidParameterException", "You must specify either SecretIdList or Filters.", 400)
+	}
 
 	var secretValues []map[string]any
 	var errs []map[string]any
 
-	for _, secretID := range secretIDList {
-		fakeNR := &model.NormalizedRequest{
-			Params:     map[string]any{"SecretId": secretID},
-			ResourceID: nr.ResourceID,
-			Region:     nr.Region,
-			AccountID:  nr.AccountID,
-			Clock:      nr.Clock,
-		}
-		resp, err := p.GetSecretValue(ctx, fakeNR)
+	if hasFilters {
+		entries, err := p.store.ListSecrets(ctx, nr.AccountID)
 		if err != nil {
-			var pe *model.ProviderError
-			if errors.As(err, &pe) {
-				errs = append(errs, map[string]any{
-					"SecretId":  secretID,
-					"ErrorCode": pe.Code,
-					"Message":   pe.Message,
-				})
-			} else {
-				errs = append(errs, map[string]any{
-					"SecretId":  secretID,
-					"ErrorCode": "InternalServiceError",
-					"Message":   err.Error(),
-				})
-			}
-			continue
+			return nil, fmt.Errorf("sm: list secrets: %w", err)
 		}
-		secretValues = append(secretValues, resp.Data)
+		for _, e := range entries {
+			if nr.Region != "" && e.Region != "" && e.Region != nr.Region {
+				continue
+			}
+			if !matchesSecretFilters(e, filters) {
+				continue
+			}
+			secretARN := secretEntryARN(e, nr)
+			if nr != nil && nr.AuthorizeResource != nil {
+				if allowed, msg := nr.AuthorizeResource(ctx, "secretsmanager:GetSecretValue", secretARN); !allowed {
+					errs = append(errs, map[string]any{
+						"SecretId":  secretARN,
+						"ErrorCode": "AccessDeniedException",
+						"Message":   msg,
+					})
+					continue
+				}
+			}
+			fakeNR := &model.NormalizedRequest{
+				Params:     map[string]any{"SecretId": secretARN},
+				ResourceID: nr.ResourceID,
+				Region:     e.Region,
+				AccountID:  e.AccountID,
+				Clock:      nr.Clock,
+			}
+			resp, err := p.GetSecretValue(ctx, fakeNR)
+			if err != nil {
+				errs = appendSecretBatchError(errs, secretARN, err)
+				continue
+			}
+			secretValues = append(secretValues, resp.Data)
+		}
+	} else {
+		for _, secretID := range secretIDList {
+			fakeNR := &model.NormalizedRequest{
+				Params:     map[string]any{"SecretId": secretID},
+				ResourceID: nr.ResourceID,
+				Region:     nr.Region,
+				AccountID:  nr.AccountID,
+				Clock:      nr.Clock,
+			}
+			var secretARN string
+			if e, err := p.resolveSecret(ctx, fakeNR); err == nil {
+				secretARN = secretEntryARN(e, nr)
+			} else {
+				secretARN = fallbackSecretARN(nr, secretID)
+			}
+			if nr != nil && nr.AuthorizeResource != nil {
+				if allowed, msg := nr.AuthorizeResource(ctx, "secretsmanager:GetSecretValue", secretARN); !allowed {
+					errs = append(errs, map[string]any{
+						"SecretId":  secretID,
+						"ErrorCode": "AccessDeniedException",
+						"Message":   msg,
+					})
+					continue
+				}
+			}
+			resp, err := p.GetSecretValue(ctx, fakeNR)
+			if err != nil {
+				errs = appendSecretBatchError(errs, secretID, err)
+				continue
+			}
+			secretValues = append(secretValues, resp.Data)
+		}
 	}
 
 	if secretValues == nil {
@@ -1032,6 +1103,130 @@ func (p *SecretProvider) BatchGetSecretValue(ctx context.Context, nr *model.Norm
 		"SecretValues": secretValues,
 		"Errors":       errs,
 	}), nil
+}
+
+func appendSecretBatchError(errs []map[string]any, secretID string, err error) []map[string]any {
+	var pe *model.ProviderError
+	if errors.As(err, &pe) {
+		return append(errs, map[string]any{
+			"SecretId":  secretID,
+			"ErrorCode": pe.Code,
+			"Message":   pe.Message,
+		})
+	}
+	return append(errs, map[string]any{
+		"SecretId":  secretID,
+		"ErrorCode": "InternalServiceError",
+		"Message":   err.Error(),
+	})
+}
+
+func secretEntryARN(e SecretEntry, nr *model.NormalizedRequest) string {
+	if nr != nil && nr.ResourceID != nil &&
+		(e.AccountID == "" || e.AccountID == nr.AccountID) &&
+		(e.Region == "" || nr.Region == "" || e.Region == nr.Region) {
+		return nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+	}
+	region, account := e.Region, e.AccountID
+	if region == "" && nr != nil {
+		region = nr.Region
+	}
+	if account == "" && nr != nil {
+		account = nr.AccountID
+	}
+	return fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s", region, account, e.arnName())
+}
+
+func fallbackSecretARN(nr *model.NormalizedRequest, secretID string) string {
+	if strings.HasPrefix(secretID, "arn:") {
+		return secretID
+	}
+	region, account := "", ""
+	if nr != nil {
+		region, account = nr.Region, nr.AccountID
+	}
+	if nr != nil && nr.ResourceID != nil {
+		return nr.ResourceID(model.RTSecretsManagerSecret, secretID+"-??????")
+	}
+	return fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s-??????", region, account, secretID)
+}
+
+type secretFilter struct {
+	Key    string
+	Values []string
+}
+
+func parseSecretFilters(raw any) ([]secretFilter, bool) {
+	if raw == nil {
+		return nil, false
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, true
+	}
+	filters := make([]secretFilter, 0, len(list))
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		key, _ := m["Key"].(string)
+		f := secretFilter{Key: strings.ToLower(key)}
+		if vals, ok := m["Values"].([]any); ok {
+			for _, v := range vals {
+				f.Values = append(f.Values, fmt.Sprint(v))
+			}
+		} else if vals, ok := m["Values"].([]string); ok {
+			f.Values = append(f.Values, vals...)
+		}
+		filters = append(filters, f)
+	}
+	return filters, true
+}
+
+func matchesSecretFilters(e SecretEntry, filters []secretFilter) bool {
+	for _, f := range filters {
+		if len(f.Values) == 0 {
+			continue
+		}
+		matched := false
+		for _, want := range f.Values {
+			wantLower := strings.ToLower(want)
+			switch f.Key {
+			case "name", "all":
+				if strings.Contains(strings.ToLower(e.Name), wantLower) {
+					matched = true
+				}
+			case "description":
+				if strings.Contains(strings.ToLower(e.Description), wantLower) {
+					matched = true
+				}
+			case "tag-key":
+				for k := range e.Tags {
+					if strings.EqualFold(k, want) {
+						matched = true
+					}
+				}
+			case "tag-value":
+				for _, v := range e.Tags {
+					if strings.Contains(strings.ToLower(v), wantLower) {
+						matched = true
+					}
+				}
+			default:
+				if strings.Contains(strings.ToLower(e.Name), wantLower) {
+					matched = true
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *SecretProvider) ValidateResourcePolicy(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

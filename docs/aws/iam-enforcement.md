@@ -409,10 +409,12 @@ Control-service enforcement for IAM, KMS, Lambda, CloudWatch Logs, CloudWatch,
 EventBridge, Step Functions and STS — including KMS key policies/grants and
 condition context, Lambda PassRole change detection and `returnedOnlyIf` tags,
 control-service resource resolution, and the KMS/Lambda/EventBridge
-resource-policy providers — is implemented. The remaining per-service
-resource-policy providers (including service-to-service call authorization and
-SCPs) remain follow-up sessions. Real AWS documentation and SDK wire behavior
-are authoritative where service behavior or error shapes are specified.
+resource-policy providers — is implemented. The data services (SQS, SNS,
+DynamoDB, Kinesis, Secrets Manager and SSM Parameter Store) also have resource
+resolvers, resource-policy providers, companion actions and service-to-service
+authorization. The remaining per-service resource-policy providers and SCPs
+remain follow-up sessions. Real AWS documentation and SDK wire behavior are
+authoritative where service behavior or error shapes are specified.
 
 ## Request context, trust policies, and PassRole (IAM6)
 
@@ -454,9 +456,10 @@ the authorization filter:
   `aws:RequestedRegion`, `aws:ViaAWSService`
   (`true` for internal/service-principal calls, `false` for direct calls) /
   `aws:ViaAWSMCPService`, `aws:SourceArn`/`aws:SourceAccount`,
-  `aws:username`/`aws:userid`, principal/request tags and caller-supplied
-  resource tags (tag-key suffixes preserved case-sensitively; the wire adapter
-  does not yet supply service resource tags as noted above), MFA present/age
+  `aws:username`/`aws:userid`, principal/request tags and resource tags
+  (tag-key suffixes preserved case-sensitively; data-service providers that
+  implement the resource-tag lookup supply service tags, other services use
+  caller-supplied tags), MFA present/age
   from persisted session
   data, service request condition keys from `request-condition-keys.json`
   (headers/query/form/JSON/XML members), and S3 request condition keys from
@@ -555,12 +558,118 @@ with `cloud`, `service`, `action`, `reason`, `phase` (`authn`/`authz`), and
 `soft` labels; pre-decode authentication failures record the inferred action
 where the request shape exposes it.
 
-Resource-tag condition limitation: `aws:ResourceTag/*` keys are not yet looked
-up by the wire adapter, so service resource tags are not populated on requests
-and conditions against `aws:ResourceTag/*` fail closed (a missing key does not
-satisfy positive operators). `authz.FilterInput.ResourceTags` remains an
-explicit hook for callers/service providers that have tags; wiring per-service
-resource tag lookups is deferred to the service resourcer waves.
+Resource-tag conditions: data-service providers that implement
+`authz.ResourceTagLookup` (SQS, SNS, DynamoDB, Kinesis, Secrets Manager and SSM
+Parameter Store) supply resource tags for `aws:ResourceTag/*` and the
+service-prefixed aliases. Other services do not yet have a resource-tag
+lookup, so conditions against their tags fail closed (a missing key does not
+satisfy positive operators); `authz.FilterInput.ResourceTags` remains the
+explicit hook for callers that supply tags.
+
+## Data services (IAM9)
+
+The data-plane services resolve requests to their service ARNs and evaluate
+identity policies, session policies, permissions boundaries, and stored
+resource policies with cross-account and service-principal rules:
+
+- **SQS**: `QueueUrl` URLs and path-style `/<account>/<queue>` addresses
+  resolve to queue ARNs (including cross-account URLs); `QueueName` resolves for
+  `CreateQueue`/`GetQueueUrl`; `ListQueues` uses `*`. Queue policies (set through
+  `CreateQueue`/`SetQueueAttributes`/`AddPermission`) are evaluated as
+  resource-based policies. Message-move tasks add their documented companion
+  permissions: `StartMessageMoveTask` checks `sqs:StartMessageMoveTask`,
+  `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on
+  `SourceArn` and `sqs:SendMessage` on `DestinationArn` when present (or on
+  the redrive source queues whose `RedrivePolicy` targets `SourceArn` when
+  `DestinationArn` is omitted); `ListMessageMoveTasks` checks
+  `sqs:GetQueueAttributes` on `SourceArn`; `CancelMessageMoveTask` is checked
+  on `*`. Move-task request fields (`SourceArn`, `DestinationArn`,
+  `TaskHandle`, `MaxNumberOfMessagesPerSecond`) are parsed from both Query and
+  JSON wire formats. Tag-on-create requires
+  `sqs:TagQueue` when tags are supplied, and `TagQueue`/`UntagQueue` expose
+  `aws:RequestTag/*`, `aws:TagKeys`, and the queue's `aws:ResourceTag/*` tags.
+- **SNS**: `TopicArn`, `TargetArn`, `ResourceArn` (tags, data-protection
+  policy), `Name` on create, and subscription ARNs (mapped to their owning
+  topic) resolve to topic ARNs; collection/list operations use `*`. Stored
+  topic policies (including the default topic policy) are evaluated as
+  resource-based policies. `CreateTopic` with tags requires
+  `sns:TagResource`; `CreateTopic` with a data-protection policy requires
+  `sns:PutDataProtectionPolicy`; `sns:Endpoint`/`sns:Protocol` request
+  condition keys come from `Subscribe`.
+- **DynamoDB**: table/index/stream ARNs resolve from table names, index names,
+  stream ARNs, `ResourceArn`, transaction items, and `RequestItems` map keys.
+  `ListTables` resolves the account-level `*` resource (AWS does not authorize
+  `ListTables` on `table/*`). `TransactGetItems` and `TransactWriteItems`
+  authorize each item as `GetItem`/`PutItem`/`UpdateItem`/`DeleteItem`/
+  `ConditionCheckItem` on its own table and expose
+  `dynamodb:EnclosingOperation`, `dynamodb:ReturnValues`, `dynamodb:Select`
+  (only for the read/query/scan/batch/PartiQLSelect actions that support it),
+  and `dynamodb:Attributes` condition keys. DynamoDB Streams `GetRecords`
+  resolves the opaque `ShardIterator` to its stream ARN. Table resource
+  policies (`PutResourcePolicy`/`GetResourcePolicy`/`DeleteResourcePolicy`)
+  are scoped by the `ResourceArn` account/region/table, evaluated for tables,
+  indexes, and streams, and table tags feed `aws:ResourceTag/*`.
+- **Kinesis**: stream names and `StreamARN`/`ResourceARN`/`ConsumerARN` values
+  resolve to stream (and consumer/queue/channel) ARNs; `CreateStream` creates
+  the stream ARN; `GetRecords` resolves the opaque `ShardIterator` to its
+  stream ARN (including after a restart-restored snapshot); stored stream
+  resource policies (`PutResourcePolicy`/`GetResourcePolicy`/
+  `DeleteResourcePolicy`) and stream tags are evaluated and survive restart
+  persistence.
+- **Secrets Manager**: `SecretId` names and partial/full ARNs resolve through
+  the secret store to the full `name-suffix` ARN (including cross-region and
+  cross-account ARNs for stored secrets); `CreateSecret` authorizes against
+  `secret:<Name>-??????`; `ListSecrets`/`BatchGetSecretValue` act on `*`.
+  Resource policies are evaluated, secrets' tags feed
+  `aws:ResourceTag/*`/`secretsmanager:ResourceTag/*`, and required permissions
+  are enforced for `CreateSecret` replica regions, tagging on create,
+  `BatchGetSecretValue` filters (`ListSecrets`), and
+  `ValidateResourcePolicy` (`PutResourcePolicy`). `BatchGetSecretValue` checks
+  `secretsmanager:GetSecretValue` per secret and returns denied secrets in the
+  response's `Errors` beside the readable values.
+- **SSM Parameter Store**: parameter names (with or without a leading slash
+  and with version/label selectors), full parameter ARNs, `Names` lists,
+  `ResourceArn` resource-policy calls, `ResourceId` tag calls, and
+  `GetParametersByPath` paths resolve to parameter ARNs (`/`/missing path uses
+  `parameter/*`; a non-root path uses `parameter/<path>/*`). Parameter
+  resource policies (`PutResourcePolicy`/`GetResourcePolicies`/
+  `DeleteResourcePolicy`) are stored and evaluated; policy-only updates
+  preserve the parameter's version, `UpdatedAt` and history, and a supplied
+  `PolicyId` round-trips through `GetResourcePolicies`. Parameter tags feed
+  `aws:ResourceTag/*`/`ssm:resourceTag/*`, `PutParameter` with tags requires
+  `ssm:AddTagsToResource`, and `/aws/reference/secretsmanager/` requires
+  `WithDecryption=true` regardless of whether enforcement is enabled and checks
+  the caller's `secretsmanager:GetSecretValue` permission on the referenced
+  secret (returning the dependency error when denied).
+
+Resource-policy providers implement the same provider interface consumed by
+the policy evaluator, are registered per IAM namespace, and also supply
+resource tags for condition evaluation. In-process service-to-service calls
+that carry an explicit service principal (SNS to SQS, SNS DLQ delivery, S3
+notifications to SQS and SNS, CloudWatch alarm actions to SNS, Lambda async
+DLQ/ESM on-failure destinations to SQS, EventBridge target delivery to SQS and
+SNS) are evaluated by the service-call authorizer with `aws:SourceArn`,
+`aws:SourceAccount`, `aws:ViaAWSService`, and the target's resource policy;
+calls without a service principal retain their prior behavior. S3 notification
+source context carries the caller's region and account; CloudWatch alarm
+actions use the alarm ARN; Lambda async DLQ uses the function ARN; Lambda ESM
+on-failure destinations use the event-source mapping ARN; EventBridge replay
+events are routed through the destination bus rules so target deliveries carry
+the matching rule ARN, and scheduled rule deliveries always use the rule ARN as
+`aws:SourceArn`.
+
+Known gaps in this wave: `returnedOnlyIf` response-field filtering is not
+implemented for these services; DynamoDB PartiQL and fine-grained
+`dynamodb:LeadingKeys` condition extraction are partial; SSM document
+resource policies are not implemented and `GetParametersByPath` authorizes the
+subtree wildcard ARN rather than evaluating per-parameter resource policies
+during listing; Kinesis provider full mode (`NewFull`, backed by kinesis-mock)
+proxies stream state to the external backend, while its local resource-policy
+store and iterator resolver only see the in-process store, so stored
+policy/tag and iterator-to-stream lookups are not available in that mode; and
+service-call
+authorization for non-data target services (Lambda, KMS, EventBridge as a
+target) remains for later waves.
 
 ## S3 authorization (IAM8)
 

@@ -29,7 +29,7 @@ type asyncInvokeJob struct {
 }
 
 // asyncQueueSQSSend is the internal SQS send function type used for DLQ delivery.
-type asyncQueueSQSSend func(ctx context.Context, arn string, body string) error
+type asyncQueueSQSSend func(ctx context.Context, arn string, body string, sourceARN string) error
 
 // asyncInvoker is the narrow invoker interface used by the async queue.
 type asyncInvoker interface {
@@ -164,7 +164,7 @@ func (q *AsyncQueue) sendDLQ(ctx context.Context, job asyncInvokeJob, invokeErr 
 		q.logger.Error("lambda: failed to marshal async DLQ record", "err", err)
 		return
 	}
-	if err := q.sqsSend(ctx, job.dlqARN, string(body)); err != nil {
+	if err := q.sqsSend(ctx, job.dlqARN, string(body), job.funcARN); err != nil {
 		q.logger.Warn("lambda: failed to send async DLQ message", "destination", job.dlqARN, "err", err)
 	}
 }

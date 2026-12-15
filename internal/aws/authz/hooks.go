@@ -273,25 +273,42 @@ func hookSQS(ctx ResourceContext) ([]ResolvedResource, bool) {
 	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
 		return nil, true
 	}
-	values := memberValues(ctx, "QueueUrl")
-	if len(values) == 0 {
-		values = memberValues(ctx, "QueueName")
+	var values []string
+	switch ctx.Operation {
+	case "StartMessageMoveTask", "ListMessageMoveTasks":
+		values = memberValues(ctx, "SourceArn", "QueueUrl", "QueueName")
+	default:
+		values = memberValues(ctx, "QueueUrl", "QueueName")
 	}
 	if len(values) == 0 && ctx.Members != nil && ctx.Request != nil {
 		if path := strings.Trim(ctx.Request.Path, "/"); path != "" {
-			parts := strings.Split(path, "/")
-			if len(parts) == 2 {
-				values = []string{parts[1]}
+			segs := strings.Split(path, "/")
+			if len(segs) >= 2 && looksLikeAccountID(segs[len(segs)-2]) {
+				values = []string{segs[len(segs)-2] + "/" + segs[len(segs)-1]}
+			} else if len(segs) > 0 {
+				values = []string{segs[len(segs)-1]}
 			}
 		}
 	}
 	if len(values) == 0 {
 		return nil, false
 	}
+	out := sqsResources(ctx, values)
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func sqsResources(ctx ResourceContext, values []string) []ResolvedResource {
 	part := ctx.Request.partition()
 	defaultRegion, defaultAccount := ctx.Request.region(), ctx.Request.account()
 	var out []ResolvedResource
 	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
 		if isARN(v) {
 			out = append(out, res(v, "queue", "sqs"))
 			continue
@@ -309,10 +326,7 @@ func hookSQS(ctx ResourceContext) ([]ResolvedResource, bool) {
 		arn := fmt.Sprintf("arn:%s:sqs:%s:%s:%s", part, region, account, name)
 		out = append(out, res(arn, "queue", "sqs"))
 	}
-	if len(out) == 0 {
-		return nil, false
-	}
-	return out, true
+	return dedupeResources(out)
 }
 
 // sqsQueueRef parses a QueueUrl (including local path-style /<account>/<queue>
@@ -383,18 +397,14 @@ func hookSNS(ctx ResourceContext) ([]ResolvedResource, bool) {
 	}
 	values := memberValues(ctx, "TopicArn", "TargetArn", "ResourceArn")
 	names := memberValues(ctx, "Name", "TopicName")
-	if len(values) == 0 && len(names) == 0 {
-		return nil, false
-	}
+	var out []ResolvedResource
 	part, region := ctx.Request.partition(), ctx.Request.region()
 	account := ctx.Request.account()
-	var out []ResolvedResource
 	for _, v := range values {
 		if isARN(v) {
 			out = append(out, res(v, "topic", "sns"))
 		} else if v != "" {
-			arn := fmt.Sprintf("arn:%s:sns:%s:%s:%s", part, region, account, v)
-			out = append(out, res(arn, "topic", "sns"))
+			out = append(out, res(fmt.Sprintf("arn:%s:sns:%s:%s:%s", part, region, account, v), "topic", "sns"))
 		}
 	}
 	for _, n := range names {
@@ -402,61 +412,179 @@ func hookSNS(ctx ResourceContext) ([]ResolvedResource, bool) {
 			out = append(out, res(n, "topic", "sns"))
 			continue
 		}
-		arn := fmt.Sprintf("arn:%s:sns:%s:%s:%s", part, region, account, n)
-		out = append(out, res(arn, "topic", "sns"))
+		if n != "" {
+			out = append(out, res(fmt.Sprintf("arn:%s:sns:%s:%s:%s", part, region, account, n), "topic", "sns"))
+		}
+	}
+	// Subscription operations name a subscription ARN; IAM authorizes these on
+	// the owning topic resource.
+	for _, sub := range memberValues(ctx, "SubscriptionArn") {
+		if topicARN, ok := snsTopicARNFromSubscription(sub); ok {
+			out = append(out, res(topicARN, "topic", "sns"))
+		}
 	}
 	if len(out) == 0 {
 		return nil, false
 	}
-	return out, true
+	return dedupeResources(out), true
+}
+
+func snsTopicARNFromSubscription(sub string) (string, bool) {
+	if !isARN(sub) {
+		return "", false
+	}
+	parts := strings.SplitN(sub, ":", 6)
+	if len(parts) != 6 || !strings.EqualFold(parts[2], "sns") {
+		return "", false
+	}
+	resource := parts[5]
+	if i := strings.LastIndexByte(resource, ':'); i > 0 {
+		resource = resource[:i]
+	}
+	topic := strings.Join(parts[:5], ":") + ":" + resource
+	return topic, true
 }
 
 // ─── DynamoDB / Streams ──────────────────────────────────────────────────────
 
 func hookDynamoDB(ctx ResourceContext) ([]ResolvedResource, bool) {
+	if ctx.Operation == "ListTables" {
+		return []ResolvedResource{{ARN: "*", Type: "*"}}, true
+	}
 	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
 		return nil, true
 	}
 	part, region := ctx.Request.partition(), ctx.Request.region()
 	account := ctx.Request.account()
 	var out []ResolvedResource
+	if ctx.Operation == "GetRecords" && ctx.DynamoDBStreamResolver != nil {
+		if iter := memberValue(ctx, "ShardIterator"); iter != "" {
+			if streamARN, err := ctx.DynamoDBStreamResolver.ResolveStreamARNForIterator(ctx.Context, iter, account, region); err == nil && isARN(streamARN) {
+				out = append(out, res(streamARN, "stream", ctx.Namespace))
+			}
+		}
+		if len(out) > 0 {
+			return dedupeResources(out), true
+		}
+		return nil, true
+	}
+	addARN := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if isARN(raw) {
+			typ := "table"
+			resource := raw
+			if p := strings.SplitN(raw, ":", 6); len(p) == 6 {
+				resource = p[5]
+			}
+			switch {
+			case strings.Contains(resource, "/stream/"):
+				typ = "stream"
+			case strings.Contains(resource, "/index/"):
+				typ = "index"
+			case strings.HasPrefix(resource, "global-table/"):
+				typ = "global-table"
+			case strings.HasPrefix(resource, "bulk-operation/"):
+				typ = "bulk-operation"
+			case strings.Contains(resource, "/backup/"):
+				typ = "backup"
+			case strings.Contains(resource, "/export/"):
+				typ = "export"
+			case strings.Contains(resource, "/import/"):
+				typ = "import"
+			}
+			out = append(out, res(raw, typ, ctx.Namespace))
+			return
+		}
+		out = append(out, res(fmt.Sprintf("arn:%s:dynamodb:%s:%s:table/%s", part, region, account, raw), "table", ctx.Namespace))
+	}
+	addTableName := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		if isARN(name) {
+			addARN(name)
+			return
+		}
+		out = append(out, res(fmt.Sprintf("arn:%s:dynamodb:%s:%s:table/%s", part, region, account, name), "table", ctx.Namespace))
+	}
 	for _, v := range memberValues(ctx, "StreamArn", "StreamARN") {
-		if isARN(v) {
-			out = append(out, res(v, "stream", ctx.Namespace))
-		}
+		addARN(v)
 	}
-	tableVals := memberValues(ctx, "TableName")
+	tableVals := memberValues(ctx, "TableName", "TableArn", "TargetTableName", "SourceTableName", "SourceTableArn", "ResourceArn", "ResourceARN")
 	for _, v := range tableVals {
-		if isARN(v) {
-			out = append(out, res(v, "table", ctx.Namespace))
-			continue
-		}
-		if v == "" {
-			continue
-		}
-		out = append(out, res(fmt.Sprintf("arn:%s:dynamodb:%s:%s:table/%s", part, region, account, v), "table", ctx.Namespace))
+		addTableName(v)
 	}
-	for _, index := range memberValues(ctx, "IndexName") {
-		if len(tableVals) == 0 || index == "" {
-			continue
+	// Transaction and batch APIs may carry TableName inside entries.
+	for _, name := range collectNamedStrings(ctx.Members.RawParams(), "TableName") {
+		addTableName(name)
+	}
+	for _, v := range memberValues(ctx, "GlobalTableName") {
+		if v != "" {
+			if isARN(v) {
+				addARN(v)
+			} else {
+				out = append(out, res(fmt.Sprintf("arn:%s:dynamodb::%s:global-table/%s", part, account, v), "global-table", ctx.Namespace))
+			}
 		}
+	}
+	indexNames := memberValues(ctx, "IndexName")
+	if len(indexNames) > 0 && len(tableVals) > 0 {
 		table := tableVals[0]
 		if !isARN(table) {
-			out = append(out, res(fmt.Sprintf("arn:%s:dynamodb:%s:%s:table/%s/index/%s", part, region, account, table, index), "index", ctx.Namespace))
+			for _, index := range indexNames {
+				if index == "" {
+					continue
+				}
+				out = append(out, res(fmt.Sprintf("arn:%s:dynamodb:%s:%s:table/%s/index/%s", part, region, account, table, index), "index", ctx.Namespace))
+			}
 		}
 	}
 	// BatchGetItem/BatchWriteItem address tables through RequestItems map keys.
 	for _, table := range memberMapKeys(ctx, "RequestItems", "RequestItems[]") {
-		if isARN(table) {
-			out = append(out, res(table, "table", ctx.Namespace))
-			continue
-		}
-		out = append(out, res(fmt.Sprintf("arn:%s:dynamodb:%s:%s:table/%s", part, region, account, table), "table", ctx.Namespace))
+		addTableName(table)
 	}
 	if len(out) == 0 {
 		return nil, false
 	}
 	return dedupeResources(out), true
+}
+
+func collectNamedStrings(v any, want string) []string {
+	var out []string
+	var walk func(any)
+	walk = func(x any) {
+		switch m := x.(type) {
+		case map[string]any:
+			for k, val := range m {
+				if strings.EqualFold(k, want) {
+					if s, ok := val.(string); ok && s != "" {
+						out = append(out, s)
+					}
+				}
+				walk(val)
+			}
+		case map[string]string:
+			for k, val := range m {
+				if strings.EqualFold(k, want) && val != "" {
+					out = append(out, val)
+				}
+			}
+		case []any:
+			for _, item := range m {
+				walk(item)
+			}
+		case []map[string]any:
+			for _, item := range m {
+				walk(item)
+			}
+		}
+	}
+	walk(v)
+	return dedupeStrings(out)
 }
 
 func memberMapKeys(ctx ResourceContext, keys ...string) []string {
@@ -507,14 +635,43 @@ func hookKinesis(ctx ResourceContext) ([]ResolvedResource, bool) {
 	part, region := ctx.Request.partition(), ctx.Request.region()
 	account := ctx.Request.account()
 	var out []ResolvedResource
-	for _, v := range memberValues(ctx, "StreamARN", "StreamArn") {
-		if isARN(v) {
-			out = append(out, res(v, "stream", "kinesis"))
+	if ctx.Operation == "GetRecords" && ctx.KinesisStreamResolver != nil {
+		if iter := memberValue(ctx, "ShardIterator"); iter != "" {
+			if streamARN, err := ctx.KinesisStreamResolver.ResolveStreamARNForIterator(ctx.Context, iter, account, region); err == nil && isARN(streamARN) {
+				out = append(out, res(streamARN, "stream", "kinesis"))
+			}
 		}
+		if len(out) > 0 {
+			return dedupeResources(out), true
+		}
+		return nil, true
+	}
+	addARN := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || !isARN(raw) {
+			return
+		}
+		typ := "stream"
+		resource := raw
+		if p := strings.SplitN(raw, ":", 6); len(p) == 6 {
+			resource = p[5]
+		}
+		switch {
+		case strings.Contains(resource, "/consumer/"):
+			typ = "consumer"
+		case strings.HasPrefix(resource, "queue/"):
+			typ = "queue"
+		case strings.HasPrefix(resource, "channel/"):
+			typ = "channel"
+		}
+		out = append(out, res(raw, typ, "kinesis"))
+	}
+	for _, v := range memberValues(ctx, "StreamARN", "StreamArn", "ResourceARN", "ResourceArn", "ConsumerARN", "QueueARN", "ChannelARN") {
+		addARN(v)
 	}
 	for _, v := range memberValues(ctx, "StreamName") {
 		if isARN(v) {
-			out = append(out, res(v, "stream", "kinesis"))
+			addARN(v)
 		} else if v != "" {
 			out = append(out, res(fmt.Sprintf("arn:%s:kinesis:%s:%s:stream/%s", part, region, account, v), "stream", "kinesis"))
 		}
@@ -522,22 +679,57 @@ func hookKinesis(ctx ResourceContext) ([]ResolvedResource, bool) {
 	if len(out) == 0 {
 		return nil, false
 	}
-	return out, true
+	return dedupeResources(out), true
 }
 
 // ─── Secrets Manager ─────────────────────────────────────────────────────────
 
 func hookSecretsManager(ctx ResourceContext) ([]ResolvedResource, bool) {
+	if ctx.Operation == "BatchGetSecretValue" {
+		// BatchGetSecretValue is authorized on "*" as a whole; each secret it
+		// reads is checked as GetSecretValue by the handler so a denied secret
+		// is returned in Errors beside the readable ones.
+		return nil, false
+	}
 	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
 		return nil, true
 	}
-	values := memberValues(ctx, "SecretId")
-	if len(values) == 0 {
-		values = memberValues(ctx, "Name")
+	if ctx.Operation == "CreateSecret" {
+		out := secretsManagerCreateResources(ctx, memberValues(ctx, "Name"))
+		if len(out) == 0 {
+			return nil, false
+		}
+		return out, true
 	}
+	values := memberValues(ctx, "SecretId")
 	if len(values) == 0 {
 		return nil, false
 	}
+	out := secretsManagerResources(ctx, values)
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+// secretsManagerCreateResources maps CreateSecret names without consulting the
+// secret store: the secret does not exist yet, so AWS authorizes the wildcard
+// ARN shape secret:<Name>-?????? rather than resolving an existing secret.
+func secretsManagerCreateResources(ctx ResourceContext, values []string) []ResolvedResource {
+	part, region := ctx.Request.partition(), ctx.Request.region()
+	account := ctx.Request.account()
+	var out []ResolvedResource
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		out = append(out, res(fmt.Sprintf("arn:%s:secretsmanager:%s:%s:secret:%s-??????", part, region, account, v), "Secret", "secretsmanager"))
+	}
+	return dedupeResources(out)
+}
+
+func secretsManagerResources(ctx ResourceContext, values []string) []ResolvedResource {
 	part, region := ctx.Request.partition(), ctx.Request.region()
 	account := ctx.Request.account()
 	var out []ResolvedResource
@@ -547,6 +739,12 @@ func hookSecretsManager(ctx ResourceContext) ([]ResolvedResource, bool) {
 			continue
 		}
 		if isARN(v) {
+			if ctx.SecretResolver != nil {
+				if arn, err := ctx.SecretResolver.ResolveSecretARN(ctx.Context, account, region, v); err == nil && isARN(arn) {
+					out = append(out, res(arn, "Secret", "secretsmanager"))
+					continue
+				}
+			}
 			out = append(out, res(v, "Secret", "secretsmanager"))
 			continue
 		}
@@ -560,10 +758,7 @@ func hookSecretsManager(ctx ResourceContext) ([]ResolvedResource, bool) {
 		// 6-character random suffix in AWS/provider ARNs.
 		out = append(out, res(fmt.Sprintf("arn:%s:secretsmanager:%s:%s:secret:%s-??????", part, region, account, v), "Secret", "secretsmanager"))
 	}
-	if len(out) == 0 {
-		return nil, false
-	}
-	return dedupeResources(out), true
+	return dedupeResources(out)
 }
 
 // ─── SSM ─────────────────────────────────────────────────────────────────────
@@ -572,21 +767,56 @@ func hookSSM(ctx ResourceContext) ([]ResolvedResource, bool) {
 	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
 		return nil, true
 	}
+	hasParameter := false
+	for _, rt := range ctx.Mapping.ResourceTypes {
+		if rt == "parameter" {
+			hasParameter = true
+			break
+		}
+	}
+	if !hasParameter {
+		return nil, false
+	}
 	part, region := ctx.Request.partition(), ctx.Request.region()
 	account := ctx.Request.account()
 	var out []ResolvedResource
 	addParam := func(v string) {
+		v = strings.TrimSpace(v)
 		if v == "" {
 			return
 		}
 		if isARN(v) {
-			out = append(out, res(v, "parameter", "ssm"))
+			if idx := strings.Index(v, ":parameter/"); idx > 0 {
+				prefix := v[:idx+len(":parameter/")]
+				rest := stripSSMParameterSelector(v[idx+len(":parameter/"):])
+				v = prefix + rest
+			}
+			typ := "parameter"
+			resource := ""
+			if p := strings.SplitN(v, ":", 6); len(p) == 6 {
+				resource = p[5]
+			}
+			if idx := strings.IndexByte(resource, '/'); idx > 0 {
+				typ = resource[:idx]
+			} else if idx := strings.IndexByte(resource, ':'); idx > 0 {
+				typ = resource[:idx]
+			}
+			if typ != "parameter" && typ != "document" && typ != "opsitem" && typ != "opsitemgroup" && typ != "maintenancewindow" && typ != "association" {
+				typ = "parameter"
+			}
+			out = append(out, res(v, typ, "ssm"))
 			return
 		}
-		out = append(out, res(fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/%s", part, region, account, strings.TrimPrefix(v, "/")), "parameter", "ssm"))
+		name := stripSSMParameterSelector(v)
+		out = append(out, res(fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/%s", part, region, account, strings.TrimPrefix(name, "/")), "parameter", "ssm"))
 	}
 	if ctx.Operation == "GetParametersByPath" {
-		for _, v := range memberValues(ctx, "Path", "Name") {
+		paths := memberValues(ctx, "Path", "Name")
+		if len(paths) == 0 {
+			// No path names the root collection.
+			out = append(out, res(fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/*", part, region, account), "parameter", "ssm"))
+		}
+		for _, v := range paths {
 			if v == "" {
 				continue
 			}
@@ -595,23 +825,52 @@ func hookSSM(ctx ResourceContext) ([]ResolvedResource, bool) {
 				continue
 			}
 			trimmed := strings.Trim(strings.TrimPrefix(v, "/"), "/")
-			var arn string
 			if trimmed == "" {
-				arn = fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/*", part, region, account)
+				out = append(out, res(fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/*", part, region, account), "parameter", "ssm"))
 			} else {
-				arn = fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/%s/*", part, region, account, trimmed)
+				out = append(out, res(fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/%s/*", part, region, account, trimmed), "parameter", "ssm"))
 			}
-			out = append(out, res(arn, "parameter", "ssm"))
 		}
 	} else {
-		for _, v := range memberValues(ctx, "Name") {
+		var values []string
+		switch ctx.Operation {
+		case "PutResourcePolicy", "GetResourcePolicies", "DeleteResourcePolicy":
+			values = memberValues(ctx, "ResourceArn", "ResourceARN", "ResourceId")
+		case "AddTagsToResource", "RemoveTagsFromResource", "ListTagsForResource":
+			values = memberValues(ctx, "ResourceId", "ResourceArn", "ResourceARN")
+		case "GetParameters", "DeleteParameters":
+			values = memberValues(ctx, "Names[]", "Names", "Name")
+		default:
+			values = memberValues(ctx, "Name", "Names[]")
+		}
+		for _, v := range values {
 			addParam(v)
 		}
 	}
 	if len(out) == 0 {
 		return nil, false
 	}
-	return out, true
+	return dedupeResources(out), true
+}
+
+func stripSSMParameterSelector(name string) string {
+	if name == "" || isARN(name) {
+		return name
+	}
+	idx := strings.LastIndexByte(name, ':')
+	if idx <= 0 || idx == len(name)-1 {
+		return name
+	}
+	suffix := name[idx+1:]
+	for i := 0; i < len(suffix); i++ {
+		c := suffix[i]
+		if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && c != '_' && c != '-' && c != '.' {
+			return name
+		}
+	}
+	// Only strip version/label selectors for parameter references, not names
+	// containing a path colon (AWS parameter names do not contain colons).
+	return name[:idx]
 }
 
 // ─── KMS ─────────────────────────────────────────────────────────────────────

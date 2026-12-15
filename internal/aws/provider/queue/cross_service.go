@@ -22,6 +22,7 @@ type MessageAttribute struct {
 // SourceContext carries caller identity metadata for internal deliveries.
 type SourceContext struct {
 	SourceArn        string
+	SourceAccount    string
 	ServicePrincipal string
 }
 
@@ -56,7 +57,7 @@ func (p *QueueProvider) sendMessageInternal(ctx context.Context, nr *model.Norma
 			}
 		}
 	}
-	id, err := p.deliverInternal(ctx, target, body, attrs, SourceContext{SourceArn: nr.SourceArn, ServicePrincipal: nr.ServicePrincipal})
+	id, err := p.deliverInternal(ctx, target, body, attrs, SourceContext{SourceArn: nr.SourceArn, SourceAccount: nr.SourceAccount, ServicePrincipal: nr.ServicePrincipal})
 	if err != nil {
 		return nil, err
 	}

@@ -338,6 +338,18 @@ func (s *MemoryKinesisStore) CreateIteratorInScope(account, region, streamName, 
 	return id, nil
 }
 
+// GetIteratorStreamARN returns the stream ARN associated with an opaque shard
+// iterator token.
+func (s *MemoryKinesisStore) GetIteratorStreamARN(iteratorID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	iter, ok := s.iterators[iteratorID]
+	if !ok || iter.StreamARN == "" {
+		return "", &KinesisError{Code: "InvalidArgumentException", Message: "Invalid shard iterator", Status: 400}
+	}
+	return iter.StreamARN, nil
+}
+
 // SplitShardInScope closes a parent shard and creates two child shards, scoped by account+region+name.
 func (s *MemoryKinesisStore) SplitShardInScope(account, region, name, shardID, newStartingHashKey string) error {
 	s.mu.Lock()

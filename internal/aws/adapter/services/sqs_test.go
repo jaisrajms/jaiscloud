@@ -281,3 +281,33 @@ func TestEncodeError_NilNR(t *testing.T) {
 		t.Fatalf("expected NonExistentQueue, got %s", body)
 	}
 }
+
+func TestDecode_Query_MessageMoveTaskScalarFields(t *testing.T) {
+	body := "Action=StartMessageMoveTask" +
+		"&SourceArn=arn%3Aaws%3Asqs%3Aus-east-1%3A000000000000%3Adlq" +
+		"&DestinationArn=arn%3Aaws%3Asqs%3Aus-east-1%3A000000000000%3Adest" +
+		"&MaxNumberOfMessagesPerSecond=25"
+	nr, err := codec.Decode(queryRequest(t, body), []byte(body))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	want := map[string]string{
+		"SourceArn":                    "arn:aws:sqs:us-east-1:000000000000:dlq",
+		"DestinationArn":               "arn:aws:sqs:us-east-1:000000000000:dest",
+		"MaxNumberOfMessagesPerSecond": "25",
+	}
+	for k, v := range want {
+		if got := nr.Params[k]; got != v {
+			t.Errorf("%s = %#v, want %q", k, got, v)
+		}
+	}
+
+	taskBody := "Action=CancelMessageMoveTask&TaskHandle=mmt-123"
+	taskNR, err := codec.Decode(queryRequest(t, taskBody), []byte(taskBody))
+	if err != nil {
+		t.Fatalf("Decode CancelMessageMoveTask: %v", err)
+	}
+	if taskNR.Params["TaskHandle"] != "mmt-123" {
+		t.Errorf("TaskHandle = %#v", taskNR.Params["TaskHandle"])
+	}
+}

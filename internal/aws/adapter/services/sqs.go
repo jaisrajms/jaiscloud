@@ -287,6 +287,8 @@ func flattenQueryParams(values url.Values, action string) map[string]any {
 		"QueueUrl", "QueueName", "QueueOwnerAWSAccountId",
 		"MessageBody", "ReceiptHandle", "DelaySeconds",
 		"MaxNumberOfMessages", "VisibilityTimeout", "WaitTimeSeconds",
+		"Label", "SourceArn", "DestinationArn", "TaskHandle",
+		"MaxNumberOfMessagesPerSecond",
 	}
 	for _, k := range scalarKeys {
 		if v := values.Get(k); v != "" {
@@ -334,6 +336,14 @@ func flattenQueryParams(values url.Values, action string) map[string]any {
 	tagKeys := extractNumberedList(values, "TagKey")
 	if len(tagKeys) > 0 {
 		params["TagKeys"] = tagKeys
+	}
+
+	// AddPermission: AWSAccountId.N / ActionName.N
+	if accounts := extractNumberedList(values, "AWSAccountId"); len(accounts) > 0 {
+		params["AWSAccountId"] = accounts
+	}
+	if actions := extractNumberedList(values, "ActionName"); len(actions) > 0 {
+		params["ActionName"] = actions
 	}
 
 	// QueueNamePrefix (ListQueues)

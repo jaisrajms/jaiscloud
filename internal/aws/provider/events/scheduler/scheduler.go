@@ -173,9 +173,10 @@ func (s *Scheduler) fire(ctx context.Context) {
 
 		envelope := buildScheduledEventEnvelope(hctx, now)
 		for _, ref := range tgts {
-			go func(t targets.Target) {
+			go func(t targets.Target, ruleARN string) {
+				t.SourceArn = ruleARN
 				_ = s.dispatcher.Send(ctx, t, envelope)
-			}(ref.Target)
+			}(ref.Target, e.ruleARN)
 		}
 	}
 }

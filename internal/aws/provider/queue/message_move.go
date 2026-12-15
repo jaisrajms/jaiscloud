@@ -3,6 +3,8 @@ package queue
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,8 +66,19 @@ func (p *QueueProvider) StartMessageMoveTask(ctx context.Context, nr *model.Norm
 	}
 	destinationArn, _ := nr.Params["DestinationArn"].(string)
 	maxPerSec := 300
-	if v, ok := nr.Params["MaxNumberOfMessagesPerSecond"].(float64); ok && v > 0 {
-		maxPerSec = int(v)
+	switch v := nr.Params["MaxNumberOfMessagesPerSecond"].(type) {
+	case float64:
+		if v > 0 {
+			maxPerSec = int(v)
+		}
+	case int:
+		if v > 0 {
+			maxPerSec = v
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			maxPerSec = n
+		}
 	}
 
 	// Validate source queue exists and resolve its scope

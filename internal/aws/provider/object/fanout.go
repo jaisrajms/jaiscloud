@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/aws/provider/queue"
+	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/clock"
 )
 
@@ -102,6 +103,7 @@ func (p *ObjectProvider) dispatchS3Notification(ctx context.Context, bucket, key
 	now := clock.Now()
 
 	bgCtx := context.Background()
+	bucketARN := "arn:aws:s3:::" + bucket //nolint:hardcoded-arn S3 bucket ARNs have no account/region by AWS spec
 
 	for _, q := range cfg.QueueConfigurations {
 		if !matchesEvent(q.Events, eventName) || !matchesFilter(q.Filter, key) {
@@ -111,7 +113,8 @@ func (p *ObjectProvider) dispatchS3Notification(ctx context.Context, bucket, key
 		go func(arn string, body []byte) {
 			if p.fanout.SQS != nil {
 				_ = p.fanout.SQS.InternalSend(bgCtx, arn, string(body), nil, queue.SourceContext{
-					SourceArn:        "arn:aws:s3:::" + bucket, //nolint:hardcoded-arn S3 bucket ARNs have no account/region by AWS spec
+					SourceArn:        bucketARN,
+					SourceAccount:    accountID,
 					ServicePrincipal: "s3.amazonaws.com",
 				})
 			}
@@ -125,7 +128,8 @@ func (p *ObjectProvider) dispatchS3Notification(ctx context.Context, bucket, key
 		payload := buildS3EventRecord(bucket, key, eventName, etag, size, region, accountID, t.Id, now)
 		go func(arn string, body []byte) {
 			if p.fanout.SNSPublisher != nil {
-				_ = p.fanout.SNSPublisher.InternalPublishRaw(bgCtx, arn, string(body))
+				pubCtx := servicecall.WithSource(bgCtx, bucketARN, accountID, "s3.amazonaws.com")
+				_ = p.fanout.SNSPublisher.InternalPublishRaw(pubCtx, arn, string(body))
 			}
 		}(t.TopicArn, payload)
 	}

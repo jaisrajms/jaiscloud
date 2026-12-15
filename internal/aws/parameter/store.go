@@ -25,8 +25,13 @@ type ParameterEntry struct {
 	Version     int64
 	Tier        string // "Standard" | "Advanced"
 	Tags        map[string]string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// ResourcePolicy holds an optional SSM resource-based policy JSON document.
+	ResourcePolicy string
+	// ResourcePolicyID is the caller-supplied or generated identifier for
+	// ResourcePolicy; it round-trips through GetResourcePolicies.
+	ResourcePolicyID string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // HistoryEntry records a previous version of a parameter.
@@ -43,6 +48,7 @@ type HistoryEntry struct {
 type ParameterStore interface {
 	PutParameter(ctx context.Context, e *ParameterEntry, overwrite bool) error
 	GetParameter(ctx context.Context, accountID, name string) (ParameterEntry, error)
+	SetParameterResourcePolicy(ctx context.Context, accountID, name, policy, policyID string) (ParameterEntry, error)
 	DeleteParameter(ctx context.Context, accountID, name string) error
 	ListParameters(ctx context.Context, accountID, path string, recursive bool) ([]ParameterEntry, error)
 	GetParameterHistory(ctx context.Context, accountID, name string) ([]HistoryEntry, error)

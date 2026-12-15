@@ -102,6 +102,10 @@ func (p *TableProvider) Routes() map[string]provider.HandlerFunc {
 		"Table.TagResource":        p.TagResource,
 		"Table.UntagResource":      p.UntagResource,
 		"Table.ListTagsOfResource": p.ListTagsOfResource,
+		// Resource policy
+		"Table.PutResourcePolicy":    p.PutResourcePolicy,
+		"Table.GetResourcePolicy":    p.GetResourcePolicy,
+		"Table.DeleteResourcePolicy": p.DeleteResourcePolicy,
 		// TTL
 		"Table.DescribeTimeToLive": p.DescribeTimeToLive,
 		"Table.UpdateTimeToLive":   p.UpdateTimeToLive,
@@ -186,6 +190,8 @@ type tableSchema struct {
 	TTLSpec                *TTLSpecification   `json:"TTLSpec,omitempty"`
 	PITREnabled            bool                `json:"PITREnabled"`
 	SSE                    *SSESpecification   `json:"SSE,omitempty"`
+	ResourcePolicy         string              `json:"ResourcePolicy,omitempty"`
+	ResourcePolicyRevision string              `json:"ResourcePolicyRevision,omitempty"`
 }
 
 func tableArn(nr *model.NormalizedRequest, name string) string {

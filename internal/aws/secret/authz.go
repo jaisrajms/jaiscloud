@@ -25,5 +25,12 @@ func (p *SecretProvider) ResolveSecretARN(ctx context.Context, accountID, region
 	if e.RandomSuffix != "" {
 		name = name + "-" + e.RandomSuffix
 	}
-	return fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s", region, accountID, name), nil
+	arnRegion, arnAccount := region, accountID
+	if e.Region != "" {
+		arnRegion = e.Region
+	}
+	if e.AccountID != "" {
+		arnAccount = e.AccountID
+	}
+	return fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s", arnRegion, arnAccount, name), nil
 }

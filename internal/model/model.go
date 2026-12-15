@@ -108,6 +108,10 @@ type NormalizedRequest struct {
 	// via synthesised NormalizedRequest for in-process cross-resource dispatch (§11.0).
 	SourceArn string
 
+	// SourceAccount carries the account id of the originating resource when it
+	// cannot be derived from SourceArn (for example an S3 bucket ARN).
+	SourceAccount string
+
 	// ServicePrincipal identifies the AWS service making a cross-resource call
 	// (e.g. "sns.amazonaws.com"). Mirrors LocalStack's request_metadata propagation.
 	ServicePrincipal string
@@ -117,6 +121,12 @@ type NormalizedRequest struct {
 	// this instead of formatting cloud-specific IDs (ARNs, Azure resource IDs, etc.)
 	// directly. Example: nr.ResourceID("dynamodb-table", "my-table")
 	ResourceID func(resourceType, name string) string
+
+	// AuthorizeResource optionally evaluates one additional action/resource pair
+	// with the authenticated request principal and condition context. Wire
+	// enforcement injects it so providers can enforce per-entry batch
+	// authorization (for example Secrets Manager BatchGetSecretValue).
+	AuthorizeResource func(ctx context.Context, action, resource string) (allowed bool, message string)
 
 	// Per-request metadata (e.g. protocol variant)
 	meta map[string]string
