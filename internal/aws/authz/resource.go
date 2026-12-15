@@ -28,16 +28,17 @@ type ResourceContext struct {
 	Mapping      data.OperationMapping
 	MatchedRoute *data.RestRouteMatch
 
-	KMSKeyResolver         KMSKeyResolver
-	CiphertextKeyResolver  CiphertextKeyResolver
-	KMSGrantKeyResolver    KMSGrantKeyResolver
-	SecretResolver         SecretARNResolver
-	IAMResolver            IAMEntityResolver
-	IAMSLRResolver         IAMServiceLinkedRoleResolver
-	IAMDeletionResolver    IAMDeletionTaskResolver
-	QueueResolver          QueueResolver
-	KinesisStreamResolver  StreamARNResolver
-	DynamoDBStreamResolver StreamARNResolver
+	KMSKeyResolver             KMSKeyResolver
+	CiphertextKeyResolver      CiphertextKeyResolver
+	KMSGrantKeyResolver        KMSGrantKeyResolver
+	SecretResolver             SecretARNResolver
+	IAMResolver                IAMEntityResolver
+	IAMSLRResolver             IAMServiceLinkedRoleResolver
+	IAMDeletionResolver        IAMDeletionTaskResolver
+	QueueResolver              QueueResolver
+	KinesisStreamResolver      StreamARNResolver
+	DynamoDBStreamResolver     StreamARNResolver
+	StepFunctionsTokenResolver TaskTokenResolver
 }
 
 // KMSKeyResolver resolves a KMS key ID, ARN or alias to its key ARN. The KMS
@@ -90,6 +91,12 @@ type QueueResolver interface {
 // StreamARNResolver resolves an opaque shard iterator to its stream ARN.
 type StreamARNResolver interface {
 	ResolveStreamARNForIterator(ctx context.Context, iterator, accountID, region string) (string, error)
+}
+
+// TaskTokenResolver resolves an opaque Step Functions task token to the state
+// machine ARN that issued it.
+type TaskTokenResolver interface {
+	ResolveTaskTokenARN(token string) (string, error)
 }
 
 // ResourceHook resolves resource ARNs for a service. Returning handled=false

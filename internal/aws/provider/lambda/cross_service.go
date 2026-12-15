@@ -40,6 +40,7 @@ func (p *FunctionProvider) InternalInvoke(ctx context.Context, funcARNorName str
 		// Look up event invoke config for retry and DLQ settings.
 		maxAttempts := defaultMaxAttempts
 		var dlqARN string
+		var successARN string
 		var maxAge int64
 		if eiEntry, eiErr := p.resources.Get(ctx, account, region, resTypeEventInvoke, eiKey(name, "")); eiErr == nil {
 			var eiCfg eventInvokeConfig
@@ -51,6 +52,9 @@ func (p *FunctionProvider) InternalInvoke(ctx context.Context, funcARNorName str
 				if dc, ok := eiCfg.DestinationConfig["OnFailure"].(map[string]any); ok {
 					dlqARN, _ = dc["Destination"].(string)
 				}
+				if dc, ok := eiCfg.DestinationConfig["OnSuccess"].(map[string]any); ok {
+					successARN, _ = dc["Destination"].(string)
+				}
 			}
 		}
 		p.asyncQueue.Enqueue(asyncInvokeJob{
@@ -60,6 +64,7 @@ func (p *FunctionProvider) InternalInvoke(ctx context.Context, funcARNorName str
 			dlqARN:        dlqARN,
 			createdAt:     clock.Now(),
 			maxAgeSeconds: maxAge,
+			successARN:    successARN,
 		})
 		return &InvokeResult{StatusCode: 202}, nil
 	}

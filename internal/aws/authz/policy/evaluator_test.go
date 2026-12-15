@@ -295,7 +295,22 @@ func TestEvaluatorResourcePolicyAndCrossAccount(t *testing.T) {
 	principal := PrincipalContext{AccountID: "111111111111", ARN: "arn:aws:iam::111111111111:user/alice", Type: PrincipalTypeUser}
 	ev := &Evaluator{}
 
-	t.Run("same account resource allow grants without identity allow", func(t *testing.T) {
+	t.Run("same account direct principal allow grants without identity allow", func(t *testing.T) {
+		directAllow := mustPolicy(t, PolicyIdentity{Kind: PolicyKindResource, Name: "bucket-policy"},
+			`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111111111111:user/alice"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}`)
+		decision := ev.Evaluate(EvaluationInput{
+			Request: Request{
+				Action: "s3:GetObject", Resource: "arn:aws:s3:::bucket/key",
+				Principal: principal, ResourceOwnerAccount: "111111111111",
+			},
+			ResourcePolicies: []Policy{directAllow},
+		})
+		if !decision.Allowed {
+			t.Fatalf("expected resource allow: %+v", decision)
+		}
+	})
+
+	t.Run("same account account principal delegates and requires identity allow", func(t *testing.T) {
 		decision := ev.Evaluate(EvaluationInput{
 			Request: Request{
 				Action: "s3:GetObject", Resource: "arn:aws:s3:::bucket/key",
@@ -303,8 +318,19 @@ func TestEvaluatorResourcePolicyAndCrossAccount(t *testing.T) {
 			},
 			ResourcePolicies: []Policy{resourceAllow},
 		})
+		if decision.Allowed || decision.EvalDecision != "implicitDeny" || !strings.Contains(decision.Reason, "delegates to the account") {
+			t.Fatalf("expected account delegation denial: %+v", decision)
+		}
+		decision = ev.Evaluate(EvaluationInput{
+			Request: Request{
+				Action: "s3:GetObject", Resource: "arn:aws:s3:::bucket/key",
+				Principal: principal, ResourceOwnerAccount: "111111111111",
+			},
+			Identity:         IdentityPolicies{Identity: []Policy{identity}},
+			ResourcePolicies: []Policy{resourceAllow},
+		})
 		if !decision.Allowed {
-			t.Fatalf("expected resource allow: %+v", decision)
+			t.Fatalf("expected delegation with identity allow: %+v", decision)
 		}
 	})
 

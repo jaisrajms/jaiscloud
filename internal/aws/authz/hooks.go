@@ -1707,12 +1707,27 @@ func eventBridgeResourceType(arn string) string {
 // ─── Step Functions ──────────────────────────────────────────────────────────
 
 func hookStepFunctions(ctx ResourceContext) ([]ResolvedResource, bool) {
-	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
-		return nil, true
-	}
 	part, region := ctx.Request.partition(), ctx.Request.region()
 	account := ctx.Request.account()
 	var out []ResolvedResource
+	if ctx.StepFunctionsTokenResolver != nil {
+		switch ctx.Operation {
+		case "SendTaskSuccess", "SendTaskFailure", "SendTaskHeartbeat":
+			token := rawParamString(ctx.Members, "taskToken", "TaskToken")
+			if token == "" {
+				token = memberValue(ctx, "taskToken")
+			}
+			if token != "" {
+				if smARN, err := ctx.StepFunctionsTokenResolver.ResolveTaskTokenARN(token); err == nil && isARN(smARN) {
+					return []ResolvedResource{res(smARN, "statemachine", "states")}, true
+				}
+			}
+			return nil, true
+		}
+	}
+	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
+		return nil, true
+	}
 	add := func(arn, typ string) {
 		if !isARN(arn) {
 			return

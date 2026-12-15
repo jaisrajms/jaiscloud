@@ -75,7 +75,7 @@ func TestLogGroupKMSAssociateAndCreate(t *testing.T) {
 
 func TestLogsResourcePolicies(t *testing.T) {
 	p := New()
-	doc := `{"Version":"2012-10-17","Statement":[]}`
+	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},"Action":"logs:PutLogEvents","Resource":"arn:aws:logs:us-east-1:000000000000:log-group:/app/*"}]}`
 
 	callLogs(t, p, "PutResourcePolicy", map[string]any{
 		"policyName":     "logs-delivery",
@@ -94,7 +94,7 @@ func TestLogsResourcePolicies(t *testing.T) {
 	// Replace in place.
 	callLogs(t, p, "PutResourcePolicy", map[string]any{
 		"policyName":     "logs-delivery",
-		"policyDocument": `{"Version":"2012-10-17","Statement":[{"Effect":"Allow"}]}`,
+		"policyDocument": `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},"Action":"logs:PutLogEvents","Resource":"arn:aws:logs:us-east-1:000000000000:log-group:/app/*"}]}`,
 	})
 	policies = callLogs(t, p, "DescribeResourcePolicies", map[string]any{"policyName": "logs-delivery"})
 	list = policies["resourcePolicies"].([]any)
@@ -130,7 +130,7 @@ func TestSnapshotKeepsKMSAndResourcePolicies(t *testing.T) {
 	callLogs(t, p, "CreateLogGroup", map[string]any{"logGroupName": "/app/snap", "kmsKeyId": "alias/app"})
 	callLogs(t, p, "PutResourcePolicy", map[string]any{
 		"policyName":     "snap-policy",
-		"policyDocument": `{"Version":"2012-10-17"}`,
+		"policyDocument": `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},"Action":"logs:PutLogEvents","Resource":"arn:aws:logs:us-east-1:000000000000:log-group:/app/*"}]}`,
 	})
 
 	var buf bytes.Buffer

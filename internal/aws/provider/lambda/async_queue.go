@@ -26,6 +26,7 @@ type asyncInvokeJob struct {
 	dlqARN        string
 	createdAt     time.Time
 	maxAgeSeconds int64
+	successARN    string
 }
 
 // asyncQueueSQSSend is the internal SQS send function type used for DLQ delivery.
@@ -38,11 +39,12 @@ type asyncInvoker interface {
 
 // AsyncQueue processes async Lambda invocations with retry and DLQ support.
 type AsyncQueue struct {
-	jobs    chan asyncInvokeJob
-	invoker asyncInvoker
-	sqsSend asyncQueueSQSSend
-	logger  *slog.Logger
-	wg      sync.WaitGroup
+	jobs        chan asyncInvokeJob
+	invoker     asyncInvoker
+	sqsSend     asyncQueueSQSSend
+	successSend asyncQueueSQSSend
+	logger      *slog.Logger
+	wg          sync.WaitGroup
 }
 
 // NewAsyncQueue creates a new AsyncQueue with the given invoker and optional SQS sender for DLQ.
@@ -102,8 +104,9 @@ func (q *AsyncQueue) processJob(ctx context.Context, job asyncInvokeJob) {
 		return
 	}
 
-	_, err := q.invoker.InvokeInternal(ctx, job.funcARN, job.payload)
+	respPayload, err := q.invoker.InvokeInternal(ctx, job.funcARN, job.payload)
 	if err == nil {
+		q.sendSuccess(ctx, job, respPayload)
 		return
 	}
 
@@ -126,6 +129,34 @@ func (q *AsyncQueue) processJob(ctx context.Context, job asyncInvokeJob) {
 	q.sendDLQ(ctx, job, err)
 }
 
+func (q *AsyncQueue) sendSuccess(ctx context.Context, job asyncInvokeJob, respPayload []byte) {
+	if job.successARN == "" {
+		return
+	}
+	sender := q.successSend
+	if sender == nil {
+		sender = q.sqsSend
+	}
+	if sender == nil {
+		return
+	}
+	body, _ := json.Marshal(map[string]any{
+		"version":   "1.0",
+		"timestamp": clock.Now().Format(time.RFC3339),
+		"requestContext": map[string]any{
+			"functionArn": job.funcARN,
+			"condition":   "Success",
+		},
+		"responseContext": map[string]any{"statusCode": 200},
+		"requestPayload":  string(job.payload),
+		"responsePayload": string(respPayload),
+		"payload":         string(respPayload),
+	})
+	if err := sender(ctx, job.successARN, string(body), job.funcARN); err != nil {
+		q.logger.Warn("lambda: failed to send async success destination", "destination", job.successARN, "err", err)
+	}
+}
+
 // asyncDLQRecord is the envelope sent to the DLQ.
 type asyncDLQRecord struct {
 	Version         string                 `json:"version"`
@@ -133,6 +164,7 @@ type asyncDLQRecord struct {
 	RequestContext  asyncDLQRequestContext `json:"requestContext"`
 	ResponseContext map[string]any         `json:"responseContext"`
 	Payload         string                 `json:"payload,omitempty"`
+	RequestPayload  string                 `json:"requestPayload,omitempty"`
 }
 
 type asyncDLQRequestContext struct {
@@ -156,8 +188,9 @@ func (q *AsyncQueue) sendDLQ(ctx context.Context, job asyncInvokeJob, invokeErr 
 			Condition:        "RetriesExhausted",
 			MaxRetryAttempts: job.maxAttempts,
 		},
-		ResponseContext: map[string]any{"statusCode": 0},
+		ResponseContext: map[string]any{"statusCode": 0, "error": invokeErr.Error()},
 		Payload:         string(job.payload),
+		RequestPayload:  string(job.payload),
 	}
 	body, err := json.Marshal(rec)
 	if err != nil {

@@ -43,6 +43,7 @@ import (
 	sfndispatcher "jaiscloud/internal/aws/provider/stepfunctions/dispatcher"
 	sfnengine "jaiscloud/internal/aws/provider/stepfunctions/engine"
 	"jaiscloud/internal/aws/seams"
+	"jaiscloud/internal/aws/servicecall"
 	awsstore "jaiscloud/internal/aws/store"
 	ecrstore "jaiscloud/internal/aws/store/ecr"
 	kinesisstore "jaiscloud/internal/aws/store/kinesis"
@@ -208,19 +209,24 @@ func startCmd() *cobra.Command {
 			cleanup := app.Cleanup
 			defer func() { cleanup() }()
 			app.IAMP.ConfigureDeployerSeed(cfg.AWSIAMSeedDeployer, cfg.AccountID)
+			var serviceCallAuth *awsiamauthz.ServiceCallAuthorizer
 			if cfg.AWSIAMEnforcement {
 				enforcement, err := buildIAMEnforcementFilter(cfg, app)
 				if err != nil {
 					return fmt.Errorf("aws iam enforcement: %w", err)
 				}
 				cloudAdapter.SetIAMEnforcement(resolver, enforcement)
+				serviceCallAuth = awsiamauthz.NewServiceCallAuthorizer(enforcement)
 				if app.SetServiceCallAuthorizer != nil {
-					app.SetServiceCallAuthorizer(awsiamauthz.NewServiceCallAuthorizer(enforcement))
+					app.SetServiceCallAuthorizer(serviceCallAuth)
 				}
 			}
 
 			// Wire Step Functions execution engine — provides real ASL execution.
 			sfnDisp := sfndispatcher.New(app.Registry, cfg)
+			if serviceCallAuth != nil {
+				sfnDisp.SetServiceCallAuthorizer(serviceCallAuth)
+			}
 			sfnEng := sfnengine.New(s.sfn, sfnDisp)
 			app.SfnP.SetEngine(sfnEng)
 			prevCleanup := cleanup
@@ -598,60 +604,55 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 	if err != nil {
 		return nil, err
 	}
-	policyProviders := awsiamauthz.NewResourcePolicyRegistry()
+	resourcePolicies := awsiamauthz.NewResourcePolicyRegistry()
 	if app != nil {
 		if app.KeyP != nil {
 			authzResolver.KMSKeyResolver = app.KeyP
 			authzResolver.CiphertextKeyResolver = app.KeyP
 			authzResolver.KMSGrantKeyResolver = app.KeyP
-			policyProviders.Register(app.KeyP)
+			resourcePolicies.RegisterNamespace("kms", app.KeyP)
 		}
 		if app.SecretP != nil {
 			authzResolver.SecretResolver = app.SecretP
+			resourcePolicies.RegisterNamespace("secretsmanager", app.SecretP)
 		}
 		if app.FuncP != nil {
-			policyProviders.Register(app.FuncP)
+			resourcePolicies.RegisterNamespace("lambda", app.FuncP)
 		}
 		if evp, ok := app.EventsProvider.(*eventsprovider.EventBridgeProvider); ok && evp != nil {
-			policyProviders.Register(evp)
+			resourcePolicies.RegisterNamespace("events", evp)
 		}
 		if app.ObjectP != nil {
-			policyProviders.Register(app.ObjectP)
+			resourcePolicies.RegisterNamespace("s3", app.ObjectP)
 		}
 		if app.QueueP != nil {
 			authzResolver.QueueResolver = app.QueueP
+			resourcePolicies.RegisterNamespace("sqs", app.QueueP)
 		}
-		if app.KinesisP != nil {
-			authzResolver.KinesisStreamResolver = app.KinesisP
+		if app.NotifP != nil {
+			resourcePolicies.RegisterNamespace("sns", app.NotifP)
 		}
 		if app.TableP != nil {
 			authzResolver.DynamoDBStreamResolver = app.TableP
+			resourcePolicies.RegisterNamespace("dynamodb", app.TableP)
 		}
-	}
-	resourcePolicies := awsiamauthz.NewResourcePolicyProviders()
-	if app != nil {
-		if app.QueueP != nil {
-			resourcePolicies.Register("sqs", app.QueueP)
-		}
-		if app.NotifP != nil {
-			resourcePolicies.Register("sns", app.NotifP)
-		}
-		if app.TableP != nil {
-			resourcePolicies.Register("dynamodb", app.TableP)
+		if app.SfnP != nil {
+			authzResolver.StepFunctionsTokenResolver = app.SfnP
 		}
 		if app.KinesisP != nil {
-			resourcePolicies.Register("kinesis", app.KinesisP)
-		}
-		if app.SecretP != nil {
-			resourcePolicies.Register("secretsmanager", app.SecretP)
+			authzResolver.KinesisStreamResolver = app.KinesisP
+			resourcePolicies.RegisterNamespace("kinesis", app.KinesisP)
 		}
 		if app.ParamP != nil {
-			resourcePolicies.Register("ssm", app.ParamP)
+			resourcePolicies.RegisterNamespace("ssm", app.ParamP)
+		}
+		if app.LogsP != nil {
+			resourcePolicies.RegisterNamespace("logs", app.LogsP)
 		}
 	}
-	policyProviders.Register(resourcePolicies)
 	enforcement := awsiamauthz.NewFilter(authzResolver)
-	enforcement.ResourcePolicies = policyProviders
+	enforcement.ResourcePolicies = resourcePolicies
+	enforcement.SCP = awsiamauthz.NewNoOpSCP(slog.Default())
 	if cfg != nil {
 		enforcement.SoftMode = cfg.AWSIAMSoftMode
 	}
@@ -1107,6 +1108,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 
 	esmProvider := lambdaesm.New(ctx, s.resources, lambdaSeam, seamSet.SQSConsumer(), seamSet.Streams(), slog.Default())
 	esmProvider.SetSQSSender(esmSQSSenderAdapter{q: sqsSeam})
+	esmProvider.SetSNSPublisher(snsSeam)
 	prevCleanup2 := cleanup
 	cleanup = func() { esmProvider.Shutdown(ctx); funcP.Shutdown(ctx); prevCleanup2() }
 
@@ -1215,14 +1217,39 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	sched := ebscheduler.New(tgtDisp)
 	eventsP.SetScheduler(sched)
 
-	// Wire SQS DLQ sender into the async queue.
-	funcP.SetAsyncSQSSend(func(ctx context.Context, arn string, body string, sourceARN string) error {
-		return sqsSeam.InternalSend(ctx, arn, body, nil, queue.SourceContext{
-			SourceArn:        sourceARN,
-			SourceAccount:    arnAccountID(sourceARN),
-			ServicePrincipal: "lambda.amazonaws.com",
-		})
-	})
+	// Wire async success/failure destination senders into the async queue.
+	// SQS, SNS, EventBridge and Lambda destinations are routed through the
+	// seams with lambda.amazonaws.com source context.
+	asyncDestinationSender := func(success bool) func(ctx context.Context, arn string, body string, sourceARN string) error {
+		return func(ctx context.Context, arn string, body string, sourceARN string) error {
+			account := arnAccountID(sourceARN)
+			srcCtx := servicecall.WithSource(ctx, sourceARN, account, "lambda.amazonaws.com")
+			if parts := strings.SplitN(sourceARN, ":", 6); len(parts) == 6 {
+				srcCtx = servicecall.WithSourceScope(ctx, sourceARN, account, parts[3], "lambda.amazonaws.com")
+			}
+			switch {
+			case strings.Contains(arn, ":sns:"):
+				return snsSeam.InternalPublishRaw(srcCtx, arn, body)
+			case strings.Contains(arn, ":events:"):
+				return ebSeam.InternalPutEvents(srcCtx, []map[string]any{{
+					"Source":       "aws.lambda",
+					"DetailType":   asyncDestinationDetailType(success),
+					"Detail":       body,
+					"EventBusName": arn,
+				}})
+			case strings.Contains(arn, ":lambda:"):
+				return lambdaSeam.InternalInvokeRaw(srcCtx, arn, []byte(body))
+			default:
+				return sqsSeam.InternalSend(srcCtx, arn, body, nil, queue.SourceContext{
+					SourceArn:        sourceARN,
+					SourceAccount:    account,
+					ServicePrincipal: "lambda.amazonaws.com",
+				})
+			}
+		}
+	}
+	funcP.SetAsyncSQSSend(asyncDestinationSender(false))
+	funcP.SetAsyncSuccessSend(asyncDestinationSender(true))
 
 	// Wire workers registry — start all background workers.
 	workerReg := workers.New()
@@ -2175,6 +2202,13 @@ func (a esmSQSSenderAdapter) InternalSend(ctx context.Context, queueARNorURL str
 		SourceAccount:    src.SourceAccount,
 		ServicePrincipal: src.ServicePrincipal,
 	})
+}
+
+func asyncDestinationDetailType(success bool) string {
+	if success {
+		return "Lambda Function Invocation Result - Success"
+	}
+	return "Lambda Function Invocation Result - Failure"
 }
 
 // arnAccountID extracts the 12-digit account ID (field 5) from an ARN.

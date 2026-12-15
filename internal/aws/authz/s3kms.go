@@ -233,10 +233,26 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 		if conditionResourceAccount == "" {
 			conditionResourceAccount = requirement.AccountID
 		}
+		keyTags, _, _, _, tagErr := f.resolveResourceTags(ctx, action, keyARN, Request{}, nil)
+		if tagErr != nil {
+			denial := Denial{
+				Action:         action,
+				Resource:       keyARN,
+				EvalDecision:   "implicitDeny",
+				PolicyType:     "resource-based policy",
+				Reason:         implicitDenyPhrase(action, "resource-based policy"),
+				DecisionReason: "KMS key resource tag lookup failed: " + tagErr.Error(),
+			}
+			denial.Message = notAuthorizedMessage(input.Principal, denial)
+			result.Denials = append(result.Denials, denial)
+			return f.finishForwardedDenial(input, "s3", result)
+		}
 		baseCtx, cerr := BuildConditionContext(condInput, ConditionOptions{
 			Action:          action,
 			Principal:       input.Principal,
+			Resource:        keyARN,
 			ResourceAccount: conditionResourceAccount,
+			ResourceTags:    keyTags,
 			Now:             now,
 			Data:            f.Resolver.Data,
 		})
@@ -298,7 +314,10 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 				Principal:            principalCtx,
 				Context:              condCtx,
 				ResourceOwnerAccount: keyReqOwner,
+				Service:              "kms",
+				RequireResourceAllow: true,
 			},
+			Identity:         identities,
 			ResourcePolicies: []policy.Policy{keyPolicy},
 			GoContext:        ctx,
 		})
@@ -308,11 +327,19 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 			})
 			denial := buildDenial(input.Principal, ActionResource{Action: action, Resource: keyARN, ResourceType: "key"}, keyDec)
 			if !keyDec.Allowed && keyDec.EvalDecision != "explicitDeny" {
-				denial.PolicyType = "resource-based policy"
+				policyType := "resource-based policy"
+				if strings.Contains(keyDec.Reason, "delegates to the account") {
+					policyType = "identity-based policy"
+				}
+				denial.PolicyType = policyType
 				denial.Explicit = false
-				denial.PolicyARN = keyARN
-				denial.PolicyName = "key-policy"
-				denial.Reason = implicitDenyPhrase(action, "resource-based policy")
+				denial.PolicyARN = ""
+				denial.PolicyName = ""
+				if policyType == "resource-based policy" {
+					denial.PolicyARN = keyARN
+					denial.PolicyName = "key-policy"
+				}
+				denial.Reason = implicitDenyPhrase(action, policyType)
 				denial.DecisionReason = keyDec.Reason
 				denial.Message = notAuthorizedMessage(input.Principal, denial)
 			}
@@ -326,39 +353,13 @@ func (f *Filter) authorizeS3KMS(ctx context.Context, input FilterInput, res Reso
 				Principal:            principalCtx,
 				Context:              condCtx,
 				ResourceOwnerAccount: ownerAccount,
+				Service:              "kms",
+				RequireResourceAllow: true,
 			},
 			Identity:         identities,
 			ResourcePolicies: []policy.Policy{keyPolicy},
 			GoContext:        ctx,
 		})
-		// AWS KMS key policies delegate account permissions to IAM. When the
-		// key policy grants the account root/wildcard rather than a specific
-		// caller principal, the caller still needs an identity-based policy
-		// allow for the KMS action. The shared evaluator's same-account
-		// resource-allow shortcut is therefore tightened here for KMS.
-		if dec.Allowed && dec.DecidingPolicy != nil && dec.DecidingPolicy.Kind == policy.PolicyKindResource &&
-			!keyPolicyDirectlyGrants(keyPolicy, dec.DecidingStatement, principalCtx) {
-			identityOnly := evaluator.Evaluate(policy.EvaluationInput{
-				Request: policy.Request{
-					Action:               action,
-					Resource:             keyARN,
-					Principal:            principalCtx,
-					Context:              condCtx,
-					ResourceOwnerAccount: resourceOwnerAccount(keyARN),
-				},
-				Identity:  identities,
-				GoContext: ctx,
-			})
-			if !identityOnly.Allowed {
-				d := identityOnly
-				d.EvalDecision = "implicitDeny"
-				d.Allowed = false
-				d.DecidingPolicy = nil
-				d.DecidingStatement = nil
-				d.Reason = "key policy delegates to the account; no identity-based policy allows the " + action + " action"
-				dec = d
-			}
-		}
 		result.Decisions = append(result.Decisions, PolicyDecision{
 			Action:   action,
 			Resource: keyARN,
@@ -415,21 +416,34 @@ func (f *Filter) CheckAction(ctx context.Context, input FilterInput, action, res
 		return false
 	}
 	checkReq := input.Request
-	if checkReq.ResourceAccount == "" && f.ResourcePolicies != nil {
+	ownerAccount := resourceOwnerAccount(resource)
+	if f.ResourcePolicies != nil {
 		if ownerProvider, ok := f.ResourcePolicies.(policy.ResourceOwnerProvider); ok {
-			if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, resource); oerr == nil && owner != "" {
-				checkReq.ResourceAccount = owner
+			if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, resource); oerr != nil {
+				return false
+			} else if owner != "" {
+				ownerAccount = owner
 			}
 		}
 	}
-	condCtx, err := BuildConditionContext(checkReq, ConditionOptions{
+	resourceTags, s3ObjectTags, s3BucketTags, s3Split, terr := f.resolveResourceTags(ctx, action, resource, checkReq, input.ResourceTags)
+	if terr != nil {
+		return false
+	}
+	condOpts := ConditionOptions{
 		Action:          action,
 		Principal:       input.Principal,
-		ResourceTags:    input.ResourceTags,
-		ResourceAccount: checkReq.ResourceAccount,
+		Resource:        resource,
+		ResourceTags:    resourceTags,
+		ResourceAccount: ownerAccount,
 		Now:             f.now(),
 		Data:            f.Resolver.Data,
-	})
+	}
+	if s3Split {
+		condOpts.S3ObjectTags = s3ObjectTags
+		condOpts.S3BucketTags = s3BucketTags
+	}
+	condCtx, err := BuildConditionContext(checkReq, condOpts)
 	if err != nil {
 		return false
 	}
@@ -437,121 +451,24 @@ func (f *Filter) CheckAction(ctx context.Context, input FilterInput, action, res
 	if evaluator == nil {
 		evaluator = &policy.Evaluator{}
 	}
+	evalReq := policy.Request{
+		Action:               action,
+		Resource:             resource,
+		Principal:            input.Principal.ToPolicyContext(),
+		Context:              condCtx,
+		ResourceOwnerAccount: ownerAccount,
+	}
+	if reqProvider, ok := f.ResourcePolicies.(RequiresResourcePolicyAllowProvider); ok {
+		evalReq.RequireResourceAllow = reqProvider.RequiresResourcePolicyAllow(ctx, evalReq)
+	}
 	dec := evaluator.Evaluate(policy.EvaluationInput{
-		Request: policy.Request{
-			Action:               action,
-			Resource:             resource,
-			Principal:            input.Principal.ToPolicyContext(),
-			Context:              condCtx,
-			ResourceOwnerAccount: resourceOwnerAccount(resource),
-		},
+		Request:                evalReq,
 		Identity:               identities,
 		ResourcePolicyProvider: f.ResourcePolicies,
 		SCP:                    f.SCP,
 		GoContext:              ctx,
 	})
 	return dec.Allowed
-}
-
-// keyPolicyDirectlyGrants reports whether the matching key-policy Allow
-// statement names the caller's specific principal (IAM user/role/assumed-role
-// session/federated/service) rather than delegating through the account root
-// or a wildcard principal.
-func keyPolicyDirectlyGrants(pol policy.Policy, match *policy.StatementMatch, principal policy.PrincipalContext) bool {
-	if match == nil || match.StatementIndex < 0 || match.StatementIndex >= len(pol.Document.Statement) {
-		return false
-	}
-	stmt := pol.Document.Statement[match.StatementIndex]
-	block := stmt.Principal
-	if block == nil || block.Any {
-		return false
-	}
-	candidates := []string{principal.ARN}
-	if principal.Type == policy.PrincipalTypeAssumedRole && principal.ARN != "" {
-		parts := strings.SplitN(principal.ARN, ":", 6)
-		if len(parts) == 6 && parts[2] == "sts" && strings.HasPrefix(parts[5], "assumed-role/") {
-			rest := strings.TrimPrefix(parts[5], "assumed-role/")
-			if i := strings.LastIndexByte(rest, '/'); i > 0 {
-				candidates = append(candidates, "arn:"+parts[1]+":iam::"+parts[4]+":role/"+rest[:i])
-			}
-		}
-	}
-	for _, entry := range block.AWS {
-		if entry == "*" || isKMSAccountPrincipal(entry) || isKMSRootPrincipal(entry) {
-			continue
-		}
-		for _, cand := range candidates {
-			if cand != "" && kmsPrincipalMatch(entry, cand) {
-				return true
-			}
-		}
-	}
-	if principal.Type == policy.PrincipalTypeService {
-		service := principal.Service
-		for _, entry := range block.Service {
-			if service != "" && (entry == service || strings.EqualFold(entry, service)) {
-				return true
-			}
-		}
-	}
-	if principal.Type == policy.PrincipalTypeFederated && principal.Federated != "" {
-		for _, entry := range block.Federated {
-			if entry == principal.Federated || (principal.ARN != "" && kmsPrincipalMatch(entry, principal.ARN)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isKMSAccountPrincipal(entry string) bool {
-	if len(entry) != 12 {
-		return false
-	}
-	for i := 0; i < len(entry); i++ {
-		if entry[i] < '0' || entry[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isKMSRootPrincipal(entry string) bool {
-	parts := strings.SplitN(entry, ":", 6)
-	return len(parts) == 6 && parts[2] == "iam" && parts[5] == "root"
-}
-
-func kmsPrincipalMatch(pattern, value string) bool {
-	if pattern == value {
-		return true
-	}
-	if !strings.Contains(pattern, "*") && !strings.Contains(pattern, "?") {
-		return false
-	}
-	pi, vi := 0, 0
-	star := -1
-	match := 0
-	for vi < len(value) {
-		switch {
-		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == value[vi]):
-			pi++
-			vi++
-		case pi < len(pattern) && pattern[pi] == '*':
-			star = pi
-			match = vi
-			pi++
-		case star != -1:
-			pi = star + 1
-			match++
-			vi = match
-		default:
-			return false
-		}
-	}
-	for pi < len(pattern) && pattern[pi] == '*' {
-		pi++
-	}
-	return pi == len(pattern)
 }
 
 func partitionForRegion(region string) string {

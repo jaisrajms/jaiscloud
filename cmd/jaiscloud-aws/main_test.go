@@ -178,3 +178,12 @@ func TestBuildIAMEnforcementFilterWiresResolversAndPassRole(t *testing.T) {
 	var _ authz.KMSKeyResolver = filter.Resolver.KMSKeyResolver
 	var _ authz.SecretARNResolver = filter.Resolver.SecretResolver
 }
+
+func TestAsyncDestinationDetailType(t *testing.T) {
+	if got := asyncDestinationDetailType(true); got != "Lambda Function Invocation Result - Success" {
+		t.Fatalf("success DetailType = %q", got)
+	}
+	if got := asyncDestinationDetailType(false); got != "Lambda Function Invocation Result - Failure" {
+		t.Fatalf("failure DetailType = %q", got)
+	}
+}

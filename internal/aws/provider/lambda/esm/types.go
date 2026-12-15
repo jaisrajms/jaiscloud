@@ -65,6 +65,11 @@ type SQSSenderAPI interface {
 	InternalSend(ctx context.Context, queueARNorURL string, body string, attrs map[string]SQSMessageAttribute, src SQSSourceContext) error
 }
 
+// SNSPublisherAPI is the SNS interface needed for failure destination delivery.
+type SNSPublisherAPI interface {
+	InternalPublishRaw(ctx context.Context, topicARN string, message string) error
+}
+
 // SQSMessageAttribute is a simplified attribute type for cross-package use.
 type SQSMessageAttribute struct {
 	DataType    string

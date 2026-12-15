@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+
+	"jaiscloud/internal/aws/servicecall"
 )
 
 // LambdaRawInvoker is the interface logs uses to invoke Lambda subscription destinations.
@@ -38,7 +40,7 @@ func (p *Provider) SetMetricDataPutter(m MetricDataPutter) { p.cwMetrics = m }
 // dispatchSubscriptionFilters fans out matching log events to all subscription filters
 // for the given log group. Called inside PutLogEvents after appending to the ring.
 // Caller must NOT hold p.store.mu.
-func (p *Provider) dispatchSubscriptionFilters(ctx context.Context, accountID, groupName, streamName string, events []LogEvent) {
+func (p *Provider) dispatchSubscriptionFilters(ctx context.Context, accountID, region, groupName, streamName string, events []LogEvent) {
 	if p.subInvoker == nil {
 		return
 	}
@@ -66,7 +68,9 @@ func (p *Provider) dispatchSubscriptionFilters(ctx context.Context, accountID, g
 		}
 		destARN := f.DestinationArn
 		go func(arn string, p2 []byte) {
-			if err := p.subInvoker.InternalInvokeRaw(ctx, arn, p2); err != nil {
+			sourceARN := logsGroupARN(region, accountID, groupName) + ":*"
+			invokeCtx := servicecall.WithSourceScope(ctx, sourceARN, accountID, region, logsServicePrincipal(region))
+			if err := p.subInvoker.InternalInvokeRaw(invokeCtx, arn, p2); err != nil {
 				slog.Warn("cwlogs: subscription delivery failed", "dest", arn, "err", err)
 			}
 		}(destARN, payload)
@@ -229,7 +233,7 @@ func buildSubscriptionPayload(accountID, groupName, streamName, filterName strin
 
 // extractMetricFilters iterates metric filters for a log group, matches events against
 // each filter pattern, and calls InternalPutMetricData for matched events.
-func (p *Provider) extractMetricFilters(ctx context.Context, groupName string, filters []*MetricFilter, events []LogEvent) {
+func (p *Provider) extractMetricFilters(ctx context.Context, accountID, region, groupName string, filters []*MetricFilter, events []LogEvent) {
 	if p.cwMetrics == nil || len(filters) == 0 {
 		return
 	}
@@ -258,7 +262,9 @@ func (p *Provider) extractMetricFilters(ctx context.Context, groupName string, f
 			for i := range matched {
 				data[i] = MetricDatum{Name: name, Value: val, Unit: unit}
 			}
-			if err := p.cwMetrics.InternalPutMetricData(ctx, ns, data); err != nil {
+			sourceARN := logsGroupARN(region, accountID, groupName)
+			metricCtx := servicecall.WithSourceScope(ctx, sourceARN, accountID, region, logsServicePrincipal(region))
+			if err := p.cwMetrics.InternalPutMetricData(metricCtx, ns, data); err != nil {
 				// best-effort; log but don't block
 				_ = err
 			}
@@ -297,4 +303,23 @@ func itoa64(n int64) string {
 		buf[pos] = '-'
 	}
 	return string(buf[pos:])
+}
+
+func logsServicePrincipal(region string) string {
+	if strings.TrimSpace(region) == "" {
+		return "logs.amazonaws.com"
+	}
+	return "logs." + region + ".amazonaws.com"
+}
+
+func logsGroupARN(region, accountID, groupName string) string {
+	partition := "aws"
+	lower := strings.ToLower(strings.TrimSpace(region))
+	switch {
+	case strings.HasPrefix(lower, "cn-"):
+		partition = "aws-cn"
+	case strings.HasPrefix(lower, "us-gov-"):
+		partition = "aws-us-gov"
+	}
+	return fmt.Sprintf("arn:%s:logs:%s:%s:log-group:%s", partition, region, accountID, groupName)
 }

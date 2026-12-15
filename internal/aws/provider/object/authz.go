@@ -827,3 +827,81 @@ func (p *ObjectProvider) S3KMSRequirements(ctx context.Context, req authz.Reques
 	}
 	return out, nil
 }
+
+// ResourceTagsForARN implements authz.ResourceTagLookup for S3 buckets and
+// current objects. Missing buckets/objects yield no tags.
+func (p *ObjectProvider) ResourceTagsForARN(ctx context.Context, resourceARN string) (map[string]string, error) {
+	raw := resourceARN
+	var query url.Values
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		query, _ = url.ParseQuery(raw[i+1:])
+		raw = raw[:i]
+	}
+	primary, _, _, _, err := p.TagsForRequest(ctx, "s3:GetObject", raw, authz.Request{Query: query})
+	return primary, err
+}
+
+// TagsForRequest supplies primary, object and bucket tags for an S3 request.
+// Object reads honor the request's versionId so s3:ExistingObjectTag matches
+// the requested version's tags rather than the current object's tags.
+func (p *ObjectProvider) TagsForRequest(ctx context.Context, action, resource string, req authz.Request) (primary, objectTags, bucketTags map[string]string, handled bool, err error) {
+	if p == nil || p.meta == nil {
+		return nil, nil, nil, false, nil
+	}
+	bucket, key, ok := s3BucketFromResource(resource)
+	if !ok {
+		return nil, nil, nil, false, nil
+	}
+	meta, err := p.meta.GetBucket(ctx, bucket)
+	if err != nil {
+		if strings.Contains(err.Error(), "NoSuchBucket") {
+			return map[string]string{}, map[string]string{}, map[string]string{}, true, nil
+		}
+		return nil, nil, nil, false, err
+	}
+	bucketTags = bucketTagsFromMeta(meta)
+	if bucketTags == nil {
+		bucketTags = map[string]string{}
+	}
+	if key == "" {
+		return bucketTags, nil, bucketTags, true, nil
+	}
+	versionID := s3RequestVersionID(req)
+	var objTags map[string]string
+	if versionID != "" {
+		status, _ := p.meta.GetBucketVersioning(ctx, bucket)
+		if isVersionedBucket(status) {
+			m, verr := p.meta.GetObjectVersion(ctx, bucket, key, versionID)
+			if verr != nil {
+				if strings.Contains(verr.Error(), "NoSuchVersion") || strings.Contains(verr.Error(), "NoSuchKey") || strings.Contains(verr.Error(), "NotFound") {
+					return map[string]string{}, map[string]string{}, bucketTags, true, nil
+				}
+				return nil, nil, nil, false, verr
+			}
+			objTags = m.Tags
+		} else {
+			m, verr := p.meta.GetObjectMeta(ctx, bucket, key)
+			if verr != nil {
+				if strings.Contains(verr.Error(), "NoSuchKey") || strings.Contains(verr.Error(), "NotFound") {
+					return map[string]string{}, map[string]string{}, bucketTags, true, nil
+				}
+				return nil, nil, nil, false, verr
+			}
+			objTags = m.Tags
+		}
+	} else {
+		m, verr := p.meta.GetObjectMeta(ctx, bucket, key)
+		if verr != nil {
+			if strings.Contains(verr.Error(), "NoSuchKey") || strings.Contains(verr.Error(), "NotFound") {
+				return map[string]string{}, map[string]string{}, bucketTags, true, nil
+			}
+			return nil, nil, nil, false, verr
+		}
+		objTags = m.Tags
+	}
+	object := map[string]string{}
+	for k, v := range objTags {
+		object[k] = v
+	}
+	return object, object, bucketTags, true, nil
+}

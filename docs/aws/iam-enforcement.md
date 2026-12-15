@@ -37,10 +37,12 @@ otherwise trusted; the startup banner and docs call this out explicitly.
 
 These are the contract for the enforcement feature; signature validation,
 policy evaluation, request/resource resolution, condition context, trust
-policies, PassRole checks, the enforcement filter, and S3 bucket
-policy/ACL/object/version/multipart/SSE-KMS authorization are implemented.
-Per-service resource-policy providers for other services remain follow-up
-sessions.
+policies, PassRole checks, the enforcement filter, S3 bucket
+policy/ACL/object/version/multipart/SSE-KMS authorization, cross-account
+resource-policy evaluation, and in-process service-to-service authorization are
+implemented. Resource-policy providers are registered in one shared registry
+covering S3, SQS, SNS, KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda,
+EventBridge and CloudWatch Logs (service-principal policies).
 
 - With the flags disabled, every request is served exactly as before.
 - Signature validation is authentication only: unsigned requests pass through
@@ -380,15 +382,18 @@ shapes are unchanged.
 - **EventBridge:** event-bus policies created by `PutPermission`
   (`ResourceARN` buses, default/custom buses, cross-account evaluation).
 
-The filter's resource-policy registry is wired at startup with the KMS,
-Lambda and EventBridge providers. CloudWatch Logs account-level resource
-policies (`PutResourcePolicy`) and destination cross-account policies are not
-modelled as IAM-principal resource policies (AWS enforces those primarily for
-AWS service principals, tracked with the service-to-service/resource-policy
-follow-up); CloudWatch and Step Functions expose no resource-based policies in
-this emulator. Logs/CloudWatch/Events/Step Functions resource tags for
-`aws:ResourceTag/*` lookup remain a documented gap (request tags and tags
-supplied by callers work).
+The filter's shared resource-policy registry is wired at startup with the KMS,
+Lambda, EventBridge, S3, SQS, SNS, DynamoDB, Kinesis, Secrets Manager, SSM
+Parameter Store and CloudWatch Logs providers. CloudWatch Logs account-level
+resource policies (`PutResourcePolicy`) are supplied for AWS service-principal
+calls; IAM user/role/cross-account requests are not authorized by account-level
+Logs policies (matching AWS). Logs destination cross-account policies are not
+modelled because the provider does not serve `PutDestination`; CloudWatch and
+Step Functions expose no resource-based policies in this emulator. EventBridge,
+Lambda, KMS and Logs log-group resource tags feed `aws:ResourceTag/*`; request
+tags and tags supplied by callers continue to work. CloudWatch, Step Functions,
+Glue, IAM and S3 Control resource tags do not yet have a provider lookup and
+fail closed for positive tag conditions.
 
 ## Status
 
@@ -412,9 +417,13 @@ control-service resource resolution, and the KMS/Lambda/EventBridge
 resource-policy providers — is implemented. The data services (SQS, SNS,
 DynamoDB, Kinesis, Secrets Manager and SSM Parameter Store) also have resource
 resolvers, resource-policy providers, companion actions and service-to-service
-authorization. The remaining per-service resource-policy providers and SCPs
-remain follow-up sessions. Real AWS documentation and SDK wire behavior are
-authoritative where service behavior or error shapes are specified.
+authorization. The shared resource-policy registry now covers S3, SQS, SNS,
+KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda, EventBridge and
+CloudWatch Logs (service-principal policies), with cross-account/account-root
+delegation semantics and expanded in-process service-call propagation; the SCP
+hook is an explicitly logged no-op because Organizations is out of scope. Real
+AWS documentation and SDK wire behavior are authoritative where service
+behavior or error shapes are specified.
 
 ## Request context, trust policies, and PassRole (IAM6)
 
@@ -558,13 +567,19 @@ with `cloud`, `service`, `action`, `reason`, `phase` (`authn`/`authz`), and
 `soft` labels; pre-decode authentication failures record the inferred action
 where the request shape exposes it.
 
-Resource-tag conditions: data-service providers that implement
-`authz.ResourceTagLookup` (SQS, SNS, DynamoDB, Kinesis, Secrets Manager and SSM
-Parameter Store) supply resource tags for `aws:ResourceTag/*` and the
-service-prefixed aliases. Other services do not yet have a resource-tag
-lookup, so conditions against their tags fail closed (a missing key does not
-satisfy positive operators); `authz.FilterInput.ResourceTags` remains the
-explicit hook for callers that supply tags.
+Resource-tag conditions: providers that implement `authz.ResourceTagLookup`
+supply resource tags for `aws:ResourceTag/*` and the service-prefixed aliases:
+SQS, SNS, DynamoDB, Kinesis, Secrets Manager and SSM Parameter Store (plus S3
+buckets/objects, KMS keys, Lambda functions/layers/ESM, EventBridge resources
+and CloudWatch Logs log groups). S3 tag resolution is split correctly: bucket
+tags populate `s3:BucketTag/*` and `aws:ResourceTag/*` for bucket requests and
+`s3:BucketTag/*` for object requests; object tags populate
+`s3:ExistingObjectTag/*` and `aws:ResourceTag/*` for object requests, honoring
+the requested `versionId` for versioned objects. Other services do not yet have a
+resource-tag lookup, so conditions against their tags fail closed (a missing
+key does not satisfy positive operators); `authz.FilterInput.ResourceTags`
+remains the explicit hook for callers that supply tags. Provider tag lookup
+errors fail closed with a denial rather than silently dropping the tags.
 
 ## Data services (IAM9)
 
@@ -642,34 +657,107 @@ resource policies with cross-account and service-principal rules:
   the caller's `secretsmanager:GetSecretValue` permission on the referenced
   secret (returning the dependency error when denied).
 
-Resource-policy providers implement the same provider interface consumed by
-the policy evaluator, are registered per IAM namespace, and also supply
-resource tags for condition evaluation. In-process service-to-service calls
-that carry an explicit service principal (SNS to SQS, SNS DLQ delivery, S3
-notifications to SQS and SNS, CloudWatch alarm actions to SNS, Lambda async
-DLQ/ESM on-failure destinations to SQS, EventBridge target delivery to SQS and
-SNS) are evaluated by the service-call authorizer with `aws:SourceArn`,
-`aws:SourceAccount`, `aws:ViaAWSService`, and the target's resource policy;
-calls without a service principal retain their prior behavior. S3 notification
-source context carries the caller's region and account; CloudWatch alarm
-actions use the alarm ARN; Lambda async DLQ uses the function ARN; Lambda ESM
-on-failure destinations use the event-source mapping ARN; EventBridge replay
-events are routed through the destination bus rules so target deliveries carry
-the matching rule ARN, and scheduled rule deliveries always use the rule ARN as
-`aws:SourceArn`.
+Resource-policy providers implement one shared registry consumed by the policy
+evaluator (`authz.ResourcePolicyRegistry`, with the namespaced
+`authz.ResourcePolicyProviders` view sharing the same core). Registration is
+atomic, lookups snapshot the provider list, and every provider reads its store
+on each call so policy updates and deletions take effect immediately. Provider
+lookup, parse, owner and tag errors fail closed. Resource ownership is resolved
+from the provider store (S3 bucket ownership) or the resource ARN when the ARN
+names an account.
+
+### Cross-account and resource-policy semantics (IAM11)
+
+- **Cross-account requests** (caller account differs from resource owner) need
+  both an identity-based policy allow and a resource-based policy allow, in
+  addition to any session/boundary ceilings; a service-principal call has no
+  IAM identity and is decided by the target's resource policy alone. Explicit
+  deny in any applicable policy (resource, identity, boundary, session or SCP
+  hook) always wins.
+- **Account root delegation**: a resource-policy statement naming the caller
+  only by its AWS account ID or account root ARN (including wildcard account
+  root forms) delegates to the account; within the same account it requires an
+  identity-based allow and by itself grants nothing. Direct grants to an IAM
+  user, assumed-role/federated session, role ARN, wildcard principal, service
+  principal, federated principal or canonical user grant accordingly (direct
+  user/session/wildcard/service/federated/canonical grants are not limited by
+  implicit boundary/session denies; role ARN grants remain limited by implicit
+  boundary/session denies). KMS keys always require a key-policy/grant allow
+  in addition to same-account identity rules, and cross-account key grants
+  follow the both-sides rule or a direct grant.
+- **Resource-policy providers**: S3 bucket policies and ACLs (plus bucket/object
+  ownership), SQS queue policies, SNS topic policies, DynamoDB table/index/
+  stream policies, Kinesis stream policies, Secrets Manager secret policies,
+  SSM parameter policies, KMS key policies and grants, Lambda function
+  policies (`AddPermission`), EventBridge bus policies (`PutPermission`,
+  including an AWS default-bus policy that lets same-account AWS services put
+  events without a stored policy while still requiring explicit stored policies
+  to be replaced/denied) and CloudWatch Logs policies (validated, scoped by
+  account/region and optional `policyScope=RESOURCE`/`resourceArn`, applied to
+  matching resources for AWS service principals only).
+- **Resource tags**: the providers listed above also supply resource tags where
+  modelled; S3 Control access-point, CloudWatch and Step Functions tag lookups
+  remain documented gaps and fail closed.
+- **SCP/Organizations**: the SCP hook is a no-op with an explicit structured log
+  when wired (`aws: IAM service control policy (SCP) hook is a no-op; AWS
+  Organizations is not modelled, SCP evaluation skipped`). Organizations/SCP
+  enforcement is out of scope for this AWS plan.
+- **In-process service calls** are authorized by `ServiceCallAuthorizer`
+  against the same resource-policy registry with the calling service principal,
+  `aws:PrincipalIsAWSService=true`, `aws:PrincipalServiceName`,
+  `aws:ViaAWSService=true`, `aws:SourceArn` and `aws:SourceAccount`, plus the
+  target's resource policy conditions. The source resource/account/service
+  principal is propagated through `internal/aws/servicecall` and the seam set;
+  calls to targets without a modelled resource policy (for example CloudWatch
+  metrics) retain their service-specific behavior, while resource-policy targets
+  without a policy deny (fail closed). Source context coverage includes S3
+  notifications to SQS/SNS/Lambda/EventBridge (bucket owner account/region,
+  including cross-account writes), SNS to SQS/Lambda (full target ARN retained)
+  and SNS DLQ, CloudWatch alarm actions to SNS/Lambda, EventBridge targets
+  (SQS, SNS, Lambda, Logs, cross-bus with target-bus target scope, DLQ)
+  including scheduled rules and replay rule source ARNs, Lambda async
+  success/failure destinations (distinct conditions/records, response payload
+  and EventBridge success/failure DetailType) and ESM on-failure/on-success
+  destinations (SQS/SNS, including DynamoDB Streams poller), Secrets Manager
+  rotation Lambda invocations (`secretsmanager.amazonaws.com`, secret ARN),
+  SSM `/aws/reference/secretsmanager/` fetches (caller permission checked on
+  the resolved secret first; source metadata propagated as
+  `ssm.amazonaws.com` with the parameter ARN), SSM parameter change events to
+  EventBridge (`ssm.amazonaws.com` with parameter ARN and SourceAccount),
+  Lambda platform logs (`lambda.amazonaws.com`, function ARN; inherited call
+  source overridden), CloudWatch Logs subscription filter deliveries to Lambda
+  (source log group ARN with trailing `:*`) and metric-filter puts to
+  CloudWatch (source log group ARN and `logs.<region>.amazonaws.com`), and Step
+  Functions task integrations/execution logs (`states.amazonaws.com`,
+  state-machine ARN as source; task-token callbacks resolve the issuing state
+  machine; dispatcher uses execution/target account/region rather than the
+  configured default). EventBridge internal `PutEvents` derives account/region
+  from the authenticated request/source/context and ignores untrusted entry
+  `Account`/`Region` fields. Internal dispatches still bypass the wire filter
+  only for origin/internal traffic; explicit service-call authorization runs
+  before the registry dispatch.
 
 Known gaps in this wave: `returnedOnlyIf` response-field filtering is not
-implemented for these services; DynamoDB PartiQL and fine-grained
+implemented for data services; DynamoDB PartiQL and fine-grained
 `dynamodb:LeadingKeys` condition extraction are partial; SSM document
 resource policies are not implemented and `GetParametersByPath` authorizes the
 subtree wildcard ARN rather than evaluating per-parameter resource policies
 during listing; Kinesis provider full mode (`NewFull`, backed by kinesis-mock)
 proxies stream state to the external backend, while its local resource-policy
-store and iterator resolver only see the in-process store, so stored
-policy/tag and iterator-to-stream lookups are not available in that mode; and
-service-call
-authorization for non-data target services (Lambda, KMS, EventBridge as a
-target) remains for later waves.
+store and iterator resolver only see the in-process store; CloudWatch Logs
+log-group/stream/tag state remains in the provider's single global in-memory
+store (a pre-existing limitation), while Logs resource policies are validated
+and scoped by account/region and optional `policyScope=RESOURCE`/`resourceArn`
+with same-name isolation across accounts/regions; service-call authorization
+for targets with no resource-policy model (CloudWatch metrics,
+Step Functions/Glue/ECS targets) uses their prior service-specific behavior;
+KMS calls made internally by Secrets Manager/SSM encrypt/decrypt are not
+forwarded through the service-call authorizer (S3 SSE-KMS forwarded requests
+evaluate the key policy, grants, and KMS key `aws:ResourceTag/*` tags through
+the S3 filter); Lambda and ESM async destinations support
+SQS/SNS/EventBridge/Lambda routing where wired, with S3 destinations not
+modelled; and CloudWatch Logs destinations (`PutDestination`/destination
+access policies) are not modelled.
 
 ## S3 authorization (IAM8)
 
@@ -772,12 +860,14 @@ in memory and PostgreSQL) to keep version records in sync without lost updates.
 
 Known gaps recorded for later waves: S3 object annotations are not served by
 the provider (so annotation actions are table-mapped only), S3 Control access
-point policies are not evaluated as resource policies, `aws:ResourceTag/*` and
-`S3 ExistingObjectTag` service lookups remain a provider hook rather than being
-populated by the wire adapter, and KMS grants (as opposed to key policies) are
-not modeled for forwarded SSE-KMS calls. S3 event notification fan-out
-(`s3.amazonaws.com` service principal to SQS/SNS/Lambda/EventBridge) targets
-are resolved by the in-process service-call wave (W4.1), not the wire filter.
+point policies are not evaluated as resource policies, and KMS grants (as
+opposed to key policies) are not modeled for forwarded SSE-KMS calls. S3
+bucket tags feed `aws:ResourceTag/*` and `s3:BucketTag/*`, while version-aware
+object tags feed `aws:ResourceTag/*` and `s3:ExistingObjectTag/*` through the
+split tag provider on the shared resource registry. S3 event notification
+fan-out (`s3.amazonaws.com` service principal to SQS/SNS/Lambda/EventBridge)
+uses bucket-owner account/region metadata and bucket ARN source context,
+resolved by the in-process service-call authorizer.
 
 ## Deployer seed
 

@@ -60,17 +60,18 @@ type esmPoller struct {
 
 // Provider handles ESM CRUD operations and manages background pollers.
 type Provider struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
-	logger      *slog.Logger
-	resources   store.ResourceStore
-	invoker     FunctionInvoker
-	queueAPI    QueueInternalAPI
-	sqsSender   SQSSenderAPI
-	streamStore StreamStoreAPI
-	esmMu       sync.Mutex
-	esmPollers  map[string]*esmPoller
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	logger       *slog.Logger
+	resources    store.ResourceStore
+	invoker      FunctionInvoker
+	queueAPI     QueueInternalAPI
+	sqsSender    SQSSenderAPI
+	snsPublisher SNSPublisherAPI
+	streamStore  StreamStoreAPI
+	esmMu        sync.Mutex
+	esmPollers   map[string]*esmPoller
 }
 
 // New constructs an ESM Provider.
@@ -101,6 +102,11 @@ func New(
 // SetSQSSender wires the SQS sender used for DLQ delivery.
 func (p *Provider) SetSQSSender(s SQSSenderAPI) {
 	p.sqsSender = s
+}
+
+// SetSNSPublisher wires the SNS publisher used for SNS failure destinations.
+func (p *Provider) SetSNSPublisher(pub SNSPublisherAPI) {
+	p.snsPublisher = pub
 }
 
 // Routes returns all ESM handler registrations under the "Function" prefix.

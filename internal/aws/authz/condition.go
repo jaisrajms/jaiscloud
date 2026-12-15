@@ -133,6 +133,9 @@ func (p Principal) ToPolicyContext() policy.PrincipalContext {
 	case PrincipalService:
 		ctx.Type = policy.PrincipalTypeService
 		if ctx.Service == "" {
+			ctx.Service = p.Service
+		}
+		if ctx.Service == "" {
 			ctx.Service = p.FederatedProvider
 		}
 	case PrincipalAnonymous:
@@ -170,6 +173,9 @@ type ConditionOptions struct {
 	// Resource is the evaluated resource ARN. When set, aws:ResourceAccount is
 	// derived from its account when no explicit ResourceAccount is supplied.
 	Resource string
+	// S3ObjectTags/S3BucketTags carry split S3 tag maps for S3 condition keys.
+	S3ObjectTags map[string]string
+	S3BucketTags map[string]string
 }
 
 func normalizePrincipal(p Principal, req Request) Principal {
@@ -284,7 +290,11 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	// caller's account; keep it aligned with the principal account (not the
 	// resource owner) so cross-account principals do not inherit the default.
 	if strings.EqualFold(req.Service, "sns") {
-		if account := p.Account(); account != "" {
+		account := p.Account()
+		if account == "" && kind == PrincipalService && req.SourceAccount != "" {
+			account = req.SourceAccount
+		}
+		if account != "" {
 			set("aws:SourceOwner", account)
 		}
 	}
@@ -381,6 +391,8 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 				set("sqs:ResourceTag/"+k, v)
 			case "sns":
 				set("sns:ResourceTag/"+k, v)
+			case "kms":
+				set("kms:ResourceTag/"+k, v)
 			}
 		}
 	}
@@ -435,7 +447,28 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 		populateKMSConditionKeys(req, action, members, set, p, opts)
 	}
 	if strings.HasPrefix(strings.ToLower(action), "s3:") || strings.EqualFold(req.Service, "s3") {
-		populateS3ConditionKeys(members, set, resourceTags, rtags)
+		mergeTags := func(a, b map[string]string) map[string]string {
+			if a == nil && b == nil {
+				return nil
+			}
+			out := map[string]string{}
+			for k, v := range a {
+				out[k] = v
+			}
+			for k, v := range b {
+				out[k] = v
+			}
+			return out
+		}
+		objectTags := mergeTags(req.S3ObjectTags, opts.S3ObjectTags)
+		bucketTags := mergeTags(req.S3BucketTags, opts.S3BucketTags)
+		if objectTags == nil && bucketTags == nil {
+			// Backward-compatible fallback for callers that supply one tag map
+			// directly via ResourceTags without provider split resolution.
+			objectTags = resourceTags
+			bucketTags = resourceTags
+		}
+		populateS3ConditionKeys(members, set, objectTags, bucketTags, rtags)
 		populateS3AuthConditionKeys(req, members, set, now)
 		populateS3ListDefaults(action, ctx, set)
 	}
@@ -1200,7 +1233,7 @@ func s3ExtractConditionValue(m *Members, headerName string) []string {
 	return dedupeStrings(vals)
 }
 
-func populateS3ConditionKeys(members *Members, set func(string, ...string), resourceTags, requestTags map[string]string) {
+func populateS3ConditionKeys(members *Members, set func(string, ...string), objectTags, bucketTags, requestTags map[string]string) {
 	for _, key := range s3ConditionKeys {
 		header, ok := s3HeaderNames[key]
 		if !ok {
@@ -1233,11 +1266,16 @@ func populateS3ConditionKeys(members *Members, set func(string, ...string), reso
 			set("s3:RequestObjectTagKeys", keys...)
 		}
 	}
-	for k, v := range resourceTags {
+	for k, v := range objectTags {
 		if k == "" {
 			continue
 		}
 		set("s3:ExistingObjectTag/"+k, v)
+	}
+	for k, v := range bucketTags {
+		if k == "" {
+			continue
+		}
 		set("s3:BucketTag/"+k, v)
 	}
 }

@@ -254,11 +254,24 @@ func TestSimulatePrincipalPolicyResourcePolicyAndErrors(t *testing.T) {
 		"ActionNames":     []any{"s3:GetObject"},
 		"ResourceArns":    []any{"arn:aws:s3:::bucket/key"},
 		"ResourceOwner":   "000000000000",
-		"ResourcePolicy":  `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"000000000000"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}`,
+		"ResourcePolicy":  `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"` + userARN + `"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}`,
 	})
 	results := resultDecisions(t, out)
 	require.Len(t, results, 1)
 	assert.Equal(t, "allowed", results[0]["EvalDecision"])
+
+	// A same-account grant to the account principal delegates to identity
+	// policies; without an identity allow it does not grant access.
+	out = callIAM(t, routes, "SimulatePrincipalPolicy", map[string]any{
+		"PolicySourceArn": userARN,
+		"ActionNames":     []any{"s3:GetObject"},
+		"ResourceArns":    []any{"arn:aws:s3:::bucket/key"},
+		"ResourceOwner":   "000000000000",
+		"ResourcePolicy":  `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"000000000000"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}`,
+	})
+	results = resultDecisions(t, out)
+	require.Len(t, results, 1)
+	assert.Equal(t, "implicitDeny", results[0]["EvalDecision"])
 
 	// Cross-account resource policy allow is not sufficient without identity allow.
 	out = callIAM(t, routes, "SimulatePrincipalPolicy", map[string]any{

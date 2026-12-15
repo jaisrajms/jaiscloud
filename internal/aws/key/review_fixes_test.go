@@ -68,7 +68,6 @@ func TestKMSDefaultPolicyDelegationWildcardAndGrants(t *testing.T) {
 	}
 	evaluate := func(req policy.Request, pols []policy.Policy, identity []policy.Policy) policy.Decision {
 		req.RequireResourceAllow = true
-		req.RequireIdentityForAccountDelegation = true
 		if req.ResourceOwnerAccount == "" {
 			req.ResourceOwnerAccount = "123456789012"
 		}
@@ -396,7 +395,7 @@ func TestKMSCiphertextAndGrantConditionsResolveAliases(t *testing.T) {
 	user := policy.PrincipalContext{Type: policy.PrincipalTypeUser, AccountID: "123456789012", ARN: "arn:aws:iam::123456789012:user/bob"}
 	baseReq := policy.Request{
 		Action: "kms:Encrypt", Resource: keyARN, Principal: user,
-		RequireResourceAllow: true, RequireIdentityForAccountDelegation: true,
+		RequireResourceAllow: true,
 		ResourceOwnerAccount: "123456789012",
 		Params:               map[string]any{"EncryptionContext": map[string]any{"env": "prod"}},
 	}
@@ -496,5 +495,24 @@ func TestKMSResourcePolicyStoreErrorsFailClosed(t *testing.T) {
 	p3 := New(failingKeyStore{KeyStore: base2, grantsErr: errors.New("grants boom")}, nil, dek)
 	if _, err := p3.PoliciesFor(ctx, policy.Request{Action: "kms:Encrypt", Resource: arn, Params: map[string]any{"KeyId": keyID}}); err == nil || !strings.Contains(err.Error(), "grants boom") {
 		t.Fatalf("ListGrants error = %v", err)
+	}
+}
+
+func TestKMSResourceTagsLookup(t *testing.T) {
+	ctx := context.Background()
+	p := newReviewKeyProvider(t)
+	resp, err := p.CreateKey(ctx, kmsTestNR(map[string]any{
+		"Tags": []any{map[string]any{"TagKey": "env", "TagValue": "prod"}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyARN := resp.Data["KeyMetadata"].(map[string]any)["Arn"].(string)
+	tags, err := p.ResourceTagsForARN(ctx, keyARN)
+	if err != nil || tags["env"] != "prod" {
+		t.Fatalf("kms tags = %v, %v", tags, err)
+	}
+	if missing, err := p.ResourceTagsForARN(ctx, "arn:aws:kms:us-east-1:123456789012:key/missing"); err != nil || len(missing) != 0 {
+		t.Fatalf("missing kms tags = %v, %v", missing, err)
 	}
 }

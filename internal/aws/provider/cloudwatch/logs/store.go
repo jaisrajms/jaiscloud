@@ -55,12 +55,15 @@ type LogGroup struct {
 	KmsKeyID        string
 }
 
-// ResourcePolicy is an account-level CloudWatch Logs resource policy.
+// ResourcePolicy is an account/region-scoped CloudWatch Logs resource policy.
 type ResourcePolicy struct {
 	PolicyName      string `json:"policyName"`
 	PolicyDocument  string `json:"policyDocument"`
 	LastUpdatedTime int64  `json:"lastUpdatedTime"`
 	PolicyScope     string `json:"policyScope,omitempty"`
+	AccountID       string `json:"accountId,omitempty"`
+	Region          string `json:"region,omitempty"`
+	ResourceArn     string `json:"resourceArn,omitempty"`
 }
 
 // LogStream holds metadata for a CloudWatch Logs log stream.

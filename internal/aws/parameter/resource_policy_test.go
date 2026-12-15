@@ -3,9 +3,11 @@ package parameter_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"jaiscloud/internal/aws/parameter"
+	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/model"
 
 	"github.com/stretchr/testify/assert"
@@ -158,4 +160,35 @@ func TestParameterProvider_ResourcePolicyPreservesVersionAndPolicyID(t *testing.
 	assert.Empty(t, cleared.ResourcePolicy)
 	assert.Empty(t, cleared.ResourcePolicyID)
 	assert.Equal(t, before.Version+1, cleared.Version)
+}
+
+type captureSecretContextGetter struct {
+	src        servicecall.Source
+	authorized bool
+	hasSrc     bool
+}
+
+func (g *captureSecretContextGetter) InternalGetSecretValue(ctx context.Context, _, _, _ string) (string, error) {
+	g.src, g.hasSrc = servicecall.FromContext(ctx)
+	g.authorized = g.src.AuthorizedByCaller
+	return "secret-value", nil
+}
+
+func TestParameterSecretReferenceCarriesSSMServiceSource(t *testing.T) {
+	p := parameter.New(parameter.NewMemoryParameterStore(), nil)
+	getter := &captureSecretContextGetter{}
+	p.SetSecretGetter(getter)
+	nr := &model.NormalizedRequest{
+		Service: "ssm", AccountID: "000000000000", Region: "us-east-1",
+		Params:            map[string]any{"Name": "/aws/reference/secretsmanager/app/db", "WithDecryption": true},
+		ResourceID:        func(_, name string) string { return "arn:aws:ssm:us-east-1:000000000000:parameter/" + name },
+		AuthorizeResource: func(context.Context, string, string) (bool, string) { return true, "" },
+	}
+	if _, err := p.GetParameter(context.Background(), nr); err != nil {
+		t.Fatalf("GetParameter: %v", err)
+	}
+	if !getter.hasSrc || getter.src.ServicePrincipal != "ssm.amazonaws.com" || getter.src.SourceAccount != "000000000000" ||
+		!strings.Contains(getter.src.SourceArn, ":parameter/aws/reference/secretsmanager/app/db") || !getter.authorized {
+		t.Fatalf("secret reference source = %+v has=%v authorized=%v", getter.src, getter.hasSrc, getter.authorized)
+	}
 }

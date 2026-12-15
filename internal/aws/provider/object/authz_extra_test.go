@@ -576,3 +576,26 @@ func TestS3VersionedMetaUpdatesStayInSyncAndSerialize(t *testing.T) {
 		t.Fatalf("concurrent updates lost data: tags=%v acl=%s", final.Tags, final.ACL)
 	}
 }
+
+func TestS3ResourceTagsLookupBucketAndObject(t *testing.T) {
+	ctx := context.Background()
+	p, _ := newAuthzTestProvider(t)
+	if _, err := p.PutObject(ctx, &model.NormalizedRequest{
+		AccountID: "000000000000",
+		Params:    map[string]any{"_bucket": "public-bucket", "_key": "tagged", "_body": []byte("x"), "_tagging": "env=prod&team=data"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tags, err := p.ResourceTagsForARN(ctx, "arn:aws:s3:::public-bucket/tagged")
+	if err != nil || tags["env"] != "prod" || tags["team"] != "data" {
+		t.Fatalf("object tags = %v, %v", tags, err)
+	}
+	setBucketMeta(t, p, ctx, "public-bucket", map[string]any{"tags": map[string]any{"owner": "platform"}})
+	btags, err := p.ResourceTagsForARN(ctx, "arn:aws:s3:::public-bucket")
+	if err != nil || btags["owner"] != "platform" {
+		t.Fatalf("bucket tags = %v, %v", btags, err)
+	}
+	if missing, err := p.ResourceTagsForARN(ctx, "arn:aws:s3:::public-bucket/missing"); err != nil || len(missing) != 0 {
+		t.Fatalf("missing object tags = %v, %v", missing, err)
+	}
+}

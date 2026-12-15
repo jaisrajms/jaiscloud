@@ -51,5 +51,22 @@ func TestLambdaResourcePolicyProvider(t *testing.T) {
 	if dec.Allowed {
 		t.Fatalf("function policy unexpectedly allowed other account: %+v", dec)
 	}
-	_ = model.CloudAWS
+}
+
+func TestLambdaResourceTagsLookup(t *testing.T) {
+	p := New(store.NewMemoryResourceStore())
+	nr := &model.NormalizedRequest{Service: "lambda", AccountID: "000000000000", Region: "us-east-1", Cloud: model.CloudAWS,
+		Params: map[string]any{"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+			"Tags": map[string]any{"env": "prod"}},
+		ResourceID: func(_, name string) string { return "arn:aws:lambda:us-east-1:000000000000:function:" + name }}
+	if _, err := p.CreateFunction(context.Background(), nr); err != nil {
+		t.Fatal(err)
+	}
+	tags, err := p.ResourceTagsForARN(context.Background(), "arn:aws:lambda:us-east-1:000000000000:function:fn")
+	if err != nil || tags["env"] != "prod" {
+		t.Fatalf("lambda tags = %v, %v", tags, err)
+	}
+	if missing, err := p.ResourceTagsForARN(context.Background(), "arn:aws:lambda:us-east-1:000000000000:function:missing"); err != nil || len(missing) != 0 {
+		t.Fatalf("missing lambda tags = %v, %v", missing, err)
+	}
 }

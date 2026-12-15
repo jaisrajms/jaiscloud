@@ -68,17 +68,17 @@ func (p *Provider) fireAlarmActions(_ context.Context, alarmParams map[string]an
 }
 
 func (p *Provider) dispatchAction(ctx context.Context, arn string, payload []byte, sourceARN string) {
+	sourceCtx := servicecall.WithSource(ctx, sourceARN, arnAccount(sourceARN), "cloudwatch.amazonaws.com")
 	switch {
 	case isSNSArn(arn):
 		if p.snsPublisher != nil {
-			sourceCtx := servicecall.WithSource(ctx, sourceARN, arnAccount(sourceARN), "cloudwatch.amazonaws.com")
 			if err := p.snsPublisher.InternalPublishRaw(sourceCtx, arn, string(payload)); err != nil {
 				slog.Warn("cloudwatch: alarm SNS action failed", "arn", arn, "err", err)
 			}
 		}
 	case isLambdaArn(arn):
 		if p.lambdaInvoker != nil {
-			if err := p.lambdaInvoker.InternalInvokeRaw(ctx, arn, payload); err != nil {
+			if err := p.lambdaInvoker.InternalInvokeRaw(sourceCtx, arn, payload); err != nil {
 				slog.Warn("cloudwatch: alarm Lambda action failed", "arn", arn, "err", err)
 			}
 		}

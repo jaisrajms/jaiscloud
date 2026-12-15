@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strconv"
+	"strings"
 
+	"jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -61,7 +64,50 @@ func (p *Provider) DisassociateKmsKey(_ context.Context, nr *model.NormalizedReq
 
 // ─── Resource policies ───────────────────────────────────────────────────────
 
-// PutResourcePolicy creates or replaces an account-level resource policy.
+func logsPolicyMapKey(account, region, name string) string {
+	return account + "\x00" + region + "\x00" + name
+}
+
+func normalizeLogsPolicyResourceARN(arn string) string {
+	return strings.TrimSuffix(strings.TrimSpace(arn), ":*")
+}
+
+func logsPolicyResourceMatches(policyARN, resourceARN string) bool {
+	policyARN = normalizeLogsPolicyResourceARN(policyARN)
+	resourceARN = normalizeLogsPolicyResourceARN(resourceARN)
+	if policyARN == "" || resourceARN == "" {
+		return false
+	}
+	if policyARN == resourceARN {
+		return true
+	}
+	// A resource policy scoped to a log group applies to that group's streams.
+	if strings.HasPrefix(resourceARN, policyARN+":log-stream:") {
+		return true
+	}
+	return false
+}
+
+func validateLogsResourcePolicy(doc string) error {
+	parsed, err := policy.ParsePolicy(doc, policy.PolicyIdentity{
+		Kind: policy.PolicyKindResource,
+		Name: "logs-resource-policy",
+	})
+	if err != nil {
+		return err
+	}
+	for i, stmt := range parsed.Document.Statement {
+		if stmt.Principal == nil && stmt.NotPrincipal == nil {
+			return logsErr("InvalidParameterException", "Statement["+strconv.Itoa(i)+"]: resource policy statements require Principal or NotPrincipal", 400)
+		}
+		if len(stmt.Resource) == 0 && len(stmt.NotResource) == 0 {
+			return logsErr("InvalidParameterException", "Statement["+strconv.Itoa(i)+"]: resource policy statements require Resource or NotResource", 400)
+		}
+	}
+	return nil
+}
+
+// PutResourcePolicy creates or replaces an account/region-scoped resource policy.
 func (p *Provider) PutResourcePolicy(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := paramStr(nr.Params, "policyName")
 	if name == "" {
@@ -74,18 +120,45 @@ func (p *Provider) PutResourcePolicy(_ context.Context, nr *model.NormalizedRequ
 	if !json.Valid([]byte(doc)) {
 		return nil, logsErr("InvalidParameterException", "policyDocument must be valid JSON", 400)
 	}
+	if err := validateLogsResourcePolicy(doc); err != nil {
+		return nil, err
+	}
 	scope := paramStr(nr.Params, "policyScope")
 	if scope != "" && scope != "ACCOUNT" && scope != "RESOURCE" {
 		return nil, logsErr("InvalidParameterException", "policyScope must be ACCOUNT or RESOURCE", 400)
 	}
+	resourceARN := strings.TrimSpace(paramStr(nr.Params, "resourceArn"))
+	if resourceARN == "" {
+		resourceARN = strings.TrimSpace(paramStr(nr.Params, "resourceARN"))
+	}
+	if scope == "RESOURCE" && resourceARN == "" {
+		return nil, logsErr("InvalidParameterException", "resourceArn is required when policyScope is RESOURCE", 400)
+	}
+	if resourceARN != "" {
+		parts := strings.SplitN(resourceARN, ":", 6)
+		if len(parts) != 6 || !strings.EqualFold(parts[2], "logs") {
+			return nil, logsErr("InvalidParameterException", "resourceArn must be a CloudWatch Logs ARN", 400)
+		}
+	}
+	account, region := nr.AccountID, nr.Region
+	if account == "" {
+		account = "000000000000"
+	}
+	if region == "" {
+		region = "us-east-1"
+	}
 
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
-	p.store.resourcePolicies[name] = &ResourcePolicy{
+	key := logsPolicyMapKey(account, region, name)
+	p.store.resourcePolicies[key] = &ResourcePolicy{
 		PolicyName:      name,
 		PolicyDocument:  doc,
 		LastUpdatedTime: clock.Now().UnixMilli(),
 		PolicyScope:     scope,
+		AccountID:       account,
+		Region:          region,
+		ResourceArn:     resourceARN,
 	}
 	return provider.OK(map[string]any{}), nil
 }
@@ -104,11 +177,22 @@ func (p *Provider) DescribeResourcePolicies(_ context.Context, nr *model.Normali
 	defer p.store.mu.RUnlock()
 
 	names := make([]string, 0, len(p.store.resourcePolicies))
-	for policyName := range p.store.resourcePolicies {
-		if name != "" && policyName != name {
+	policyByKey := map[string]*ResourcePolicy{}
+	for _, policy := range p.store.resourcePolicies {
+		if policy == nil {
 			continue
 		}
-		names = append(names, policyName)
+		if policy.AccountID != "" && nr.AccountID != "" && policy.AccountID != nr.AccountID {
+			continue
+		}
+		if policy.Region != "" && nr.Region != "" && policy.Region != nr.Region {
+			continue
+		}
+		if name != "" && policy.PolicyName != name {
+			continue
+		}
+		names = append(names, policy.PolicyName)
+		policyByKey[policy.PolicyName] = policy
 	}
 	sort.Strings(names)
 	if nextToken != "" {
@@ -126,7 +210,7 @@ func (p *Provider) DescribeResourcePolicies(_ context.Context, nr *model.Normali
 
 	out := make([]any, 0, len(names))
 	for _, policyName := range names {
-		policy := p.store.resourcePolicies[policyName]
+		policy := policyByKey[policyName]
 		item := map[string]any{
 			"policyName":      policy.PolicyName,
 			"policyDocument":  policy.PolicyDocument,
@@ -134,6 +218,9 @@ func (p *Provider) DescribeResourcePolicies(_ context.Context, nr *model.Normali
 		}
 		if policy.PolicyScope != "" {
 			item["policyScope"] = policy.PolicyScope
+		}
+		if policy.ResourceArn != "" {
+			item["resourceArn"] = policy.ResourceArn
 		}
 		out = append(out, item)
 	}
@@ -153,9 +240,18 @@ func (p *Provider) DeleteResourcePolicy(_ context.Context, nr *model.NormalizedR
 
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
-	if _, ok := p.store.resourcePolicies[name]; !ok {
+	account, region := nr.AccountID, nr.Region
+	if account == "" {
+		account = "000000000000"
+	}
+	if region == "" {
+		region = "us-east-1"
+	}
+	key := logsPolicyMapKey(account, region, name)
+	policy, ok := p.store.resourcePolicies[key]
+	if !ok || policy == nil {
 		return nil, notFound("resource-policy", "The specified resource policy does not exist: "+name)
 	}
-	delete(p.store.resourcePolicies, name)
+	delete(p.store.resourcePolicies, key)
 	return provider.OK(map[string]any{}), nil
 }
