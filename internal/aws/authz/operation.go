@@ -14,6 +14,10 @@ type ActionResource struct {
 	Action       string
 	Resource     string
 	ResourceType string
+	// SkipObjectTags marks an S3 precondition read (the GetObject check a
+	// conditional write or delete performs). AWS evaluates that read without
+	// the object's s3:ExistingObjectTag / object resource-tag condition keys.
+	SkipObjectTags bool
 }
 
 // Resolution is the result of resolving an AWS request to IAM
@@ -431,7 +435,8 @@ func appendUniqueActionResource(list []ActionResource, pair ActionResource) []Ac
 		return list
 	}
 	for _, existing := range list {
-		if existing.Action == pair.Action && existing.Resource == pair.Resource {
+		if existing.Action == pair.Action && existing.Resource == pair.Resource &&
+			existing.SkipObjectTags == pair.SkipObjectTags {
 			return list
 		}
 	}
@@ -700,6 +705,75 @@ func s3DependentPairs(ctx ResourceContext, resources []ResolvedResource) []Actio
 				ResourceType: "object",
 			})
 		}
+	}
+	out = append(out, s3PreconditionReadPairs(ctx, resources)...)
+	return out
+}
+
+// s3PreconditionReadPairs adds the s3:GetObject read that a conditional S3
+// write or delete performs against the object it replaces or deletes. A
+// specific If-Match value needs the read (except If-Match: * on DeleteObject,
+// which needs only the delete); PutObject, CopyObject (with a copy source) and
+// CompleteMultipartUpload (with an uploadId) take If-Match for writes. The
+// precondition read is evaluated without the object's tags.
+func s3PreconditionReadPairs(ctx ResourceContext, resolved []ResolvedResource) []ActionResource {
+	if ctx.Members == nil {
+		return nil
+	}
+	action := ctx.Operation
+	if action == "" {
+		action = ctx.Request.Action
+	}
+	raw := ""
+	if headers := ctx.Members.RawHeaders(); headers != nil {
+		raw = strings.TrimSpace(headers.Get("If-Match"))
+	}
+	if raw == "" {
+		if params := ctx.Members.RawParams(); params != nil {
+			for _, key := range []string{"_cond_if_match", "IfMatch", "if-match"} {
+				if v, ok := params[key].(string); ok && strings.TrimSpace(v) != "" {
+					raw = strings.TrimSpace(v)
+					break
+				}
+			}
+		}
+	}
+	if raw == "" {
+		return nil
+	}
+	value := raw
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		value = value[1 : len(value)-1]
+	}
+	applies := false
+	switch action {
+	case "PutObject":
+		applies = true
+	case "DeleteObject":
+		applies = value != "*"
+	case "CopyObject":
+		if headers := ctx.Members.RawHeaders(); headers != nil && strings.TrimSpace(headers.Get("X-Amz-Copy-Source")) != "" {
+			applies = true
+		} else if rawParamString(ctx.Members, "_copy_source", "X-Amz-Copy-Source") != "" {
+			applies = true
+		}
+	case "CompleteMultipartUpload":
+		applies = s3HasQuery(ctx, "uploadId") || rawParamString(ctx.Members, "uploadId") != ""
+	}
+	if !applies {
+		return nil
+	}
+	out := make([]ActionResource, 0, len(resolved))
+	for _, resource := range resolved {
+		if resource.ARN == "" || resource.ARN == "*" {
+			continue
+		}
+		out = append(out, ActionResource{
+			Action:         "s3:GetObject",
+			Resource:       resource.ARN,
+			ResourceType:   resource.Type,
+			SkipObjectTags: true,
+		})
 	}
 	return out
 }

@@ -491,9 +491,12 @@ calls; IAM user/role/cross-account requests are not authorized by account-level
 Logs policies (matching AWS). Logs destination cross-account policies are not
 modelled because the provider does not serve `PutDestination`; CloudWatch and
 Step Functions expose no resource-based policies in this emulator. EventBridge,
-Lambda, KMS and Logs log-group resource tags feed `aws:ResourceTag/*`; request
-tags and tags supplied by callers continue to work. CloudWatch, Step Functions,
-IAM, Lake Formation, Config, SES, EKS, execute-api, EMR Containers,
+Lambda, KMS, Logs log-group and IAM role/user/policy/instance-profile/OIDC
+provider resource tags feed `aws:ResourceTag/*` (and the `iam:ResourceTag/*`
+alias); request tags and tags supplied by callers continue to work. Stored
+permissions boundaries supply `iam:PermissionsBoundary` for actions on existing
+IAM roles and users when the request carries no boundary member. CloudWatch,
+Step Functions, Lake Formation, Config, SES, EKS, execute-api, EMR Containers,
 CloudFormation, S3 Control access points and other provider tag lookups not
 listed below still fail closed for positive tag conditions.
 
@@ -686,12 +689,17 @@ buckets/objects, KMS keys, Lambda functions/layers/ESM, EventBridge resources
 and CloudWatch Logs log groups). S3 tag resolution is split correctly: bucket
 tags populate `s3:BucketTag/*` and `aws:ResourceTag/*` for bucket requests and
 `s3:BucketTag/*` for object requests; object tags populate
-`s3:ExistingObjectTag/*` and `aws:ResourceTag/*` for object requests, honoring
-the requested `versionId` for versioned objects. Other services do not yet have a
-resource-tag lookup, so conditions against their tags fail closed (a missing
-key does not satisfy positive operators); `authz.FilterInput.ResourceTags`
-remains the explicit hook for callers that supply tags. Provider tag lookup
-errors fail closed with a denial rather than silently dropping the tags.
+`s3:ExistingObjectTag/*` and `aws:ResourceTag/*` only for S3 actions whose
+condition-key table includes them, honoring the requested `versionId` for
+versioned objects (deletes and writes do not see the target object's current
+tags). Conditional S3 writes and deletes carrying a matching `If-Match` ETag
+also require `s3:GetObject`, evaluated without the object's tags; `If-Match: *`
+on DeleteObject and non-object-delete requests do not add that read. Other
+services do not yet have a resource-tag lookup, so conditions against their tags
+fail closed (a missing key does not satisfy positive operators);
+`authz.FilterInput.ResourceTags` remains the explicit hook for callers that
+supply tags. Provider tag lookup errors fail closed with a denial rather than
+silently dropping the tags.
 
 ## Data services (IAM9)
 

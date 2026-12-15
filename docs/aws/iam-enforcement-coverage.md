@@ -110,7 +110,7 @@ Inventory freshness checks here are service-level: every registered service has 
 | `execute-api` | 1 | 0 | 2 | no | — |
 | `firehose` | 3 | 1 | 1 | yes | — |
 | `glue` | 14 | 1 | 25 | yes | — |
-| `iam` | 35 | 6 | 17 | no | — |
+| `iam` | 35 | 6 | 17 | yes | — |
 | `kinesis` | 6 | 0 | 5 | yes | — |
 | `kms` | 101 | 22 | 2 | yes | — |
 | `lakeformation` | 0 | 0 | 0 | no | explicit built-in `lakeformation:PutDataLakeSettings` / `GetDataLakeSettings` catalog mapping; no inventory rows |

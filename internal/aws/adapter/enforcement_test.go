@@ -64,7 +64,10 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	authzResolver.IAMDeletionResolver = iamP
 	filter := authz.NewFilter(authzResolver)
 	filter.Policies = iamP
-	filter.ResourcePolicies = authz.NewResourcePolicyRegistry(keyP, objectP)
+	resourcePolicies := authz.NewResourcePolicyRegistry(keyP, objectP)
+	resourcePolicies.RegisterNamespace("iam", iamP)
+	resourcePolicies.RegisterNamespace("secretsmanager", secretP)
+	filter.ResourcePolicies = resourcePolicies
 	filter.SoftMode = soft
 	filter.Now = func() time.Time { return now }
 	filter.S3KMS = objectP

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -159,16 +160,50 @@ func flattenIAMQueryParams(values url.Values) map[string]any {
 	return params
 }
 
-// parseMemberKeyValue parses prefix.member.N.Key / prefix.member.N.Value patterns.
+// parseMemberKeyValue parses Query-protocol indexed key/value lists in both
+// AWS spellings: prefix.member.N.Key/Value and the bare prefix.N.Key/Value.
+// Indices do not need to be contiguous, and blank keys are kept because IAM
+// accepts a whitespace tag key. Entries are returned in ascending index order.
 func parseMemberKeyValue(values url.Values, prefix string) []any {
-	var out []any
-	for i := 1; ; i++ {
-		k := values.Get(fmt.Sprintf("%s.member.%d.Key", prefix, i))
-		v := values.Get(fmt.Sprintf("%s.member.%d.Value", prefix, i))
-		if k == "" {
-			break
+	type entry struct{ key, value string }
+	byIndex := map[int]entry{}
+	for name, vals := range values {
+		if len(vals) == 0 {
+			continue
 		}
-		out = append(out, map[string]any{"Key": k, "Value": v})
+		rest, ok := strings.CutPrefix(name, prefix+".")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimPrefix(rest, "member.")
+		parts := strings.Split(rest, ".")
+		if len(parts) != 2 {
+			continue
+		}
+		idx, err := strconv.Atoi(parts[0])
+		if err != nil || idx <= 0 {
+			continue
+		}
+		item := byIndex[idx]
+		switch {
+		case strings.EqualFold(parts[1], "Key") && item.key == "":
+			item.key = vals[0]
+		case strings.EqualFold(parts[1], "Value") && item.value == "":
+			item.value = vals[0]
+		}
+		byIndex[idx] = item
+	}
+	indices := make([]int, 0, len(byIndex))
+	for idx, item := range byIndex {
+		if item.key != "" {
+			indices = append(indices, idx)
+		}
+	}
+	sort.Ints(indices)
+	out := make([]any, 0, len(indices))
+	for _, idx := range indices {
+		item := byIndex[idx]
+		out = append(out, map[string]any{"Key": item.key, "Value": item.value})
 	}
 	return out
 }
@@ -194,15 +229,36 @@ func parsePolicyArns(values url.Values) []any {
 	return out
 }
 
-// parseMemberStrings parses prefix.member.N patterns into a string slice.
+// parseMemberStrings parses prefix.member.N and prefix.N patterns into a
+// string slice, tolerating gaps in the numbering.
 func parseMemberStrings(values url.Values, prefix string) []any {
-	var out []any
-	for i := 1; ; i++ {
-		v := values.Get(fmt.Sprintf("%s.member.%d", prefix, i))
-		if v == "" {
-			break
+	byIndex := map[int]string{}
+	for name, vals := range values {
+		if len(vals) == 0 || vals[0] == "" {
+			continue
 		}
-		out = append(out, v)
+		rest, ok := strings.CutPrefix(name, prefix+".")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimPrefix(rest, "member.")
+		if strings.Contains(rest, ".") {
+			continue
+		}
+		idx, err := strconv.Atoi(rest)
+		if err != nil || idx <= 0 {
+			continue
+		}
+		byIndex[idx] = vals[0]
+	}
+	indices := make([]int, 0, len(byIndex))
+	for idx := range byIndex {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	out := make([]any, 0, len(indices))
+	for _, idx := range indices {
+		out = append(out, byIndex[idx])
 	}
 	return out
 }
