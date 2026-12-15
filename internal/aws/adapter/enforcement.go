@@ -171,6 +171,9 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 	if !anonymousS3 {
 		principal = auth.PrincipalFromCredential(cred)
 	}
+	if partition := arnPartition(principal.ARN); partition != "" {
+		nr.SetMeta("aws_partition", partition)
+	}
 	requestID := reqctx.GetRequestID(r.Context())
 	filterInput := authz.FilterInput{
 		Request:   req,
@@ -184,6 +187,25 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 	if result.Allowed {
 		if nr.Service == "s3" {
 			a.applyS3ReturnedOnlyHeaders(r, nr, filter, filterInput, result)
+		}
+		// Mark the request only when the KMS key policy was actually evaluated
+		// by the filter so the provider does not duplicate the legacy
+		// root-caller key-policy check.
+		if result.KMSKeyPolicyEvaluated {
+			nr.SetMeta("iam_enforcement_authorized", "true")
+		}
+		if result.Bypass == "root" {
+			nr.SetMeta("iam_root_bypass", "true")
+		}
+		// Attach the returnedOnlyIf field authorizer to the raw request
+		// context; request Params is serialized by several providers.
+		fa := authz.NewFieldAuthorizer(filter, filterInput)
+		ctx := authz.ContextWithFieldAuthorizer(r.Context(), fa)
+		*r = *r.WithContext(ctx)
+		if nr.Raw == nil || nr.Raw == r {
+			nr.Raw = r
+		} else {
+			*nr.Raw = *nr.Raw.WithContext(ctx)
 		}
 		if result.SoftDenied && len(result.Denials) > 0 {
 			denial := result.Denials[0]
@@ -383,4 +405,12 @@ func authDenialActionLabel(nr *model.NormalizedRequest, result authz.FilterResul
 		return denial.Action
 	}
 	return "unknown"
+}
+
+func arnPartition(arn string) string {
+	parts := strings.SplitN(strings.TrimSpace(arn), ":", 6)
+	if len(parts) == 6 && parts[0] == "arn" && parts[1] != "" {
+		return parts[1]
+	}
+	return ""
 }

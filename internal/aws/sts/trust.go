@@ -43,6 +43,7 @@ func (p *STSProvider) SetTrustPolicySoftMode(soft bool) {
 type trustEvaluation struct {
 	Action              string
 	RoleArn             string
+	SourceIdentity      string
 	Caller              CallerIdentity
 	HasCaller           bool
 	FederatedArn        string
@@ -119,6 +120,7 @@ func (p *STSProvider) checkTrustPolicy(ctx context.Context, nr *model.Normalized
 			Policy:              ev.Caller.Policy,
 			PolicyArns:          ev.Caller.PolicyArns,
 			PermissionsBoundary: ev.Caller.PermissionsBoundary,
+			SourceIdentity:      ev.Caller.SourceIdentity,
 			MFAKnown:            ev.Caller.MFAKnown,
 			MFAPresent:          ev.Caller.MFAPresent,
 			MFAAuthenticatedAt:  ev.Caller.MFAAuthenticatedAt,
@@ -169,7 +171,7 @@ func (p *STSProvider) checkTrustPolicy(ctx context.Context, nr *model.Normalized
 		BaseContext:         base,
 		ExternalID:          strParam(nr.Params, "ExternalId"),
 		RoleSessionName:     strParam(nr.Params, "RoleSessionName"),
-		SourceIdentity:      strParam(nr.Params, "SourceIdentity"),
+		SourceIdentity:      firstNonEmpty(ev.SourceIdentity, strParam(nr.Params, "SourceIdentity")),
 		TransitiveTagKeys:   parseStringList(nr.Params, "TransitiveTagKeys"),
 		SessionTags:         sessionTags,
 		Issuer:              ev.Issuer,
@@ -268,6 +270,7 @@ func (p *STSProvider) resolveCallerForTrust(ctx context.Context, nr *model.Norma
 				Policy:              sess.Policy,
 				PolicyArns:          append([]string(nil), sess.PolicyArns...),
 				PermissionsBoundary: sess.PermissionsBoundary,
+				SourceIdentity:      sess.SourceIdentity,
 				MFAKnown:            sess.MFAKnown,
 				MFAPresent:          sess.MFAPresent,
 				MFAAuthenticatedAt:  sess.MFAAuthenticatedAt,
@@ -289,7 +292,11 @@ func (p *STSProvider) resolveCallerForTrust(ctx context.Context, nr *model.Norma
 			case "assumed-role":
 				ci.Kind = "assumed-role"
 				if ci.ARN == "" {
-					ci.ARN = fmt.Sprintf("arn:aws:sts::%s:assumed-role/%s/%s", account, sess.RoleName, sess.RoleSessionName)
+					partition := "aws"
+					if parts := strings.SplitN(sess.RoleArn, ":", 6); len(parts) == 6 && parts[1] != "" {
+						partition = parts[1]
+					}
+					ci.ARN = fmt.Sprintf("arn:%s:sts::%s:assumed-role/%s/%s", partition, account, sess.RoleName, sess.RoleSessionName)
 				}
 			case "federated-user":
 				ci.Kind = "federated-user"
@@ -493,4 +500,13 @@ func parseSAMLAttributes(assertion string) map[string]string {
 		set("iss", issuer)
 	}
 	return attrs
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }

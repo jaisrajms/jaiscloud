@@ -40,6 +40,12 @@ type TaskDefinitionRoleLookup interface {
 	RolesForTaskDefinition(ctx context.Context, account, region, identifier string) ([]string, bool, error)
 }
 
+// FunctionRoleLookup returns a Lambda function's current execution role so
+// UpdateFunctionConfiguration only checks iam:PassRole when Role changes.
+type FunctionRoleLookup interface {
+	FunctionRole(ctx context.Context, account, region, identifier string) (string, bool, error)
+}
+
 // PassRoleAuthorizer evaluates iam:PassRole checks for operations that pass a
 // role to an AWS service.
 type PassRoleAuthorizer struct {
@@ -49,6 +55,7 @@ type PassRoleAuthorizer struct {
 	RoleLookup            RoleLookup
 	InstanceProfileLookup InstanceProfileRoleLookup
 	TaskDefinitionLookup  TaskDefinitionRoleLookup
+	FunctionRoleLookup    FunctionRoleLookup
 }
 
 // NewPassRoleAuthorizer constructs a PassRole authorizer.
@@ -254,6 +261,35 @@ func (a *PassRoleAuthorizer) Check(ctx context.Context, input PassRoleInput) Pas
 		}
 	}
 
+	var currentFunctionRole string
+	hasFunctionRole := false
+	if a.FunctionRoleLookup != nil && service == "lambda" && strings.EqualFold(operation, "UpdateFunctionConfiguration") {
+		ident := members.ValuesAny("FunctionName")
+		if len(ident) == 0 {
+			if params := members.RawParams(); params != nil {
+				for _, k := range []string{"_function_name", "FunctionName"} {
+					if v, ok := params[k].(string); ok && v != "" {
+						ident = []string{v}
+						break
+					}
+				}
+			}
+		}
+		if len(ident) == 0 {
+			for k, v := range members.PathParams() {
+				if strings.EqualFold(k, "FunctionName") {
+					ident = []string{v}
+					break
+				}
+			}
+		}
+		if len(ident) > 0 {
+			if role, found, err := a.FunctionRoleLookup.FunctionRole(ctx, account, input.Request.Region, ident[0]); err == nil && found {
+				currentFunctionRole = role
+				hasFunctionRole = true
+			}
+		}
+	}
 	for _, spec := range def.Roles {
 		member := spec.Member
 		values := members.ValuesAny(member)
@@ -271,6 +307,12 @@ func (a *PassRoleAuthorizer) Check(ctx context.Context, input PassRoleInput) Pas
 		for _, value := range values {
 			value = strings.TrimSpace(value)
 			if value == "" {
+				continue
+			}
+			if hasFunctionRole &&
+				normalizeRoleARN(currentFunctionRole, account, partition) == normalizeRoleARN(value, account, partition) {
+				// Role is unchanged by this update; AWS only checks PassRole
+				// when the update supplies a new execution role.
 				continue
 			}
 			switch {
@@ -407,7 +449,8 @@ func CollectPrincipalPolicies(ctx context.Context, source PolicySource, account 
 	if len(sessionDocs) > 0 {
 		opts.Session = append(opts.Session, sessionDocs...)
 	}
-	if len(opts.PermissionsBoundaryOverride) == 0 && principal.PermissionsBoundary != "" {
+	var sessionBoundary *policy.Policy
+	if principal.PermissionsBoundary != "" {
 		resolver, ok := source.(ManagedPolicyDocumentResolver)
 		if !ok || source == nil {
 			return policy.IdentityPolicies{}, fmt.Errorf("permissions boundary present but policy source cannot resolve managed policies")
@@ -424,13 +467,11 @@ func CollectPrincipalPolicies(ctx context.Context, source PolicySource, account 
 			ARN:  principal.PermissionsBoundary,
 			Name: policy.PolicyNameFromARN(principal.PermissionsBoundary),
 		}
-		if _, err := policy.ParsePolicy(doc, identity); err != nil {
+		parsed, err := policy.ParsePolicy(doc, identity)
+		if err != nil {
 			return policy.IdentityPolicies{}, fmt.Errorf("permissions boundary %s: %w", principal.PermissionsBoundary, err)
 		}
-		opts.PermissionsBoundaryOverride = append(opts.PermissionsBoundaryOverride, policy.PolicyDocumentInput{
-			Identity: identity,
-			Document: doc,
-		})
+		sessionBoundary = &parsed
 	}
 
 	principalID := collectiblePrincipalID(principal)
@@ -439,12 +480,25 @@ func CollectPrincipalPolicies(ctx context.Context, source PolicySource, account 
 		// have no IAM entity policies; their effective permissions come from
 		// the session/additional policy documents. For a federated user the
 		// federation session policy is the base grant.
-		return localIdentityPolicies(opts, principal.PrincipalType() == PrincipalFederatedUser), nil
+		out := localIdentityPolicies(opts, principal.PrincipalType() == PrincipalFederatedUser)
+		if sessionBoundary != nil {
+			out.PermissionsBoundary = append(out.PermissionsBoundary, *sessionBoundary)
+		}
+		return out, nil
 	}
 	if source == nil {
 		return policy.IdentityPolicies{}, fmt.Errorf("policy source is nil")
 	}
-	return source.CollectIdentityPoliciesWithOptions(ctx, account, principalID, opts)
+	out, err := source.CollectIdentityPoliciesWithOptions(ctx, account, principalID, opts)
+	if err != nil {
+		return policy.IdentityPolicies{}, err
+	}
+	if sessionBoundary != nil {
+		// The session boundary is an additional ceiling; the role/user's
+		// stored boundary collected above remains in effect too.
+		out.PermissionsBoundary = append(out.PermissionsBoundary, *sessionBoundary)
+	}
+	return out, nil
 }
 
 func collectiblePrincipalID(principal Principal) string {

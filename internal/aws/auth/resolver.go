@@ -58,6 +58,7 @@ type Credential struct {
 	Policy              string
 	PolicyArns          []string
 	PermissionsBoundary string
+	SourceIdentity      string
 	Tags                map[string]string
 
 	MFAKnown           bool
@@ -194,6 +195,7 @@ func (r *Resolver) credentialFromSession(ctx context.Context, accessKeyID, prese
 		Policy:              sess.Policy,
 		PolicyArns:          append([]string(nil), sess.PolicyArns...),
 		PermissionsBoundary: sess.PermissionsBoundary,
+		SourceIdentity:      sess.SourceIdentity,
 		MFAKnown:            sess.MFAKnown,
 		MFAPresent:          sess.MFAPresent,
 		MFAAuthenticatedAt:  sess.MFAAuthenticatedAt,
@@ -460,6 +462,7 @@ func (r *Resolver) ResolveCaller(ctx context.Context, accessKeyID, sessionToken 
 		Policy:              cred.Policy,
 		PolicyArns:          append([]string(nil), cred.PolicyArns...),
 		PermissionsBoundary: cred.PermissionsBoundary,
+		SourceIdentity:      cred.SourceIdentity,
 		Tags: func() map[string]string {
 			if len(cred.Tags) == 0 {
 				return nil

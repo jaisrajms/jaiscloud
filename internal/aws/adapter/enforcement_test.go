@@ -56,12 +56,17 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 		t.Fatalf("authz.NewResolver: %v", err)
 	}
 	authzResolver.KMSKeyResolver = keyP
+	authzResolver.CiphertextKeyResolver = keyP
+	authzResolver.KMSGrantKeyResolver = keyP
 	authzResolver.SecretResolver = secretP
+	authzResolver.IAMResolver = iamP
+	authzResolver.IAMSLRResolver = iamP
+	authzResolver.IAMDeletionResolver = iamP
 	filter := authz.NewFilter(authzResolver)
 	filter.Policies = iamP
+	filter.ResourcePolicies = authz.NewResourcePolicyRegistry(keyP, objectP)
 	filter.SoftMode = soft
 	filter.Now = func() time.Time { return now }
-	filter.ResourcePolicies = objectP
 	filter.S3KMS = objectP
 	filter.KMSKeys = keyP
 	pass := authz.NewPassRoleAuthorizer(authzResolver)

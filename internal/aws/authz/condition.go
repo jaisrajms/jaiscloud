@@ -1,7 +1,10 @@
 package authz
 
 import (
+	"context"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -49,6 +52,7 @@ type Principal struct {
 	// The emulator uses the owning account ID as its canonical ID.
 	CanonicalUser string
 
+	SourceIdentity      string
 	Tags                map[string]string
 	Policy              string
 	PolicyArns          []string
@@ -157,6 +161,12 @@ type ConditionOptions struct {
 	ResourceAccount string
 	// Data overrides the embedded tables (tests/service wiring).
 	Data *data.Data
+	// KMSKeyResolver/CiphertextKeyResolver resolve KMS key references for
+	// kms:ReEncryptOnSameKey / RequestAlias normalization.
+	KMSKeyResolver        KMSKeyResolver
+	CiphertextKeyResolver CiphertextKeyResolver
+	// Context is used for optional store lookups in condition context.
+	Context context.Context
 }
 
 func normalizePrincipal(p Principal, req Request) Principal {
@@ -233,6 +243,9 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	}
 	if p.UserID != "" {
 		set("aws:userid", p.UserID)
+	}
+	if p.SourceIdentity != "" {
+		set("aws:SourceIdentity", p.SourceIdentity)
 	}
 	now := opts.Now
 	if now.IsZero() {
@@ -371,6 +384,9 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 			}
 		}
 	}
+	if strings.HasPrefix(strings.ToLower(action), "kms:") || strings.EqualFold(req.Service, "kms") {
+		populateKMSConditionKeys(req, action, members, set, p, opts)
+	}
 	if strings.HasPrefix(strings.ToLower(action), "s3:") || strings.EqualFold(req.Service, "s3") {
 		populateS3ConditionKeys(members, set, resourceTags, rtags)
 		populateS3AuthConditionKeys(req, members, set, now)
@@ -454,6 +470,161 @@ func s3TLSVersion(req Request) string {
 	return ""
 }
 
+// populateKMSConditionKeys supplies the KMS condition keys derived from the
+// request: caller account, the AWS service calling KMS on the caller's behalf
+// (kms:ViaService), encryption context pairs/keys, RequestAlias and grant
+// request attributes.
+func populateKMSConditionKeys(req Request, action string, members *Members, set func(string, ...string), p Principal, opts ConditionOptions) {
+	account := p.Account()
+	if account == "" {
+		account = req.AccountID
+	}
+	if account != "" {
+		set("kms:CallerAccount", account)
+	}
+	if via := strings.TrimSpace(req.ServicePrincipal); via != "" {
+		set("kms:ViaService", via)
+	}
+	params := requestParamsMap(req, members)
+	lowerAction := strings.ToLower(action)
+	ctxKey := "EncryptionContext"
+	if strings.Contains(lowerAction, "reencryptfrom") {
+		ctxKey = "SourceEncryptionContext"
+	} else if strings.Contains(lowerAction, "reencryptto") {
+		ctxKey = "DestinationEncryptionContext"
+	}
+	if encCtx := stringMapParam(params, ctxKey); len(encCtx) > 0 {
+		keys := make([]string, 0, len(encCtx))
+		for k, v := range encCtx {
+			if k == "" {
+				continue
+			}
+			keys = append(keys, k)
+			set("kms:EncryptionContext:"+k, v)
+		}
+		if len(keys) > 0 {
+			sort.Strings(keys)
+			set("kms:EncryptionContextKeys", keys...)
+		}
+	}
+	var aliasARNs []string
+	for _, member := range []string{"KeyId", "SourceKeyId", "DestinationKeyId"} {
+		if raw := paramString(params, member); raw != "" {
+			if aliasARN := kmsAliasARNFromRef(req, raw); aliasARN != "" {
+				aliasARNs = append(aliasARNs, aliasARN)
+			}
+		}
+	}
+	if len(aliasARNs) > 0 {
+		set("kms:RequestAlias", dedupeStrings(aliasARNs)...)
+	}
+	if ops := paramStringSlice(params, "Operations"); len(ops) > 0 {
+		set("kms:GrantOperations", ops...)
+	}
+	if constraints := mapParam(params, "Constraints"); constraints != nil {
+		var types []string
+		if source := stringParamFromMap(constraints, "SourceArn"); source != "" {
+			set("kms:GrantConstraintSourceArn", source)
+		}
+		if ec := stringMapParam(constraints, "EncryptionContextEquals"); len(ec) > 0 {
+			types = append(types, "EncryptionContextEquals")
+		}
+		if ec := stringMapParam(constraints, "EncryptionContextSubset"); len(ec) > 0 {
+			types = append(types, "EncryptionContextSubset")
+		}
+		if len(types) > 0 {
+			sort.Strings(types)
+			set("kms:GrantConstraintType", types...)
+		}
+	}
+	if strings.Contains(lowerAction, "reencrypt") {
+		src := kmsReEncryptKeyIdentity(req, params, "SourceKeyId", "CiphertextBlob", opts)
+		dst := kmsReEncryptKeyIdentity(req, params, "DestinationKeyId", "", opts)
+		if src != "" && dst != "" {
+			set("kms:ReEncryptOnSameKey", strconv.FormatBool(src == dst))
+		}
+	}
+	if (strings.HasSuffix(lowerAction, "getkeypolicy") || strings.HasSuffix(lowerAction, "putkeypolicy")) &&
+		paramString(params, "PolicyName") == "" {
+		set("kms:PolicyName", "default")
+	}
+}
+
+func requestParamsMap(req Request, members *Members) map[string]any {
+	if len(req.Params) > 0 {
+		return req.Params
+	}
+	if members != nil {
+		if params := members.RawParams(); len(params) > 0 {
+			return params
+		}
+	}
+	if len(req.Body) > 0 {
+		var decoded map[string]any
+		dec := json.NewDecoder(strings.NewReader(string(req.Body)))
+		dec.UseNumber()
+		if err := dec.Decode(&decoded); err == nil {
+			return decoded
+		}
+	}
+	return nil
+}
+
+func stringMapParam(params map[string]any, key string) map[string]string {
+	raw, ok := lookupParamFold(params, key)
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case map[string]any:
+		out := make(map[string]string, len(v))
+		for k, val := range v {
+			if k != "" {
+				out[k] = fmt.Sprint(val)
+			}
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(v))
+		for k, val := range v {
+			if k != "" {
+				out[k] = val
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func mapParam(params map[string]any, key string) map[string]any {
+	raw, ok := lookupParamFold(params, key)
+	if !ok {
+		return nil
+	}
+	if m, ok := raw.(map[string]any); ok {
+		return m
+	}
+	if m, ok := raw.(map[string]string); ok {
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out
+	}
+	return nil
+}
+
+func stringParamFromMap(params map[string]any, key string) string {
+	raw, ok := lookupParamFold(params, key)
+	if !ok {
+		return ""
+	}
+	if s, ok := raw.(string); ok {
+		return s
+	}
+	return ""
+}
+
 // populateS3ListDefaults materializes the S3 list condition key defaults used
 // by AWS: prefix/delimiter default to the empty string and max-keys defaults to
 // 1000, so negated guardrails evaluate consistently when parameters are
@@ -472,6 +643,130 @@ func populateS3ListDefaults(action string, ctx *policy.MapContext, set func(stri
 	if _, ok := ctx.Get("s3:max-keys"); !ok {
 		set("s3:max-keys", "1000")
 	}
+}
+
+func paramString(params map[string]any, key string) string {
+	raw, ok := lookupParamFold(params, key)
+	if !ok {
+		return ""
+	}
+	if s, ok := raw.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func paramStringSlice(params map[string]any, key string) []string {
+	raw, ok := lookupParamFold(params, key)
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []any:
+		var out []string
+		for _, item := range v {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return append([]string(nil), v...)
+	case string:
+		if v != "" {
+			return []string{v}
+		}
+	}
+	return nil
+}
+
+func lookupParamFold(params map[string]any, key string) (any, bool) {
+	if params == nil {
+		return nil, false
+	}
+	if v, ok := params[key]; ok {
+		return v, true
+	}
+	for k, v := range params {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func kmsAliasARNFromRef(req Request, value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if isARN(value) && strings.Contains(value, ":alias/") {
+		return value
+	}
+	if strings.HasPrefix(value, "alias/") {
+		return fmt.Sprintf("arn:%s:kms:%s:%s:%s", req.partition(), req.region(), req.account(), value)
+	}
+	return ""
+}
+
+func kmsReEncryptKeyIdentity(req Request, params map[string]any, member, blobMember string, opts ConditionOptions) string {
+	raw := paramString(params, member)
+	if raw == "" && blobMember != "" {
+		blob := paramString(params, blobMember)
+		if blob != "" {
+			if opts.CiphertextKeyResolver != nil {
+				cctx := opts.Context
+				if cctx == nil {
+					cctx = context.Background()
+				}
+				if arn, err := opts.CiphertextKeyResolver.ResolveCiphertextKeyARN(cctx, req.account(), req.region(), blob); err == nil && arn != "" {
+					return arn
+				}
+			}
+			if keyID := keyIDFromCiphertextBlob(blob); keyID != "" {
+				return fmt.Sprintf("arn:%s:kms:%s:%s:key/%s", req.partition(), req.region(), req.account(), keyID)
+			}
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	if opts.KMSKeyResolver != nil {
+		cctx := opts.Context
+		if cctx == nil {
+			cctx = context.Background()
+		}
+		if arn, err := opts.KMSKeyResolver.ResolveKeyARN(cctx, req.account(), req.region(), raw); err == nil && arn != "" {
+			return arn
+		}
+	}
+	if isARN(raw) {
+		if strings.Contains(raw, ":key/") || strings.Contains(raw, ":alias/") {
+			return raw
+		}
+		return ""
+	}
+	if strings.HasPrefix(raw, "alias/") {
+		return fmt.Sprintf("arn:%s:kms:%s:%s:%s", req.partition(), req.region(), req.account(), raw)
+	}
+	return fmt.Sprintf("arn:%s:kms:%s:%s:key/%s", req.partition(), req.region(), req.account(), raw)
+}
+
+func keyIDFromCiphertextBlob(b64 string) string {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	if raw[0] == 0x02 {
+		if len(raw) < 1+36 {
+			return ""
+		}
+		return string(raw[1 : 1+36])
+	}
+	if len(raw) < 36 {
+		return ""
+	}
+	return string(raw[:36])
 }
 
 func uniqueStringsSorted(in []string) []string {
@@ -565,6 +860,12 @@ func requestTags(m *Members) map[string]string {
 		case map[string]any:
 			if key, value, ok := tagPairFromAny(x); ok {
 				out[key] = value
+			} else {
+				for k, val := range x {
+					if k != "" {
+						out[k] = fmt.Sprint(val)
+					}
+				}
 			}
 		case map[string]string:
 			for k, v := range x {
@@ -642,27 +943,41 @@ func requestTags(m *Members) map[string]string {
 }
 
 func tagPairFromAny(v any) (string, string, bool) {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return "", "", false
-	}
-	var key, value string
-	for k, val := range m {
-		switch strings.ToLower(k) {
-		case "key":
-			if s, ok := val.(string); ok {
-				key = s
-			}
-		case "value":
-			if s, ok := val.(string); ok {
-				value = s
+	switch m := v.(type) {
+	case map[string]any:
+		var key, value string
+		for k, val := range m {
+			switch strings.ToLower(k) {
+			case "key", "tagkey":
+				if s, ok := val.(string); ok {
+					key = s
+				}
+			case "value", "tagvalue":
+				if s, ok := val.(string); ok {
+					value = s
+				}
 			}
 		}
+		if key == "" {
+			return "", "", false
+		}
+		return key, value, true
+	case map[string]string:
+		var key, value string
+		for k, val := range m {
+			switch strings.ToLower(k) {
+			case "key", "tagkey":
+				key = val
+			case "value", "tagvalue":
+				value = val
+			}
+		}
+		if key == "" {
+			return "", "", false
+		}
+		return key, value, true
 	}
-	if key == "" {
-		return "", "", false
-	}
-	return key, value, true
+	return "", "", false
 }
 
 func extractTagKeys(m *Members) []string {

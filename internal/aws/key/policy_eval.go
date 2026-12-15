@@ -13,8 +13,12 @@ type policyStatement struct {
 	Resource  any    `json:"Resource"`  // string | []string (ignored here — key policies are always resource-scoped)
 }
 
-// evalKeyPolicy returns true if the given action is allowed for the given caller principal.
-// An empty policy string defaults to allow-all (emulator permissive default).
+// evalKeyPolicy preserves the historical default-off provider key-policy
+// check: an empty or malformed policy is permissive, an explicit matching Deny
+// refuses, and an Allow-matching caller is required only when the document
+// contains at least one Allow statement. Resource and Condition elements are
+// not interpreted in default-off mode; the shared enforcement evaluator
+// performs full key-policy evaluation when IAM enforcement is enabled.
 func evalKeyPolicy(policyJSON, callerPrincipal, action string) bool {
 	if policyJSON == "" {
 		return true
@@ -23,7 +27,7 @@ func evalKeyPolicy(policyJSON, callerPrincipal, action string) bool {
 		Statement []policyStatement `json:"Statement"`
 	}
 	if err := json.Unmarshal([]byte(policyJSON), &doc); err != nil {
-		return true // malformed policy → allow
+		return true // malformed policy → allow (legacy default-off behavior)
 	}
 
 	// Evaluate Deny statements first (always wins).

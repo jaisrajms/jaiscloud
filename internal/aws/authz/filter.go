@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"jaiscloud/internal/aws/authz/data"
 	"jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/clock"
 )
@@ -69,6 +70,11 @@ type FilterResult struct {
 	// ForwardedError is a non-authorization error from a forwarded service
 	// call (for example a missing or disabled SSE-KMS key).
 	ForwardedError *ForwardedError
+	// KMSKeyPolicyEvaluated is true when a KMS key ARN pair was evaluated
+	// through the resource-policy provider (the key exists and its key policy
+	// requirements were applied). Providers use this to avoid a duplicate
+	// legacy root-caller key-policy check.
+	KMSKeyPolicyEvaluated bool
 }
 
 // Filter evaluates AWS IAM policies for incoming requests. It is transport
@@ -210,12 +216,15 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 			}
 		}
 		condCtx, err := BuildConditionContext(ctxBuilderReq, ConditionOptions{
-			Action:          pair.Action,
-			Principal:       input.Principal,
-			ResourceTags:    input.ResourceTags,
-			ResourceAccount: ctxBuilderReq.ResourceAccount,
-			Now:             now,
-			Data:            f.Resolver.Data,
+			Action:                pair.Action,
+			Principal:             input.Principal,
+			ResourceTags:          input.ResourceTags,
+			ResourceAccount:       ctxBuilderReq.ResourceAccount,
+			Now:                   now,
+			Data:                  f.Resolver.Data,
+			KMSKeyResolver:        f.Resolver.KMSKeyResolver,
+			CiphertextKeyResolver: f.Resolver.CiphertextKeyResolver,
+			Context:               ctx,
 		})
 		if err != nil {
 			denial := Denial{
@@ -230,14 +239,29 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 			result.Denials = append(result.Denials, denial)
 			return f.finishDenial(input, result)
 		}
+		evalReq := policy.Request{
+			Action:               pair.Action,
+			Resource:             pair.Resource,
+			Principal:            principalCtx,
+			Context:              condCtx,
+			ResourceOwnerAccount: resourceOwnerAccount(pair.Resource),
+			Service:              res.Namespace,
+			Params:               input.Request.Params,
+			Body:                 input.Request.Body,
+		}
+		if res.Namespace == "kms" && strings.Contains(pair.Resource, ":kms:") && strings.Contains(pair.Resource, ":key/") {
+			evalReq.RequireIdentityForAccountDelegation = true
+		}
+		if reqProvider, ok := f.ResourcePolicies.(interface {
+			RequiresResourcePolicyAllow(context.Context, policy.Request) bool
+		}); ok {
+			evalReq.RequireResourceAllow = reqProvider.RequiresResourcePolicyAllow(ctx, evalReq)
+			if evalReq.RequireResourceAllow && res.Namespace == "kms" && strings.Contains(pair.Resource, ":kms:") && strings.Contains(pair.Resource, ":key/") {
+				result.KMSKeyPolicyEvaluated = true
+			}
+		}
 		dec := evaluator.Evaluate(policy.EvaluationInput{
-			Request: policy.Request{
-				Action:               pair.Action,
-				Resource:             pair.Resource,
-				Principal:            principalCtx,
-				Context:              condCtx,
-				ResourceOwnerAccount: resourceOwnerAccount(pair.Resource),
-			},
+			Request:                evalReq,
 			Identity:               identities,
 			ResourcePolicyProvider: f.ResourcePolicies,
 			SCP:                    f.SCP,
@@ -300,6 +324,81 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 	}
 	result.Reason = "allowed"
 	return result
+}
+
+// AllowsAction evaluates one additional action/resource pair for the same
+// caller without re-resolving the original request. It is used for
+// response-field gates (returnedOnlyIf) and service-level companion checks.
+func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, resource string) bool {
+	if f == nil {
+		return true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if action == "" || resource == "" {
+		return false
+	}
+	if input.Principal.PrincipalType() == PrincipalRoot || input.Principal.PrincipalType() == PrincipalAnonymous {
+		return input.Principal.PrincipalType() == PrincipalRoot
+	}
+	identities, err := f.collectIdentities(ctx, input.Principal)
+	if err != nil {
+		return false
+	}
+	evaluator := f.Evaluator
+	if evaluator == nil {
+		evaluator = &policy.Evaluator{}
+	}
+	var condData *data.Data
+	if f.Resolver != nil {
+		condData = f.Resolver.Data
+	}
+	condOpts := ConditionOptions{
+		Action:       action,
+		Principal:    input.Principal,
+		ResourceTags: input.ResourceTags,
+		Now:          f.now(),
+		Data:         condData,
+		Context:      ctx,
+	}
+	if f.Resolver != nil {
+		condOpts.KMSKeyResolver = f.Resolver.KMSKeyResolver
+		condOpts.CiphertextKeyResolver = f.Resolver.CiphertextKeyResolver
+	}
+	condCtx, err := BuildConditionContext(input.Request, condOpts)
+	if err != nil {
+		return false
+	}
+	service := ""
+	if f.Resolver != nil && f.Resolver.Data != nil && input.Request.Service != "" {
+		if ns, ok := f.Resolver.Data.NamespaceForService(input.Request.Service); ok {
+			service = ns
+		}
+	}
+	evalReq := policy.Request{
+		Action:               action,
+		Resource:             resource,
+		Principal:            input.Principal.ToPolicyContext(),
+		Context:              condCtx,
+		ResourceOwnerAccount: resourceOwnerAccount(resource),
+		Service:              service,
+		Params:               input.Request.Params,
+		Body:                 input.Request.Body,
+	}
+	if reqProvider, ok := f.ResourcePolicies.(interface {
+		RequiresResourcePolicyAllow(context.Context, policy.Request) bool
+	}); ok {
+		evalReq.RequireResourceAllow = reqProvider.RequiresResourcePolicyAllow(ctx, evalReq)
+	}
+	dec := evaluator.Evaluate(policy.EvaluationInput{
+		Request:                evalReq,
+		Identity:               identities,
+		ResourcePolicyProvider: f.ResourcePolicies,
+		SCP:                    f.SCP,
+		GoContext:              ctx,
+	})
+	return dec.Allowed
 }
 
 func (f *Filter) collectIdentities(ctx context.Context, principal Principal) (policy.IdentityPolicies, error) {

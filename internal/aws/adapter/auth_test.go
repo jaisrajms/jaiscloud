@@ -38,6 +38,11 @@ func adapterTestCodecs() map[string]adapter.Codec {
 		"dynamodb":       &services.DynamoDBCodec{},
 		"cloudformation": &services.CloudFormationCodec{},
 		"redshift":       &services.GenericJSONTargetCodec{Service: "redshift", TargetPrefix: "RedshiftServiceVersion20121201."},
+		"logs":           &services.LogsCodec{},
+		"events":         &services.EventBridgeCodec{},
+		"states":         &services.StepFunctionsCodec{},
+		"monitoring":     &services.CloudWatchCodec{},
+		"kinesis":        &services.KinesisCodec{},
 	}
 }
 

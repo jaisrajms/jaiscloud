@@ -43,6 +43,7 @@ type SessionConfig struct {
 	Policy              string    `json:"policy,omitempty"`
 	PolicyArns          []string  `json:"policy_arns,omitempty"`
 	PermissionsBoundary string    `json:"permissions_boundary,omitempty"`
+	SourceIdentity      string    `json:"source_identity,omitempty"`
 	MFAKnown            bool      `json:"mfa_known,omitempty"`
 	MFAPresent          bool      `json:"mfa_present,omitempty"`
 	MFAAuthenticatedAt  time.Time `json:"mfa_authenticated_at,omitempty"`

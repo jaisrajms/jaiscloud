@@ -600,6 +600,7 @@ func (p *KeyProvider) CreateGrant(ctx context.Context, nr *model.NormalizedReque
 	retiringPrincipal, _ := nr.Params["RetiringPrincipal"].(string)
 	name, _ := nr.Params["Name"].(string)
 	ops := extractStringList(nr.Params, "Operations")
+	constraints := parseGrantConstraints(nr.Params["Constraints"])
 
 	// Validate operations.
 	for _, op := range ops {
@@ -636,6 +637,7 @@ func (p *KeyProvider) CreateGrant(ctx context.Context, nr *model.NormalizedReque
 		RetiringPrincipal: retiringPrincipal,
 		Name:              name,
 		Operations:        ops,
+		Constraints:       constraints,
 		Token:             token,
 		IssuingAccount:    nr.AccountID,
 		CreationDate:      clock.Now(),
@@ -751,7 +753,7 @@ func (p *KeyProvider) Encrypt(ctx context.Context, nr *model.NormalizedRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkKeyPolicy(ctx, keyID, nr.AccountID, nr.Region, "kms:Encrypt"); err != nil {
+	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, "kms:Encrypt"); err != nil {
 		return nil, err
 	}
 	e, err := p.store.GetKey(ctx, keyID)
@@ -851,7 +853,7 @@ func (p *KeyProvider) Decrypt(ctx context.Context, nr *model.NormalizedRequest) 
 		return nil, model.NewProviderError("IncorrectKeyException",
 			"The key ID in the request does not identify a CMK that can perform this operation.", 400)
 	}
-	if err := p.checkKeyPolicy(ctx, keyID, nr.AccountID, nr.Region, "kms:Decrypt"); err != nil {
+	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, "kms:Decrypt"); err != nil {
 		return nil, err
 	}
 	// If the caller supplied a KeyId, verify it matches the key embedded in the blob.
@@ -923,6 +925,10 @@ func (p *KeyProvider) Decrypt(ctx context.Context, nr *model.NormalizedRequest) 
 }
 
 func (p *KeyProvider) GenerateDataKey(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.generateDataKeyAction(ctx, nr, "kms:GenerateDataKey")
+}
+
+func (p *KeyProvider) generateDataKeyAction(ctx context.Context, nr *model.NormalizedRequest, action string) (*model.ProviderResponse, error) {
 	if nr.Origin == model.OriginInternal {
 		return p.generateDataKeyInternal(ctx, nr)
 	}
@@ -930,7 +936,7 @@ func (p *KeyProvider) GenerateDataKey(ctx context.Context, nr *model.NormalizedR
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkKeyPolicy(ctx, keyID, nr.AccountID, nr.Region, "kms:GenerateDataKey"); err != nil {
+	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, action); err != nil {
 		return nil, err
 	}
 	e, err := p.store.GetKey(ctx, keyID)
@@ -976,7 +982,7 @@ func (p *KeyProvider) GenerateDataKey(ctx context.Context, nr *model.NormalizedR
 }
 
 func (p *KeyProvider) GenerateDataKeyWithoutPlaintext(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	resp, err := p.GenerateDataKey(ctx, nr)
+	resp, err := p.generateDataKeyAction(ctx, nr, "kms:GenerateDataKeyWithoutPlaintext")
 	if err != nil {
 		return nil, err
 	}
@@ -997,12 +1003,18 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 		return nil, model.NewProviderError("InvalidCiphertextException", "invalid source ciphertext", 400)
 	}
 
-	if err := p.checkKeyPolicy(ctx, srcKeyID, nr.AccountID, nr.Region, "kms:ReEncryptFrom"); err != nil {
+	if err := p.checkKeyPolicy(ctx, nr, srcKeyID, nr.AccountID, nr.Region, "kms:ReEncryptFrom"); err != nil {
 		return nil, err
 	}
 	srcKey, err := p.store.GetKey(ctx, srcKeyID)
 	if err != nil {
 		return nil, p.keyErr(err)
+	}
+	if srcKey.PendingDeletion {
+		return nil, model.NewProviderError("KMSInvalidStateException", "key is pending deletion", 400)
+	}
+	if !srcKey.Enabled {
+		return nil, model.NewProviderError("DisabledException", "key is disabled", 400)
 	}
 	if err := checkKeyUsage(nr.ResourceID(model.RTKMSKey, srcKeyID), srcKey.KeyUsage, "ReEncrypt", "ENCRYPT_DECRYPT"); err != nil {
 		return nil, err
@@ -1023,12 +1035,18 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkKeyPolicy(ctx, dstKeyID, nr.AccountID, nr.Region, "kms:ReEncryptTo"); err != nil {
+	if err := p.checkKeyPolicy(ctx, nr, dstKeyID, nr.AccountID, nr.Region, "kms:ReEncryptTo"); err != nil {
 		return nil, err
 	}
 	dstKey, err := p.store.GetKey(ctx, dstKeyID)
 	if err != nil {
 		return nil, p.keyErr(err)
+	}
+	if dstKey.PendingDeletion {
+		return nil, model.NewProviderError("KMSInvalidStateException", "key is pending deletion", 400)
+	}
+	if !dstKey.Enabled {
+		return nil, model.NewProviderError("DisabledException", "key is disabled", 400)
 	}
 	if err := checkKeyUsage(nr.ResourceID(model.RTKMSKey, dstKeyID), dstKey.KeyUsage, "ReEncrypt", "ENCRYPT_DECRYPT"); err != nil {
 		return nil, err
@@ -1054,22 +1072,52 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 
 // ─── Key policy ───────────────────────────────────────────────────────────────
 
-const defaultKeyPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"kms:*","Resource":"*"}]}`
+// defaultKeyPolicyFor returns the AWS default key policy enabling IAM policies
+// in the key's owning account through the account root principal.
+func defaultKeyPolicyFor(account, partition string) string {
+	if partition == "" {
+		partition = "aws"
+	}
+	if account == "" {
+		account = "000000000000"
+	}
+	root := fmt.Sprintf("arn:%s:iam::%s:root", partition, account) //nolint:hardcoded-arn dynamic partition+account
+	return fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Sid":"Enable IAM User Permissions","Effect":"Allow","Principal":{"AWS":%q},"Action":"kms:*","Resource":"*"}]}`, root)
+}
 
-// checkKeyPolicy returns an AccessDeniedException if the caller is not permitted to perform action on keyID.
-// callerPrincipal defaults to arn:aws:iam::<accountID>:root.
-func (p *KeyProvider) checkKeyPolicy(ctx context.Context, keyID, accountID, region, action string) error {
+// checkKeyPolicy returns an AccessDeniedException if the caller is not
+// permitted to perform action on keyID. When the IAM enforcement filter has
+// already evaluated the caller's identity, key policy and grants for this
+// request, the provider does not re-evaluate the key policy as the root
+// principal. Otherwise (default-off operation) the legacy root-caller check is
+// preserved through the shared policy evaluator.
+func (p *KeyProvider) checkKeyPolicy(ctx context.Context, nr *model.NormalizedRequest, keyID, accountID, region, action string) error {
+	if nr != nil && (nr.GetMeta("iam_enforcement_authorized") == "true" || nr.GetMeta("iam_root_bypass") == "true") {
+		return nil
+	}
 	e, err := p.store.GetKey(ctx, keyID)
 	if err != nil {
 		return nil // key not found is handled by the caller
 	}
+	partition := "aws"
+	if nr != nil {
+		if p := strings.TrimSpace(nr.GetMeta("aws_partition")); p != "" {
+			partition = p
+		}
+	}
+	if accountID == "" {
+		accountID = e.AccountID
+	}
 	policy := e.Policy
 	if policy == "" {
-		policy = defaultKeyPolicy
+		policy = defaultKeyPolicyFor(e.AccountID, partition)
+		if e.AccountID == "" {
+			policy = defaultKeyPolicyFor(accountID, partition)
+		}
 	}
-	caller := fmt.Sprintf("arn:aws:iam::%s:root", accountID) //nolint:hardcoded-arn dynamic account
+	caller := fmt.Sprintf("arn:%s:iam::%s:root", partition, accountID) //nolint:hardcoded-arn dynamic partition+account
 	if !evalKeyPolicy(policy, caller, action) {
-		resource := fmt.Sprintf("arn:aws:kms:%s:%s:key/%s", region, accountID, keyID) //nolint:hardcoded-arn dynamic account+region
+		resource := fmt.Sprintf("arn:%s:kms:%s:%s:key/%s", partition, region, accountID, keyID) //nolint:hardcoded-arn dynamic partition+account+region
 		return model.NewProviderError("AccessDeniedException",
 			"User: "+caller+" is not authorized to perform: "+action+" on resource: "+resource, 400)
 	}
@@ -1087,7 +1135,15 @@ func (p *KeyProvider) GetKeyPolicy(ctx context.Context, nr *model.NormalizedRequ
 	}
 	policy := e.Policy
 	if policy == "" {
-		policy = defaultKeyPolicy
+		acct := e.AccountID
+		if acct == "" {
+			acct = nr.AccountID
+		}
+		partition := "aws"
+		if p := strings.TrimSpace(nr.GetMeta("aws_partition")); p != "" {
+			partition = p
+		}
+		policy = defaultKeyPolicyFor(acct, partition)
 	}
 	return provider.OK(map[string]any{"Policy": policy}), nil
 }
@@ -1215,7 +1271,7 @@ func (p *KeyProvider) Sign(ctx context.Context, nr *model.NormalizedRequest) (*m
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkKeyPolicy(ctx, keyID, nr.AccountID, nr.Region, "kms:Sign"); err != nil {
+	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, "kms:Sign"); err != nil {
 		return nil, err
 	}
 	e, err := p.store.GetKey(ctx, keyID)
@@ -1264,7 +1320,7 @@ func (p *KeyProvider) Verify(ctx context.Context, nr *model.NormalizedRequest) (
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkKeyPolicy(ctx, keyID, nr.AccountID, nr.Region, "kms:Verify"); err != nil {
+	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, "kms:Verify"); err != nil {
 		return nil, err
 	}
 	e, err := p.store.GetKey(ctx, keyID)
@@ -2023,10 +2079,51 @@ func (p *KeyProvider) UpdateKeyDescription(ctx context.Context, nr *model.Normal
 	return provider.OK(map[string]any{}), nil
 }
 
+func parseGrantConstraints(raw any) *GrantConstraints {
+	m, ok := raw.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	out := &GrantConstraints{}
+	convert := func(v any) map[string]string {
+		out := map[string]string{}
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				if k != "" {
+					out[k] = fmt.Sprint(val)
+				}
+			}
+		case map[string]string:
+			for k, val := range x {
+				if k != "" {
+					out[k] = val
+				}
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	for k, v := range m {
+		switch strings.ToLower(k) {
+		case "encryptioncontextequals":
+			out.EncryptionContextEquals = convert(v)
+		case "encryptioncontextsubset":
+			out.EncryptionContextSubset = convert(v)
+		}
+	}
+	if len(out.EncryptionContextEquals) == 0 && len(out.EncryptionContextSubset) == 0 {
+		return nil
+	}
+	return out
+}
+
 func grantItems(grants []GrantEntry) []map[string]any {
 	items := make([]map[string]any, 0, len(grants))
 	for _, g := range grants {
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"GrantId":           g.GrantID,
 			"KeyId":             g.KeyID,
 			"GranteePrincipal":  g.GranteeARN,
@@ -2036,7 +2133,20 @@ func grantItems(grants []GrantEntry) []map[string]any {
 			"IssuingAccount":    g.IssuingAccount,
 			"CreationDate":      g.CreationDate.Unix(),
 			"GrantToken":        g.Token,
-		})
+		}
+		if g.Constraints != nil {
+			c := map[string]any{}
+			if len(g.Constraints.EncryptionContextEquals) > 0 {
+				c["EncryptionContextEquals"] = g.Constraints.EncryptionContextEquals
+			}
+			if len(g.Constraints.EncryptionContextSubset) > 0 {
+				c["EncryptionContextSubset"] = g.Constraints.EncryptionContextSubset
+			}
+			if len(c) > 0 {
+				item["Constraints"] = c
+			}
+		}
+		items = append(items, item)
 	}
 	return items
 }

@@ -595,15 +595,29 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 	if err != nil {
 		return nil, err
 	}
+	policyProviders := awsiamauthz.NewResourcePolicyRegistry()
 	if app != nil {
 		if app.KeyP != nil {
 			authzResolver.KMSKeyResolver = app.KeyP
+			authzResolver.CiphertextKeyResolver = app.KeyP
+			authzResolver.KMSGrantKeyResolver = app.KeyP
+			policyProviders.Register(app.KeyP)
 		}
 		if app.SecretP != nil {
 			authzResolver.SecretResolver = app.SecretP
 		}
+		if app.FuncP != nil {
+			policyProviders.Register(app.FuncP)
+		}
+		if evp, ok := app.EventsProvider.(*eventsprovider.EventBridgeProvider); ok && evp != nil {
+			policyProviders.Register(evp)
+		}
+		if app.ObjectP != nil {
+			policyProviders.Register(app.ObjectP)
+		}
 	}
 	enforcement := awsiamauthz.NewFilter(authzResolver)
+	enforcement.ResourcePolicies = policyProviders
 	if cfg != nil {
 		enforcement.SoftMode = cfg.AWSIAMSoftMode
 	}
@@ -612,17 +626,22 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 			enforcement.KMSKeys = app.KeyP
 		}
 		if app.ObjectP != nil {
-			enforcement.ResourcePolicies = app.ObjectP
 			enforcement.S3KMS = app.ObjectP
 		}
 	}
 	if app != nil && app.IAMP != nil {
+		authzResolver.IAMResolver = app.IAMP
+		authzResolver.IAMSLRResolver = app.IAMP
+		authzResolver.IAMDeletionResolver = app.IAMP
 		enforcement.Policies = app.IAMP
 		enforcement.PassRole = awsiamauthz.NewPassRoleAuthorizer(authzResolver)
 		enforcement.PassRole.Policies = app.IAMP
 		enforcement.PassRole.InstanceProfileLookup = app.IAMP
 		if app.ContainerP != nil {
 			enforcement.PassRole.TaskDefinitionLookup = app.ContainerP
+		}
+		if app.FuncP != nil {
+			enforcement.PassRole.FunctionRoleLookup = app.FuncP
 		}
 	}
 	return enforcement, nil

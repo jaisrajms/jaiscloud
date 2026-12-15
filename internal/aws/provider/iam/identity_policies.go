@@ -85,20 +85,28 @@ func (p *IAMProvider) resolvePrincipalRef(ctx context.Context, account, principa
 }
 
 func iamLookupNR(account string) *model.NormalizedRequest {
+	return iamLookupNRPartition(account, "aws")
+}
+
+func iamLookupNRPartition(account, partition string) *model.NormalizedRequest {
+	if partition == "" {
+		partition = "aws"
+	}
+	prefix := "arn:" + partition + ":iam::" + account + ":"
 	return &model.NormalizedRequest{
 		AccountID: account,
 		ResourceID: func(resourceType, name string) string {
 			switch resourceType {
 			case "iam-role":
-				return "arn:aws:iam::" + account + ":role/" + name
+				return prefix + "role/" + name
 			case "iam-user":
-				return "arn:aws:iam::" + account + ":user/" + name
+				return prefix + "user/" + name
 			case "iam-group":
-				return "arn:aws:iam::" + account + ":group/" + name
+				return prefix + "group/" + name
 			case "iam-instance-profile":
-				return "arn:aws:iam::" + account + ":instance-profile/" + name
+				return prefix + "instance-profile/" + name
 			}
-			return "arn:aws:iam::" + account + ":policy/" + name
+			return prefix + "policy/" + name
 		},
 	}
 }

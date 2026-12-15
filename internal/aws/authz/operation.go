@@ -53,8 +53,13 @@ type Resolver struct {
 
 	// Optional service-store resolvers for aliases/names that cannot be mapped
 	// from the request alone.
-	KMSKeyResolver KMSKeyResolver
-	SecretResolver SecretARNResolver
+	KMSKeyResolver        KMSKeyResolver
+	CiphertextKeyResolver CiphertextKeyResolver
+	KMSGrantKeyResolver   KMSGrantKeyResolver
+	SecretResolver        SecretARNResolver
+	IAMResolver           IAMEntityResolver
+	IAMSLRResolver        IAMServiceLinkedRoleResolver
+	IAMDeletionResolver   IAMDeletionTaskResolver
 
 	resourceHooks map[string]ResourceHook
 }
@@ -226,16 +231,21 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 	// unchanged, but keeping the structure simple costs nothing).
 	members = res.Members
 	rctx := ResourceContext{
-		Context:        ctx,
-		Request:        &input,
-		Members:        members,
-		Service:        input.Service,
-		Namespace:      res.Namespace,
-		Operation:      res.Operation,
-		Mapping:        mapping,
-		MatchedRoute:   route,
-		KMSKeyResolver: r.KMSKeyResolver,
-		SecretResolver: r.SecretResolver,
+		Context:               ctx,
+		Request:               &input,
+		Members:               members,
+		Service:               input.Service,
+		Namespace:             res.Namespace,
+		Operation:             res.Operation,
+		Mapping:               mapping,
+		MatchedRoute:          route,
+		KMSKeyResolver:        r.KMSKeyResolver,
+		CiphertextKeyResolver: r.CiphertextKeyResolver,
+		KMSGrantKeyResolver:   r.KMSGrantKeyResolver,
+		SecretResolver:        r.SecretResolver,
+		IAMResolver:           r.IAMResolver,
+		IAMSLRResolver:        r.IAMSLRResolver,
+		IAMDeletionResolver:   r.IAMDeletionResolver,
 	}
 	var resolved []ResolvedResource
 	handled := false
@@ -248,6 +258,17 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 	resolved = dedupeResources(resolved)
 	if len(resolved) == 0 {
 		resolved = []ResolvedResource{{ARN: "*", Type: "*"}}
+	}
+
+	// KMS ReEncrypt authorizes two distinct actions on two keys.
+	if res.Namespace == "kms" && action == "ReEncrypt" {
+		pairs := kmsReEncryptActionPairs(rctx)
+		if len(pairs) > 0 {
+			for _, pair := range pairs {
+				res.Actions = appendUniqueActionResource(res.Actions, pair)
+			}
+			return res
+		}
 	}
 
 	// Primary operation action first.
@@ -268,7 +289,26 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 		if !companionApplies(rctx, comp) {
 			continue
 		}
-		for _, resource := range resolved {
+		if res.Namespace == "lambda" && comp.Action == "lambda:GetLayerVersion" {
+			// Layer usage is authorized on each layer version ARN, not on the
+			// function ARN.
+			for _, layerARN := range lambdaCompanionLayerARNs(rctx) {
+				res.Actions = appendUniqueActionResource(res.Actions, ActionResource{
+					Action:       comp.Action,
+					Resource:     layerARN,
+					ResourceType: "layerVersion",
+				})
+			}
+			continue
+		}
+		companionResources := resolved
+		if isTaggingAction(comp.Action) && len(resolved) > 1 {
+			// Tag-on-create actions tag the resource being created (the first
+			// resolved resource), not referenced resources such as an event bus
+			// or layer.
+			companionResources = resolved[:1]
+		}
+		for _, resource := range companionResources {
 			res.Actions = appendUniqueActionResource(res.Actions, ActionResource{
 				Action:       comp.Action,
 				Resource:     resource.ARN,

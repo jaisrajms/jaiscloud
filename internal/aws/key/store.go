@@ -58,6 +58,13 @@ type AliasEntry struct {
 	TargetKeyID string
 }
 
+// GrantConstraints holds the optional encryption-context constraints on a
+// KMS grant.
+type GrantConstraints struct {
+	EncryptionContextEquals map[string]string `json:"EncryptionContextEquals,omitempty"`
+	EncryptionContextSubset map[string]string `json:"EncryptionContextSubset,omitempty"`
+}
+
 // GrantEntry records a KMS grant.
 type GrantEntry struct {
 	AccountID         string
@@ -69,6 +76,7 @@ type GrantEntry struct {
 	RetiringPrincipal string
 	Name              string
 	Operations        []string
+	Constraints       *GrantConstraints
 	Token             string
 	IssuingAccount    string
 	CreationDate      time.Time

@@ -20,6 +20,7 @@ type CallerIdentity struct {
 	Policy              string
 	PolicyArns          []string
 	PermissionsBoundary string
+	SourceIdentity      string
 	Tags                map[string]string
 	MFAKnown            bool
 	MFAPresent          bool

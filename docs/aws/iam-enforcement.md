@@ -229,6 +229,167 @@ Failures are logged with the service, reason, sanitized access key ID, method,
 and path; secrets, session tokens, signatures, and presigned query strings are
 never logged. Log values are truncated on UTF-8 boundaries.
 
+## Control services (IAM10)
+
+The control-service wave wires IAM management, KMS, Lambda, CloudWatch Logs,
+CloudWatch, EventBridge, Step Functions, and STS into the same enforcement
+filter, resource resolvers, condition context, PassRole checks, and resource
+policy providers. Default-off behavior is unchanged.
+
+### Resource resolution and action mapping
+
+- **IAM:** Every implemented IAM operation is authorized as its `iam:*` action
+  against the user, group, role, policy, instance-profile, OIDC/SAML provider,
+  or access-key resource named by the request (including paths, boundaries,
+  inline/attached/group policies and policy versions). Group policy attachments
+  participate in attachment counts, delete conflicts and identity policy
+  collection for group members. IAM management actions are enforced like any
+  other service action; the `test` root stand-in keeps its bypass. AWS-shaped
+  delete conflicts prevent deleting roles/users/groups/policies that still have
+  attached/inline policies, group memberships, access keys or instance-profile
+  memberships, and also prevent deleting an instance profile with attached
+  roles or a policy that still has non-default versions. Path-qualified names
+  resolve through a store-backed IAM hook rather than a root-path default, and
+  operations whose generated mappings omit members (`CreateOpenIDConnectProvider`,
+  `CreateServiceLinkedRole`, `GetServiceLinkedRoleDeletionStatus`, and
+  `SimulatePrincipalPolicy`) are resolved explicitly; SLR deletion task IDs are
+  persisted with their target role ARN so status authorization still resolves
+  after the role row is removed.
+- **KMS:** Key references are resolved to the stored key ARN from a key ID,
+  key ARN, alias name, alias ARN, `ReEncrypt` source/destination key or the
+  ciphertext blob of `Decrypt`/`ReEncrypt` (for requests with no explicit
+  `KeyId`). `CreateAlias`/`UpdateAlias`/`DeleteAlias` authorize the alias ARN and
+  the underlying key ARN; `ReEncrypt` authorizes `kms:ReEncryptFrom` on the
+  source key and `kms:ReEncryptTo` on the destination key (and rejects disabled
+  or pending-deletion source/destination keys after authorization);
+  `RetireGrant` resolves its grant's key when only `GrantId`/`GrantToken` is
+  supplied.
+- **Logs subscriptions:** `PutSubscriptionFilter` authorizes both its log group
+  and its `destinationArn` destination ARN, alongside the `logs.amazonaws.com`
+  PassRole check when a `roleArn` is supplied.
+- **Lambda:** Function names, full ARNs, partial ARNs
+  (`account:function:name`), `function:name` references and qualifiers resolve
+  to the function ARN; aliases/versions keep their qualifier where the request
+  names one. Layer versions normalize the numeric version (`01` → `1`) and layer
+  ARNs; `CreateFunction`/`UpdateFunctionConfiguration` authorize
+  `lambda:GetLayerVersion` on each referenced layer-version ARN. Event source
+  mappings resolve by UUID to their ARN. Function/layer/ESM/code-signing-config
+  ARN tagging routes authorize the named ARN; `PutFunctionCodeSigningConfig`
+  authorizes both the function and the code-signing-config ARN.
+- **CloudWatch Logs:** Log-group names/identifiers resolve to
+  `arn:<partition>:logs:<region>:<account>:log-group:<name>` and group + stream
+  names to the log-stream ARN. `TagResource`/`UntagResource`/
+  `ListTagsForResource` authorize the `resourceArn` member. Log-group policy
+  resource patterns match either the bare log-group ARN or its legacy `:*`
+  form.
+- **CloudWatch:** Alarms resolve to alarm ARNs,
+  dashboards to `arn:<partition>:cloudwatch::<account>:dashboard/<name>` (no
+  region), and metric streams to metric-stream ARNs; tagging APIs authorize the
+  `ResourceARN` member. `PutMetricData` is authorized on `*` with
+  `cloudwatch:namespace` from the request.
+- **EventBridge:** Default and custom buses, rules on custom/default buses
+  (including bus names supplied as ARNs), archives, replays, connections, API
+  destinations and endpoints resolve to their ARNs. `DescribeEventBus` with no
+  name resolves to `event-bus/default`; `PutEvents` checks every entry's bus
+  (the default bus for an entry with no bus); `PutPermission`/`RemovePermission`
+  resolve the named or default bus; `StartReplay` resolves its replay ARN,
+  source archive ARN and nested `Destination.Arn`; tagging APIs authorize
+  `ResourceARN`.
+- **Step Functions:** State machines, versions and aliases normalize to the base
+  state-machine ARN (including `StartExecution` through a version/alias and
+  `CreateStateMachineAlias` routing configuration); executions, express
+  executions, activities, map runs and tag `resourceArn` values resolve to
+  their respective ARNs.
+- **STS:** `AssumeRole` resolves the role ARN and conditional companion actions
+  (`sts:TagSession`, `sts:SetSourceIdentity`, `sts:SetContext`) when their
+  request features are present; `GetFederationToken` resolves the federated
+  user; `AssumeRoleWithWebIdentity`/`AssumeRoleWithSAML` remain no-auth
+  operations at the filter and are decided by trust-policy enforcement;
+  `GetCallerIdentity`/`GetSessionToken` remain permissionless but still require
+  a valid credential. `SourceIdentity` is stored on minted sessions (including
+  snapshot/restore), propagates to `GetSessionToken` and chained role sessions,
+  is exposed as `aws:SourceIdentity`, and a chained `AssumeRole` cannot change
+  an existing source identity. A role's stored permissions boundary and an
+  `AssumeRole` session `PermissionsBoundary` are combined as independent
+  ceilings: every distinct boundary must allow the action.
+
+### KMS key policies, grants, and condition context
+
+KMS key policies and grants are supplied to the shared evaluator through the
+resource-policy provider interface (`KeyProvider.PoliciesFor`). Existing keys
+always require a resource-policy allow: when no policy is stored, the default
+account-root policy is generated as an explicit key policy (so the key is never
+treated as having no policy), and a same-account key policy that only delegates
+to the account/root principal still requires an identity-policy allow. A key
+policy naming a specific caller or an explicit wildcard principal grants
+directly; a grant whose grantee is an account/root principal is treated as
+account delegation and also requires an identity allow, while a direct user
+grant grants directly. Cross-account requests require both the caller's
+identity policy and the key policy/grant. An explicit key-policy deny always
+wins. Resource-policy store lookups fail closed on errors rather than treating
+the key or policy as absent.
+
+Grants are stored with optional `EncryptionContextEquals`/
+`EncryptionContextSubset` constraints (persisted in memory snapshots and
+PostgreSQL) and authorize only their grantee for their listed operations and
+matching encryption context. `ListGrants` returns stored constraints. The
+request condition context supplies `kms:CallerAccount`, `kms:ViaService` (from
+an internal service-principal call), `kms:EncryptionContext:<key>`,
+`kms:EncryptionContextKeys` (including `ReEncrypt`'s source/destination
+contexts), `kms:RequestAlias`, `kms:GrantOperations`,
+`kms:GrantConstraintType`, `kms:GrantConstraintSourceArn`,
+`kms:ReEncryptOnSameKey`, and `kms:PolicyName` (defaulted to `default` for key
+policy reads/writes). The legacy provider-level key-policy check remains for
+direct provider calls with enforcement off; when the enforcement filter has
+already evaluated the request it marks the request so the provider does not
+re-evaluate the key policy as the root principal. Default-off legacy behavior
+is preserved (permissive empty/malformed/no-Allow policies, matching Deny
+refusal, root-caller check). `GenerateDataKeyWithoutPlaintext` enforces its own
+`kms:GenerateDataKeyWithoutPlaintext` action, and `kms:RequestAlias` reports the
+full alias ARN while `kms:ReEncryptOnSameKey` resolves source/destination key
+aliases and ciphertext blobs.
+
+### Lambda PassRole and returned-only fields
+
+`iam:PassRole` is checked with `iam:PassedToService=lambda.amazonaws.com` for
+`CreateFunction`, and for `UpdateFunctionConfiguration` only when the requested
+`Role` differs from the function's stored execution role (unchanged-role
+updates do not require PassRole). EventBridge `PutRule`/`PutTargets` use
+`events.amazonaws.com`; Step Functions `CreateStateMachine`/`UpdateStateMachine`
+use `states.amazonaws.com`; CloudWatch `PutMetricStream` and Logs
+`PutSubscriptionFilter` use their generated passed-to service principals.
+EventBridge Scheduler is not exposed as a separate API in this emulator; the
+EventBridge scheduled-rule path is covered by `events:PutRule`.
+
+Lambda `GetFunction` and `GetFunctionConfiguration` gate `Tags` on
+`lambda:ListTags` on the function ARN (`GetFunction`'s top-level and nested
+configuration `Tags`, and `GetFunctionConfiguration`'s `Tags`). The generated
+table defers `returnedOnlyIf` metadata, so this is implemented as a provider-side
+hardcoded `lambda:ListTags` field check backed by the request-context field
+authorizer (never serialized into request parameters). With enforcement off,
+or for the root stand-in, tags are returned unchanged. Other Lambda response
+shapes are unchanged.
+
+### Resource-policy providers wired for control services
+
+- **KMS:** key policies and grant authorizations (including cross-account
+  evaluation and encryption-context grant constraints).
+- **Lambda:** function policies created by `AddPermission` (statements scoped
+  by their function/version/alias Resource ARN; cross-account invocation
+  requires both caller identity and function-policy allows).
+- **EventBridge:** event-bus policies created by `PutPermission`
+  (`ResourceARN` buses, default/custom buses, cross-account evaluation).
+
+The filter's resource-policy registry is wired at startup with the KMS,
+Lambda and EventBridge providers. CloudWatch Logs account-level resource
+policies (`PutResourcePolicy`) and destination cross-account policies are not
+modelled as IAM-principal resource policies (AWS enforces those primarily for
+AWS service principals, tracked with the service-to-service/resource-policy
+follow-up); CloudWatch and Step Functions expose no resource-based policies in
+this emulator. Logs/CloudWatch/Events/Step Functions resource tags for
+`aws:ResourceTag/*` lookup remain a documented gap (request tags and tags
+supplied by callers work).
+
 ## Status
 
 The configuration flags, pre-dispatch raw-request authorizer hook, startup
@@ -243,10 +404,15 @@ mode, bypass rules, protocol-correct denials, structured logs), and the opt-in
 deployer seed are implemented. S3 authorization (bucket policies, bucket/object
 ACLs and public access settings, object/version/multipart/copy/tagging/ACL/
 object-lock companion actions, presigned URL/POST credentials, anonymous/public
-access, and SSE-KMS key-policy/identity forwarding) is implemented. Per-service
-resource-policy providers for other services remain follow-up implementation
-sessions. Real AWS documentation and SDK wire behavior are authoritative where
-service behavior or error shapes are specified.
+access, and SSE-KMS key-policy/identity forwarding) is implemented.
+Control-service enforcement for IAM, KMS, Lambda, CloudWatch Logs, CloudWatch,
+EventBridge, Step Functions and STS — including KMS key policies/grants and
+condition context, Lambda PassRole change detection and `returnedOnlyIf` tags,
+control-service resource resolution, and the KMS/Lambda/EventBridge
+resource-policy providers — is implemented. The remaining per-service
+resource-policy providers (including service-to-service call authorization and
+SCPs) remain follow-up sessions. Real AWS documentation and SDK wire behavior
+are authoritative where service behavior or error shapes are specified.
 
 ## Request context, trust policies, and PassRole (IAM6)
 
