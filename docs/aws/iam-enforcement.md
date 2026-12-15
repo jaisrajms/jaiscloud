@@ -1841,6 +1841,13 @@ enforcement:
 # clients; no external network/containers.
 make test-aws-iam-enforcement
 
+# Focused no-enforcement compatibility suite: hostile/deny policies ignored
+# with defaults off, adapter auth pipeline inert, plus intentional default-off
+# compatibility contracts (IAM ListPolicyVersions, SSM path filters/sorting,
+# S3 tag count, API Gateway persisted fields/domain normalization).
+make test-aws-default-off
+go test -count=1 -timeout 600s -run TestDefaultOff ./tests/integration/aws/iam/
+
 # Regenerate or verify the generated coverage matrix and static coverage gate
 # (every registered service and every inventory operation mapped or explicitly
 # known-unmapped).
