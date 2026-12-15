@@ -277,22 +277,19 @@ func (p *ObjectProvider) UploadPartCopy(ctx context.Context, nr *model.Normalize
 	if !ok {
 		return nil, model.NewProviderError("InvalidArgument", "Invalid copy source", 400)
 	}
-	var srcMeta objectstore.ObjectMeta
-	var err error
-	if srcVersion != "" {
-		if status, _ := p.meta.GetBucketVersioning(ctx, srcBucket); isVersionedBucket(status) {
-			srcMeta, err = p.meta.GetObjectVersion(ctx, srcBucket, srcKey, srcVersion)
-			if err != nil {
-				return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
-			}
-		} else {
-			srcMeta, err = p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
-		}
-	} else {
-		srcMeta, err = p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
-	}
+	srcMeta, srcMarker, err := p.resolveReadObjectMeta(ctx, srcBucket, srcKey, srcVersion)
 	if err != nil {
+		if pe, ok := err.(*model.ProviderError); ok && pe.Code == "NoSuchVersion" {
+			return nil, pe
+		}
 		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
+	}
+	if srcMarker {
+		data := map[string]any{"_delete_marker": true}
+		if srcMeta.VersionID != "" {
+			data["_version_id"] = srcMeta.VersionID
+		}
+		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404).WithData(data)
 	}
 	if err := checkSSECKey(nr, srcMeta, "_copy_source_"); err != nil {
 		return nil, err

@@ -55,6 +55,25 @@ func (p *ObjectProvider) currentObjectMeta(ctx context.Context, bucket, key stri
 	return objectstore.ObjectMeta{}, false, err
 }
 
+// resolveReadObjectMeta resolves the object a GetObject-style read or copy
+// source sees for an optional versionId. A versionId is honored only on
+// versioned buckets; unversioned buckets ignore it and serve the current
+// object. The boolean reports whether the selected metadata is a delete marker.
+func (p *ObjectProvider) resolveReadObjectMeta(ctx context.Context, bucket, key, versionID string) (objectstore.ObjectMeta, bool, error) {
+	if versionID != "" {
+		status, _ := p.meta.GetBucketVersioning(ctx, bucket)
+		if isVersionedBucket(status) {
+			vm, err := p.meta.GetObjectVersion(ctx, bucket, key, versionID)
+			if err != nil {
+				return objectstore.ObjectMeta{}, false, model.NewProviderError("NoSuchVersion",
+					"The specified version does not exist", 404)
+			}
+			return vm, vm.IsDeleteMarker, nil
+		}
+	}
+	return p.currentObjectMeta(ctx, bucket, key)
+}
+
 // ─── Objects ──────────────────────────────────────────────────────────────────
 
 func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -756,18 +775,19 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	if !ok {
 		return nil, model.NewProviderError("InvalidArgument", "Invalid copy source", 400)
 	}
-	srcMeta, srcMarker, err := p.currentObjectMeta(ctx, srcBucket, srcKey)
-	if srcVersion != "" {
-		if status, _ := p.meta.GetBucketVersioning(ctx, srcBucket); isVersionedBucket(status) {
-			vm, verr := p.meta.GetObjectVersion(ctx, srcBucket, srcKey, srcVersion)
-			if verr != nil {
-				return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
-			}
-			srcMeta, srcMarker, err = vm, vm.IsDeleteMarker, nil
+	srcMeta, srcMarker, err := p.resolveReadObjectMeta(ctx, srcBucket, srcKey, srcVersion)
+	if err != nil {
+		if pe, ok := err.(*model.ProviderError); ok && pe.Code == "NoSuchVersion" {
+			return nil, pe
 		}
-	}
-	if err != nil || srcMarker {
 		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
+	}
+	if srcMarker {
+		data := map[string]any{"_delete_marker": true}
+		if srcMeta.VersionID != "" {
+			data["_version_id"] = srcMeta.VersionID
+		}
+		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404).WithData(data)
 	}
 
 	grants, grantErr := aclGrantsForRequest(nr)
@@ -889,13 +909,23 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	var versionID string
 	if dstVStatus == objectstore.VersioningEnabled {
 		dstMeta.VersionID = preDstVersionID
-		versionID, _ = p.meta.PutObjectVersion(ctx, dstBucket, dstKey, dstMeta)
+		var verr error
+		versionID, verr = p.meta.PutObjectVersion(ctx, dstBucket, dstKey, dstMeta)
+		if verr != nil {
+			_ = p.blobs.Delete(ctx, dstBucket, dstBlobKey)
+			return nil, model.NewProviderError("InternalError", verr.Error(), 500)
+		}
 		if err := p.meta.PutObjectMeta(ctx, dstBucket, dstKey, dstMeta); err != nil {
 			slog.Warn("versioned CopyObject: failed to update current-object pointer", "bucket", dstBucket, "key", dstKey, "err", err)
 		}
 	} else if dstVStatus == objectstore.VersioningSuspended {
 		dstMeta.VersionID = "null"
-		versionID, _ = p.meta.PutObjectVersion(ctx, dstBucket, dstKey, dstMeta)
+		var verr error
+		versionID, verr = p.meta.PutObjectVersion(ctx, dstBucket, dstKey, dstMeta)
+		if verr != nil {
+			_ = p.blobs.Delete(ctx, dstBucket, dstBlobKey)
+			return nil, model.NewProviderError("InternalError", verr.Error(), 500)
+		}
 		if err := p.meta.PutObjectMeta(ctx, dstBucket, dstKey, dstMeta); err != nil {
 			slog.Warn("suspended CopyObject: failed to update current-object pointer", "bucket", dstBucket, "key", dstKey, "err", err)
 		}

@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -54,6 +55,7 @@ import (
 	route53svc "github.com/aws/aws-sdk-go-v2/service/route53"
 	route53types "github.com/aws/aws-sdk-go-v2/service/route53/types"
 	s3svc "github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smsvc "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	snssvc "github.com/aws/aws-sdk-go-v2/service/sns"
 	sqssvc "github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -302,6 +304,51 @@ func TestMemoryModeRestart(t *testing.T) {
 		ContentType: aws.String("text/plain"),
 	})
 	require.NoError(t, err, "S3 PutObject")
+
+	// Versioned bucket + CopyObject: the destination version and current-object
+	// pointer must survive a restart.
+	const s3VersionedBucket = "restart-test-versioned-bucket"
+	_, err = s3Client.CreateBucket(ctx, &s3svc.CreateBucketInput{
+		Bucket: aws.String(s3VersionedBucket),
+	})
+	require.NoError(t, err, "S3 CreateBucket (versioned)")
+	_, err = s3Client.PutBucketVersioning(ctx, &s3svc.PutBucketVersioningInput{
+		Bucket: aws.String(s3VersionedBucket),
+		VersioningConfiguration: &s3types.VersioningConfiguration{
+			Status: s3types.BucketVersioningStatusEnabled,
+		},
+	})
+	require.NoError(t, err, "S3 PutBucketVersioning")
+	oldVerOut, err := s3Client.PutObject(ctx, &s3svc.PutObjectInput{
+		Bucket: aws.String(s3VersionedBucket),
+		Key:    aws.String("test/source.txt"),
+		Body:   strings.NewReader("version-one"),
+	})
+	require.NoError(t, err, "S3 PutObject v1")
+	oldVerID := aws.ToString(oldVerOut.VersionId)
+	require.NotEmpty(t, oldVerID)
+	_, err = s3Client.PutObject(ctx, &s3svc.PutObjectInput{
+		Bucket: aws.String(s3VersionedBucket),
+		Key:    aws.String("test/source.txt"),
+		Body:   strings.NewReader("version-two"),
+	})
+	require.NoError(t, err, "S3 PutObject v2")
+	s3CopyOut, err := s3Client.CopyObject(ctx, &s3svc.CopyObjectInput{
+		Bucket:     aws.String(s3VersionedBucket),
+		Key:        aws.String("test/copied.txt"),
+		CopySource: aws.String(s3VersionedBucket + "/test/source.txt"),
+	})
+	require.NoError(t, err, "S3 CopyObject (versioned)")
+	s3CopyVersion := aws.ToString(s3CopyOut.VersionId)
+	require.NotEmpty(t, s3CopyVersion)
+	s3OldCopyOut, err := s3Client.CopyObject(ctx, &s3svc.CopyObjectInput{
+		Bucket:     aws.String(s3VersionedBucket),
+		Key:        aws.String("test/copied-old.txt"),
+		CopySource: aws.String(s3VersionedBucket + "/test/source.txt?versionId=" + oldVerID),
+	})
+	require.NoError(t, err, "S3 CopyObject named version")
+	s3OldCopyVersion := aws.ToString(s3OldCopyOut.VersionId)
+	require.NotEmpty(t, s3OldCopyVersion)
 
 	// ── KMS: key + alias ─────────────────────────────────────────────────────
 
@@ -585,6 +632,40 @@ func TestMemoryModeRestart(t *testing.T) {
 		buf.ReadFrom(getOut.Body)
 		assert.Equal(t, s3Body, buf.String(), "S3 object body must survive restart")
 		assert.Equal(t, "text/plain", aws.ToString(getOut.ContentType))
+	})
+
+	t.Run("S3_VersionedCopySurvivesRestart", func(t *testing.T) {
+		getOut, err := s3Client.GetObject(ctx, &s3svc.GetObjectInput{
+			Bucket: aws.String(s3VersionedBucket),
+			Key:    aws.String("test/copied.txt"),
+		})
+		require.NoError(t, err, "versioned copy must be readable after restart")
+		body, err := io.ReadAll(getOut.Body)
+		require.NoError(t, err)
+		require.NoError(t, getOut.Body.Close())
+		assert.Equal(t, "version-two", string(body))
+		assert.Equal(t, s3CopyVersion, aws.ToString(getOut.VersionId))
+
+		oldOut, err := s3Client.GetObject(ctx, &s3svc.GetObjectInput{
+			Bucket: aws.String(s3VersionedBucket),
+			Key:    aws.String("test/copied-old.txt"),
+		})
+		require.NoError(t, err, "named-version copy must be readable after restart")
+		oldBody, err := io.ReadAll(oldOut.Body)
+		require.NoError(t, err)
+		require.NoError(t, oldOut.Body.Close())
+		assert.Equal(t, "version-one", string(oldBody))
+		assert.Equal(t, s3OldCopyVersion, aws.ToString(oldOut.VersionId))
+
+		// Copying again after restart proves the current-object/version index was
+		// restored and source resolution still works.
+		again, err := s3Client.CopyObject(ctx, &s3svc.CopyObjectInput{
+			Bucket:     aws.String(s3VersionedBucket),
+			Key:        aws.String("test/copied-after-restart.txt"),
+			CopySource: aws.String(s3VersionedBucket + "/test/source.txt"),
+		})
+		require.NoError(t, err, "S3 CopyObject after restart")
+		assert.NotEmpty(t, aws.ToString(again.VersionId))
 	})
 
 	// ── Verify KMS ────────────────────────────────────────────────────────────

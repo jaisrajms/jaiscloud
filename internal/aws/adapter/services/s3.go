@@ -1054,6 +1054,7 @@ func (c *S3Codec) encode(nr *model.NormalizedRequest, resp *model.ProviderRespon
 	// XML body for all other operations
 	body := s3BuildXML(nr.Action, resp.Data)
 	h := http.Header{}
+	s3EmitVersionSSEHeaders(h, resp.Data)
 	s3EmitTransitionMinSizeHeader(h, resp.Data)
 	if len(body) > 0 {
 		h.Set("Content-Type", "application/xml")
