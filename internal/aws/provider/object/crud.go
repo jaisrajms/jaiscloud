@@ -128,7 +128,7 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 		var err error
 		etagVal, crc32Val, computedChecksum, size, err = p.writeChecksums(ctx, bucket, blobKey, bodyReader(nr), checksumAlgo)
 		if err != nil {
-			return nil, err
+			return nil, unwrapProviderError(err)
 		}
 		// writeChecksums returns extraChecksum only for CRC32C/SHA1/SHA256.
 		// CRC32 is always computed as crc32Val; use it here to match the non-streaming path.
@@ -159,6 +159,10 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 			"The Content-MD5 or checksum you specified did not match what we received.", 400)
 	}
 
+	storageClass := strParam(nr.Params, "_storage_class")
+	if storageClass == "" {
+		storageClass = "STANDARD"
+	}
 	meta := objectstore.ObjectMeta{
 		Key:          key,
 		ETag:         etagVal,
@@ -166,8 +170,8 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 		Size:         size,
 		ContentType:  contentType,
 		LastModified: clock.Now(),
-		StorageClass: "STANDARD",
-		Metadata:     extractUserMetadata(nr.Params),
+		StorageClass: storageClass,
+		Metadata:     mergeS3ObjectMetadata(extractUserMetadata(nr.Params), extractS3StandardMetadata(nr.Params)),
 	}
 	if checksumAlgo != "" {
 		meta.ChecksumAlgorithm = checksumAlgo
@@ -280,6 +284,94 @@ func extractUserMetadata(params map[string]any) map[string]string {
 	return m
 }
 
+const s3StdMetadataPrefix = "__jc_s3_std__"
+
+var s3StandardMetadataParams = []struct {
+	param  string
+	header string
+}{
+	{"_cache_control", "cache-control"},
+	{"_content_disposition", "content-disposition"},
+	{"_content_encoding", "content-encoding"},
+	{"_content_language", "content-language"},
+	{"_expires", "expires"},
+	{"_website_redirect_location", "website-redirect-location"},
+}
+
+func extractS3StandardMetadata(params map[string]any) map[string]string {
+	var out map[string]string
+	for _, entry := range s3StandardMetadataParams {
+		if v := strParam(params, entry.param); v != "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[entry.header] = v
+		}
+	}
+	return out
+}
+
+func mergeS3ObjectMetadata(user, standard map[string]string) map[string]string {
+	if len(user) == 0 && len(standard) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(user)+len(standard))
+	for k, v := range user {
+		if strings.HasPrefix(k, s3StdMetadataPrefix) {
+			continue
+		}
+		out[k] = v
+	}
+	for k, v := range standard {
+		out[s3StdMetadataPrefix+k] = v
+	}
+	return out
+}
+
+func splitS3ObjectMetadata(meta map[string]string) (user map[string]string, standard map[string]string) {
+	if len(meta) == 0 {
+		return nil, nil
+	}
+	for k, v := range meta {
+		if strings.HasPrefix(k, s3StdMetadataPrefix) {
+			if standard == nil {
+				standard = map[string]string{}
+			}
+			standard[strings.TrimPrefix(k, s3StdMetadataPrefix)] = v
+			continue
+		}
+		if user == nil {
+			user = map[string]string{}
+		}
+		user[k] = v
+	}
+	return user, standard
+}
+
+func setS3StandardResponseData(data map[string]any, standard map[string]string, storageClass string) {
+	if v := standard["cache-control"]; v != "" {
+		data["_cache_control"] = v
+	}
+	if v := standard["content-disposition"]; v != "" {
+		data["_content_disposition"] = v
+	}
+	if v := standard["content-encoding"]; v != "" {
+		data["_content_encoding"] = v
+	}
+	if v := standard["content-language"]; v != "" {
+		data["_content_language"] = v
+	}
+	if v := standard["expires"]; v != "" {
+		data["_expires"] = v
+	}
+	if v := standard["website-redirect-location"]; v != "" {
+		data["_website_redirect_location"] = v
+	}
+	if storageClass != "" {
+		data["_storage_class"] = storageClass
+	}
+}
+
 func (p *ObjectProvider) GetObject(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	bucket := strParam(nr.Params, "_bucket")
 	key := strParam(nr.Params, "_key")
@@ -374,9 +466,11 @@ func (p *ObjectProvider) GetObject(ctx context.Context, nr *model.NormalizedRequ
 		data["_range_end"] = offset + length - 1
 		data["_range_total"] = m.Size
 	}
-	if len(m.Metadata) > 0 {
-		data["_metadata"] = m.Metadata
+	userMeta, stdMeta := splitS3ObjectMetadata(m.Metadata)
+	if len(userMeta) > 0 {
+		data["_metadata"] = userMeta
 	}
+	setS3StandardResponseData(data, stdMeta, m.StorageClass)
 	// P2-7: tagging count
 	if len(m.Tags) > 0 {
 		data["_tagging_count"] = len(m.Tags)
@@ -508,9 +602,11 @@ func (p *ObjectProvider) HeadObject(ctx context.Context, nr *model.NormalizedReq
 		"ContentType":   m.ContentType,
 		"LastModified":  m.LastModified.UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT"),
 	}
-	if len(m.Metadata) > 0 {
-		data["_metadata"] = m.Metadata
+	userMeta, stdMeta := splitS3ObjectMetadata(m.Metadata)
+	if len(userMeta) > 0 {
+		data["_metadata"] = userMeta
 	}
+	setS3StandardResponseData(data, stdMeta, m.StorageClass)
 	if len(m.Tags) > 0 {
 		data["_tagging_count"] = len(m.Tags)
 	}
@@ -683,10 +779,13 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 		if dstMeta.ContentType == "" {
 			dstMeta.ContentType = "application/octet-stream"
 		}
-		dstMeta.Metadata = extractUserMetadata(nr.Params)
+		dstMeta.Metadata = mergeS3ObjectMetadata(extractUserMetadata(nr.Params), extractS3StandardMetadata(nr.Params))
 	} else {
 		dstMeta.ContentType = srcMeta.ContentType
 		dstMeta.Metadata = srcMeta.Metadata
+	}
+	if sc := strParam(nr.Params, "_storage_class"); sc != "" {
+		dstMeta.StorageClass = sc
 	}
 	// P2-7: Tagging directive
 	tagDirective := strParam(nr.Params, "_tagging_directive")

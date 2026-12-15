@@ -219,12 +219,25 @@ func isS3StreamingUpload(r *http.Request) bool {
 	if r.Header.Get("X-Amz-Copy-Source") != "" {
 		return false
 	}
-	// Management sub-resources carry small XML bodies that must be read normally.
+	// Management sub-resources carry small XML/JSON bodies that must be read
+	// normally. In particular PutObjectLegalHold and PutObjectRetention are
+	// object-level PUTs with a body that is not the object payload.
 	q := r.URL.Query()
-	for _, sub := range []string{"tagging", "acl", "versioning", "cors", "policy", "lifecycle", "notification", "website", "requestPayment", "logging"} {
+	for _, sub := range []string{
+		"tagging", "acl", "versioning", "cors", "policy", "lifecycle",
+		"notification", "website", "requestPayment", "logging", "retention",
+		"legal-hold", "attributes", "torrent", "select", "restore", "delete",
+		"uploads", "ownershipControls", "encryption", "publicAccessBlock",
+		"replication", "accelerate", "object-lock", "analytics", "inventory",
+		"metrics", "intelligent-tiering",
+	} {
 		if q.Has(sub) {
 			return false
 		}
+	}
+	// Abort/list/complete multipart requests are not raw object PUTs.
+	if q.Has("uploadId") && !q.Has("partNumber") {
+		return false
 	}
 	// Must be an object-level PUT (path has both bucket and key).
 	// Virtual-hosted style: bucket is in Host, key is the full path.
