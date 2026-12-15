@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"jaiscloud/internal/aws/authz/data"
+	"jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/model"
 )
 
@@ -82,21 +83,99 @@ func TestAllowsReturnedOnlyFieldAndRequestFallback(t *testing.T) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/", nil)
 	req = req.WithContext(ContextWithFieldAuthorizer(req.Context(), fa))
 	nr := &model.NormalizedRequest{Raw: req}
-	if !RequestFieldAllowed(ctx, nr, "lambda:ListTags", arn) {
-		t.Fatal("RequestFieldAllowed did not read the raw request authorizer")
+	if !AllowsReturnedOnlyField(ctx, RequestFieldAuthorizerForRequest(ctx, nr), "lambda:ListTags", arn) {
+		t.Fatal("request fallback did not read the raw request authorizer")
 	}
-	if RequestFieldAllowed(ctx, nr, "s3:GetObjectRetention", arn) {
-		t.Fatal("RequestFieldAllowed should deny unlisted field")
+	if AllowsReturnedOnlyField(ctx, RequestFieldAuthorizerForRequest(ctx, nr), "s3:GetObjectRetention", arn) {
+		t.Fatal("request fallback should deny unlisted field")
 	}
-	if !RequestFieldAllowed(ctx, nil, "lambda:ListTags", arn) {
-		t.Fatal("RequestFieldAllowed without request/authorizer should stay default-off")
+	if RequestFieldAuthorizerForRequest(ctx, nil) != nil {
+		t.Fatal("request fallback without request/authorizer should report default-off")
 	}
 	ctxWithAuthorizer := ContextWithFieldAuthorizer(ctx, fa)
 	if RequestFieldAuthorizerFromContext(ctxWithAuthorizer) == nil {
 		t.Fatal("RequestFieldAuthorizerFromContext did not find ctx authorizer")
 	}
-	if !RequestFieldAllowed(ctxWithAuthorizer, &model.NormalizedRequest{}, "lambda:ListTags", arn) {
-		t.Fatal("RequestFieldAllowed did not fall back to ctx authorizer")
+	if !AllowsReturnedOnlyField(ctx, RequestFieldAuthorizerForRequest(ctxWithAuthorizer, &model.NormalizedRequest{}), "lambda:ListTags", arn) {
+		t.Fatal("request fallback did not use ctx authorizer")
+	}
+}
+
+func TestRequestFieldAuthorizerPrecedence(t *testing.T) {
+	const arn = "arn:aws:lambda:us-east-1:000000000000:function:fn"
+	allow := &recordedFieldAuthorizer{allow: map[string]bool{"lambda:ListTags|" + arn: true}}
+	deny := &recordedFieldAuthorizer{allow: map[string]bool{"lambda:ListTags|" + arn: false}}
+	makeNR := func(authorizer FieldAuthorizer) *model.NormalizedRequest {
+		req, _ := http.NewRequest(http.MethodGet, "http://localhost/", nil)
+		if authorizer != nil {
+			req = req.WithContext(ContextWithFieldAuthorizer(req.Context(), authorizer))
+		}
+		return &model.NormalizedRequest{Raw: req}
+	}
+
+	// Call-context authorizer overrides the raw-request fallback in both
+	// directions and in both helper/gate paths.
+	rawAllowNR := makeNR(allow)
+	ctxDeny := ContextWithFieldAuthorizer(context.Background(), deny)
+	if got := RequestFieldAuthorizerForRequest(ctxDeny, rawAllowNR); got != deny {
+		t.Fatalf("call-context authorizer did not override raw fallback")
+	}
+	if AllowsReturnedOnlyField(context.Background(), RequestFieldAuthorizerForRequest(ctxDeny, rawAllowNR), "lambda:ListTags", arn) {
+		t.Fatal("call-context deny did not override raw allow")
+	}
+	rawDenyNR := makeNR(deny)
+	ctxAllow := ContextWithFieldAuthorizer(context.Background(), allow)
+	if got := RequestFieldAuthorizerForRequest(ctxAllow, rawDenyNR); got != allow {
+		t.Fatalf("call-context allow did not override raw deny")
+	}
+	if !AllowsReturnedOnlyField(context.Background(), RequestFieldAuthorizerForRequest(ctxAllow, rawDenyNR), "lambda:ListTags", arn) {
+		t.Fatal("call-context allow did not override raw deny")
+	}
+
+	// Only one authorizer present works in either position.
+	if got := RequestFieldAuthorizerForRequest(context.Background(), rawAllowNR); got != allow {
+		t.Fatal("only raw authorizer was not used")
+	}
+	if got := RequestFieldAuthorizerForRequest(ctxAllow, &model.NormalizedRequest{}); got != allow {
+		t.Fatal("only ctx authorizer was not used")
+	}
+
+	// FilterReturnedOnlyFields enforces the same precedence as existence check.
+	response := map[string]any{"Tags": map[string]string{"env": "prod"}}
+	if err := FilterReturnedOnlyFields(ctxDeny, rawAllowNR, "lambda", "GetFunction", response, nil, arn); err != nil {
+		t.Fatalf("FilterReturnedOnlyFields: %v", err)
+	}
+	if _, ok := response["Tags"]; ok {
+		t.Fatalf("call-context deny was overridden by raw allow: %#v", response)
+	}
+	response = map[string]any{"Tags": map[string]string{"env": "prod"}}
+	if err := FilterReturnedOnlyFields(ctxAllow, rawDenyNR, "lambda", "GetFunction", response, nil, arn); err != nil {
+		t.Fatalf("FilterReturnedOnlyFields: %v", err)
+	}
+	if _, ok := response["Tags"]; !ok {
+		t.Fatalf("call-context allow was overridden by raw deny: %#v", response)
+	}
+}
+
+func TestResponseFieldGateMemoizesActionResource(t *testing.T) {
+	alpha := "arn:aws:secretsmanager:us-east-1:000000000000:secret:batch/alpha-aaaaaa"
+	fa := &recordedFieldAuthorizer{allow: map[string]bool{
+		"secretsmanager:GetSecretValue|" + alpha: true,
+	}}
+	ctx := ContextWithFieldAuthorizer(context.Background(), fa)
+	g := mustGate(t, ctx, "secretsmanager", "BatchGetSecretValue")
+	response := map[string]any{
+		"SecretValues": []any{
+			map[string]any{"ARN": alpha, "SecretString": "a", "SecretBinary": []byte("a-bin")},
+			map[string]any{"ARN": alpha, "SecretString": "b", "SecretBinary": []byte("b-bin")},
+		},
+	}
+	removed, err := g.Filter(ctx, response, nil, "")
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("Filter removed=%+v err=%v", removed, err)
+	}
+	if len(fa.calls) != 1 {
+		t.Fatalf("authorizer calls = %d (%v), want 1 memoized action/resource evaluation", len(fa.calls), fa.calls)
 	}
 }
 
@@ -617,5 +696,82 @@ func TestResponseFieldGateFailClosedErrors(t *testing.T) {
 	// DeleteResponseField ignores malformed paths.
 	if DeleteResponseField(map[string]any{"Tags": "x"}, "Tags..Key") {
 		t.Fatal("DeleteResponseField accepted malformed path")
+	}
+}
+
+func TestFilterReturnedOnlyFieldsRequestContextAndFailClosed(t *testing.T) {
+	arn := "arn:aws:lambda:us-east-1:000000000000:function:fn"
+	fa := &recordedFieldAuthorizer{allow: map[string]bool{"lambda:ListTags|" + arn: false}}
+	ctx := ContextWithFieldAuthorizer(context.Background(), fa)
+
+	// Default-off (no authorizer) leaves the response untouched.
+	response := map[string]any{"Tags": map[string]string{"env": "prod"}}
+	if err := FilterReturnedOnlyFields(context.Background(), &model.NormalizedRequest{}, "lambda", "GetFunction", response, nil, arn); err != nil {
+		t.Fatalf("default-off FilterReturnedOnlyFields: %v", err)
+	}
+	if _, ok := response["Tags"]; !ok {
+		t.Fatalf("default-off removed Tags: %#v", response)
+	}
+
+	// Authorizer on the raw request context is picked up even when the call
+	// context is Background (the gateway passes the original call context).
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://localhost/", nil)
+	req = req.WithContext(ContextWithFieldAuthorizer(req.Context(), fa))
+	nr := &model.NormalizedRequest{Raw: req}
+	response = map[string]any{"Tags": map[string]string{"env": "prod"}}
+	if err := FilterReturnedOnlyFields(context.Background(), nr, "lambda", "GetFunction", response, nil, arn); err != nil {
+		t.Fatalf("FilterReturnedOnlyFields: %v", err)
+	}
+	if _, ok := response["Tags"]; ok {
+		t.Fatalf("request-context deny left Tags: %#v", response)
+	}
+
+	// Authorizer on the call context also works without a raw request.
+	response = map[string]any{"Tags": map[string]string{"env": "prod"}}
+	if err := FilterReturnedOnlyFields(ctx, nil, "lambda", "GetFunction", response, nil, arn); err != nil {
+		t.Fatalf("ctx FilterReturnedOnlyFields: %v", err)
+	}
+	if _, ok := response["Tags"]; ok {
+		t.Fatalf("ctx deny left Tags: %#v", response)
+	}
+
+	// Gate loading errors are returned rather than silently keeping fields.
+	original := loadReturnedOnlyIfTables
+	loadReturnedOnlyIfTables = func() (*data.Data, error) { return nil, errors.New("metadata unavailable") }
+	t.Cleanup(func() { loadReturnedOnlyIfTables = original })
+	response = map[string]any{"Tags": map[string]string{"env": "prod"}}
+	if err := FilterReturnedOnlyFields(ctx, nil, "lambda", "GetFunction", response, nil, arn); err == nil {
+		t.Fatal("FilterReturnedOnlyFields swallowed metadata load error")
+	}
+	if _, ok := response["Tags"]; !ok {
+		t.Fatalf("load-error path unexpectedly mutated response: %#v", response)
+	}
+}
+
+func TestFilterAllowsActionSoftModeLogsAndAllows(t *testing.T) {
+	user := Principal{Kind: PrincipalUser, AccountID: "000000000000", ARN: "arn:aws:iam::000000000000:user/alice", UserName: "alice"}
+	source := &staticPolicySource{identity: policy.IdentityPolicies{
+		Identity: []policy.Policy{allowPolicy(t, policy.PolicyKindInline, "read", "s3:GetObject", "arn:aws:s3:::bucket/*")},
+	}}
+	req := Request{Service: "s3", Action: "GetObject", Region: "us-east-1", AccountID: "000000000000"}
+	input := FilterInput{Request: req, Principal: user, RequestID: "field-soft"}
+	resource := "arn:aws:s3:::bucket/key"
+
+	hard := newTestFilter(t, source)
+	if hard.AllowsAction(context.Background(), input, "s3:GetObjectRetention", resource) {
+		t.Fatal("hard AllowsAction allowed denied field action")
+	}
+
+	soft := newTestFilter(t, source)
+	soft.SoftMode = true
+	logs := captureLogs(t)
+	if !soft.AllowsAction(context.Background(), input, "s3:GetObjectRetention", resource) {
+		t.Fatal("soft AllowsAction denied field action")
+	}
+	logText := logs.String()
+	for _, want := range []string{"soft mode", "soft_mode=true", "s3:GetObjectRetention", resource, "field-soft"} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("soft field denial log missing %q: %s", want, logText)
+		}
 	}
 }

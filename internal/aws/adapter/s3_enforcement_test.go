@@ -1190,3 +1190,279 @@ func TestS3EnforcementGrantHeadersAndPublicBlockViaProviderDispatch(t *testing.T
 		t.Fatalf("CopyObject public ACL under BlockPublicAcls = %+v", pe)
 	}
 }
+
+func TestS3EnforcementReturnedOnlyHeadersAndTagCount(t *testing.T) {
+	h := newEnforcementHarness(t, true, false)
+	captureEnforcementLogs(t)
+	h.s3CreateBucket(t, "000000000000", "ro-bucket")
+	retainUntil := time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
+	h.s3PutObjectDirect(t, "000000000000", "ro-bucket", "obj", map[string]any{
+		"_lock_mode":              "COMPLIANCE",
+		"_lock_retain_until_date": retainUntil,
+		"_lock_legal_hold":        "ON",
+		"_tagging":                "env=prod&team=core",
+	})
+	_, key, secret := h.newS3User(t, "ro-reader", allowS3Doc("s3:GetObject"))
+
+	objectHeaders := func(action string) http.Header {
+		t.Helper()
+		method := http.MethodGet
+		if action == "HeadObject" {
+			method = http.MethodHead
+		}
+		req := h.signedRequest(t, method, "http://localhost:4566/ro-bucket/obj", nil, key, secret, "s3", nil, nil)
+		nr, codec, pe := h.execute(t, req, nil)
+		if pe != nil {
+			t.Fatalf("%s denied: %+v", action, pe)
+		}
+		var resp *model.ProviderResponse
+		var err error
+		if action == "HeadObject" {
+			resp, err = h.objectP.HeadObject(context.Background(), nr)
+		} else {
+			resp, err = h.objectP.GetObject(context.Background(), nr)
+		}
+		if err != nil {
+			t.Fatalf("%s provider: %v", action, err)
+		}
+		if stream, ok := resp.Data["_stream"].(io.Closer); ok {
+			defer stream.Close()
+		}
+		_, hdrs, _ := codec.Encode(nr, resp)
+		return hdrs
+	}
+
+	checkNone := func(t *testing.T, hdrs http.Header) {
+		t.Helper()
+		for _, name := range []string{
+			"x-amz-object-lock-mode", "x-amz-object-lock-retain-until-date", "x-amz-object-lock-legal-hold",
+			"x-amz-tagging-count",
+		} {
+			if got := hdrs.Get(name); got != "" {
+				t.Fatalf("%s returned without permission: %q (headers=%v)", name, got, hdrs)
+			}
+		}
+	}
+	for _, action := range []string{"GetObject", "HeadObject"} {
+		t.Run(action+"/only-get-object", func(t *testing.T) {
+			checkNone(t, objectHeaders(action))
+		})
+	}
+
+	// Grant each optional action independently and verify its header.
+	h.setS3UserPolicy(t, "ro-reader", allowS3Doc("s3:GetObject", "s3:GetObjectRetention"))
+	for _, action := range []string{"GetObject", "HeadObject"} {
+		hdrs := objectHeaders(action)
+		if hdrs.Get("x-amz-object-lock-mode") != "COMPLIANCE" || hdrs.Get("x-amz-object-lock-retain-until-date") != retainUntil {
+			t.Fatalf("%s retention headers = %v", action, hdrs)
+		}
+		if hdrs.Get("x-amz-object-lock-legal-hold") != "" || hdrs.Get("x-amz-tagging-count") != "" {
+			t.Fatalf("%s leaked ungranted headers = %v", action, hdrs)
+		}
+	}
+
+	h.setS3UserPolicy(t, "ro-reader", allowS3Doc("s3:GetObject", "s3:GetObjectLegalHold"))
+	for _, action := range []string{"GetObject", "HeadObject"} {
+		hdrs := objectHeaders(action)
+		if hdrs.Get("x-amz-object-lock-legal-hold") != "ON" {
+			t.Fatalf("%s legal-hold header = %v", action, hdrs)
+		}
+		if hdrs.Get("x-amz-object-lock-mode") != "" || hdrs.Get("x-amz-tagging-count") != "" {
+			t.Fatalf("%s leaked ungranted headers = %v", action, hdrs)
+		}
+	}
+
+	h.setS3UserPolicy(t, "ro-reader", allowS3Doc("s3:GetObject", "s3:GetObjectTagging"))
+	for _, action := range []string{"GetObject", "HeadObject"} {
+		hdrs := objectHeaders(action)
+		if hdrs.Get("x-amz-tagging-count") != "2" {
+			t.Fatalf("%s tagging-count header = %v", action, hdrs)
+		}
+		checkNoneExceptTagCount := hdrs.Get("x-amz-object-lock-mode") != "" ||
+			hdrs.Get("x-amz-object-lock-retain-until-date") != "" || hdrs.Get("x-amz-object-lock-legal-hold") != ""
+		if checkNoneExceptTagCount {
+			t.Fatalf("%s leaked ungranted lock headers = %v", action, hdrs)
+		}
+	}
+
+	// Explicit deny overrides allows for the returned-only header action.
+	h.setS3UserPolicy(t, "ro-reader", `{"Version":"2012-10-17","Statement":[
+		{"Effect":"Allow","Action":["s3:GetObject","s3:GetObjectRetention","s3:GetObjectLegalHold","s3:GetObjectTagging"],"Resource":"*"},
+		{"Effect":"Deny","Action":"s3:GetObjectRetention","Resource":"*"}
+	]}`)
+	for _, action := range []string{"GetObject", "HeadObject"} {
+		hdrs := objectHeaders(action)
+		if hdrs.Get("x-amz-object-lock-mode") != "" || hdrs.Get("x-amz-object-lock-retain-until-date") != "" {
+			t.Fatalf("%s explicit-deny retention headers = %v", action, hdrs)
+		}
+		if hdrs.Get("x-amz-object-lock-legal-hold") != "ON" || hdrs.Get("x-amz-tagging-count") != "2" {
+			t.Fatalf("%s allowed headers disappeared under retention deny = %v", action, hdrs)
+		}
+	}
+
+	// Existing provider errors preserve their serialization shape.
+	missingReq := h.signedRequest(t, http.MethodHead, "http://localhost:4566/ro-bucket/missing", nil, key, secret, "s3", nil, nil)
+	missingNR, missingCodec, pe := h.execute(t, missingReq, nil)
+	if pe != nil {
+		t.Fatalf("missing HeadObject denied before provider error: %+v", pe)
+	}
+	_, err := h.objectP.HeadObject(context.Background(), missingNR)
+	if err == nil {
+		t.Fatal("expected HeadObject NoSuchKey error")
+	}
+	status, _, errBody := encodeErrorResponse(t, h.adapter, missingNR, missingCodec, providerErrorFrom(t, err), false)
+	if status != 404 || !strings.Contains(string(errBody), "<Code>NoSuchKey</Code>") {
+		t.Fatalf("missing HeadObject error shape status=%d body=%s", status, errBody)
+	}
+
+	// Default-off parity: tagging count remains as before, while object-lock
+	// headers were already enforcement-only and stay absent.
+	off := newEnforcementHarness(t, false, false)
+	off.s3CreateBucket(t, "000000000000", "ro-bucket")
+	off.s3PutObjectDirect(t, "000000000000", "ro-bucket", "obj", map[string]any{
+		"_lock_mode":              "COMPLIANCE",
+		"_lock_retain_until_date": retainUntil,
+		"_lock_legal_hold":        "ON",
+		"_tagging":                "env=prod&team=core",
+	})
+	offReq := off.signedRequest(t, http.MethodHead, "http://localhost:4566/ro-bucket/obj", nil, "test", "test", "s3", nil, nil)
+	offNR, offCodec, offPE := off.execute(t, offReq, nil)
+	if offPE != nil {
+		t.Fatalf("flag-off HeadObject denied: %+v", offPE)
+	}
+	offResp, offErr := off.objectP.HeadObject(context.Background(), offNR)
+	if offErr != nil {
+		t.Fatalf("flag-off HeadObject provider: %v", offErr)
+	}
+	_, offHeaders, _ := offCodec.Encode(offNR, offResp)
+	if offHeaders.Get("x-amz-tagging-count") != "2" {
+		t.Fatalf("flag-off tagging count = %v", offHeaders)
+	}
+	if offHeaders.Get("x-amz-object-lock-mode") != "" || offHeaders.Get("x-amz-object-lock-legal-hold") != "" {
+		t.Fatalf("flag-off lock headers changed: %v", offHeaders)
+	}
+}
+
+func providerErrorFrom(t *testing.T, err error) *model.ProviderError {
+	t.Helper()
+	var pe *model.ProviderError
+	if !errors.As(err, &pe) {
+		t.Fatalf("expected ProviderError, got %T: %v", err, err)
+	}
+	return pe
+}
+
+func TestS3EnforcementAnonymousReturnedOnlyFields(t *testing.T) {
+	h := newEnforcementHarness(t, true, false)
+	captureEnforcementLogs(t)
+	h.s3CreateBucket(t, "000000000000", "pub-ro")
+	retainUntil := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	h.s3PutObjectDirect(t, "000000000000", "pub-ro", "obj", map[string]any{
+		"_lock_mode":              "GOVERNANCE",
+		"_lock_retain_until_date": retainUntil,
+		"_lock_legal_hold":        "ON",
+		"_tagging":                "env=prod",
+	})
+	anonHeaders := func(method string) (http.Header, *model.ProviderError) {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://localhost:4566/pub-ro/obj", nil)
+		nr, codec, pe := h.execute(t, req, nil)
+		if pe != nil {
+			return nil, pe
+		}
+		route := "Object.GetObject"
+		if method == http.MethodHead {
+			route = "Object.HeadObject"
+		}
+		resp, err := h.objectP.Routes()[route](context.Background(), nr)
+		if err != nil {
+			t.Fatalf("anonymous %s provider: %v", route, err)
+		}
+		if stream, ok := resp.Data["_stream"].(io.Closer); ok {
+			defer stream.Close()
+		}
+		_, hdrs, _ := codec.Encode(nr, resp)
+		return hdrs, nil
+	}
+	checkStripped := func(method string) {
+		t.Helper()
+		hdrs, pe := anonHeaders(method)
+		if pe != nil {
+			t.Fatalf("anonymous %s denied by GetObject public policy: %+v", method, pe)
+		}
+		for _, name := range []string{
+			"x-amz-object-lock-mode", "x-amz-object-lock-retain-until-date", "x-amz-object-lock-legal-hold",
+			"x-amz-tagging-count",
+		} {
+			if got := hdrs.Get(name); got != "" {
+				t.Fatalf("anonymous %s returned ungranted %s=%q (headers=%v)", method, name, got, hdrs)
+			}
+		}
+	}
+
+	h.s3PutBucketPolicy(t, "000000000000", "pub-ro",
+		`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::pub-ro/*"}]}`)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		checkStripped(method)
+	}
+
+	h.s3PutBucketPolicy(t, "000000000000", "pub-ro",
+		`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":["s3:GetObject","s3:GetObjectRetention","s3:GetObjectLegalHold","s3:GetObjectTagging"],"Resource":"arn:aws:s3:::pub-ro/*"}]}`)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		hdrs, pe := anonHeaders(method)
+		if pe != nil {
+			t.Fatalf("anonymous %s denied by companion public policy: %+v", method, pe)
+		}
+		if hdrs.Get("x-amz-object-lock-mode") != "GOVERNANCE" ||
+			hdrs.Get("x-amz-object-lock-retain-until-date") != retainUntil ||
+			hdrs.Get("x-amz-object-lock-legal-hold") != "ON" ||
+			hdrs.Get("x-amz-tagging-count") != "1" {
+			t.Fatalf("anonymous %s companion-granted headers = %v", method, hdrs)
+		}
+	}
+}
+
+func TestS3EnforcementReturnedOnlyFieldsSoftMode(t *testing.T) {
+	h := newEnforcementHarness(t, true, true)
+	logs := captureEnforcementLogs(t)
+	h.s3CreateBucket(t, "000000000000", "soft-ro")
+	retainUntil := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	h.s3PutObjectDirect(t, "000000000000", "soft-ro", "obj", map[string]any{
+		"_lock_mode":              "GOVERNANCE",
+		"_lock_retain_until_date": retainUntil,
+		"_lock_legal_hold":        "ON",
+		"_tagging":                "env=prod",
+	})
+	_, key, secret := h.newS3User(t, "soft-ro-reader", allowS3Doc("s3:GetObject"))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req := h.signedRequest(t, method, "http://localhost:4566/soft-ro/obj", nil, key, secret, "s3", nil, nil)
+		nr, codec, pe := h.execute(t, req, nil)
+		if pe != nil {
+			t.Fatalf("soft-mode %s denied: %+v", method, pe)
+		}
+		route := "Object.GetObject"
+		if method == http.MethodHead {
+			route = "Object.HeadObject"
+		}
+		resp, err := h.objectP.Routes()[route](context.Background(), nr)
+		if err != nil {
+			t.Fatalf("soft-mode %s provider: %v", route, err)
+		}
+		if stream, ok := resp.Data["_stream"].(io.Closer); ok {
+			defer stream.Close()
+		}
+		_, hdrs, _ := codec.Encode(nr, resp)
+		if hdrs.Get("x-amz-object-lock-mode") != "GOVERNANCE" ||
+			hdrs.Get("x-amz-object-lock-retain-until-date") != retainUntil ||
+			hdrs.Get("x-amz-object-lock-legal-hold") != "ON" ||
+			hdrs.Get("x-amz-tagging-count") != "1" {
+			t.Fatalf("soft-mode %s returned-only fields were stripped: %v", method, hdrs)
+		}
+	}
+	logText := logs.String()
+	for _, want := range []string{"soft mode", "soft_mode=true", "s3:GetObjectRetention", "s3:GetObjectTagging"} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("soft-mode returned-only log missing %q: %s", want, logText)
+		}
+	}
+}

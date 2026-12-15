@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -102,19 +103,24 @@ func (p *FunctionProvider) SetAsyncSuccessSend(fn asyncQueueSQSSend) {
 	p.asyncQueue.successSend = fn
 }
 
-// fieldAllowed evaluates a returnedOnlyIf response-field gate. With IAM
-// enforcement off (no authorizer attached by the adapter) the field is kept,
-// preserving default-off parity. The authorizer travels on the raw request
-// context, never in serialized Params.
-func (p *FunctionProvider) fieldAllowed(ctx context.Context, nr *model.NormalizedRequest, action, resource string) bool {
-	if nr == nil || nr.Raw == nil {
-		return true
+// indirected for fail-closed provider tests.
+var lambdaFilterReturnedOnlyFields = authz.FilterReturnedOnlyFields
+
+// filterReturnedOnlyFields applies the generated returnedOnlyIf metadata to a
+// Lambda response. With IAM enforcement off (no field authorizer on the
+// request/call context) the response is unchanged, preserving default-off
+// parity. The authorizer travels on the raw request context, never in
+// serialized Params.
+func (p *FunctionProvider) filterReturnedOnlyFields(ctx context.Context, nr *model.NormalizedRequest, operation string, response map[string]any, resource string) error {
+	if err := lambdaFilterReturnedOnlyFields(ctx, nr, "lambda", operation, response, nil, resource); err != nil {
+		slog.Error("lambda: returnedOnlyIf response field gate failed",
+			"operation", operation,
+			"function", resource,
+			"err", err,
+		)
+		return model.NewProviderError("InternalError", "Internal server error", 500)
 	}
-	fa := authz.FieldAuthorizerFromContext(nr.Raw.Context())
-	if fa == nil {
-		return true
-	}
-	return fa.AllowsField(ctx, action, resource)
+	return nil
 }
 
 func (p *FunctionProvider) Routes() map[string]provider.HandlerFunc {
@@ -815,9 +821,8 @@ func (p *FunctionProvider) GetFunction(ctx context.Context, nr *model.Normalized
 		"Code":          map[string]any{"Location": ""},
 		"Tags":          tags,
 	}
-	if !p.fieldAllowed(ctx, nr, "lambda:ListTags", cfg.FunctionArn) {
-		delete(resp, "Tags")
-		delete(wire, "Tags")
+	if err := p.filterReturnedOnlyFields(ctx, nr, "GetFunction", resp, cfg.FunctionArn); err != nil {
+		return nil, err
 	}
 	return provider.OK(resp), nil
 }
@@ -833,8 +838,8 @@ func (p *FunctionProvider) GetFunctionConfiguration(ctx context.Context, nr *mod
 	}
 	wire := cfgToWire(cfg)
 	wire["Version"] = resolvedVersion
-	if !p.fieldAllowed(ctx, nr, "lambda:ListTags", cfg.FunctionArn) {
-		delete(wire, "Tags")
+	if err := p.filterReturnedOnlyFields(ctx, nr, "GetFunctionConfiguration", wire, cfg.FunctionArn); err != nil {
+		return nil, err
 	}
 	return provider.OK(wire), nil
 }

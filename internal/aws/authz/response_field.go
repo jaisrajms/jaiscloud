@@ -25,6 +25,11 @@ func AllowsReturnedOnlyField(ctx context.Context, authorizer FieldAuthorizer, ac
 	return authorizer.AllowsField(ctx, action, resource)
 }
 
+// ReturnedOnlyResourceMetaKey is the NormalizedRequest metadata key carrying
+// the primary resource ARN resolved by the enforcement filter. Response-field
+// gates use it when the provider response does not repeat the resolved ARN.
+const ReturnedOnlyResourceMetaKey = "authz_returned_only_resource"
+
 // RequestFieldAuthorizerFromContext returns the FieldAuthorizer attached to a
 // request/call context. It is the request-aware alias of
 // FieldAuthorizerFromContext used by returnedOnlyIf gates.
@@ -32,19 +37,19 @@ func RequestFieldAuthorizerFromContext(ctx context.Context) FieldAuthorizer {
 	return FieldAuthorizerFromContext(ctx)
 }
 
-// RequestFieldAllowed is the request-aware form of AllowsReturnedOnlyField for
-// providers whose authorizer lives on the raw request context (the pattern
-// used by Lambda's fieldAllowed). If no raw request exists, it falls back to
-// ctx; with no authorizer anywhere it returns true.
-func RequestFieldAllowed(ctx context.Context, nr *model.NormalizedRequest, action, resource string) bool {
-	var authorizer FieldAuthorizer
+// RequestFieldAuthorizerForRequest returns the FieldAuthorizer for nr/ctx.
+// Precedence is consistent everywhere in the returnedOnlyIf path: the call
+// context authorizer overrides the raw-request context authorizer, which is
+// used as the fallback (the enforcement filter attaches its authorizer to the
+// raw request context). Nil means enforcement is not active.
+func RequestFieldAuthorizerForRequest(ctx context.Context, nr *model.NormalizedRequest) FieldAuthorizer {
+	if authorizer := RequestFieldAuthorizerFromContext(ctx); authorizer != nil {
+		return authorizer
+	}
 	if nr != nil && nr.Raw != nil {
-		authorizer = FieldAuthorizerFromContext(nr.Raw.Context())
+		return FieldAuthorizerFromContext(nr.Raw.Context())
 	}
-	if authorizer == nil {
-		authorizer = RequestFieldAuthorizerFromContext(ctx)
-	}
-	return AllowsReturnedOnlyField(ctx, authorizer, action, resource)
+	return nil
 }
 
 // ResponseFieldItem describes one response-field instance being evaluated,
@@ -81,6 +86,37 @@ func NewResponseFieldGate(ctx context.Context, service, operation string) (*Resp
 		return nil, fmt.Errorf("returnedOnlyIf gate: load data tables: %w", err)
 	}
 	return NewResponseFieldGateWithData(ctx, tables, service, operation)
+}
+
+// NewResponseFieldGateForRequest builds a gate whose authorizer is resolved
+// with the same precedence as RequestFieldAuthorizerForRequest: call-context
+// authorizer first, raw-request context fallback. Data load errors are
+// returned rather than failing open.
+func NewResponseFieldGateForRequest(ctx context.Context, nr *model.NormalizedRequest, service, operation string) (*ResponseFieldGate, error) {
+	gate, err := NewResponseFieldGate(ctx, service, operation)
+	if err != nil {
+		return nil, err
+	}
+	if authorizer := RequestFieldAuthorizerForRequest(ctx, nr); authorizer != nil {
+		gate.Authorizer = authorizer
+	}
+	return gate, nil
+}
+
+// FilterReturnedOnlyFields applies the returnedOnlyIf gate for one service
+// operation to a response body map and/or headers. It is a no-op when no field
+// authorizer is attached, preserving default-off parity. Gate construction and
+// filtering errors are returned so callers can fail closed.
+func FilterReturnedOnlyFields(ctx context.Context, nr *model.NormalizedRequest, service, operation string, response map[string]any, headers http.Header, resource string) error {
+	if RequestFieldAuthorizerForRequest(ctx, nr) == nil {
+		return nil
+	}
+	gate, err := NewResponseFieldGateForRequest(ctx, nr, service, operation)
+	if err != nil {
+		return err
+	}
+	_, err = gate.Filter(ctx, response, headers, resource)
+	return err
 }
 
 // NewResponseFieldGateWithData builds a gate for an explicit table set (tests
@@ -191,12 +227,25 @@ func (g *ResponseFieldGate) filter(ctx context.Context, response map[string]any,
 		return nil, errors.New("returnedOnlyIf gate: resource resolver is nil")
 	}
 	authorizer := g.effectiveAuthorizer(ctx)
+	// Memoize per (action, resource) for the duration of one filter pass so
+	// fields/items sharing a permission do not repeat policy evaluation.
+	decisions := map[string]bool{}
+	allowAction := func(action, resource string) bool {
+		resource = strings.TrimSpace(resource)
+		key := action + "\x00" + resource
+		if allowed, ok := decisions[key]; ok {
+			return allowed
+		}
+		allowed := AllowsReturnedOnlyField(ctx, authorizer, action, resource)
+		decisions[key] = allowed
+		return allowed
+	}
 	var removed []data.ReturnedOnlyIfField
 	for _, field := range g.Fields() {
 		if field.In == "header" {
 			base := ResponseFieldItem{Field: field, Index: -1, Response: response, Headers: headers}
 			resource := strings.TrimSpace(resourceFor(base))
-			if AllowsReturnedOnlyField(ctx, authorizer, field.Action, resource) {
+			if allowAction(field.Action, resource) {
 				continue
 			}
 			if DeleteResponseHeader(headers, field.WireName) {
@@ -213,8 +262,7 @@ func (g *ResponseFieldGate) filter(ctx context.Context, response map[string]any,
 		}
 		root := ResponseFieldItem{Field: field, Index: -1, Response: response, Headers: headers}
 		allow := func(item ResponseFieldItem) bool {
-			resource := strings.TrimSpace(resourceFor(item))
-			return AllowsReturnedOnlyField(ctx, authorizer, field.Action, resource)
+			return allowAction(field.Action, resourceFor(item))
 		}
 		changed, err := filterPathValue(response, segments, root, allow)
 		if err != nil {

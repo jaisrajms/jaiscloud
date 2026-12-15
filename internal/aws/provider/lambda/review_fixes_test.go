@@ -1,9 +1,12 @@
 package lambda
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"jaiscloud/internal/aws/authz"
@@ -135,5 +138,143 @@ func TestLambdaGetFunctionConfigurationTagsGate(t *testing.T) {
 	}
 	if _, has := plain.Data["Tags"]; !has {
 		t.Fatalf("GetFunctionConfiguration default-off missing Tags: %#v", plain.Data)
+	}
+}
+
+type lambdaFieldAuthorizerFunc func(context.Context, string, string) bool
+
+func (f lambdaFieldAuthorizerFunc) AllowsField(ctx context.Context, action, resource string) bool {
+	return f(ctx, action, resource)
+}
+
+func TestLambdaReturnedOnlyFieldsFromMetadataAndErrorsPreserved(t *testing.T) {
+	ctx := context.Background()
+	p := New(store.NewMemoryResourceStore())
+	if _, err := p.CreateFunction(ctx, lambdaTestNR(map[string]any{
+		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+		"Tags": map[string]any{"env": "prod"},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	fnARN := "arn:aws:lambda:us-east-1:000000000000:function:fn"
+	nrWithAuthorizer := func(authorizer authz.FieldAuthorizer) *model.NormalizedRequest {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/", nil)
+		req = req.WithContext(authz.ContextWithFieldAuthorizer(req.Context(), authorizer))
+		nr := lambdaTestNR(map[string]any{"_function_name": "fn"})
+		nr.Raw = req
+		return nr
+	}
+	deny := lambdaFieldAuthorizerFunc(func(context.Context, string, string) bool { return false })
+	allowListTags := lambdaFieldAuthorizerFunc(func(_ context.Context, action, resource string) bool {
+		return action == "lambda:ListTags" && resource == fnARN
+	})
+
+	deniedGet, err := p.GetFunction(ctx, nrWithAuthorizer(deny))
+	if err != nil {
+		t.Fatalf("denied GetFunction: %v", err)
+	}
+	if _, has := deniedGet.Data["Tags"]; has {
+		t.Fatalf("GetFunction returned top-level Tags without lambda:ListTags: %#v", deniedGet.Data)
+	}
+	cfg, _ := deniedGet.Data["Configuration"].(map[string]any)
+	if _, has := cfg["Tags"]; has || cfg["FunctionName"] != "fn" {
+		t.Fatalf("GetFunction Configuration = %#v", cfg)
+	}
+	deniedCfg, err := p.GetFunctionConfiguration(ctx, nrWithAuthorizer(deny))
+	if err != nil {
+		t.Fatalf("denied GetFunctionConfiguration: %v", err)
+	}
+	if _, has := deniedCfg.Data["Tags"]; has {
+		t.Fatalf("GetFunctionConfiguration returned Tags without lambda:ListTags: %#v", deniedCfg.Data)
+	}
+
+	allowedGet, err := p.GetFunction(ctx, nrWithAuthorizer(allowListTags))
+	if err != nil {
+		t.Fatalf("allowed GetFunction: %v", err)
+	}
+	if _, has := allowedGet.Data["Tags"]; !has {
+		t.Fatalf("GetFunction missing top-level Tags with lambda:ListTags: %#v", allowedGet.Data)
+	}
+	allowedCfgMap, _ := allowedGet.Data["Configuration"].(map[string]any)
+	if _, has := allowedCfgMap["Tags"]; !has {
+		t.Fatalf("GetFunction Configuration missing Tags with lambda:ListTags: %#v", allowedCfgMap)
+	}
+	allowedCfg, err := p.GetFunctionConfiguration(ctx, nrWithAuthorizer(allowListTags))
+	if err != nil {
+		t.Fatalf("allowed GetFunctionConfiguration: %v", err)
+	}
+	if _, has := allowedCfg.Data["Tags"]; !has {
+		t.Fatalf("GetFunctionConfiguration missing Tags with lambda:ListTags: %#v", allowedCfg.Data)
+	}
+
+	// Default-off parity: no authorizer anywhere keeps all Tags.
+	plainGet, err := p.GetFunction(ctx, lambdaTestNR(map[string]any{"_function_name": "fn"}))
+	if err != nil {
+		t.Fatalf("plain GetFunction: %v", err)
+	}
+	if _, has := plainGet.Data["Tags"]; !has {
+		t.Fatalf("GetFunction default-off missing Tags: %#v", plainGet.Data)
+	}
+	plainCfg, err := p.GetFunctionConfiguration(ctx, lambdaTestNR(map[string]any{"_function_name": "fn"}))
+	if err != nil {
+		t.Fatalf("plain GetFunctionConfiguration: %v", err)
+	}
+	if _, has := plainCfg.Data["Tags"]; !has {
+		t.Fatalf("GetFunctionConfiguration default-off missing Tags: %#v", plainCfg.Data)
+	}
+
+	// Existing errors are preserved unchanged; the gate never runs on the
+	// error path.
+	missing := nrWithAuthorizer(deny)
+	missing.Params["_function_name"] = "missing"
+	_, err = p.GetFunction(ctx, missing)
+	var pe *model.ProviderError
+	if !errors.As(err, &pe) || pe.Code != "ResourceNotFoundException" || pe.HTTPStatus != 404 {
+		t.Fatalf("missing GetFunction error = %v", err)
+	}
+}
+
+func TestLambdaReturnedOnlyGateErrorIsGenericAndLogged(t *testing.T) {
+	ctx := context.Background()
+	p := New(store.NewMemoryResourceStore())
+	if _, err := p.CreateFunction(ctx, lambdaTestNR(map[string]any{
+		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+		"Tags": map[string]any{"env": "prod"},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+
+	original := lambdaFilterReturnedOnlyFields
+	lambdaFilterReturnedOnlyFields = func(context.Context, *model.NormalizedRequest, string, string, map[string]any, http.Header, string) error {
+		return errors.New("sensitive-gate-detail")
+	}
+	t.Cleanup(func() { lambdaFilterReturnedOnlyFields = original })
+
+	for _, call := range []struct {
+		name string
+		fn   func(context.Context, *model.NormalizedRequest) (*model.ProviderResponse, error)
+		op   string
+	}{
+		{"GetFunction", p.GetFunction, "GetFunction"},
+		{"GetFunctionConfiguration", p.GetFunctionConfiguration, "GetFunctionConfiguration"},
+	} {
+		_, err := call.fn(ctx, lambdaTestNR(map[string]any{"_function_name": "fn"}))
+		var pe *model.ProviderError
+		if !errors.As(err, &pe) {
+			t.Fatalf("%s error = %v, want ProviderError", call.name, err)
+		}
+		if pe.Code != "InternalError" || pe.HTTPStatus != 500 {
+			t.Fatalf("%s error = %+v", call.name, pe)
+		}
+		if pe.Message != "Internal server error" || strings.Contains(pe.Message, "sensitive-gate-detail") {
+			t.Fatalf("%s leaked internal gate detail: %q", call.name, pe.Message)
+		}
+	}
+	if !strings.Contains(logs.String(), "sensitive-gate-detail") {
+		t.Fatalf("gate detail was not logged: %s", logs.String())
 	}
 }

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
 	awsarn "jaiscloud/internal/aws/arn"
+	"jaiscloud/internal/aws/authz"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -1358,11 +1360,22 @@ func (p *SecretProvider) BatchGetSecretValue(ctx context.Context, nr *model.Norm
 	if errs == nil {
 		errs = []map[string]any{}
 	}
-	return provider.OK(map[string]any{
+	data := map[string]any{
 		"SecretValues": secretValues,
 		"Errors":       errs,
-	}), nil
+	}
+	if err := secretFilterReturnedOnlyFields(ctx, nr, "secretsmanager", "BatchGetSecretValue", data, nil, ""); err != nil {
+		slog.Error("secretsmanager: returnedOnlyIf response field gate failed",
+			"operation", "BatchGetSecretValue",
+			"err", err,
+		)
+		return nil, model.NewProviderError("InternalServiceError", "Internal Service Error", 500)
+	}
+	return provider.OK(data), nil
 }
+
+// indirected for fail-closed provider tests.
+var secretFilterReturnedOnlyFields = authz.FilterReturnedOnlyFields
 
 func appendSecretBatchError(errs []map[string]any, secretID string, err error) []map[string]any {
 	var pe *model.ProviderError

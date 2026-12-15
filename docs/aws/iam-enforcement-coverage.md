@@ -21,7 +21,7 @@ Sources:
   - uncovered: 0
 - Covered inventory operations: 1259/1259
 - Known-unmapped operations recorded in `known-unmapped.json` (registry-wide, including operations outside the inventory): 82
-- Returned-only response field metadata in `iam-returned-only-if.json`: 13 fields across 5 operations (provider enforcement per service deferred to IAM24/W7.4; see `docs/aws/iam-enforcement.md`)
+- Returned-only response field metadata in `iam-returned-only-if.json`: 13 fields across 5 operations (enforced through `authz.ResponseFieldGate` in provider/adapter response paths; see `docs/aws/iam-enforcement.md`)
 
 Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation built-in mappings do not resolve to the exact catalog action/resource, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.
 

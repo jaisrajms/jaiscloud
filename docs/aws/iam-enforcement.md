@@ -564,18 +564,19 @@ EventBridge scheduled-rule path is covered by `events:PutRule`.
 
 Lambda `GetFunction` and `GetFunctionConfiguration` gate `Tags` on
 `lambda:ListTags` on the function ARN (`GetFunction`'s top-level and nested
-configuration `Tags`, and `GetFunctionConfiguration`'s `Tags`). The generated
-`iam-returned-only-if.json` table now records this metadata (`Tags` and
-`Configuration.Tags` → `lambda:ListTags`, with source/evidence), alongside S3
-object-lock/tagging headers and Secrets Manager `BatchGetSecretValue` per-secret
-secret fields (S3 event-hold headers are not modelled and are absent from the
-metadata); the existing provider-side Lambda gate remains a
-hardcoded `lambda:ListTags` field check backed by the request-context field
-authorizer (never serialized into request parameters) and is compatible with
-the shared `authz.ResponseFieldGate` helper. With enforcement off, or for the
-root stand-in, tags are returned unchanged. Other Lambda response shapes are
-unchanged. Per-service provider enforcement from the metadata for other
-data/sweep services is deferred to IAM24 (W7.4).
+configuration `Tags`, and `GetFunctionConfiguration`'s `Tags`). All provider
+and adapter response-field enforcement is driven by the generated
+`iam-returned-only-if.json` metadata through `authz.ResponseFieldGate` (S3 event-hold headers are not modelled and are excluded from the metadata); the
+field authorizer travels on the raw request context (never serialized into
+request parameters) and the resolved request resource is attached by the
+enforcement filter for path-shaped services. Authorizer precedence is uniform
+across the helper and gate: a call-context authorizer overrides the raw-request
+context authorizer fallback. With enforcement off, or for the root stand-in,
+fields are returned unchanged. Explicit policy denies remove the field while
+the enclosing request still succeeds. Gate loading/evaluation errors fail
+closed: Lambda logs the detail and returns a generic `InternalError` 500
+`Internal server error` envelope without exposing internal error text. Other
+Lambda response shapes and provider errors are unchanged.
 
 ### Resource-policy providers wired for control services
 
@@ -1273,10 +1274,7 @@ names an account.
   only for origin/internal traffic; explicit service-call authorization runs
   before the registry dispatch.
 
-Known gaps in this wave: `returnedOnlyIf` metadata is generated and a shared
-response-field gate helper is available, but provider enforcement beyond the
-existing Lambda/S3 gates is not implemented for data/sweep services (deferred
-to IAM24/W7.4); DynamoDB PartiQL and fine-grained
+Known gaps in this wave: DynamoDB PartiQL and fine-grained
 `dynamodb:LeadingKeys` condition extraction are partial; SSM document
 resource policies are not implemented; Kinesis provider full mode (`NewFull`, backed by kinesis-mock)
 proxies stream state to the external backend, while its local resource-policy
@@ -1338,8 +1336,13 @@ resource policies supplied by the S3 provider:
 - **Anonymous requests.** Unsigned S3 requests are evaluated as the anonymous
   principal rather than rejected before authorization. A public bucket policy
   or public ACL admits them; otherwise the request is denied with the S3 XML
-  `AccessDenied` envelope. When enforcement is disabled anonymous S3 behavior
-  is unchanged.
+  `AccessDenied` envelope. Returned-only response fields use the same
+  resource-policy evaluation for anonymous callers: a public policy granting
+  only `s3:GetObject` still strips object-lock headers and
+  `x-amz-tagging-count`, while an explicit grant of the companion action
+  (`s3:GetObjectRetention`, `s3:GetObjectLegalHold` or `s3:GetObjectTagging`)
+  includes that field. When enforcement is disabled anonymous S3 behavior is
+  unchanged.
 - **Action/resource fidelity.** Bucket, object, version, multipart, copy-source
   and companion actions are resolved from the request: `CreateMultipartUpload`,
   `UploadPart` and `CompleteMultipartUpload` authorize as `s3:PutObject`,
@@ -1352,11 +1355,18 @@ resource policies supplied by the S3 provider:
   actions/condition keys. Presigned URLs and presigned POST forms authorize the
   credential carried by the request (including session tokens), never the
   bucket owner.
-- **Object-lock response headers.** `HeadObject`/`GetObject` return
+- **Returned-only response headers.** `HeadObject`/`GetObject` return
   `x-amz-object-lock-mode` and `x-amz-object-lock-retain-until-date` only when
-  the caller is additionally authorized for `s3:GetObjectRetention`, and
-  `x-amz-object-lock-legal-hold` only with `s3:GetObjectLegalHold`
-  (`returnedOnlyIf`-style response gating).
+  the caller is authorized for `s3:GetObjectRetention`,
+  `x-amz-object-lock-legal-hold` only with `s3:GetObjectLegalHold`, and
+  `x-amz-tagging-count` only with `s3:GetObjectTagging`. Gating is driven by
+  the generated `returnedOnlyIf` metadata; denied headers are stripped, and
+  metadata load/evaluation errors or an unresolvable object resource fail
+  closed by stripping every metadata-gated header while preserving the rest of
+  the S3 response. S3 event-hold headers (`ObjectLockEventHold*`) are not
+  modelled by the provider or AWS object model and are excluded from the
+  returnedOnlyIf metadata. Soft mode logs the would-be field denial and keeps
+  the fields, consistent with soft-mode request semantics.
 - **SSE-KMS forwarding.** For SSE-KMS writes (`PutObject`, browser POST,
   `CreateMultipartUpload`, `CopyObject` destination, and bucket default SSE-KMS
   encryption) the filter evaluates `kms:GenerateDataKey`; for KMS-encrypted
@@ -1612,11 +1622,25 @@ The IAM12 sweep covers every service registered in
   `x-amz-tagging-count` headers, Secrets Manager `BatchGetSecretValue` secret
   values with per-secret `ARN` resource paths; S3 event-hold headers are not
   modelled and are excluded), with checksums and loader/offline validation.
-  Existing provider gates remain Lambda configuration `Tags`
-  (`lambda:ListTags`), S3 object-lock retention/legal-hold response headers,
-  and the per-secret `secretsmanager:GetSecretValue` check in
-  `BatchGetSecretValue`. Applying response-field gates for the remaining
-  data/sweep services is deferred to IAM24 (W7.4).
+  Every current entry is enforced on the response
+  path through `authz.ResponseFieldGate`: Lambda
+  `GetFunction`/`GetFunctionConfiguration` `Tags` (`lambda:ListTags`), S3
+  `GetObject`/`HeadObject` `x-amz-object-lock-mode`,
+  `x-amz-object-lock-retain-until-date`, `x-amz-object-lock-legal-hold` and
+  `x-amz-tagging-count`
+  (`s3:GetObjectRetention`/`s3:GetObjectLegalHold`/`s3:GetObjectTagging`), and
+  `secretsmanager:BatchGetSecretValue` `SecretValues[].SecretString` /
+  `SecretBinary` (`secretsmanager:GetSecretValue` per item `ARN`) alongside the
+  existing per-secret authorization error entries. Gate decisions are memoized
+  per `(action, resource)` within one response pass. Denied fields are omitted
+  without changing response serialization or provider errors. Fail-closed
+  behavior differs by service shape: Lambda returns a generic `InternalError`
+  500 envelope and logs the detail; Secrets Manager returns a protocol-correct
+  `InternalServiceError` 500 JSON envelope and logs the detail; S3 strips all
+  metadata-gated headers. In soft mode the field denial is logged and the field
+  is kept: Lambda tags and S3 headers remain, and `BatchGetSecretValue`
+  returns full secret values (never a metadata-only item without a value or
+  `Errors` entry). With flags off responses are byte-for-byte unchanged.
 
 ### Tag lookups and deferred gaps
 
@@ -1705,10 +1729,11 @@ Known gaps left for later waves:
   grant creation is not modelled; only stored/seeded per-resource policies are
   readable/deletable through `ResourceArn`.
 - HTTP/WebSocket API Gateway management (`/apis`), many extended RDS/Redshift/Glue
-  resource types, SES v2, EC2 resources not served by the provider, and
-  provider-side returned-only field filtering beyond the existing Lambda/S3
-  gates (and per-secret BatchGetSecretValue checks) remains deferred to IAM24
-  (W7.4), though the metadata and reusable gate helper are now generated.
+  resource types, SES v2 and EC2 resources not served by the provider remain
+  unserved. Returned-only response field gating is implemented for all
+  operations present in `iam-returned-only-if.json` (Lambda, S3 and Secrets
+  Manager); services with no generated metadata currently have no
+  returned-only response members to gate.
 
 ## Deployer seed
 
@@ -1903,14 +1928,20 @@ not be read as covering them:
   tag lookups). Resource Groups Tagging's store is separate from service
   stores: it feeds generic cross-service `aws:ResourceTag/*` lookups but
   tagging writes are not synced into service tag APIs.
-- **Returned-only response field filtering** is implemented for Lambda
-  function/configuration `Tags` (`lambda:ListTags`), S3 object-lock
-  retention/legal-hold response headers and `x-amz-tagging-count`, and the
-  per-secret `secretsmanager:GetSecretValue` check in `BatchGetSecretValue`.
-  `iam-returned-only-if.json` now carries the generated metadata and
-  `authz.ResponseFieldGate` supplies a reusable body/header gate helper, but
-  applying it to the remaining data-service and sweep-service providers is
-  deferred to IAM24 (W7.4).
+- **Returned-only response field filtering** is implemented through
+  `authz.ResponseFieldGate` and the generated `iam-returned-only-if.json`
+  metadata for every currently covered operation: Lambda
+  function/configuration `Tags` (`lambda:ListTags`), S3 `GetObject`/`HeadObject`
+  object-lock retention/legal-hold headers and `x-amz-tagging-count`
+  (`s3:GetObjectRetention`/`s3:GetObjectLegalHold`/`s3:GetObjectTagging`), and
+  Secrets Manager `BatchGetSecretValue` per-secret `SecretString`/`SecretBinary`
+  fields (`secretsmanager:GetSecretValue` on each item `ARN`) while preserving
+  per-secret error entries. Gate/resource lookup failures fail closed by
+  removing the field for S3 or returning a logged generic 500 provider error
+  envelope for Lambda/Secrets Manager; anonymous S3 field checks use the same
+  resource-policy evaluation as request authorization; soft mode logs field
+  denials and keeps fields. S3 event-hold headers are not modelled and are
+  absent from the metadata; default-off behavior is unchanged.
 - **Condition/resource-resolution limitations:** API Gateway stored
   `apigateway:Resource/*` keys cover RestApi (`ApiName`, `EndpointType`,
   `DisableExecuteApiEndpoint`, `SecurityPolicy`), Method (`ApiKeyRequired`,
