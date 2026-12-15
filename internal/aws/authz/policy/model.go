@@ -135,6 +135,27 @@ func ParsePolicy(raw string, identity PolicyIdentity) (Policy, error) {
 	return Policy{Identity: identity, Document: doc, Raw: raw}, nil
 }
 
+// ValidateResourcePolicyDocument checks that raw is a syntactically valid IAM
+// resource-based policy document. Statements may omit Resource because some
+// resource policies (for example ECR repository policies) scope to the
+// resource that carries the policy, and an empty Statement array is allowed.
+// Malformed JSON, unknown fields and invalid statement shapes are rejected.
+func ValidateResourcePolicyDocument(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("policy document is empty")
+	}
+	pol, err := ParsePolicy(raw, PolicyIdentity{Kind: PolicyKindResource})
+	if err != nil {
+		return err
+	}
+	for i, stmt := range pol.Document.Statement {
+		if stmt.Principal == nil && stmt.NotPrincipal == nil {
+			return fmt.Errorf("Statement[%d]: resource policy statements require Principal or NotPrincipal", i)
+		}
+	}
+	return nil
+}
+
 // ValidateDocumentForKind enforces policy-kind grammar rules that differ
 // between identity-based policies and resource-based/trust policies. Identity
 // policies (managed, inline, session, permissions boundary, SCP) must not carry

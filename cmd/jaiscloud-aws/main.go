@@ -673,6 +673,12 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 		if app.EMRP != nil {
 			resourcePolicies.RegisterNamespace("elasticmapreduce", app.EMRP)
 		}
+		if app.BackupP != nil {
+			resourcePolicies.RegisterNamespace("backup", app.BackupP)
+		}
+		if app.ACMPCAP != nil {
+			resourcePolicies.RegisterNamespace("acm-pca", app.ACMPCAP)
+		}
 		for ns, lookup := range app.AuthzTagProviders {
 			resourcePolicies.RegisterNamespace(ns, lookup)
 		}
@@ -794,6 +800,8 @@ type AppContext struct {
 	EMRP           *emrprovider.EMRProvider
 	EMRCP          *emrcontainersprovider.EMRContainersProvider
 	EKSP           *eksprovider.EKSProvider
+	BackupP        *backupprovider.Provider
+	ACMPCAP        *acmpcaprovider.Provider
 	RDSP           *rdsprovider.RelationalProvider
 	CacheP         *cacheprovider.CacheProvider
 	DNSP           *dns.DNSProvider
@@ -1220,7 +1228,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(logsProvider).
 		Register(sesP).
 		Register(firehoseP)
-	dnsP, rdsP, cacheP, eksP, elbv2P, statelessAuthz := registerStatelessProviders(registry, s.resources)
+	dnsP, rdsP, cacheP, eksP, elbv2P, backupP, acmpcaP, statelessAuthz := registerStatelessProviders(registry, s.resources)
 	// Route53 validates a VPC association against EC2, as AWS does.
 	dnsP.SetVPCValidator(computeP.VPCExists)
 
@@ -1328,6 +1336,8 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		EMRP:              emrP,
 		EMRCP:             emrcP,
 		EKSP:              eksP,
+		BackupP:           backupP,
+		ACMPCAP:           acmpcaP,
 		RDSP:              rdsP,
 		CacheP:            cacheP,
 		DNSP:              dnsP,
@@ -1357,7 +1367,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 // Invariant: every provider listed here must have a New(store.ResourceStore)
 // constructor and must NOT require any post-construction Set* calls. If a provider
 // grows cross-service dependencies, move it into buildRegistry with explicit wiring.
-func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, authzLookups map[string]any) {
+func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, backupP *backupprovider.Provider, acmpcaP *acmpcaprovider.Provider, authzLookups map[string]any) {
 	dnsP = dns.New(res)
 	rdsP = rdsprovider.New(res)
 	cacheP = cacheprovider.New(res)
@@ -1366,13 +1376,13 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore)
 	cognitoP := cognitoprovider.New(res)
 	cognitoIdentityP := cognitoidentityprovider.New(res)
 	acmP := acmprovider.New(res)
-	acmpcaP := acmpcaprovider.New(res)
+	acmpcaP = acmpcaprovider.New(res)
 	cloudfrontP := cloudfrontprovider.New(res)
 	athenaP := athenaprovider.New(res)
 	redshiftP := redshiftprovider.New(res)
 	redshiftServerlessP := redshiftserverlessprovider.New(res)
 	redshiftDataP := redshiftdataprovider.New(res)
-	backupP := backupprovider.New(res)
+	backupP = backupprovider.New(res)
 	configP := awsconfigprovider.New(res)
 	resourceGroupsP := resourcegroupsprovider.New(res)
 	taggingP := taggingprovider.New(res)

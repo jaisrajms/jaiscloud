@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	authzpolicy "jaiscloud/internal/aws/authz/policy"
 	ecrstore "jaiscloud/internal/aws/store/ecr"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
@@ -704,6 +705,9 @@ func (p *Provider) GetLifecyclePolicyPreview(ctx context.Context, nr *model.Norm
 func (p *Provider) PutRepositoryPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	repoName, _ := nr.Params["repositoryName"].(string)
 	policyText, _ := nr.Params["policyText"].(string)
+	if err := authzpolicy.ValidateResourcePolicyDocument(policyText); err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterException", Message: "Invalid repository policy: " + err.Error(), HTTPStatus: 400}
+	}
 
 	if err := p.store.PutRepositoryPolicy(nr.AccountID, repoName, policyText); err != nil {
 		return nil, storeErrToProvider(err)
@@ -897,7 +901,10 @@ func (p *Provider) DeletePullThroughCacheRule(ctx context.Context, nr *model.Nor
 
 func (p *Provider) PutRegistryPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	policy, _ := nr.Params["policyText"].(string)
-	p.store.PutRegistryPolicy(policy)
+	if err := authzpolicy.ValidateResourcePolicyDocument(policy); err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterException", Message: "Invalid registry policy: " + err.Error(), HTTPStatus: 400}
+	}
+	p.store.PutRegistryPolicyFor(nr.AccountID, nr.Region, policy)
 	return provider.OK(map[string]any{
 		"registryId": nr.AccountID,
 		"policyText": policy,
@@ -905,7 +912,7 @@ func (p *Provider) PutRegistryPolicy(ctx context.Context, nr *model.NormalizedRe
 }
 
 func (p *Provider) GetRegistryPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	policy, err := p.store.GetRegistryPolicy()
+	policy, err := p.store.GetRegistryPolicyFor(nr.AccountID, nr.Region)
 	if err != nil {
 		return nil, storeErrToProvider(err)
 	}
@@ -916,7 +923,7 @@ func (p *Provider) GetRegistryPolicy(ctx context.Context, nr *model.NormalizedRe
 }
 
 func (p *Provider) DeleteRegistryPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	p.store.DeleteRegistryPolicy()
+	p.store.DeleteRegistryPolicyFor(nr.AccountID, nr.Region)
 	return provider.OK(map[string]any{"registryId": nr.AccountID}), nil
 }
 

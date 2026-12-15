@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"jaiscloud/internal/aws/arn"
+	authzpolicy "jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -657,8 +658,8 @@ func (p *Provider) PutPolicy(ctx context.Context, nr *model.NormalizedRequest) (
 		return nil, err
 	}
 	policy := str(nr.Params, "Policy")
-	if policy == "" || !json.Valid([]byte(policy)) {
-		return nil, caErr("InvalidPolicyException", "Policy must be valid JSON", http.StatusBadRequest)
+	if err := authzpolicy.ValidateResourcePolicyDocument(policy); err != nil {
+		return nil, caErr("InvalidPolicyException", "Policy is not a valid policy document: "+err.Error(), http.StatusBadRequest)
 	}
 	ca.Policy = policy
 	if err := p.saveCA(ctx, nr, ca); err != nil {

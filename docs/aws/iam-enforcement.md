@@ -46,7 +46,9 @@ policies, PassRole checks, the enforcement filter, S3 bucket
 policy/ACL/object/version/multipart/SSE-KMS authorization, cross-account
 resource-policy evaluation, and in-process service-to-service authorization are
 implemented. Resource-policy providers are registered in one shared registry
-covering S3, SQS, SNS, KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda,
+covering S3 buckets and access points, ECR repository/registry policies, AWS
+Backup vaults, ACM Private CA certificate authorities, Glue Data Catalog
+policies, SQS, SNS, KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda,
 EventBridge and CloudWatch Logs (service-principal policies).
 
 - With the flags disabled, every request is served exactly as before.
@@ -550,9 +552,10 @@ shapes are unchanged.
   (`ResourceARN` buses, default/custom buses, cross-account evaluation).
 
 The filter's shared resource-policy registry is wired at startup with the KMS,
-Lambda, EventBridge, S3, SQS, SNS, DynamoDB, Kinesis, Secrets Manager, SSM
-Parameter Store and CloudWatch Logs providers. CloudWatch Logs account-level
-resource policies (`PutResourcePolicy`) are supplied for AWS service-principal
+Lambda, EventBridge, S3, ECR, Glue, Backup, ACM PCA, SQS, SNS, DynamoDB,
+Kinesis, Secrets Manager, SSM Parameter Store and CloudWatch Logs providers.
+CloudWatch Logs account-level resource policies (`PutResourcePolicy`) are
+supplied for AWS service-principal
 calls; IAM user/role/cross-account requests are not authorized by account-level
 Logs policies (matching AWS). Logs destination cross-account policies are not
 modelled because the provider does not serve `PutDestination`; CloudWatch and
@@ -565,6 +568,50 @@ IAM roles and users when the request carries no boundary member. CloudWatch,
 Step Functions, Lake Formation, Config, SES, EKS, execute-api, EMR Containers,
 CloudFormation, S3 Control access points and other provider tag lookups not
 listed below still fail closed for positive tag conditions.
+
+### Stored-policy providers (IAM15)
+
+Policies already stored and served by the emulator are evaluated through the
+same `authz.ResourcePolicyRegistry`, request filter and principal/service
+matching rules as the earlier resource-policy providers. All providers read
+their store on every lookup so policy updates and deletions are visible
+immediately, and lookup/parse errors fail closed.
+
+- **ECR:** `SetRepositoryPolicy` repository policies and `PutRegistryPolicy`
+  registry policies are both supplied for repository ARNs. Registry policies
+  are scoped to the registry account and region in the resource ARN, persist in
+  the ECR snapshot, and are loaded before authorization even on a fresh server.
+  Legacy unscoped snapshots recover the account/region from the loading
+  state's scope or a unique repository ARN in the snapshot; only when neither
+  identifies a scope does the policy fall back to the documented default
+  account/region. Policy writes are validated (`InvalidParameterException` on
+  malformed JSON or invalid statements).
+- **S3 access points:** `PutAccessPointPolicy` validates the policy document
+  (`MalformedPolicy`) and rejects public policy grants with `AccessDenied` when
+  the access point's public access block has `BlockPublicPolicy` enabled
+  (default true). Evaluation filters public Allow statements for non-owner
+  callers when `RestrictPublicBuckets` or `IgnorePublicAcls` is enabled. The
+  stored policy is supplied for access-point ARNs in the ARN's account/region;
+  access-point object ARNs evaluate both the access-point policy and the
+  underlying bucket policy/ACLs (including explicit denies from either).
+  Malformed legacy stored policies fail closed for access points (bucket
+  policies keep their legacy tolerate-malformed behavior).
+- **AWS Backup:** vault access policies (`PutBackupVaultAccessPolicy`) require
+  a non-empty, valid `Policy` (`MissingParameterValueException` when missing,
+  `InvalidParameterValueException` when empty or malformed; an existing policy
+  is preserved) and are resolved for `backup-vault:<name>` ARNs in the ARN's
+  account/region.
+- **ACM Private CA:** CA policies (`PutPolicy`) are validated
+  (`InvalidPolicyException`) and resolved by CA ARN; `PutPolicy`/`GetPolicy`/
+  `DeletePolicy` now resolve the CA ARN from `ResourceArn` so CA policy
+  evaluation applies to those calls and to CA operations.
+- **Glue Data Catalog:** `PutResourcePolicy` validates `PolicyInJson`
+  (`InvalidInput`, encoded as AWS `InvalidInputException`) and the
+  account/region catalog policy applies only to Data Catalog resources
+  (`catalog`, `catalog/<name>`, `database/*`,
+  `table/*`, `userDefinedFunction/*`, `connection/*`), never to jobs, crawlers
+  or other Glue resources. `GetResourcePolicy`/`PutResourcePolicy`/
+  `DeleteResourcePolicy` resolve the account catalog ARN.
 
 ## Status
 
@@ -599,11 +646,14 @@ Gateway. EKS, execute-api, SES, EMR Containers, Config, Resource Groups
 Tagging, Lake Formation and CloudFormation lack provider tag lookups and fail
 closed for positive tag conditions (the shared resource-policy/tag registry also
 covers S3, SQS, SNS, DynamoDB, Kinesis, Secrets Manager, SSM, KMS, Lambda,
-EventBridge and CloudWatch Logs from earlier waves). The shared resource-policy registry covers S3, SQS, SNS,
-KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda, EventBridge and
-CloudWatch Logs (service-principal policies), with cross-account/account-root
-delegation semantics and expanded in-process service-call propagation; the SCP
-hook is an explicitly logged no-op because Organizations is out of scope. Real
+EventBridge and CloudWatch Logs from earlier waves). The shared resource-policy
+registry covers S3 buckets and access points, ECR repository/registry policies,
+AWS Backup vaults, ACM Private CA certificate authorities, Glue Data Catalog
+policies, SQS, SNS, KMS, Secrets Manager, SSM, DynamoDB, Kinesis, Lambda,
+EventBridge and CloudWatch Logs (service-principal policies), with
+cross-account/account-root delegation semantics and expanded in-process
+service-call propagation; the SCP hook is an explicitly logged no-op because
+Organizations is out of scope. Real
 AWS documentation and SDK wire behavior are authoritative where service
 behavior or error shapes are specified.
 
@@ -877,16 +927,19 @@ names an account.
   boundary/session denies). KMS keys always require a key-policy/grant allow
   in addition to same-account identity rules, and cross-account key grants
   follow the both-sides rule or a direct grant.
-- **Resource-policy providers**: S3 bucket policies and ACLs (plus bucket/object
-  ownership), SQS queue policies, SNS topic policies, DynamoDB table/index/
-  stream policies, Kinesis stream policies, Secrets Manager secret policies,
-  SSM parameter policies, KMS key policies and grants, Lambda function
-  policies (`AddPermission`), EventBridge bus policies (`PutPermission`,
-  including an AWS default-bus policy that lets same-account AWS services put
-  events without a stored policy while still requiring explicit stored policies
-  to be replaced/denied) and CloudWatch Logs policies (validated, scoped by
-  account/region and optional `policyScope=RESOURCE`/`resourceArn`, applied to
-  matching resources for AWS service principals only).
+- **Resource-policy providers**: S3 bucket policies/ACLs (plus bucket/object
+  ownership) and access point policies, ECR repository/registry policies,
+  AWS Backup vault access policies, ACM Private CA certificate authority
+  policies, Glue Data Catalog resource policies, SQS queue policies, SNS topic
+  policies, DynamoDB table/index/stream policies, Kinesis stream policies,
+  Secrets Manager secret policies, SSM parameter policies, KMS key policies
+  and grants, Lambda function policies (`AddPermission`), EventBridge bus
+  policies (`PutPermission`, including an AWS default-bus policy that lets
+  same-account AWS services put events without a stored policy while still
+  requiring explicit stored policies to be replaced/denied) and CloudWatch
+  Logs policies (validated, scoped by account/region and optional
+  `policyScope=RESOURCE`/`resourceArn`, applied to matching resources for AWS
+  service principals only).
 - **Resource tags**: the providers listed above also supply resource tags where
   modelled; S3 Control access-point, CloudWatch and Step Functions tag lookups
   remain documented gaps and fail closed.
@@ -1220,11 +1273,20 @@ Known gaps left for later waves:
   resource IDs outside the recognized prefix map fall back to `*`; legacy RDS
   DB security groups are not fabricated from VPC security group IDs.
 - Only the services whose providers model resource-based policies
-  (S3/SQS/SNS/KMS/Secrets Manager/SSM/DynamoDB/Kinesis/Lambda/EventBridge/Logs)
-  evaluate stored resource policies. Swept services without a resource-policy
-  provider still require both an identity-based allow and a resource-based
-  allow for cross-account requests, so they fail closed cross-account because
-  no resource-policy allow can be obtained.
+  (S3/S3 access points/SQS/SNS/KMS/Secrets Manager/SSM/DynamoDB/Kinesis/Lambda/
+  EventBridge/Logs/ECR/Backup/ACM PCA/Glue Data Catalog) evaluate stored
+  resource policies. Swept services without a resource-policy provider still
+  require both an identity-based allow and a resource-based allow for
+  cross-account requests, so they fail closed cross-account because no
+  resource-policy allow can be obtained. S3 data-plane requests routed through
+  access point aliases are not modelled (access-point object ARN policy
+  composition is implemented at the provider/evaluator layer), ECR
+  registry-level CRUD operations without a resource type resolve to `*`, and
+  Glue Data Catalog policy evaluation does not make cross-account provider
+  reads return the owner account's catalog data. Glue per-resource policies
+  cannot be created through the public `PutResourcePolicy` API because RAM
+  grant creation is not modelled; only stored/seeded per-resource policies are
+  readable/deletable through `ResourceArn`.
 - HTTP/WebSocket API Gateway management (`/apis`), many extended RDS/Redshift/Glue
   resource types, SES v2, EC2 resources not served by the provider, and
   returned-only field filtering beyond the existing Lambda/S3 gates remain
@@ -1384,13 +1446,17 @@ not be read as covering them:
   configured OIDC issuer/JWKS verification and rejects unsigned SAML
   assertions; it is not a general JWT/OIDC/SAML federation implementation
   beyond existing STS behavior.
-- **Resource-policy providers exist only for S3, SQS, SNS, KMS, Secrets
-  Manager, SSM Parameter Store, DynamoDB, Kinesis, Lambda, EventBridge and
-  CloudWatch Logs (service-principal account policies for Logs).** Other swept
-  services are authorized by identity-based policies for same-account requests;
-  stored resource policies on services not modelled are ignored, and
-  cross-account requests to those services fail closed because the evaluator
-  requires both an identity-based allow and a resource-based allow.
+- **Resource-policy providers exist for S3 buckets and access points, ECR
+  repository/registry policies, AWS Backup vaults, ACM Private CA certificate
+  authorities, Glue Data Catalog policies, SQS, SNS, KMS, Secrets Manager, SSM
+  Parameter Store, DynamoDB, Kinesis, Lambda, EventBridge and CloudWatch Logs
+  (service-principal account policies for Logs).** Other swept services are
+  authorized by identity-based policies for same-account requests; stored
+  resource policies on services not modelled are ignored, and cross-account
+  requests to those services fail closed because the evaluator requires both
+  an identity-based allow and a resource-based allow. S3 data-plane access
+  point routing, Glue cross-account catalog data reads and ECR registry
+  policy conditions outside repository/registry ARNs remain deferred.
 - **Resource tag lookup gaps:** CloudWatch alarms/dashboards/metric streams,
   Step Functions, IAM, Lake Formation, S3 Control access points, Config, SES,
   EKS, execute-api, EMR Containers, CloudFormation, redshift-data and

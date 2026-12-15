@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	authzpolicy "jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -304,7 +306,17 @@ func (p *Provider) PutBackupVaultAccessPolicy(ctx context.Context, nr *model.Nor
 	if err := p.getJSON(ctx, nr.AccountID, nr.Region, rtVault, name, &v); err != nil {
 		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "Backup vault not found", HTTPStatus: http.StatusBadRequest}
 	}
-	policy := strParam(nr.Params, "Policy")
+	rawPolicy, present := nr.Params["Policy"]
+	if !present || rawPolicy == nil {
+		return nil, &model.ProviderError{Code: "MissingParameterValueException", Message: "Policy is required", HTTPStatus: http.StatusBadRequest}
+	}
+	policy, isString := rawPolicy.(string)
+	if !isString || strings.TrimSpace(policy) == "" {
+		return nil, &model.ProviderError{Code: "InvalidParameterValueException", Message: "Policy must be a non-empty resource policy document", HTTPStatus: http.StatusBadRequest}
+	}
+	if err := authzpolicy.ValidateResourcePolicyDocument(policy); err != nil {
+		return nil, &model.ProviderError{Code: "InvalidParameterValueException", Message: "Policy is not a valid resource policy document: " + err.Error(), HTTPStatus: http.StatusBadRequest}
+	}
 	if err := p.putJSON(ctx, nr.AccountID, nr.Region, rtVaultPolicy, name, map[string]any{"Policy": policy}); err != nil {
 		return nil, err
 	}

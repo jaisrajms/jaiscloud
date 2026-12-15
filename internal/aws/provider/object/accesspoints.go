@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	authzpolicy "jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -58,6 +60,144 @@ func apNameFromKey(key string) string {
 
 func apErr(code, msg string, status int) error {
 	return model.NewProviderError(code, msg, status)
+}
+
+// validateAccessPointPolicy validates an access point policy document before
+// storing it. It reuses the shared resource-policy validator and, like a
+// bucket policy, requires Resource or NotResource on each statement.
+func validateAccessPointPolicy(raw string) error {
+	if err := authzpolicy.ValidateResourcePolicyDocument(raw); err != nil {
+		return err
+	}
+	pol, err := authzpolicy.ParsePolicy(raw, authzpolicy.PolicyIdentity{
+		Kind: authzpolicy.PolicyKindResource,
+		Name: "access-point-policy",
+	})
+	if err != nil {
+		return err
+	}
+	for i, stmt := range pol.Document.Statement {
+		if len(stmt.Resource) == 0 && len(stmt.NotResource) == 0 {
+			return fmt.Errorf("Statement[%d]: access point policy statements require Resource or NotResource", i)
+		}
+	}
+	return nil
+}
+
+// parseS3AccessPointARN extracts the owning account, region and access point
+// name from a regional S3 access point ARN (or an access point object ARN
+// below it). Bucket ARNs have no account/region and do not match.
+func parseS3AccessPointARN(resourceARN string) (account, region, name string, ok bool) {
+	if !strings.HasPrefix(resourceARN, "arn:") {
+		return "", "", "", false
+	}
+	parts := strings.SplitN(resourceARN, ":", 6)
+	if len(parts) != 6 || !strings.EqualFold(parts[2], "s3") {
+		return "", "", "", false
+	}
+	account, region = parts[4], parts[3]
+	if account == "" || region == "" || strings.Contains(account, "*") || strings.Contains(region, "*") {
+		return "", "", "", false
+	}
+	resource := parts[5]
+	if !strings.HasPrefix(resource, "accesspoint/") {
+		return "", "", "", false
+	}
+	name = strings.TrimPrefix(resource, "accesspoint/")
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		name = name[:i]
+	}
+	if name == "" || strings.Contains(name, "*") {
+		return "", "", "", false
+	}
+	return account, region, name, true
+}
+
+// s3AccessPointObjectKey returns the object key of an access point object ARN
+// (arn:<partition>:s3:<region>:<account>:accesspoint/<name>/object/<key>).
+func s3AccessPointObjectKey(resourceARN string) (string, bool) {
+	if !strings.HasPrefix(resourceARN, "arn:") {
+		return "", false
+	}
+	parts := strings.SplitN(resourceARN, ":", 6)
+	if len(parts) != 6 || !strings.EqualFold(parts[2], "s3") {
+		return "", false
+	}
+	resource := parts[5]
+	if !strings.HasPrefix(resource, "accesspoint/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(resource, "accesspoint/")
+	slash := strings.IndexByte(rest, '/')
+	if slash < 0 {
+		return "", false
+	}
+	tail := rest[slash+1:]
+	if !strings.HasPrefix(tail, "object/") {
+		return "", false
+	}
+	key := strings.TrimPrefix(tail, "object/")
+	if key == "" {
+		return "", false
+	}
+	return key, true
+}
+
+// storedAccessPoint reads one access point from its account/region store.
+// Missing access points return found=false with no error; store and stored-JSON
+// errors propagate so authorization fails closed.
+func (p *ObjectProvider) storedAccessPoint(ctx context.Context, account, region, name string) (accessPoint, bool, error) {
+	if p == nil || p.resources == nil {
+		return accessPoint{}, false, nil
+	}
+	entry, err := p.resources.Get(ctx, account, region, rtAccessPoint, name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return accessPoint{}, false, nil
+		}
+		return accessPoint{}, false, err
+	}
+	var ap accessPoint
+	if err := json.Unmarshal(entry.Data, &ap); err != nil {
+		return accessPoint{}, false, err
+	}
+	return ap, true, nil
+}
+
+// accessPointPolicies returns the access point's stored policy for an access
+// point (or access point object) ARN. Store and parse errors fail closed so a
+// corrupted policy cannot silently remove an explicit deny. Public access
+// block settings filter public allowances for non-owner callers, matching
+// RestrictPublicBuckets/IgnorePublicAcls semantics.
+func (p *ObjectProvider) accessPointPolicies(ctx context.Context, req authzpolicy.Request) ([]authzpolicy.Policy, error) {
+	if p == nil || p.resources == nil {
+		return nil, nil
+	}
+	account, region, name, ok := parseS3AccessPointARN(req.Resource)
+	if !ok {
+		return nil, nil
+	}
+	ap, found, err := p.storedAccessPoint(ctx, account, region, name)
+	if err != nil {
+		return nil, err
+	}
+	if !found || strings.TrimSpace(ap.Policy) == "" {
+		return nil, nil
+	}
+	pol, err := authzpolicy.ParsePolicy(ap.Policy, authzpolicy.PolicyIdentity{
+		Kind:      authzpolicy.PolicyKindResource,
+		ARN:       req.Resource,
+		Name:      "AccessPointPolicy:" + name,
+		AccountID: account,
+	})
+	if err != nil {
+		return nil, err
+	}
+	pab := ap.publicAccessBlock()
+	if pab.RestrictPublicBuckets || pab.IgnorePublicAcls {
+		pol = filterPublicBucketPolicy(pol, req.Principal.Account(), account)
+	}
+	return []authzpolicy.Policy{pol}, nil
 }
 
 func (ap accessPoint) networkOrigin() string {
@@ -288,6 +428,12 @@ func (p *ObjectProvider) PutAccessPointPolicy(ctx context.Context, nr *model.Nor
 		} else {
 			return nil, apErr("InvalidRequest", "The request body must contain a Policy element", http.StatusBadRequest)
 		}
+	}
+	if err := validateAccessPointPolicy(policy); err != nil {
+		return nil, apErr("MalformedPolicy", err.Error(), http.StatusBadRequest)
+	}
+	if ap.publicAccessBlock().BlockPublicPolicy && s3PolicyDocumentIsPublic(policy) {
+		return nil, apErr("AccessDenied", "Access Denied", http.StatusForbidden)
 	}
 	ap.Policy = policy
 	_ = p.saveAP(ctx, nr.AccountID, nr.Region, ap)

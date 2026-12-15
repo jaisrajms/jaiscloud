@@ -5,10 +5,12 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	authzpolicy "jaiscloud/internal/aws/authz/policy"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/store"
@@ -107,6 +109,15 @@ const resourcePolicyID = "singleton"
 
 func (p *GlueProvider) PutResourcePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	policyJSON := strParam(nr.Params, "PolicyInJson")
+	if strings.TrimSpace(policyJSON) == "" {
+		return nil, &model.ProviderError{Code: "InvalidInput", Message: "PolicyInJson is required", HTTPStatus: http.StatusBadRequest}
+	}
+	if err := authzpolicy.ValidateResourcePolicyDocument(policyJSON); err != nil {
+		return nil, &model.ProviderError{Code: "InvalidInput", Message: "PolicyInJson is not a valid policy document: " + err.Error(), HTTPStatus: http.StatusBadRequest}
+	}
+	// AWS documents PutResourcePolicy's ResourceArn member as "Do not use.
+	// For internal use only"; the public operation replaces the account-wide
+	// Data Catalog resource policy for the request account and region.
 	data, _ := json.Marshal(map[string]any{"PolicyInJson": policyJSON})
 	entry := store.ResourceEntry{Type: rtResourcePolicy, ID: resourcePolicyID, Data: data}
 	if err := p.resources.Upsert(ctx, nr.AccountID, nr.Region, entry); err != nil {
@@ -116,7 +127,16 @@ func (p *GlueProvider) PutResourcePolicy(ctx context.Context, nr *model.Normaliz
 }
 
 func (p *GlueProvider) GetResourcePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtResourcePolicy, resourcePolicyID)
+	account, region := nr.AccountID, nr.Region
+	id := resourcePolicyID
+	if resourceARN := strings.TrimSpace(strParam(nr.Params, "ResourceArn")); resourceARN != "" {
+		target, err := parseGluePolicyResourceARN(resourceARN)
+		if err != nil {
+			return nil, err
+		}
+		account, region, id = target.account, target.region, target.id
+	}
+	e, err := p.resources.Get(ctx, account, region, rtResourcePolicy, id)
 	if err == store.ErrNotFound {
 		return nil, &model.ProviderError{Code: "NotFound", Message: "No resource policy found", HTTPStatus: http.StatusBadRequest}
 	}
@@ -124,12 +144,23 @@ func (p *GlueProvider) GetResourcePolicy(ctx context.Context, nr *model.Normaliz
 		return nil, err
 	}
 	var stored map[string]any
-	json.Unmarshal(e.Data, &stored)
+	if err := json.Unmarshal(e.Data, &stored); err != nil {
+		return nil, err
+	}
 	return provider.OK(stored), nil
 }
 
 func (p *GlueProvider) DeleteResourcePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtResourcePolicy, resourcePolicyID); err != nil && err != store.ErrNotFound {
+	account, region := nr.AccountID, nr.Region
+	id := resourcePolicyID
+	if resourceARN := strings.TrimSpace(strParam(nr.Params, "ResourceArn")); resourceARN != "" {
+		target, err := parseGluePolicyResourceARN(resourceARN)
+		if err != nil {
+			return nil, err
+		}
+		account, region, id = target.account, target.region, target.id
+	}
+	if err := p.resources.Delete(ctx, account, region, rtResourcePolicy, id); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil

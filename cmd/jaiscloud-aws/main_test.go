@@ -9,8 +9,16 @@ import (
 
 	"jaiscloud/internal/aws/authz"
 	keyprovider "jaiscloud/internal/aws/key"
+	acmpcaprovider "jaiscloud/internal/aws/provider/acmpca"
+	backupprovider "jaiscloud/internal/aws/provider/backup"
+	"jaiscloud/internal/aws/provider/catalog"
+	ecrprovider "jaiscloud/internal/aws/provider/ecr"
 	iamprovider "jaiscloud/internal/aws/provider/iam"
+	objectprovider "jaiscloud/internal/aws/provider/object"
 	secretprovider "jaiscloud/internal/aws/secret"
+	ecrstore "jaiscloud/internal/aws/store/ecr"
+	s3impl "jaiscloud/internal/aws/store/s3"
+	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/config"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
@@ -177,6 +185,30 @@ func TestBuildIAMEnforcementFilterWiresResolversAndPassRole(t *testing.T) {
 	// Compile-time sanity that the resolver interfaces are wired.
 	var _ authz.KMSKeyResolver = filter.Resolver.KMSKeyResolver
 	var _ authz.SecretARNResolver = filter.Resolver.SecretResolver
+}
+
+func TestBuildIAMEnforcementFilterWiresStoredPolicyProviders(t *testing.T) {
+	rs := store.NewMemoryResourceStore()
+	app := &AppContext{
+		ObjectP: objectprovider.New(s3impl.NewMemoryS3ObjectMetaStore(), blobfs.NewMemoryBlobStore()).WithResourceStore(rs),
+		GlueP:   catalog.New(rs),
+		ECRP:    ecrprovider.New(ecrstore.NewMemoryECRStore()).WithResourceStore(rs),
+		BackupP: backupprovider.New(rs),
+		ACMPCAP: acmpcaprovider.New(rs),
+	}
+	filter, err := buildIAMEnforcementFilter(&config.Config{}, app)
+	if err != nil {
+		t.Fatalf("buildIAMEnforcementFilter: %v", err)
+	}
+	reg, ok := filter.ResourcePolicies.(*authz.ResourcePolicyRegistry)
+	if !ok {
+		t.Fatalf("ResourcePolicies = %T, want *authz.ResourcePolicyRegistry", filter.ResourcePolicies)
+	}
+	for _, ns := range []string{"s3", "ecr", "glue", "backup", "acm-pca"} {
+		if !reg.HasResourcePolicy(ns) {
+			t.Errorf("stored resource-policy provider not registered for namespace %q", ns)
+		}
+	}
 }
 
 func TestAsyncDestinationDetailType(t *testing.T) {

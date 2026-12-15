@@ -17,15 +17,16 @@ type MemoryECRStore struct {
 	repos             map[string]*Repository           // repoKey(registryID, name) → repo
 	arnToKey          map[string]string                // ARN → repoKey
 	ptcRules          map[string]*PullThroughCacheRule // prefix → rule
-	registryPolicy    string
+	registryPolicies  map[string]string                // registryPolicyKey(registryID, region) → policy
 	replicationConfig string
 }
 
 func NewMemoryECRStore() *MemoryECRStore {
 	return &MemoryECRStore{
-		repos:    make(map[string]*Repository),
-		arnToKey: make(map[string]string),
-		ptcRules: make(map[string]*PullThroughCacheRule),
+		repos:            make(map[string]*Repository),
+		arnToKey:         make(map[string]string),
+		ptcRules:         make(map[string]*PullThroughCacheRule),
+		registryPolicies: make(map[string]string),
 	}
 }
 
@@ -448,25 +449,65 @@ func (s *MemoryECRStore) DeletePullThroughCacheRule(prefix string) error {
 
 // ─── Registry-Level ───────────────────────────────────────────────────────────
 
-func (s *MemoryECRStore) PutRegistryPolicy(policy string) {
+const (
+	defaultRegistryAccount = "000000000000"
+	defaultRegistryRegion  = "us-east-1"
+)
+
+func registryPolicyKey(registryID, region string) string {
+	if registryID == "" {
+		registryID = "*"
+	}
+	if region == "" {
+		region = "*"
+	}
+	return registryID + "/" + region
+}
+
+func (s *MemoryECRStore) PutRegistryPolicyFor(registryID, region, policy string) {
 	s.mu.Lock()
-	s.registryPolicy = policy
+	if s.registryPolicies == nil {
+		s.registryPolicies = make(map[string]string)
+	}
+	if policy == "" {
+		delete(s.registryPolicies, registryPolicyKey(registryID, region))
+	} else {
+		s.registryPolicies[registryPolicyKey(registryID, region)] = policy
+	}
 	s.mu.Unlock()
 }
 
-func (s *MemoryECRStore) GetRegistryPolicy() (string, error) {
+func (s *MemoryECRStore) GetRegistryPolicyFor(registryID, region string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.registryPolicy == "" {
+	policy := s.registryPolicies[registryPolicyKey(registryID, region)]
+	if policy == "" {
 		return "", &ECRError{Code: "RegistryPolicyNotFoundException", Message: "Registry policy does not exist", Status: 400}
 	}
-	return s.registryPolicy, nil
+	return policy, nil
 }
 
-func (s *MemoryECRStore) DeleteRegistryPolicy() {
+func (s *MemoryECRStore) DeleteRegistryPolicyFor(registryID, region string) {
 	s.mu.Lock()
-	s.registryPolicy = ""
+	delete(s.registryPolicies, registryPolicyKey(registryID, region))
 	s.mu.Unlock()
+}
+
+// PutRegistryPolicy stores a registry policy for the default account/region.
+// It is kept for callers that do not carry an account/region scope; providers
+// use PutRegistryPolicyFor.
+func (s *MemoryECRStore) PutRegistryPolicy(policy string) {
+	s.PutRegistryPolicyFor(defaultRegistryAccount, defaultRegistryRegion, policy)
+}
+
+// GetRegistryPolicy reads the default account/region registry policy.
+func (s *MemoryECRStore) GetRegistryPolicy() (string, error) {
+	return s.GetRegistryPolicyFor(defaultRegistryAccount, defaultRegistryRegion)
+}
+
+// DeleteRegistryPolicy clears the default account/region registry policy.
+func (s *MemoryECRStore) DeleteRegistryPolicy() {
+	s.DeleteRegistryPolicyFor(defaultRegistryAccount, defaultRegistryRegion)
 }
 
 func (s *MemoryECRStore) PutReplicationConfiguration(cfg string) {
@@ -488,7 +529,7 @@ func (s *MemoryECRStore) Reset(ctx context.Context) {
 	s.repos = make(map[string]*Repository)
 	s.arnToKey = make(map[string]string)
 	s.ptcRules = make(map[string]*PullThroughCacheRule)
-	s.registryPolicy = ""
+	s.registryPolicies = make(map[string]string)
 	s.replicationConfig = ""
 	s.mu.Unlock()
 }
@@ -496,7 +537,8 @@ func (s *MemoryECRStore) Reset(ctx context.Context) {
 type ecrSnapshot struct {
 	Repos             map[string]*Repository           `json:"repos"`
 	PTCRules          map[string]*PullThroughCacheRule `json:"ptc_rules"`
-	RegistryPolicy    string                           `json:"registry_policy"`
+	RegistryPolicies  map[string]string                `json:"registry_policies,omitempty"`
+	RegistryPolicy    string                           `json:"registry_policy,omitempty"` // legacy single-policy field
 	ReplicationConfig string                           `json:"replication_config"`
 }
 
@@ -512,13 +554,62 @@ func (s *MemoryECRStore) Snapshot(_ context.Context, w io.Writer) error {
 	snap := ecrSnapshot{
 		Repos:             s.repos,
 		PTCRules:          s.ptcRules,
-		RegistryPolicy:    s.registryPolicy,
+		RegistryPolicies:  s.registryPolicies,
+		RegistryPolicy:    s.registryPolicies[registryPolicyKey(defaultRegistryAccount, defaultRegistryRegion)],
 		ReplicationConfig: s.replicationConfig,
 	}
 	return json.NewEncoder(w).Encode(snap)
 }
 
-func (s *MemoryECRStore) Restore(_ context.Context, r io.Reader) error {
+func (s *MemoryECRStore) Restore(ctx context.Context, r io.Reader) error {
+	return s.restore(ctx, r, "", "")
+}
+
+// RestoreWithScope restores a snapshot and supplies the account/region of a
+// legacy snapshot's unscoped registry policy when it does not encode one. The
+// ECR provider uses this with the account/region of the persisted state blob.
+func (s *MemoryECRStore) RestoreWithScope(ctx context.Context, r io.Reader, registryID, region string) error {
+	return s.restore(ctx, r, registryID, region)
+}
+
+// legacyRegistryScopeFromRepos recovers one account/region from snapshot
+// repositories when they all agree; empty fields mean not recoverable.
+func legacyRegistryScopeFromRepos(repos map[string]*Repository) (account, region string) {
+	accounts := map[string]bool{}
+	regions := map[string]bool{}
+	for _, repo := range repos {
+		if repo == nil {
+			continue
+		}
+		acct := repo.RegistryID
+		reg := ""
+		if parts := strings.SplitN(repo.ARN, ":", 6); len(parts) == 6 {
+			if acct == "" {
+				acct = parts[4]
+			}
+			reg = parts[3]
+		}
+		if acct != "" && !strings.Contains(acct, "*") {
+			accounts[acct] = true
+		}
+		if reg != "" && !strings.Contains(reg, "*") {
+			regions[reg] = true
+		}
+	}
+	if len(accounts) == 1 {
+		for acct := range accounts {
+			account = acct
+		}
+	}
+	if len(regions) == 1 {
+		for reg := range regions {
+			region = reg
+		}
+	}
+	return account, region
+}
+
+func (s *MemoryECRStore) restore(_ context.Context, r io.Reader, scopeAccount, scopeRegion string) error {
 	var snap ecrSnapshot
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err
@@ -541,7 +632,32 @@ func (s *MemoryECRStore) Restore(_ context.Context, r io.Reader) error {
 	if s.ptcRules == nil {
 		s.ptcRules = make(map[string]*PullThroughCacheRule)
 	}
-	s.registryPolicy = snap.RegistryPolicy
+	s.registryPolicies = snap.RegistryPolicies
+	if s.registryPolicies == nil {
+		s.registryPolicies = make(map[string]string)
+	}
+	if len(s.registryPolicies) == 0 && snap.RegistryPolicy != "" {
+		// Legacy snapshots stored one registry policy without account/region
+		// scope. Recover it from the restore scope or the snapshot's repos;
+		// only if neither names a unique scope fall back to the documented
+		// default account/region rather than dropping the policy.
+		inferredAccount, inferredRegion := legacyRegistryScopeFromRepos(s.repos)
+		account := strings.TrimSpace(scopeAccount)
+		if account == "" {
+			account = inferredAccount
+		}
+		if account == "" {
+			account = defaultRegistryAccount
+		}
+		region := strings.TrimSpace(scopeRegion)
+		if region == "" {
+			region = inferredRegion
+		}
+		if region == "" {
+			region = defaultRegistryRegion
+		}
+		s.registryPolicies[registryPolicyKey(account, region)] = snap.RegistryPolicy
+	}
 	s.replicationConfig = snap.ReplicationConfig
 	return nil
 }
