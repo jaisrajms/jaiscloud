@@ -32,7 +32,8 @@ var (
 // STSProvider handles STS API operations.
 type STSProvider struct {
 	store                SessionStore
-	oidcIssuers          map[string]string // issuer URL → JWKS URL (nil = skip verification)
+	oidcIssuers          map[string]string          // issuer URL → JWKS URL (nil = skip verification)
+	samlAnchors          map[string]SAMLTrustAnchor // provider ARN → trusted issuer/signing certs
 	jwksCache            *JWKSCache
 	callerResolver       CallerResolver
 	trustResolver        TrustPolicyResolver
@@ -485,19 +486,51 @@ func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.Normaliz
 
 	targetAccount, roleName := accountAndRoleFromARN(roleArn, nr.AccountID)
 	principalArn := strings.TrimSpace(strParam(nr.Params, "PrincipalArn"))
-	samlAttrs := parseSAMLAttributes(strParam(nr.Params, "SAMLAssertion"))
+	rawAssertion := strParam(nr.Params, "SAMLAssertion")
+	samlAttrs := parseSAMLAttributes(rawAssertion)
+	var verified *verifiedSAMLAssertion
 	if p.enforceTrustPolicies {
 		if principalArn == "" || !roleARNRegex.MatchString(principalArn) {
 			return nil, stsErr("AccessDenied", "AssumeRoleWithSAML requires a valid PrincipalArn under trust enforcement", 403)
 		}
-		// No SAML trust anchor/signature verifier is configured in the emulator;
-		// fail closed rather than accepting unsigned arbitrary XML.
-		if p.trustSoftMode {
-			slog.Warn("aws: SAML assertion verification unavailable; allowing in soft mode",
-				"role_arn", roleArn, "principal_arn", principalArn, "soft_mode", true)
+		anchor := p.samlAnchors[principalArn]
+		var verifyErr error
+		verified, verifyErr = verifySAMLAssertionForRequest(rawAssertion, principalArn, &anchor)
+		if verifyErr != nil {
+			if p.trustSoftMode {
+				slog.Warn("aws: SAML assertion verification failed; allowing in soft mode",
+					"role_arn", roleArn, "principal_arn", principalArn, "reason", verifyErr.Error(), "soft_mode", true)
+			} else {
+				return nil, stsErr("InvalidIdentityToken", "The SAML assertion is invalid.", 400)
+			}
 		} else {
-			return nil, stsErr("InvalidIdentityToken", "SAML assertion signature verification is not supported under IAM trust enforcement", 400)
+			samlAttrs = verified.ConditionAttrs
 		}
+	}
+
+	sessionName := "saml-session"
+	subject := "saml-subject"
+	subjectType := "persistent"
+	issuerOut := "saml-issuer"
+	audienceOut := "https://signin.aws.amazon.com/saml"
+	nameQualifier := ""
+	sourceIdentity := strings.TrimSpace(strParam(nr.Params, "SourceIdentity"))
+	var samlTags map[string]string
+	var samlTransitiveKeys []string
+	if verified != nil {
+		if verified.RoleSessionName != "" {
+			sessionName = verified.RoleSessionName
+		}
+		subject = verified.Subject
+		subjectType = verified.SubjectType
+		issuerOut = verified.Issuer
+		audienceOut = verified.Recipient
+		nameQualifier = verified.NameQualifier
+		if verified.SourceIdentity != "" {
+			sourceIdentity = verified.SourceIdentity
+		}
+		samlTags = verified.PrincipalTags
+		samlTransitiveKeys = verified.TransitiveTagKeys
 	}
 	if err := p.checkTrustPolicy(ctx, nr, trustEvaluation{
 		Action:              "sts:AssumeRoleWithSAML",
@@ -505,6 +538,10 @@ func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.Normaliz
 		FederatedArn:        principalArn,
 		FederatedCandidates: []string{principalArn},
 		SAMLAttrs:           samlAttrs,
+		RoleSessionName:     verifiedRoleSessionName(verified),
+		SourceIdentity:      sourceIdentity,
+		SessionTags:         samlTags,
+		TransitiveTagKeys:   samlTransitiveKeys,
 	}); err != nil {
 		return nil, err
 	}
@@ -513,13 +550,56 @@ func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.Normaliz
 		return nil, stsErr("InternalError", "credential mint failed: "+err.Error(), 500)
 	}
 	expiry := clock.Now().Add(time.Duration(durationSecs) * time.Second)
+	if verified != nil && !verified.NotOnOrAfter.IsZero() && verified.NotOnOrAfter.Before(expiry) {
+		expiry = verified.NotOnOrAfter
+	}
 	secretKey := randBase64(30)
 	sessionToken := randBase64(36)
-	assumedArn := awsarn.ResourceID("", targetAccount)("sts-assumed-role", roleName+"/saml-session")
+	assumedArn := awsarn.ResourceID("", targetAccount)("sts-assumed-role", roleName+"/"+sessionName)
+
+	merged := make(map[string]Tag)
+	if tagResolver, ok := p.trustResolver.(interface {
+		RoleTags(ctx context.Context, account, roleARN string) (map[string]string, error)
+	}); ok {
+		if roleTags, terr := tagResolver.RoleTags(ctx, targetAccount, roleArn); terr == nil {
+			for k, v := range roleTags {
+				if k == "" {
+					continue
+				}
+				merged[strings.ToLower(k)] = Tag{Key: k, Value: v}
+			}
+		}
+	}
+	for k, v := range samlTags {
+		if k == "" {
+			continue
+		}
+		merged[strings.ToLower(k)] = Tag{Key: k, Value: v}
+	}
+	var mergedTransitive []string
+	for _, key := range samlTransitiveKeys {
+		lk := strings.ToLower(key)
+		if _, ok := merged[lk]; !ok {
+			continue
+		}
+		dup := false
+		for _, existing := range mergedTransitive {
+			if existing == lk {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			mergedTransitive = append(mergedTransitive, lk)
+		}
+	}
+
 	if err := p.persistSession(accessKey, SessionConfig{
+		Tags:                merged,
+		TransitiveTags:      mergedTransitive,
 		Account:             targetAccount,
 		RoleName:            roleName,
-		RoleSessionName:     "saml-session",
+		RoleSessionName:     sessionName,
 		SecretAccessKey:     secretKey,
 		SessionToken:        sessionToken,
 		Expiration:          expiry,
@@ -528,12 +608,12 @@ func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.Normaliz
 		Policy:              strParam(nr.Params, "Policy"),
 		PolicyArns:          stringListParam(nr.Params, "PolicyArns"),
 		PermissionsBoundary: strParam(nr.Params, "PermissionsBoundary"),
-		SourceIdentity:      strings.TrimSpace(strParam(nr.Params, "SourceIdentity")),
+		SourceIdentity:      sourceIdentity,
 	}); err != nil {
 		return nil, err
 	}
 
-	return provider.OK(map[string]any{
+	resp := map[string]any{
 		"Credentials": map[string]any{
 			"AccessKeyId":     accessKey,
 			"SecretAccessKey": secretKey,
@@ -541,16 +621,27 @@ func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.Normaliz
 			"Expiration":      expiry.Format(time.RFC3339),
 		},
 		"AssumedRoleUser": map[string]any{
-			"AssumedRoleId": roleName + ":saml-session",
+			"AssumedRoleId": roleName + ":" + sessionName,
 			"Arn":           assumedArn,
 		},
-		"Subject":          "saml-subject",
-		"SubjectType":      "persistent",
-		"Issuer":           "saml-issuer",
-		"Audience":         "https://signin.aws.amazon.com/saml",
-		"NameQualifier":    "",
+		"Subject":          subject,
+		"SubjectType":      subjectType,
+		"Issuer":           issuerOut,
+		"Audience":         audienceOut,
+		"NameQualifier":    nameQualifier,
 		"PackedPolicySize": 0,
-	}), nil
+	}
+	if sourceIdentity != "" {
+		resp["SourceIdentity"] = sourceIdentity
+	}
+	return provider.OK(resp), nil
+}
+
+func verifiedRoleSessionName(v *verifiedSAMLAssertion) string {
+	if v == nil {
+		return ""
+	}
+	return v.RoleSessionName
 }
 
 func (p *STSProvider) GetSessionToken(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

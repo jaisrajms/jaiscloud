@@ -54,6 +54,9 @@ type trustEvaluation struct {
 	Issuer              string
 	Claims              map[string]any
 	SAMLAttrs           map[string]string
+	RoleSessionName     string
+	SessionTags         map[string]string
+	TransitiveTagKeys   []string
 }
 
 func (p *STSProvider) checkTrustPolicy(ctx context.Context, nr *model.NormalizedRequest, ev trustEvaluation) error {
@@ -174,6 +177,15 @@ func (p *STSProvider) checkTrustPolicy(ctx context.Context, nr *model.Normalized
 			sessionTags[tag.Key] = tag.Value
 		}
 	}
+	for k, v := range ev.SessionTags {
+		if k != "" {
+			sessionTags[k] = v
+		}
+	}
+	transitiveTagKeys := parseStringList(nr.Params, "TransitiveTagKeys")
+	if len(transitiveTagKeys) == 0 && len(ev.TransitiveTagKeys) > 0 {
+		transitiveTagKeys = ev.TransitiveTagKeys
+	}
 	input := authz.TrustInput{
 		PolicyDocument:      doc,
 		RoleARN:             ev.RoleArn,
@@ -183,9 +195,9 @@ func (p *STSProvider) checkTrustPolicy(ctx context.Context, nr *model.Normalized
 		FederatedPrincipals: ev.FederatedCandidates,
 		BaseContext:         base,
 		ExternalID:          strParam(nr.Params, "ExternalId"),
-		RoleSessionName:     strParam(nr.Params, "RoleSessionName"),
+		RoleSessionName:     firstNonEmpty(ev.RoleSessionName, strParam(nr.Params, "RoleSessionName")),
 		SourceIdentity:      firstNonEmpty(ev.SourceIdentity, strParam(nr.Params, "SourceIdentity")),
-		TransitiveTagKeys:   parseStringList(nr.Params, "TransitiveTagKeys"),
+		TransitiveTagKeys:   transitiveTagKeys,
 		SessionTags:         sessionTags,
 		Issuer:              ev.Issuer,
 		OIDCClaims:          ev.Claims,

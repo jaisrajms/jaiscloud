@@ -164,6 +164,10 @@ func startCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			samlAnchors, err := stsprovider.ParseSAMLProviderConfigs(cfg.SAMLProviders)
+			if err != nil {
+				return fmt.Errorf("invalid SAML provider configuration: %w", err)
+			}
 			slog.Info(authStatusBanner(cfg))
 			clock.SetGlobalClock(cfg.Clock)
 
@@ -205,7 +209,7 @@ func startCmd() *cobra.Command {
 				verifier.ExpectedRegion = cfg.Region
 				cloudAdapter.SetSignatureValidator(verifier)
 			}
-			app := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider, resolver)
+			app := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider, resolver, samlAnchors)
 			cleanup := app.Cleanup
 			defer func() { cleanup() }()
 			app.IAMP.ConfigureDeployerSeed(cfg.AWSIAMSeedDeployer, cfg.AccountID)
@@ -967,7 +971,7 @@ func bootstrapDEK(ctx context.Context, cfg *config.Config, s appStores) ([]byte,
 
 // buildRegistry wires all providers and returns an AppContext holding the
 // populated registry, all provider references, and a cleanup func.
-func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string, callerResolver stsprovider.CallerResolver) *AppContext {
+func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string, callerResolver stsprovider.CallerResolver, samlAnchors map[string]stsprovider.SAMLTrustAnchor) *AppContext {
 	bus := events.NewEventBus()
 	streams := streamstore.NewMemoryStreamStore()
 
@@ -1150,6 +1154,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	iamP := iamprovider.New(s.resources)
 	accountP := accountprovider.New()
 	stsP := stsprovider.NewWithOIDC(s.stsSession, cfg.OIDCIssuers)
+	stsP.SetSAMLTrustAnchors(samlAnchors)
 	stsP.SetCallerResolver(callerResolver)
 	stsP.SetTrustPolicyResolver(seamSet.TrustPolicyResolver())
 	stsP.SetMFADeviceVerifier(seamSet.MFADeviceVerifier())

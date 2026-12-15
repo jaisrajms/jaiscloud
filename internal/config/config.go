@@ -110,6 +110,13 @@ type Config struct {
 	// If empty, JWT verification is skipped (back-compat for tests).
 	OIDCIssuers map[string]string
 
+	// SAMLProviders maps IAM SAML provider ARNs to their trust material used by
+	// AssumeRoleWithSAML under trust enforcement. Each value is IdP metadata XML
+	// (raw or base64) or "<issuer>|<certificate>" (PEM/base64 PEM/base64 DER).
+	// Env var: JAISCLOUD_SAML_PROVIDERS=providerArn=metadata,providerArn2=issuer|cert
+	// If empty, SAML assertions fail closed when trust enforcement is enabled.
+	SAMLProviders map[string]string
+
 	// K8s/Spark image configuration
 	K8sNamespace     string
 	K8sSparkImage    string
@@ -225,6 +232,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		viper.SetDefault("lambda_network", "jaiscloud-net")
 		viper.SetDefault("lambda_keepalive_secs", 300)
 		viper.SetDefault("oidc_issuers", "")
+		viper.SetDefault("saml_providers", "")
 	case model.CloudGCP:
 		viper.SetDefault("gcp_project_id", "jaiscloud-project")
 		viper.SetDefault("gcp_service_account", "jaiscloud@example.iam.gserviceaccount.com")
@@ -322,6 +330,13 @@ func Load(cloud model.Cloud) (*Config, error) {
 					cfg.OIDCIssuers[strings.TrimSpace(k)] = strings.TrimSpace(v)
 				}
 			}
+		}
+		if raw := viper.GetString("saml_providers"); raw != "" {
+			providers, err := parseSAMLProviderEntries(raw)
+			if err != nil {
+				return nil, fmt.Errorf("invalid saml_providers configuration: %w", err)
+			}
+			cfg.SAMLProviders = providers
 		}
 	case model.CloudGCP:
 		cfg.ProjectID = viper.GetString("gcp_project_id")
