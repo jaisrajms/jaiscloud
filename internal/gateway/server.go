@@ -455,6 +455,32 @@ func (s *Server) processCloudRequest(ctx context.Context, r *http.Request, body 
 		observer.ObserveAccount(ctx, accountID, nr.Service)
 	}
 
+	// Opt-in request authentication/authorization (AWS SigV4 + IAM
+	// enforcement). Type-asserted off the adapter like RequestFilter, so other
+	// clouds are unaffected. Runs after decode/enrich and before dispatch,
+	// while the raw request and body are still available for signature checks.
+	if authorizer, ok := s.cloudAdapter.(RequestAuthorizer); ok {
+		if pe := authorizer.AuthorizeRequest(r, body, nr); pe != nil {
+			logFn := slog.Error
+			if pe.HTTPStatus < 500 {
+				logFn = slog.Warn
+			}
+			logFn("request authorization failed",
+				"code", pe.Code,
+				"message", pe.Message,
+				"status", pe.HTTPStatus,
+				"service", nr.Service,
+				"action", nr.Action,
+				"account", nr.AccountID,
+				"region", nr.Region,
+				"request_id", middleware.GetRequestID(ctx),
+			)
+			status, headers, respBody = codec.EncodeError(nr, pe)
+			status, headers, respBody = authorizer.DecorateAuthorizationError(nr, pe, status, headers, respBody)
+			return status, headers, respBody, nil
+		}
+	}
+
 	// Opt-in request filter (e.g. GCP throttle/quota injection). Type-asserted
 	// off the adapter like BatchHandler, so clouds that do not implement it are
 	// unaffected. The service's own codec encodes the error, so the envelope

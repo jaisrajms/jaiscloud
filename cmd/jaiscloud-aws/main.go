@@ -161,6 +161,7 @@ func startCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			slog.Info(authStatusBanner(cfg))
 			clock.SetGlobalClock(cfg.Clock)
 
 			ctx := context.Background()
@@ -513,11 +514,34 @@ func startCmd() *cobra.Command {
 	Env var: JAISCLOUD_S3_VIRTUAL_HOST_BASES`)
 	cmd.Flags().Bool("sqs-allow-bare-queue-name", false, `Accept a bare queue name where AWS requires a queue URL.
 	Env var: JAISCLOUD_SQS_ALLOW_BARE_QUEUE_NAME`)
+	cmd.Flags().Bool("aws-validate-signatures", false, `Verify AWS SigV4 request signatures (authentication only).
+	Env var: JAISCLOUD_AWS_VALIDATE_SIGNATURES`)
+	cmd.Flags().Bool("aws-iam-enforcement", false, `Evaluate IAM policies and deny unauthorized AWS requests.
+	Env var: JAISCLOUD_AWS_IAM_ENFORCEMENT`)
+	cmd.Flags().Bool("aws-iam-soft-mode", false, `Log IAM policy denials without denying requests (requires --aws-iam-enforcement).
+	Env var: JAISCLOUD_AWS_IAM_SOFT_MODE`)
 	cmd.Flags().Bool("ui", false, "Enable the UI Portal listener on --ui-port (default 4567)")
 	cmd.Flags().Int("ui-port", 4567, "Port for the UI Portal HTTP listener")
 	cmd.Flags().Bool("ui-open", false, "Auto-open browser when UI starts (no-op when not a TTY)")
 
 	return cmd
+}
+
+// authStatusBanner formats the effective AWS auth configuration for the
+// startup log so operators can confirm the opt-in flags were parsed.
+func authStatusBanner(cfg *config.Config) string {
+	signatures := "disabled"
+	if cfg.AWSValidateSignatures {
+		signatures = "enabled"
+	}
+	enforcement := "disabled"
+	if cfg.AWSIAMEnforcement {
+		enforcement = "enabled"
+		if cfg.AWSIAMSoftMode {
+			enforcement = "enabled (soft mode)"
+		}
+	}
+	return fmt.Sprintf("AWS auth: signature validation %s; IAM policy enforcement %s", signatures, enforcement)
 }
 
 // bindFlags binds all cobra flags to their viper keys so config.Load() picks
@@ -557,6 +581,9 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("spark_emreks_image", cmd.Flags().Lookup("spark-emreks-image"))
 	viper.BindPFlag("s3_virtual_host_bases", cmd.Flags().Lookup("s3-virtual-host-bases"))
 	viper.BindPFlag("sqs_allow_bare_queue_name", cmd.Flags().Lookup("sqs-allow-bare-queue-name"))
+	viper.BindPFlag("aws_validate_signatures", cmd.Flags().Lookup("aws-validate-signatures"))
+	viper.BindPFlag("aws_iam_enforcement", cmd.Flags().Lookup("aws-iam-enforcement"))
+	viper.BindPFlag("aws_iam_soft_mode", cmd.Flags().Lookup("aws-iam-soft-mode"))
 	viper.BindPFlag("ui", cmd.Flags().Lookup("ui"))
 	viper.BindPFlag("ui_port", cmd.Flags().Lookup("ui-port"))
 	viper.BindPFlag("ui_open", cmd.Flags().Lookup("ui-open"))

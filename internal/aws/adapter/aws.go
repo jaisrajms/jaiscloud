@@ -86,6 +86,20 @@ func (a *AWSAdapter) EnrichRequest(r *http.Request, defaultRegion, defaultAccoun
 	return
 }
 
+// AuthorizeRequest implements gateway.RequestAuthorizer as a no-op until the
+// opt-in SigV4/IAM enforcement sessions wire real authenticators here. It must
+// stay behavior-neutral while all auth flags are disabled.
+func (a *AWSAdapter) AuthorizeRequest(*http.Request, []byte, *model.NormalizedRequest) *model.ProviderError {
+	return nil
+}
+
+// DecorateAuthorizationError implements gateway.RequestAuthorizer. The no-op
+// authorizer never returns an error, so this passes the encoded response
+// through unchanged.
+func (a *AWSAdapter) DecorateAuthorizationError(_ *model.NormalizedRequest, _ *model.ProviderError, status int, headers http.Header, body []byte) (int, http.Header, []byte) {
+	return status, headers, body
+}
+
 // ResourceIDFor implements adapter.CloudAdapter.
 // Returns an AWS ARN formatter for the given region and account.
 func (a *AWSAdapter) ResourceIDFor(region, accountID string) func(resourceType, name string) string {

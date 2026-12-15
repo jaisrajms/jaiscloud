@@ -74,6 +74,12 @@ type Config struct {
 	// queue URL. Off by default for wire parity.
 	SQSAllowBareQueueName bool
 
+	// AWS request authentication and IAM policy enforcement (opt-in; all false
+	// by default so dummy-credential workflows keep wire parity).
+	AWSValidateSignatures bool
+	AWSIAMEnforcement     bool
+	AWSIAMSoftMode        bool
+
 	// IMDSEnabled turns on the AWS instance-metadata emulator endpoints at the
 	// gateway. Requires Cloud == "aws". Independent of executor mode so the
 	// same flag works for bare-metal SDK consumers pointing their metadata
@@ -210,6 +216,9 @@ func Load(cloud model.Cloud) (*Config, error) {
 		viper.SetDefault("aws_emulator_endpoint", "")
 		viper.SetDefault("s3_virtual_host_bases", "")
 		viper.SetDefault("imds_enabled", false)
+		viper.SetDefault("aws_validate_signatures", false)
+		viper.SetDefault("aws_iam_enforcement", false)
+		viper.SetDefault("aws_iam_soft_mode", false)
 		viper.SetDefault("lambda_image", "")
 		viper.SetDefault("lambda_network", "jaiscloud-net")
 		viper.SetDefault("lambda_keepalive_secs", 300)
@@ -296,6 +305,9 @@ func Load(cloud model.Cloud) (*Config, error) {
 		cfg.S3VirtualHostBases = splitCSV(viper.GetString("s3_virtual_host_bases"))
 		cfg.SQSAllowBareQueueName = viper.GetBool("sqs_allow_bare_queue_name")
 		cfg.IMDSEnabled = viper.GetBool("imds_enabled")
+		cfg.AWSValidateSignatures = viper.GetBool("aws_validate_signatures")
+		cfg.AWSIAMEnforcement = viper.GetBool("aws_iam_enforcement")
+		cfg.AWSIAMSoftMode = viper.GetBool("aws_iam_soft_mode")
 		cfg.LambdaImage = viper.GetString("lambda_image")
 		cfg.LambdaNetwork = viper.GetString("lambda_network")
 		cfg.LambdaKeepaliveSecs = viper.GetInt("lambda_keepalive_secs")
@@ -318,6 +330,9 @@ func Load(cloud model.Cloud) (*Config, error) {
 
 	if cfg.Ephemeral && cfg.DSN != "" {
 		return nil, fmt.Errorf("--ephemeral and --dsn are mutually exclusive: ephemeral mode runs with no persistence, a DSN implies PostgreSQL storage")
+	}
+	if cfg.AWSIAMSoftMode && !cfg.AWSIAMEnforcement {
+		return nil, fmt.Errorf("aws_iam_soft_mode requires aws_iam_enforcement")
 	}
 
 	// Parse base time for deterministic mode
