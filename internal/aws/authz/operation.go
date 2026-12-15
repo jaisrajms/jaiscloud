@@ -1,0 +1,677 @@
+package authz
+
+import (
+	"context"
+	"net/url"
+	"strings"
+
+	"jaiscloud/internal/aws/authz/data"
+)
+
+// ActionResource is one required IAM action/resource authorization pair.
+type ActionResource struct {
+	Action       string
+	Resource     string
+	ResourceType string
+}
+
+// Resolution is the result of resolving an AWS request to IAM
+// action/resource pairs.
+type Resolution struct {
+	Service   string
+	Namespace string
+	Operation string
+
+	// Actions is the ordered, de-duplicated list of required action/resource
+	// pairs. It is empty for no-auth, permissionless, and unmapped operations.
+	Actions []ActionResource
+
+	// NoAuth is true for operations AWS marks unsigned (for example
+	// AssumeRoleWithWebIdentity/WithSAML and Cognito unauthenticated calls).
+	NoAuth bool
+	// Permissionless is true for STS GetCallerIdentity/GetSessionToken:
+	// credentials are still authenticated, but no IAM permission is required.
+	Permissionless bool
+
+	// Unmapped is true when no operation mapping exists in the tables. The
+	// filter treats unmapped operations permissively and logs them.
+	Unmapped       bool
+	KnownUnmapped  bool
+	UnmappedReason string
+
+	MatchedRoute *data.RestRouteMatch
+	Mapping      *data.OperationMapping
+	Members      *Members
+}
+
+// Resolver maps AWS requests to IAM actions, resources and request context
+// using the embedded Service Authorization Reference tables plus service
+// hooks for URL/name/ID-to-ARN conventions.
+type Resolver struct {
+	Data *data.Data
+
+	// Optional service-store resolvers for aliases/names that cannot be mapped
+	// from the request alone.
+	KMSKeyResolver KMSKeyResolver
+	SecretResolver SecretARNResolver
+
+	resourceHooks map[string]ResourceHook
+}
+
+// NewResolver constructs a resolver over the given tables (nil loads the
+// embedded tables).
+func NewResolver(tables *data.Data) (*Resolver, error) {
+	if tables == nil {
+		loaded, err := data.Load()
+		if err != nil {
+			return nil, err
+		}
+		tables = loaded
+	}
+	r := &Resolver{Data: tables, resourceHooks: map[string]ResourceHook{}}
+	registerDefaultResourceHooks(r)
+	return r, nil
+}
+
+// RegisterHook registers a service-specific resource hook. The key may be a
+// wire service name or an IAM namespace; the wire service key takes priority.
+func (r *Resolver) RegisterHook(service string, hook ResourceHook) {
+	if r == nil || hook == nil || service == "" {
+		return
+	}
+	if r.resourceHooks == nil {
+		r.resourceHooks = map[string]ResourceHook{}
+	}
+	r.resourceHooks[strings.ToLower(service)] = hook
+}
+
+func (r *Resolver) hookFor(service, namespace string) ResourceHook {
+	if r == nil || len(r.resourceHooks) == 0 {
+		return nil
+	}
+	if h, ok := r.resourceHooks[strings.ToLower(service)]; ok {
+		return h
+	}
+	if namespace != "" {
+		if h, ok := r.resourceHooks[strings.ToLower(namespace)]; ok {
+			return h
+		}
+	}
+	return nil
+}
+
+// ResolveAction resolves an operation without request member context. It is
+// useful for inventory coverage checks and operation-only action mapping.
+func (r *Resolver) ResolveAction(service, action string) Resolution {
+	return r.Resolve(Request{Service: service, Action: action})
+}
+
+// Resolve resolves one request to its ordered unique action/resource pairs.
+func (r *Resolver) Resolve(input Request) Resolution {
+	return r.ResolveContext(context.Background(), input)
+}
+
+// ResolveContext is Resolve with a context for optional store lookups (KMS
+// aliases, existing Secrets Manager ARNs).
+func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res := Resolution{Service: input.Service}
+	if r == nil || r.Data == nil {
+		res.Unmapped = true
+		res.UnmappedReason = "authorization data tables are unavailable"
+		return res
+	}
+	if input.Service == "" {
+		res.Unmapped = true
+		res.UnmappedReason = "request has no detected AWS service"
+		return res
+	}
+	namespace, ok := r.Data.NamespaceForService(input.Service)
+	if !ok {
+		res.Unmapped = true
+		res.UnmappedReason = "no IAM namespace for AWS service " + input.Service
+		return res
+	}
+	res.Namespace = namespace
+
+	// REST route matching supplies both operation detection (when the codec
+	// action is absent/Unknown) and path template parameters for members.
+	var matches []data.RestRouteMatch
+	if input.Method != "" && input.HasPathOrRouteInput() {
+		restReq := data.RestRouteRequest{
+			Method:  strings.ToUpper(input.Method),
+			Path:    input.Path,
+			Query:   input.Query,
+			Headers: input.Headers,
+		}
+		if restReq.Query == nil && input.Raw != nil && input.Raw.URL != nil {
+			restReq.Query = input.Raw.URL.Query()
+		}
+		if restReq.Headers == nil && input.Raw != nil {
+			restReq.Headers = input.Raw.Header
+		}
+		matches = r.Data.MatchRestRoutesRequest(input.Service, restReq)
+	}
+
+	action := strings.TrimSpace(input.Action)
+	if action == "" || action == "Unknown" {
+		if a := inferActionFromRequest(input); a != "" {
+			action = a
+		}
+	}
+	var route *data.RestRouteMatch
+	if action != "" {
+		route = chooseRestRoute(r.Data, input.Service, namespace, action, matches)
+	} else if len(matches) > 0 {
+		m := matches[0]
+		route = &m
+		action = m.Operation
+	}
+	if action == "" {
+		res.Unmapped = true
+		res.UnmappedReason = "request has no resolvable AWS operation"
+		return res
+	}
+	res.Operation = action
+	res.MatchedRoute = route
+
+	// No-auth and permissionless checks take precedence over policy mapping.
+	targetPrefix := requestTargetPrefix(input)
+	if r.Data.IsNoAuthOperation(input.Service, action, targetPrefix, input.Service) {
+		res.NoAuth = true
+		return res
+	}
+	if r.Data.IsPermissionless(input.Service, action) {
+		res.Permissionless = true
+		return res
+	}
+
+	lookupAction := action
+	if strings.EqualFold(input.Service, "s3") && action == "PostObject" {
+		// Browser POST uploads authorize as PutObject with the POST bucket/key.
+		lookupAction = "PutObject"
+	}
+	lookup, mapped := r.Data.LookupOperation(input.Service, lookupAction)
+	if !mapped {
+		res.Unmapped = true
+		if reason, ok := r.Data.KnownUnmappedReason(input.Service, action); ok {
+			res.KnownUnmapped = true
+			res.UnmappedReason = reason
+		} else {
+			res.UnmappedReason = "operation has no IAM action mapping: " + namespace + ":" + action
+		}
+		return res
+	}
+	if lookup.Operation != "" && lookupAction == action {
+		res.Operation = lookup.Operation
+		action = lookup.Operation
+	}
+	companionAction := lookupAction
+	if action != "" && lookup.Operation != "" && lookupAction != action {
+		companionAction = lookup.Operation
+	}
+	res.Namespace = lookup.Namespace
+	mapping := lookup.Mapping
+	res.Mapping = &mapping
+
+	members := newMembers(input)
+	res.Members = members
+	if route != nil {
+		members.ix.setPathParams(route.Params)
+	}
+	// Recompute members after installing path params (JSON/XML parsing is
+	// unchanged, but keeping the structure simple costs nothing).
+	members = res.Members
+	rctx := ResourceContext{
+		Context:        ctx,
+		Request:        &input,
+		Members:        members,
+		Service:        input.Service,
+		Namespace:      res.Namespace,
+		Operation:      res.Operation,
+		Mapping:        mapping,
+		MatchedRoute:   route,
+		KMSKeyResolver: r.KMSKeyResolver,
+		SecretResolver: r.SecretResolver,
+	}
+	var resolved []ResolvedResource
+	handled := false
+	if hook := r.hookFor(input.Service, res.Namespace); hook != nil {
+		resolved, handled = hook.ResolveResources(rctx)
+	}
+	if !handled {
+		resolved = genericResources(rctx)
+	}
+	resolved = dedupeResources(resolved)
+	if len(resolved) == 0 {
+		resolved = []ResolvedResource{{ARN: "*", Type: "*"}}
+	}
+
+	// Primary operation action first.
+	primary := mapping.Action
+	for _, resource := range resolved {
+		res.Actions = appendUniqueActionResource(res.Actions, ActionResource{
+			Action:       primary,
+			Resource:     resource.ARN,
+			ResourceType: resource.Type,
+		})
+	}
+
+	// Conditional/companion actions from the Service Authorization Reference.
+	for _, comp := range r.Data.CompanionActions(input.Service, companionAction) {
+		if comp.Action == "" || strings.EqualFold(comp.Action, primary) {
+			continue
+		}
+		if !companionApplies(rctx, comp) {
+			continue
+		}
+		for _, resource := range resolved {
+			res.Actions = appendUniqueActionResource(res.Actions, ActionResource{
+				Action:       comp.Action,
+				Resource:     resource.ARN,
+				ResourceType: resource.Type,
+			})
+		}
+	}
+
+	// S3 companion/dependent actions that need request-specific handling
+	// (copy source is a different resource from the destination object).
+	if res.Namespace == "s3" {
+		for _, extra := range s3DependentPairs(rctx, resolved) {
+			res.Actions = appendUniqueActionResource(res.Actions, extra)
+		}
+	}
+	return res
+}
+
+// HasPathOrRouteInput reports whether the request carries raw route data.
+func (r Request) HasPathOrRouteInput() bool {
+	return r.Path != "" || r.Query != nil || r.Headers != nil ||
+		(r.Raw != nil && r.Raw.URL != nil)
+}
+
+func inferActionFromRequest(req Request) string {
+	if req.Headers != nil {
+		if target := req.Headers.Get("X-Amz-Target"); target != "" {
+			if i := strings.LastIndexByte(target, '.'); i >= 0 && i+1 < len(target) {
+				return target[i+1:]
+			}
+		}
+	}
+	if req.Query != nil {
+		if action := req.Query.Get("Action"); action != "" {
+			return action
+		}
+	}
+	if req.Params != nil {
+		if action, ok := req.Params["Action"].(string); ok && action != "" {
+			return action
+		}
+	}
+	if req.Body != nil {
+		if form, err := url.ParseQuery(string(req.Body)); err == nil {
+			if action := form.Get("Action"); action != "" {
+				return action
+			}
+		}
+	}
+	return ""
+}
+
+func requestTargetPrefix(req Request) string {
+	if req.Headers != nil {
+		if target := req.Headers.Get("X-Amz-Target"); target != "" {
+			if i := strings.LastIndexByte(target, '.'); i > 0 {
+				return target[:i]
+			}
+		}
+	}
+	return ""
+}
+
+func restAliasTarget(tables *data.Data, service, namespace, operation string) string {
+	if tables == nil || tables.RestRoutes == nil || tables.RestRoutes.Aliases == nil {
+		return operation
+	}
+	for _, key := range []string{service + ":" + operation, namespace + ":" + operation} {
+		if target, ok := tables.RestRoutes.Aliases[key]; ok {
+			return target
+		}
+	}
+	return operation
+}
+
+func chooseRestRoute(tables *data.Data, service, namespace, action string, matches []data.RestRouteMatch) *data.RestRouteMatch {
+	target := restAliasTarget(tables, service, namespace, action)
+	for i := range matches {
+		if matches[i].Operation == action || matches[i].Operation == target {
+			m := matches[i]
+			return &m
+		}
+	}
+	return nil
+}
+
+func appendUniqueActionResource(list []ActionResource, pair ActionResource) []ActionResource {
+	if pair.Action == "" || pair.Resource == "" {
+		return list
+	}
+	for _, existing := range list {
+		if existing.Action == pair.Action && existing.Resource == pair.Resource {
+			return list
+		}
+	}
+	return append(list, pair)
+}
+
+func requestHasTags(ctx ResourceContext) bool {
+	if len(requestTags(ctx.Members)) > 0 {
+		return true
+	}
+	if len(extractTagKeys(ctx.Members)) > 0 {
+		return true
+	}
+	if ctx.Members != nil {
+		if h := ctx.Members.RawHeaders(); h != nil {
+			if strings.TrimSpace(h.Get("x-amz-tagging")) != "" {
+				return true
+			}
+		}
+		if q := ctx.Members.RawQuery(); q != nil && q.Has("tagging") {
+			return true
+		}
+	}
+	return false
+}
+
+func isTaggingAction(action string) bool {
+	suffix := action
+	if i := strings.IndexByte(suffix, ':'); i >= 0 {
+		suffix = suffix[i+1:]
+	}
+	return strings.HasPrefix(suffix, "Tag") || suffix == "CreateTags" ||
+		strings.HasPrefix(suffix, "AddTags") || strings.Contains(suffix, "TagsTo")
+}
+
+func companionApplies(ctx ResourceContext, comp data.CompanionAction) bool {
+	// Accurate S3 companion decisions take precedence over the generated
+	// member heuristic.
+	if ctx.Namespace == "s3" {
+		if handled, applies := s3CompanionApplies(ctx, comp); handled {
+			return applies
+		}
+	}
+	// Tag-on-create companions (iam:TagRole, iam:TagUser, sqs:TagQueue, etc.)
+	// authorize tagging only when the request actually supplies tags; the
+	// generated member list often names the resource itself.
+	if isTaggingAction(comp.Action) {
+		return requestHasTags(ctx)
+	}
+	if len(comp.Members) > 0 {
+		if len(comp.Members) == 1 {
+			path := comp.Members[0]
+			return len(ctx.Members.Values(path, locationFor(ctx.Mapping, path))) > 0
+		}
+		// Multiple listed members describe one conditional feature; require
+		// all of them so unrelated operations with one shared member do not
+		// demand unrelated companion permissions.
+		for _, path := range comp.Members {
+			if len(ctx.Members.Values(path, locationFor(ctx.Mapping, path))) == 0 {
+				return false
+			}
+		}
+		return true
+	}
+	return !comp.Conditional
+}
+
+func s3HasField(ctx ResourceContext, headerName string) bool {
+	return len(s3ExtractConditionValue(ctx.Members, headerName)) > 0
+}
+
+func s3TruthyField(ctx ResourceContext, headerName string) bool {
+	vals := s3ExtractConditionValue(ctx.Members, headerName)
+	if len(vals) == 0 {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(vals[0]))
+	return v != "" && v != "false" && v != "0"
+}
+
+func s3HasAclOrGrant(ctx ResourceContext) bool {
+	if s3HasField(ctx, "x-amz-acl") {
+		return true
+	}
+	for _, h := range []string{
+		"x-amz-grant-full-control", "x-amz-grant-read", "x-amz-grant-read-acp",
+		"x-amz-grant-write", "x-amz-grant-write-acp",
+	} {
+		if s3HasField(ctx, h) {
+			return true
+		}
+	}
+	return false
+}
+
+func s3HasQuery(ctx ResourceContext, key string) bool {
+	if ctx.Members == nil {
+		return false
+	}
+	q := ctx.Members.RawQuery()
+	if q == nil {
+		return false
+	}
+	for k := range q {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func s3DeleteObjectKeys(ctx ResourceContext) []string {
+	if ctx.Members == nil {
+		return nil
+	}
+	var keys []string
+	params := ctx.Members.RawParams()
+	if params != nil {
+		for k, raw := range params {
+			if !strings.EqualFold(k, "Delete") {
+				continue
+			}
+			container, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for field, listRaw := range container {
+				if !strings.EqualFold(field, "Object") && !strings.EqualFold(field, "Objects") {
+					continue
+				}
+				switch list := listRaw.(type) {
+				case []any:
+					for _, item := range list {
+						if m, ok := item.(map[string]any); ok {
+							for key, val := range m {
+								if strings.EqualFold(key, "Key") {
+									if s, ok := val.(string); ok && s != "" {
+										keys = append(keys, s)
+									}
+								}
+							}
+						}
+					}
+				case map[string]any:
+					for key, val := range list {
+						if strings.EqualFold(key, "Key") {
+							if s, ok := val.(string); ok && s != "" {
+								keys = append(keys, s)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(keys) == 0 {
+		keys = append(keys, ctx.Members.ValuesAny("Delete.Objects[].Key")...)
+		keys = append(keys, ctx.Members.ValuesAny("Delete.Object[].Key")...)
+		keys = append(keys, ctx.Members.ValuesAny("Delete.Objects[].Objects[].Key")...)
+	}
+	return dedupeStrings(keys)
+}
+
+func s3DeleteHasVersion(ctx ResourceContext) bool {
+	if ctx.Members == nil {
+		return false
+	}
+	if vals := ctx.Members.ValuesAny("Delete.Objects[].VersionId"); len(vals) > 0 {
+		return true
+	}
+	if vals := ctx.Members.ValuesAny("Delete.Object[].VersionId"); len(vals) > 0 {
+		return true
+	}
+	params := ctx.Members.RawParams()
+	if params != nil {
+		for k, raw := range params {
+			if !strings.EqualFold(k, "Delete") {
+				continue
+			}
+			container, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for field, listRaw := range container {
+				if !strings.EqualFold(field, "Object") && !strings.EqualFold(field, "Objects") {
+					continue
+				}
+				switch list := listRaw.(type) {
+				case []any:
+					for _, item := range list {
+						if m, ok := item.(map[string]any); ok {
+							for key, val := range m {
+								if strings.EqualFold(key, "VersionId") {
+									if s, ok := val.(string); ok && s != "" {
+										return true
+									}
+								}
+							}
+						}
+					}
+				case map[string]any:
+					for key, val := range list {
+						if strings.EqualFold(key, "VersionId") {
+							if s, ok := val.(string); ok && s != "" {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func s3CompanionApplies(ctx ResourceContext, comp data.CompanionAction) (handled, applies bool) {
+	versioned := s3HasQuery(ctx, "versionId")
+	switch comp.Action {
+	case "s3-object-lambda:GetObject", "s3-object-lambda:PutObject",
+		"s3-object-lambda:ListBucket", "s3-object-lambda:GetObjectTagging":
+		host := ""
+		if ctx.Members != nil && ctx.Members.RawHeaders() != nil {
+			host = strings.ToLower(ctx.Members.RawHeaders().Get("Host"))
+		}
+		return true, strings.Contains(host, "s3-object-lambda")
+	case "s3:GetObject", "s3:GetObjectVersion":
+		// Copy source authorization is emitted as a distinct resource pair by
+		// s3DependentPairs; do not require it on the destination resource.
+		if ctx.Operation == "CopyObject" || ctx.Operation == "UploadPartCopy" {
+			return true, false
+		}
+		if comp.Action == "s3:GetObjectVersion" {
+			return true, versioned
+		}
+		return false, false
+	case "s3:GetObjectVersionTagging":
+		return true, versioned
+	case "s3:PutObjectAcl", "s3:PutBucketAcl":
+		return true, s3HasAclOrGrant(ctx)
+	case "s3:PutBucketObjectLockConfiguration":
+		return true, s3TruthyField(ctx, "x-amz-bucket-object-lock-enabled") || s3HasQuery(ctx, "object-lock")
+	case "s3:PutBucketOwnershipControls":
+		return true, s3HasField(ctx, "x-amz-object-ownership") || s3HasQuery(ctx, "ownershipControls")
+	case "s3:PutBucketVersioning":
+		return true, s3TruthyField(ctx, "x-amz-bucket-object-lock-enabled") || s3HasQuery(ctx, "versioning")
+	case "s3:PutObjectTagging":
+		return true, s3HasField(ctx, "x-amz-tagging") || s3HasQuery(ctx, "tagging")
+	case "s3:PutObjectLegalHold":
+		return true, s3HasField(ctx, "x-amz-object-lock-legal-hold") || s3HasQuery(ctx, "legal-hold")
+	case "s3:PutObjectRetention":
+		return true, s3HasField(ctx, "x-amz-object-lock-mode") || s3HasField(ctx, "x-amz-object-lock-retain-until-date") || s3HasQuery(ctx, "retention")
+	case "s3:GetObjectTagging":
+		return true, s3HasQuery(ctx, "tagging")
+	case "s3:GetObjectLegalHold":
+		return true, s3HasQuery(ctx, "legal-hold")
+	case "s3:GetObjectRetention":
+		return true, s3HasQuery(ctx, "retention")
+	case "s3:GetObjectAcl":
+		return true, s3HasQuery(ctx, "acl")
+	case "s3:DeleteObjectVersion":
+		if ctx.Operation == "DeleteObjects" {
+			return true, s3DeleteHasVersion(ctx)
+		}
+		return true, versioned
+	case "s3:BypassGovernanceRetention":
+		return true, s3HasField(ctx, "x-amz-bypass-governance-retention")
+	}
+	return false, false
+}
+
+func s3DependentPairs(ctx ResourceContext, resources []ResolvedResource) []ActionResource {
+	if ctx.Members == nil {
+		return nil
+	}
+	var out []ActionResource
+	headers := ctx.Members.RawHeaders()
+	action := ctx.Operation
+	if (action == "CopyObject" || action == "UploadPartCopy") && headers != nil {
+		copySource := strings.TrimSpace(headers.Get("X-Amz-Copy-Source"))
+		if copySource != "" {
+			sourceARN, versioned := s3CopySourceARN(ctx.Request, copySource)
+			if sourceARN != "" {
+				out = append(out, ActionResource{Action: "s3:GetObject", Resource: sourceARN, ResourceType: "object"})
+				if versioned {
+					out = append(out, ActionResource{Action: "s3:GetObjectVersion", Resource: sourceARN, ResourceType: "object"})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func s3CopySourceARN(req *Request, copySource string) (string, bool) {
+	raw := copySource
+	versioned := false
+	if i := strings.Index(raw, "?"); i >= 0 {
+		values, _ := url.ParseQuery(raw[i+1:])
+		if values.Get("versionId") != "" {
+			versioned = true
+		}
+		raw = raw[:i]
+	}
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		raw = decoded
+	}
+	if strings.HasPrefix(raw, "arn:") {
+		return raw, versioned
+	}
+	raw = strings.TrimPrefix(raw, "/")
+	idx := strings.IndexByte(raw, '/')
+	if idx <= 0 || idx == len(raw)-1 {
+		return "", versioned
+	}
+	return "arn:" + req.partition() + ":s3:::" + raw[:idx] + "/" + raw[idx+1:], versioned
+}

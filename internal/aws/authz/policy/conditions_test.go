@@ -155,9 +155,35 @@ func TestConditionOperators(t *testing.T) {
 	}
 }
 
+func TestConditionIPAddressAndNotIPAddress(t *testing.T) {
+	cases := []struct {
+		name string
+		op   string
+		key  string
+		pv   any
+		ctx  map[string]any
+		want bool
+	}{
+		{"ip in cidr", "IpAddress", "aws:SourceIp", "10.0.0.0/8", map[string]any{"aws:SourceIp": "10.1.2.3"}, true},
+		{"ip outside cidr", "IpAddress", "aws:SourceIp", "10.0.0.0/8", map[string]any{"aws:SourceIp": "203.0.113.5"}, false},
+		{"ip exact", "IpAddress", "aws:SourceIp", "203.0.113.5", map[string]any{"aws:SourceIp": "203.0.113.5"}, true},
+		{"notip outside cidr", "NotIpAddress", "aws:SourceIp", "10.0.0.0/8", map[string]any{"aws:SourceIp": "203.0.113.5"}, true},
+		{"notip inside cidr", "NotIpAddress", "aws:SourceIp", "10.0.0.0/8", map[string]any{"aws:SourceIp": "10.1.2.3"}, false},
+		{"ip invalid context", "IpAddress", "aws:SourceIp", "10.0.0.0/8", map[string]any{"aws:SourceIp": "not-an-ip"}, false},
+		{"ip invalid policy", "IpAddress", "aws:SourceIp", "bad-cidr", map[string]any{"aws:SourceIp": "10.1.2.3"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := evaluateCondition(t, tc.op, tc.key, tc.pv, tc.ctx)
+			if d.Allowed != tc.want {
+				t.Fatalf("Allowed=%v want %v decision=%+v", d.Allowed, tc.want, d)
+			}
+		})
+	}
+}
+
 func TestConditionUnsupportedOperatorFailsClosed(t *testing.T) {
 	cases := []string{
-		"IpAddress",
 		"DateLessThan",
 		"BinaryEquals",
 		"BogusOperator",

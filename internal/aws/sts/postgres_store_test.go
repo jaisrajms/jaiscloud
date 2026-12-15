@@ -33,22 +33,27 @@ func TestPostgresSessionStoreRoundTrip(t *testing.T) {
 	defer s.Reset(ctx)
 
 	expiry := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	mfaAt := time.Date(2026, 12, 14, 12, 55, 0, 0, time.UTC)
 	want := SessionConfig{
-		Account:         "111111111111",
-		RoleName:        "DeployRole",
-		RoleSessionName: "deploy",
-		SecretAccessKey: "secret",
-		SessionToken:    "token",
-		Expiration:      expiry,
-		SessionKind:     "assumed-role",
-		RoleArn:         "arn:aws:iam::111111111111:role/DeployRole",
+		Account:            "111111111111",
+		RoleName:           "DeployRole",
+		RoleSessionName:    "deploy",
+		SecretAccessKey:    "secret",
+		SessionToken:       "token",
+		Expiration:         expiry,
+		SessionKind:        "assumed-role",
+		RoleArn:            "arn:aws:iam::111111111111:role/DeployRole",
+		MFAKnown:           true,
+		MFAPresent:         true,
+		MFAAuthenticatedAt: mfaAt,
 	}
 	if err := s.StoreSession("ASIAEXAMPLE000000001", want); err != nil {
 		t.Fatalf("StoreSession: %v", err)
 	}
 	got, ok := s.GetSession("ASIAEXAMPLE000000001")
 	if !ok || got.SecretAccessKey != want.SecretAccessKey || got.SessionToken != want.SessionToken ||
-		!got.Expiration.Equal(want.Expiration) || got.RoleArn != want.RoleArn {
+		!got.Expiration.Equal(want.Expiration) || got.RoleArn != want.RoleArn ||
+		!got.MFAKnown || !got.MFAPresent || !got.MFAAuthenticatedAt.Equal(mfaAt) {
 		t.Fatalf("GetSession = %+v, ok=%v", got, ok)
 	}
 	empty, err := s.IsEmpty(ctx)
@@ -68,7 +73,8 @@ func TestPostgresSessionStoreRoundTrip(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 	got, ok = s.GetSession("ASIAEXAMPLE000000001")
-	if !ok || got.SecretAccessKey != want.SecretAccessKey || got.SessionToken != want.SessionToken {
+	if !ok || got.SecretAccessKey != want.SecretAccessKey || got.SessionToken != want.SessionToken ||
+		!got.MFAKnown || !got.MFAPresent || !got.MFAAuthenticatedAt.Equal(mfaAt) {
 		t.Fatalf("restored GetSession = %+v, ok=%v", got, ok)
 	}
 }
