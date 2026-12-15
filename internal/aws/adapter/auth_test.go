@@ -34,6 +34,7 @@ func adapterTestCodecs() map[string]adapter.Codec {
 		"lambda":         &services.LambdaCodec{},
 		"kms":            &services.KMSCodec{},
 		"secretsmanager": &services.SecretsManagerCodec{},
+		"ssm":            &services.SSMCodec{},
 		"account":        &services.AccountCodec{},
 		"dynamodb":       &services.DynamoDBCodec{},
 		"cloudformation": &services.CloudFormationCodec{},

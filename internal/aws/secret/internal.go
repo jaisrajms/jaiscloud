@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"jaiscloud/internal/model"
 )
 
 // InternalGetSecretValue retrieves the plaintext secret value by name or ARN.
@@ -27,7 +29,8 @@ func (p *SecretProvider) InternalGetSecretValue(ctx context.Context, accountID, 
 		return "", fmt.Errorf("sm: get current version: %w", err)
 	}
 
-	pt, err := p.decrypt(ctx, e.KMSKeyID, v.SecretBinary, e.Name)
+	nr := &model.NormalizedRequest{AccountID: accountID, Region: region}
+	pt, err := p.decrypt(ctx, nr, e, v)
 	if err != nil {
 		return "", fmt.Errorf("sm: decrypt: %w", err)
 	}

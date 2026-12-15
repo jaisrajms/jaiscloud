@@ -128,6 +128,13 @@ type NormalizedRequest struct {
 	// authorization (for example Secrets Manager BatchGetSecretValue).
 	AuthorizeResource func(ctx context.Context, action, resource string) (allowed bool, message string)
 
+	// AuthorizeKMS optionally evaluates an internal KMS call made by a service
+	// on behalf of the authenticated caller (for example SSM SecureString
+	// decryption or Secrets Manager encryption/decryption). Wire enforcement
+	// injects it so providers evaluate the caller's kms:* permissions, key
+	// policy/grants and service condition context. Nil when enforcement is off.
+	AuthorizeKMS KMSAuthorizer
+
 	// Per-request metadata (e.g. protocol variant)
 	meta map[string]string
 

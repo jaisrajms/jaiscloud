@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/model"
 )
 
@@ -32,5 +33,6 @@ func (p *SecretProvider) ResolveSecretARN(ctx context.Context, accountID, region
 	if e.AccountID != "" {
 		arnAccount = e.AccountID
 	}
-	return fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s", arnRegion, arnAccount, name), nil
+	partition := awsarn.PartitionForRegion(arnRegion)
+	return fmt.Sprintf("arn:%s:secretsmanager:%s:%s:secret:%s", partition, arnRegion, arnAccount, name), nil
 }

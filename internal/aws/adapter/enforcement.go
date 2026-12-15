@@ -216,6 +216,20 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 		nr.AuthorizeResource = func(ctx context.Context, action, resource string) (bool, string) {
 			return filter.AuthorizeActionResource(ctx, req, principal, action, resource, requestID)
 		}
+		nr.AuthorizeKMS = func(ctx context.Context, call model.KMSCall) error {
+			pe := filter.AuthorizeInternalKMS(ctx, filterInput, authz.InternalKMSCall{
+				Service:           call.Service,
+				Action:            call.Action,
+				KeyRef:            call.KeyID,
+				AccountID:         call.AccountID,
+				Region:            call.Region,
+				EncryptionContext: call.EncryptionContext,
+			})
+			if pe == nil {
+				return nil
+			}
+			return pe
+		}
 		return nil
 	}
 	var denial authz.Denial

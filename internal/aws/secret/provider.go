@@ -88,6 +88,15 @@ func (p *SecretProvider) CreateSecret(ctx context.Context, nr *model.NormalizedR
 	desc, _ := nr.Params["Description"].(string)
 	tags := extractTags(nr.Params)
 
+	// Duplicate-name validation takes precedence over KMS authorization so a
+	// repeated CreateSecret returns ResourceExistsException even when the caller
+	// lacks KMS permissions.
+	if _, lookupErr := p.store.GetSecretByName(ctx, nr.AccountID, nr.Region, name); lookupErr == nil {
+		return nil, model.NewProviderError("ResourceExistsException", "secret already exists: "+name, 400)
+	} else if !errors.Is(lookupErr, ErrSecretNotFound) {
+		return nil, fmt.Errorf("sm: create secret: %w", lookupErr)
+	}
+
 	e := SecretEntry{
 		AccountID:    nr.AccountID,
 		Region:       nr.Region,
@@ -98,6 +107,42 @@ func (p *SecretProvider) CreateSecret(ctx context.Context, nr *model.NormalizedR
 		Tags:         tags,
 		RandomSuffix: randSuffix6(),
 	}
+	secretARN := secretEntryARN(e, nr)
+
+	// Prepare the initial value (including KMS authorization and encryption)
+	// before persisting the secret so a KMS denial leaves no orphan secret.
+	var raw []byte
+	var isBinary bool
+	var versionID string
+	var ciphertext []byte
+	if sv, _ := nr.Params["SecretString"].(string); sv != "" {
+		raw = []byte(sv)
+		versionID = newID()
+	} else if svb, _ := nr.Params["SecretBinary"].(string); svb != "" {
+		decoded, decErr := base64.StdEncoding.DecodeString(svb)
+		if decErr != nil {
+			return nil, model.NewProviderError("ValidationException", "SecretBinary must be base64-encoded", 400)
+		}
+		raw = decoded
+		isBinary = true
+		versionID = newID()
+	}
+	// Establishing a KMS key performs the AWS validation calls
+	// (GenerateDataKey and Decrypt with SecretVersionId=RequestToValidateKeyAccess),
+	// including when an initial secret value is supplied.
+	if kmsKeyID != "" {
+		if err := p.authorizeSecretKeyValidation(ctx, nr, kmsKeyID, secretARN, e); err != nil {
+			return nil, err
+		}
+	}
+	if versionID != "" {
+		ct, encErr := p.encrypt(ctx, nr, kmsKeyID, secretARN, versionID, raw)
+		if encErr != nil {
+			return nil, mapSecretValueError(encErr, "encrypt")
+		}
+		ciphertext = ct
+	}
+
 	if err := p.store.CreateSecret(ctx, e); err != nil {
 		if errors.Is(err, ErrAlreadyExists) {
 			return nil, model.NewProviderError("ResourceExistsException", "secret already exists: "+name, 400)
@@ -105,20 +150,16 @@ func (p *SecretProvider) CreateSecret(ctx context.Context, nr *model.NormalizedR
 		return nil, fmt.Errorf("sm: create secret: %w", err)
 	}
 
-	secretARN := secretEntryARN(e, nr)
-
-	// Store initial value if provided.
-	if sv, _ := nr.Params["SecretString"].(string); sv != "" {
-		if err := p.putValue(ctx, secretID, kmsKeyID, []byte(sv), name, false); err != nil {
-			return nil, err
-		}
-	} else if svb, _ := nr.Params["SecretBinary"].(string); svb != "" {
-		raw, err := base64.StdEncoding.DecodeString(svb)
-		if err != nil {
-			return nil, model.NewProviderError("ValidationException", "SecretBinary must be base64-encoded", 400)
-		}
-		if err := p.putValue(ctx, secretID, kmsKeyID, raw, name, true); err != nil {
-			return nil, err
+	if versionID != "" {
+		if err := p.store.PutVersion(ctx, VersionEntry{
+			SecretID:     secretID,
+			VersionID:    versionID,
+			SecretBinary: ciphertext,
+			KMSKeyID:     kmsKeyID,
+			IsBinary:     isBinary,
+			Stages:       []string{"AWSCURRENT"},
+		}); err != nil {
+			return nil, fmt.Errorf("sm: encrypt: %w", err)
 		}
 	}
 
@@ -148,32 +189,107 @@ func (p *SecretProvider) UpdateSecret(ctx context.Context, nr *model.NormalizedR
 	if d, ok := nr.Params["Description"].(string); ok {
 		e.Description = d
 	}
+	oldKMSKeyID := e.KMSKeyID
+	newKMSKeyID := oldKMSKeyID
+	hasKMSKey := false
 	if k, ok := nr.Params["KmsKeyId"].(string); ok {
-		e.KMSKeyID = k
+		newKMSKeyID = k
+		hasKMSKey = true
 	}
+	keyChanged := hasKMSKey && newKMSKeyID != oldKMSKeyID
+	secretARN := secretEntryARN(e, nr)
 
-	// 3.7.1 — store new secret value when SecretString or SecretBinary is present.
+	var raw []byte
+	var isBinary bool
 	var newVersionID string
 	if sv, _ := nr.Params["SecretString"].(string); sv != "" {
+		raw = []byte(sv)
 		newVersionID = newID()
-		if err := p.putValueWithStages(ctx, e.SecretID, e.KMSKeyID, []byte(sv), e.Name, newVersionID, false, []string{"AWSCURRENT"}); err != nil {
-			return nil, err
-		}
 	} else if svb, _ := nr.Params["SecretBinary"].(string); svb != "" {
-		raw, decErr := base64.StdEncoding.DecodeString(svb)
+		decoded, decErr := base64.StdEncoding.DecodeString(svb)
 		if decErr != nil {
 			return nil, model.NewProviderError("ValidationException", "SecretBinary must be base64-encoded", 400)
 		}
+		raw = decoded
+		isBinary = true
 		newVersionID = newID()
-		if err := p.putValueWithStages(ctx, e.SecretID, e.KMSKeyID, raw, e.Name, newVersionID, true, []string{"AWSCURRENT"}); err != nil {
+	}
+
+	// Changing the KMS key validates access to the new key with both
+	// GenerateDataKey and Decrypt (RequestToValidateKeyAccess).
+	if keyChanged && newKMSKeyID != "" {
+		if err := p.authorizeSecretKeyValidation(ctx, nr, newKMSKeyID, secretARN, e); err != nil {
 			return nil, err
 		}
 	}
 
+	// When the KMS key changes, re-encrypt every existing version: decrypt with
+	// the key that actually protected the version (authorizing kms:Decrypt on
+	// that old key) and encrypt with the new key. Nothing is persisted until all
+	// authorization and cryptographic work succeeds.
+	type versionRewrite struct {
+		updated VersionEntry
+	}
+	var rewrites []versionRewrite
+	if keyChanged {
+		versions, listErr := p.store.ListVersions(ctx, e.SecretID)
+		if listErr != nil {
+			return nil, fmt.Errorf("sm: list versions: %w", listErr)
+		}
+		for _, v := range versions {
+			oldKeyID := v.KMSKeyID
+			if oldKeyID == "" {
+				oldKeyID = oldKMSKeyID
+			}
+			pt, decErr := p.decryptWithKey(ctx, nr, e, oldKeyID, v.VersionID, v.SecretBinary)
+			if decErr != nil {
+				return nil, mapSecretValueError(decErr, "decrypt")
+			}
+			ct, encErr := p.encrypt(ctx, nr, newKMSKeyID, secretARN, v.VersionID, pt)
+			if encErr != nil {
+				return nil, mapSecretValueError(encErr, "encrypt")
+			}
+			updated := v
+			updated.SecretBinary = ct
+			updated.KMSKeyID = newKMSKeyID
+			rewrites = append(rewrites, versionRewrite{updated: updated})
+		}
+	}
+
+	effectiveKMSKeyID := e.KMSKeyID
+	if hasKMSKey {
+		effectiveKMSKeyID = newKMSKeyID
+	}
+	var newVersion *VersionEntry
+	if newVersionID != "" {
+		ct, encErr := p.encrypt(ctx, nr, effectiveKMSKeyID, secretARN, newVersionID, raw)
+		if encErr != nil {
+			return nil, mapSecretValueError(encErr, "encrypt")
+		}
+		newVersion = &VersionEntry{
+			SecretID:     e.SecretID,
+			VersionID:    newVersionID,
+			SecretBinary: ct,
+			KMSKeyID:     effectiveKMSKeyID,
+			IsBinary:     isBinary,
+			Stages:       []string{"AWSCURRENT"},
+		}
+	}
+
+	for _, rw := range rewrites {
+		if err := p.store.PutVersion(ctx, rw.updated); err != nil {
+			return nil, fmt.Errorf("sm: re-encrypt version: %w", err)
+		}
+	}
+	if newVersion != nil {
+		if err := p.store.PutVersion(ctx, *newVersion); err != nil {
+			return nil, fmt.Errorf("sm: put version: %w", err)
+		}
+	}
+	e.KMSKeyID = effectiveKMSKeyID
 	if err := p.store.UpdateSecret(ctx, e); err != nil {
 		return nil, fmt.Errorf("sm: update secret: %w", err)
 	}
-	secretARN := secretEntryARN(e, nr)
 	resp := map[string]any{
 		"ARN":  secretARN,
 		"Name": e.Name,
@@ -307,11 +423,11 @@ func (p *SecretProvider) PutSecretValue(ctx context.Context, nr *model.Normalize
 		}
 	}
 
-	if err := p.putValueWithStages(ctx, e.SecretID, e.KMSKeyID, raw, e.Name, versionID, isBinary, stages); err != nil {
+	secretARN := secretEntryARN(e, nr)
+	if err := p.putValueWithStages(ctx, nr, e.SecretID, e.KMSKeyID, secretARN, raw, e.Name, isBinary, versionID, stages); err != nil {
 		return nil, err
 	}
 
-	secretARN := secretEntryARN(e, nr)
 	return provider.OK(map[string]any{
 		"ARN":           secretARN,
 		"Name":          e.Name,
@@ -345,9 +461,10 @@ func (p *SecretProvider) GetSecretValue(ctx context.Context, nr *model.Normalize
 	}
 
 	// Decrypt the value.
-	pt, err := p.decrypt(ctx, e.KMSKeyID, v.SecretBinary, e.Name)
+	secretARN := secretEntryARN(e, nr)
+	pt, err := p.decrypt(ctx, nr, e, v)
 	if err != nil {
-		return nil, fmt.Errorf("sm: decrypt value: %w", err)
+		return nil, mapSecretValueError(err, "decrypt")
 	}
 
 	// 3.7.4 — update LastAccessedDate to today midnight UTC (date precision, skip if already today).
@@ -357,7 +474,6 @@ func (p *SecretProvider) GetSecretValue(ctx context.Context, nr *model.Normalize
 		_ = p.store.UpdateSecret(ctx, e)
 	}
 
-	secretARN := secretEntryARN(e, nr)
 	resp := map[string]any{
 		"ARN":           secretARN,
 		"Name":          e.Name,
@@ -475,10 +591,15 @@ func (p *SecretProvider) RotateSecret(ctx context.Context, nr *model.NormalizedR
 	}
 
 	pendingVersionID := newID()
+	rotatedKeyID := currentV.KMSKeyID
+	if rotatedKeyID == "" {
+		rotatedKeyID = e.KMSKeyID
+	}
 	if err := p.store.PutVersion(ctx, VersionEntry{
 		SecretID:     e.SecretID,
 		VersionID:    pendingVersionID,
 		SecretBinary: currentV.SecretBinary,
+		KMSKeyID:     rotatedKeyID,
 		IsBinary:     currentV.IsBinary,
 		Stages:       []string{"AWSPENDING"},
 	}); err != nil {
@@ -496,6 +617,7 @@ func (p *SecretProvider) RotateSecret(ctx context.Context, nr *model.NormalizedR
 			SecretID:     e.SecretID,
 			VersionID:    pendingVersionID,
 			SecretBinary: currentV.SecretBinary,
+			KMSKeyID:     rotatedKeyID,
 			IsBinary:     currentV.IsBinary,
 			Stages:       []string{"AWSCURRENT"},
 		}); err != nil {
@@ -682,23 +804,20 @@ func secretNameFromReference(ref string, nr *model.NormalizedRequest) (string, b
 	return name, true
 }
 
-func (p *SecretProvider) putValue(ctx context.Context, secretID, kmsKeyID string, raw []byte, name string, isBinary bool) error {
-	return p.putValueWithID(ctx, secretID, kmsKeyID, raw, name, newID(), isBinary)
-}
-
-func (p *SecretProvider) putValueWithID(ctx context.Context, secretID, kmsKeyID string, raw []byte, name, versionID string, isBinary bool) error {
-	return p.putValueWithStages(ctx, secretID, kmsKeyID, raw, name, versionID, isBinary, []string{"AWSCURRENT"})
-}
-
-func (p *SecretProvider) putValueWithStages(ctx context.Context, secretID, kmsKeyID string, raw []byte, name, versionID string, isBinary bool, stages []string) error {
-	ct, err := p.encrypt(ctx, kmsKeyID, raw, name)
+func (p *SecretProvider) putValueWithStages(ctx context.Context, nr *model.NormalizedRequest, secretID, kmsKeyID, secretARN string, raw []byte, name string, isBinary bool, versionID string, stages []string) error {
+	ct, err := p.encrypt(ctx, nr, kmsKeyID, secretARN, versionID, raw)
 	if err != nil {
+		var pe *model.ProviderError
+		if errors.As(err, &pe) {
+			return pe
+		}
 		return fmt.Errorf("sm: encrypt: %w", err)
 	}
 	return p.store.PutVersion(ctx, VersionEntry{
 		SecretID:     secretID,
 		VersionID:    versionID,
 		SecretBinary: ct,
+		KMSKeyID:     kmsKeyID,
 		IsBinary:     isBinary,
 		Stages:       stages,
 	})
@@ -776,20 +895,158 @@ func containsStageSlice(stages []string, stage string) bool {
 	return false
 }
 
-func (p *SecretProvider) encrypt(ctx context.Context, kmsKeyID string, pt []byte, name string) ([]byte, error) {
+func (p *SecretProvider) authorizeSecretKeyValidation(ctx context.Context, nr *model.NormalizedRequest, kmsKeyID, secretARN string, e SecretEntry) error {
+	if p.kms == nil || kmsKeyID == "" {
+		return nil
+	}
+	encCtx := secretEncryptionContext(secretARN, "RequestToValidateKeyAccess")
+	account, region := secretKMSScope(nr, &e)
+	for _, check := range []struct {
+		action  string
+		decrypt bool
+	}{
+		{action: "kms:GenerateDataKey"},
+		{action: "kms:Decrypt", decrypt: true},
+	} {
+		if err := model.AuthorizeKMSCall(ctx, nr, model.KMSCall{
+			Service:           "secretsmanager",
+			Action:            check.action,
+			KeyID:             kmsKeyID,
+			Region:            region,
+			AccountID:         account,
+			EncryptionContext: encCtx,
+		}); err != nil {
+			return mapSecretKMSAuthorizeError(err, check.decrypt)
+		}
+	}
+	return nil
+}
+
+func secretEncryptionContext(secretARN, versionID string) map[string]string {
+	encCtx := map[string]string{}
+	if secretARN != "" {
+		encCtx["SecretARN"] = secretARN
+	}
+	if versionID != "" {
+		encCtx["SecretVersionId"] = versionID
+	}
+	return encCtx
+}
+
+func secretKMSScope(nr *model.NormalizedRequest, e *SecretEntry) (account, region string) {
+	if e != nil {
+		account, region = e.AccountID, e.Region
+	}
+	if nr != nil {
+		if account == "" {
+			account = nr.AccountID
+		}
+		if region == "" {
+			region = nr.Region
+		}
+	}
+	return account, region
+}
+
+func mapSecretKMSAuthorizeError(err error, decrypt bool) error {
+	code := "EncryptionFailure"
+	verb := "encrypt"
+	message := "Secrets Manager can't encrypt the protected secret text using the provided KMS key. Check that the KMS key is available, enabled, and not in an invalid state."
+	if decrypt {
+		code = "DecryptionFailure"
+		verb = "decrypt"
+		message = "Secrets Manager can't decrypt the protected secret text using the provided KMS key."
+	}
+	var pe *model.ProviderError
+	if errors.As(err, &pe) {
+		if pe.Code == "AccessDeniedException" {
+			return pe
+		}
+		if pe.Message != "" {
+			message += " " + pe.Message
+		}
+		if pe.Code != "" {
+			message += " (" + pe.Code + ")"
+		}
+		return model.NewProviderError(code, message, 400)
+	}
+	return model.NewProviderError(code, fmt.Sprintf("Secrets Manager can't %s the protected secret text using the provided KMS key: %v", verb, err), 400)
+}
+
+func (p *SecretProvider) encrypt(ctx context.Context, nr *model.NormalizedRequest, kmsKeyID, secretARN, versionID string, pt []byte) ([]byte, error) {
 	if p.kms == nil || kmsKeyID == "" {
 		return pt, nil
 	}
-	encCtx := map[string]string{"SecretARN": name}
+	encCtx := secretEncryptionContext(secretARN, versionID)
+	account, region := secretKMSScope(nr, nil)
+	if err := model.AuthorizeKMSCall(ctx, nr, model.KMSCall{
+		Service:           "secretsmanager",
+		Action:            "kms:GenerateDataKey",
+		KeyID:             kmsKeyID,
+		Region:            region,
+		AccountID:         account,
+		EncryptionContext: encCtx,
+	}); err != nil {
+		return nil, mapSecretKMSAuthorizeError(err, false)
+	}
 	return p.kms.Encrypt(ctx, kmsKeyID, pt, encCtx)
 }
 
-func (p *SecretProvider) decrypt(ctx context.Context, kmsKeyID string, ct []byte, name string) ([]byte, error) {
-	if p.kms == nil || kmsKeyID == "" {
+func mapSecretValueError(err error, verb string) error {
+	var pe *model.ProviderError
+	if errors.As(err, &pe) {
+		return pe
+	}
+	return fmt.Errorf("sm: %s value: %w", verb, err)
+}
+
+func (p *SecretProvider) decrypt(ctx context.Context, nr *model.NormalizedRequest, e SecretEntry, v VersionEntry) ([]byte, error) {
+	keyID := v.KMSKeyID
+	if keyID == "" {
+		keyID = e.KMSKeyID
+	}
+	return p.decryptWithKey(ctx, nr, e, keyID, v.VersionID, v.SecretBinary)
+}
+
+func (p *SecretProvider) decryptWithKey(ctx context.Context, nr *model.NormalizedRequest, e SecretEntry, keyID, versionID string, ct []byte) ([]byte, error) {
+	if p.kms == nil || keyID == "" {
 		return ct, nil
 	}
-	encCtx := map[string]string{"SecretARN": name}
-	return p.kms.Decrypt(ctx, kmsKeyID, ct, encCtx)
+	secretARN := secretEntryARN(e, nr)
+	encCtx := secretEncryptionContext(secretARN, versionID)
+	account, region := secretKMSScope(nr, &e)
+	if err := model.AuthorizeKMSCall(ctx, nr, model.KMSCall{
+		Service:           "secretsmanager",
+		Action:            "kms:Decrypt",
+		KeyID:             keyID,
+		Region:            region,
+		AccountID:         account,
+		EncryptionContext: encCtx,
+	}); err != nil {
+		return nil, mapSecretKMSAuthorizeError(err, true)
+	}
+	pt, err := p.kms.Decrypt(ctx, keyID, ct, encCtx)
+	if err != nil {
+		// Backward compatibility for values encrypted with the legacy
+		// name-only SecretARN encryption context. The fallback decrypt must be
+		// authorized against the legacy context before it is attempted.
+		legacyCtx := map[string]string{"SecretARN": e.Name}
+		if authErr := model.AuthorizeKMSCall(ctx, nr, model.KMSCall{
+			Service:           "secretsmanager",
+			Action:            "kms:Decrypt",
+			KeyID:             keyID,
+			Region:            region,
+			AccountID:         account,
+			EncryptionContext: legacyCtx,
+		}); authErr != nil {
+			return nil, mapSecretKMSAuthorizeError(authErr, true)
+		}
+		if legacy, legacyErr := p.kms.Decrypt(ctx, keyID, ct, legacyCtx); legacyErr == nil {
+			return legacy, nil
+		}
+		return nil, err
+	}
+	return pt, nil
 }
 
 func (p *SecretProvider) secretDetail(e SecretEntry, versions []VersionEntry, nr *model.NormalizedRequest) map[string]any {
@@ -1046,11 +1303,12 @@ func (p *SecretProvider) BatchGetSecretValue(ctx context.Context, nr *model.Norm
 				}
 			}
 			fakeNR := &model.NormalizedRequest{
-				Params:     map[string]any{"SecretId": secretARN},
-				ResourceID: nr.ResourceID,
-				Region:     e.Region,
-				AccountID:  e.AccountID,
-				Clock:      nr.Clock,
+				Params:       map[string]any{"SecretId": secretARN},
+				ResourceID:   nr.ResourceID,
+				Region:       e.Region,
+				AccountID:    e.AccountID,
+				Clock:        nr.Clock,
+				AuthorizeKMS: nr.AuthorizeKMS,
 			}
 			resp, err := p.GetSecretValue(ctx, fakeNR)
 			if err != nil {
@@ -1062,11 +1320,12 @@ func (p *SecretProvider) BatchGetSecretValue(ctx context.Context, nr *model.Norm
 	} else {
 		for _, secretID := range secretIDList {
 			fakeNR := &model.NormalizedRequest{
-				Params:     map[string]any{"SecretId": secretID},
-				ResourceID: nr.ResourceID,
-				Region:     nr.Region,
-				AccountID:  nr.AccountID,
-				Clock:      nr.Clock,
+				Params:       map[string]any{"SecretId": secretID},
+				ResourceID:   nr.ResourceID,
+				Region:       nr.Region,
+				AccountID:    nr.AccountID,
+				Clock:        nr.Clock,
+				AuthorizeKMS: nr.AuthorizeKMS,
 			}
 			var secretARN string
 			if e, err := p.resolveSecret(ctx, fakeNR); err == nil {
@@ -1122,33 +1381,49 @@ func appendSecretBatchError(errs []map[string]any, secretID string, err error) [
 }
 
 func secretEntryARN(e SecretEntry, nr *model.NormalizedRequest) string {
+	return secretARNWithScope(e.arnName(), e.Region, e.AccountID, nr)
+}
+
+func secretARNWithScope(arnName, entryRegion, entryAccount string, nr *model.NormalizedRequest) string {
+	var region, account, partition string
+	region, account = entryRegion, entryAccount
 	if nr != nil && nr.ResourceID != nil &&
-		(e.AccountID == "" || e.AccountID == nr.AccountID) &&
-		(e.Region == "" || nr.Region == "" || e.Region == nr.Region) {
-		return nr.ResourceID(model.RTSecretsManagerSecret, e.arnName())
+		(entryAccount == "" || entryAccount == nr.AccountID) &&
+		(entryRegion == "" || nr.Region == "" || entryRegion == nr.Region) {
+		if parsed, err := awsarn.Parse(nr.ResourceID(model.RTSecretsManagerSecret, arnName)); err == nil && strings.EqualFold(parsed.Service, "secretsmanager") {
+			if region == "" {
+				region = parsed.Region
+			}
+			if account == "" {
+				account = parsed.AccountID
+			}
+			if parsed.Partition != "" && parsed.Partition != "aws" {
+				partition = parsed.Partition
+			}
+		}
 	}
-	region, account := e.Region, e.AccountID
-	if region == "" && nr != nil {
-		region = nr.Region
+	if nr != nil {
+		if region == "" {
+			region = strings.TrimSpace(nr.Region)
+		}
+		if account == "" {
+			account = strings.TrimSpace(nr.AccountID)
+		}
+		if p := strings.TrimSpace(nr.GetMeta("aws_partition")); p != "" {
+			partition = p
+		}
 	}
-	if account == "" && nr != nil {
-		account = nr.AccountID
+	if partition == "" {
+		partition = awsarn.PartitionForRegion(region)
 	}
-	return fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s", region, account, e.arnName())
+	return fmt.Sprintf("arn:%s:secretsmanager:%s:%s:secret:%s", partition, region, account, arnName)
 }
 
 func fallbackSecretARN(nr *model.NormalizedRequest, secretID string) string {
 	if strings.HasPrefix(secretID, "arn:") {
 		return secretID
 	}
-	region, account := "", ""
-	if nr != nil {
-		region, account = nr.Region, nr.AccountID
-	}
-	if nr != nil && nr.ResourceID != nil {
-		return nr.ResourceID(model.RTSecretsManagerSecret, secretID+"-??????")
-	}
-	return fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s-??????", region, account, secretID)
+	return secretARNWithScope(secretID+"-??????", "", "", nr)
 }
 
 type secretFilter struct {

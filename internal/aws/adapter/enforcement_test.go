@@ -16,6 +16,7 @@ import (
 	"jaiscloud/internal/aws/auth"
 	"jaiscloud/internal/aws/authz"
 	keyprovider "jaiscloud/internal/aws/key"
+	paramprovider "jaiscloud/internal/aws/parameter"
 	iamprovider "jaiscloud/internal/aws/provider/iam"
 	objectprovider "jaiscloud/internal/aws/provider/object"
 	secretprovider "jaiscloud/internal/aws/secret"
@@ -34,6 +35,7 @@ type enforcementHarness struct {
 	iam      *iamprovider.IAMProvider
 	keyP     *keyprovider.KeyProvider
 	secretP  *secretprovider.SecretProvider
+	paramP   *paramprovider.ParameterProvider
 	objectP  *objectprovider.ObjectProvider
 	rs       store.ResourceStore
 	sessions *sts.MemorySessionStore
@@ -49,7 +51,8 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	resolver.Now = func() time.Time { return now }
 	iamP := iamprovider.New(rs)
 	keyP := keyprovider.New(keyprovider.NewMemoryKeyStore(), nil, []byte("01234567890123456789012345678901"))
-	secretP := secretprovider.New(secretprovider.NewMemorySecretStore(), nil)
+	secretP := secretprovider.New(secretprovider.NewMemorySecretStore(), keyP.AsKeyEncryptor())
+	paramP := paramprovider.New(paramprovider.NewMemoryParameterStore(), keyP.AsKeyEncryptor())
 	objectP := objectprovider.New(s3impl.NewMemoryS3ObjectMetaStore(), blobfs.NewMemoryBlobStore())
 	authzResolver, err := authz.NewResolver(nil)
 	if err != nil {
@@ -67,6 +70,7 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	resourcePolicies := authz.NewResourcePolicyRegistry(keyP, objectP)
 	resourcePolicies.RegisterNamespace("iam", iamP)
 	resourcePolicies.RegisterNamespace("secretsmanager", secretP)
+	resourcePolicies.RegisterNamespace("ssm", paramP)
 	filter.ResourcePolicies = resourcePolicies
 	filter.SoftMode = soft
 	filter.Now = func() time.Time { return now }
@@ -83,7 +87,7 @@ func newEnforcementHarness(t *testing.T, enforce, soft bool) *enforcementHarness
 	}
 	return &enforcementHarness{
 		adapter: adp, resolver: resolver, filter: filter, iam: iamP,
-		keyP: keyP, secretP: secretP, objectP: objectP,
+		keyP: keyP, secretP: secretP, paramP: paramP, objectP: objectP,
 		rs: rs, sessions: sessions, now: now,
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 
+	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/aws/servicecall"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -112,7 +113,11 @@ func (p *ParameterProvider) secretReferenceContext(ctx context.Context, nr *mode
 		account = nr.AccountID
 	}
 	out := servicecall.WithSource(ctx, paramARN, account, "ssm.amazonaws.com")
-	return servicecall.WithAuthorizedCaller(out)
+	out = servicecall.WithAuthorizedCaller(out)
+	if nr != nil && nr.AuthorizeKMS != nil {
+		out = model.ContextWithKMSAuthorizer(out, nr.AuthorizeKMS)
+	}
+	return out
 }
 
 // parameterEventContext attaches the SSM service-call source (parameter ARN,
@@ -201,7 +206,8 @@ func (p *ParameterProvider) PutParameter(ctx context.Context, nr *model.Normaliz
 
 	tags := extractTags(nr.Params)
 
-	raw, err := p.encryptValue(ctx, paramType, kmsKeyID, name, []byte(valueStr))
+	parameterARNValue := parameterARN(nr, name)
+	raw, err := p.encryptValue(ctx, nr, paramType, tier, kmsKeyID, name, parameterARNValue, []byte(valueStr))
 	if err != nil {
 		return nil, err
 	}
@@ -284,6 +290,9 @@ func (p *ParameterProvider) GetParameter(ctx context.Context, nr *model.Normaliz
 		secretCtx := p.secretReferenceContext(ctx, nr, secretName)
 		val, err := p.secretGetter.InternalGetSecretValue(secretCtx, nr.AccountID, nr.Region, secretName)
 		if err != nil {
+			if pe := secretReferenceProviderError(err); pe != nil {
+				return nil, pe
+			}
 			return nil, model.NewProviderError("ParameterNotFound", "secret reference not found: "+secretName, 400)
 		}
 		return provider.OK(map[string]any{
@@ -307,7 +316,7 @@ func (p *ParameterProvider) GetParameter(ctx context.Context, nr *model.Normaliz
 		return nil, fmt.Errorf("ssm: get parameter: %w", err)
 	}
 
-	value, err := p.decryptValue(ctx, e, withDecryption)
+	value, err := p.decryptValue(ctx, nr, e, withDecryption)
 	if err != nil {
 		return nil, err
 	}
@@ -344,6 +353,9 @@ func (p *ParameterProvider) GetParameters(ctx context.Context, nr *model.Normali
 			secretCtx := p.secretReferenceContext(ctx, nr, secretName)
 			val, err := p.secretGetter.InternalGetSecretValue(secretCtx, nr.AccountID, nr.Region, secretName)
 			if err != nil {
+				if pe := secretReferenceProviderError(err); pe != nil {
+					return nil, pe
+				}
 				invalid = append(invalid, rawName)
 				continue
 			}
@@ -366,7 +378,7 @@ func (p *ParameterProvider) GetParameters(ctx context.Context, nr *model.Normali
 		if err != nil {
 			return nil, fmt.Errorf("ssm: get parameters: %w", err)
 		}
-		value, err := p.decryptValue(ctx, e, withDecryption)
+		value, err := p.decryptValue(ctx, nr, e, withDecryption)
 		if err != nil {
 			return nil, err
 		}
@@ -407,7 +419,7 @@ func (p *ParameterProvider) GetParametersByPath(ctx context.Context, nr *model.N
 
 	var items []map[string]any
 	for _, e := range page {
-		value, err := p.decryptValue(ctx, e, withDecryption)
+		value, err := p.decryptValue(ctx, nr, e, withDecryption)
 		if err != nil {
 			return nil, err
 		}
@@ -526,7 +538,7 @@ func (p *ParameterProvider) GetParameterHistory(ctx context.Context, nr *model.N
 	items := make([]map[string]any, 0, len(history))
 	for _, h := range history {
 		e := ParameterEntry{Name: h.Name, Type: h.Type, KMSKeyID: h.KMSKeyID, Value: h.Value}
-		value, err := p.decryptValue(ctx, e, withDecryption)
+		value, err := p.decryptValue(ctx, nr, e, withDecryption)
 		if err != nil {
 			return nil, err
 		}
@@ -747,11 +759,27 @@ func (p *ParameterProvider) resolveParameterWithSelector(ctx context.Context, ac
 	return ParameterEntry{}, ErrVersionNotFound
 }
 
-func (p *ParameterProvider) encryptValue(ctx context.Context, paramType, kmsKeyID, name string, raw []byte) ([]byte, error) {
+func (p *ParameterProvider) encryptValue(ctx context.Context, nr *model.NormalizedRequest, paramType, tier, kmsKeyID, name, arn string, raw []byte) ([]byte, error) {
 	if paramType != "SecureString" || p.kms == nil {
 		return raw, nil
 	}
-	ct, err := p.kms.Encrypt(ctx, kmsKeyID, raw, map[string]string{"ParameterName": name})
+	encCtx := map[string]string{"PARAMETER_ARN": arn}
+	action := "kms:Encrypt"
+	if strings.EqualFold(tier, "Advanced") {
+		action = "kms:GenerateDataKey"
+	}
+	account, region := parameterKMSScope(nr, nil)
+	if err := model.AuthorizeKMSCall(ctx, nr, model.KMSCall{
+		Service:           "ssm",
+		Action:            action,
+		KeyID:             kmsKeyID,
+		Region:            region,
+		AccountID:         account,
+		EncryptionContext: encCtx,
+	}); err != nil {
+		return nil, mapSSMKMSAuthorizeError(err)
+	}
+	ct, err := p.kms.Encrypt(ctx, kmsKeyID, raw, encCtx)
 	if err != nil {
 		return nil, fmt.Errorf("ssm: encrypt parameter: %w", err)
 	}
@@ -764,7 +792,7 @@ func (p *ParameterProvider) encryptValue(ctx context.Context, paramType, kmsKeyI
 //   - SecureString + WithDecryption=true + kms present: decrypts and returns plaintext.
 //   - SecureString + WithDecryption=false + kms present: returns base64-encoded ciphertext.
 //   - SecureString + kms==nil: value was stored as plaintext bytes; return as-is.
-func (p *ParameterProvider) decryptValue(ctx context.Context, e ParameterEntry, withDecryption bool) (string, error) {
+func (p *ParameterProvider) decryptValue(ctx context.Context, nr *model.NormalizedRequest, e ParameterEntry, withDecryption bool) (string, error) {
 	if e.Type != "SecureString" {
 		return string(e.Value), nil
 	}
@@ -776,15 +804,122 @@ func (p *ParameterProvider) decryptValue(ctx context.Context, e ParameterEntry, 
 		// Return raw ciphertext bytes as base64 instead of literal "****".
 		return base64.StdEncoding.EncodeToString(e.Value), nil
 	}
-	pt, err := p.kms.Decrypt(ctx, e.KMSKeyID, e.Value, map[string]string{"ParameterName": e.Name})
+	arn := parameterARN(nr, e.Name)
+	encCtx := map[string]string{"PARAMETER_ARN": arn}
+	account, region := parameterKMSScope(nr, &e)
+	if err := model.AuthorizeKMSCall(ctx, nr, model.KMSCall{
+		Service:           "ssm",
+		Action:            "kms:Decrypt",
+		KeyID:             e.KMSKeyID,
+		Region:            region,
+		AccountID:         account,
+		EncryptionContext: encCtx,
+	}); err != nil {
+		return "", mapSSMKMSAuthorizeError(err)
+	}
+	pt, err := p.kms.Decrypt(ctx, e.KMSKeyID, e.Value, encCtx)
 	if err != nil {
+		// Backward compatibility for values encrypted with the legacy
+		// ParameterName encryption context before PARAMETER_ARN was adopted.
+		// The fallback is a second KMS decrypt and must be authorized with the
+		// legacy encryption context before it is attempted.
+		legacyCtx := map[string]string{"ParameterName": e.Name}
+		if authErr := model.AuthorizeKMSCall(ctx, nr, model.KMSCall{
+			Service:           "ssm",
+			Action:            "kms:Decrypt",
+			KeyID:             e.KMSKeyID,
+			Region:            region,
+			AccountID:         account,
+			EncryptionContext: legacyCtx,
+		}); authErr != nil {
+			return "", mapSSMKMSAuthorizeError(authErr)
+		}
+		if legacy, legacyErr := p.kms.Decrypt(ctx, e.KMSKeyID, e.Value, legacyCtx); legacyErr == nil {
+			return string(legacy), nil
+		}
 		return "", fmt.Errorf("ssm: decrypt parameter: %w", err)
 	}
 	return string(pt), nil
 }
 
+func parameterARN(nr *model.NormalizedRequest, name string) string {
+	trimmed := strings.TrimPrefix(Normalize(name), "/")
+	var region, account, partition string
+	if nr != nil && nr.ResourceID != nil {
+		if parsed, err := awsarn.Parse(nr.ResourceID(model.RTSSMParameter, trimmed)); err == nil && strings.EqualFold(parsed.Service, "ssm") {
+			region, account = parsed.Region, parsed.AccountID
+			if parsed.Partition != "" && parsed.Partition != "aws" {
+				partition = parsed.Partition
+			}
+		}
+	}
+	if nr != nil {
+		if r := strings.TrimSpace(nr.Region); r != "" {
+			region = r
+		}
+		if a := strings.TrimSpace(nr.AccountID); a != "" {
+			account = a
+		}
+		if p := strings.TrimSpace(nr.GetMeta("aws_partition")); p != "" {
+			partition = p
+		}
+	}
+	if region == "" {
+		region = "us-east-1"
+	}
+	if account == "" {
+		account = "000000000000"
+	}
+	if partition == "" {
+		partition = awsarn.PartitionForRegion(region)
+	}
+	return fmt.Sprintf("arn:%s:ssm:%s:%s:parameter/%s", partition, region, account, trimmed)
+}
+
+func parameterKMSScope(nr *model.NormalizedRequest, e *ParameterEntry) (account, region string) {
+	if e != nil {
+		account, region = e.AccountID, e.Region
+	}
+	if nr != nil {
+		if account == "" {
+			account = nr.AccountID
+		}
+		if region == "" {
+			region = nr.Region
+		}
+	}
+	return account, region
+}
+
+func mapSSMKMSAuthorizeError(err error) error {
+	var pe *model.ProviderError
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "AccessDeniedException":
+			return pe
+		case "NotFoundException", "DisabledException", "KMSInvalidStateException", "InvalidKeyUsageException":
+			return model.NewProviderError("InvalidKeyId", pe.Message, 400)
+		default:
+			return model.NewProviderError("InternalServerError", "An error occurred while calling AWS KMS: "+pe.Message, 500)
+		}
+	}
+	return model.NewProviderError("InvalidKeyId", err.Error(), 400)
+}
+
+func secretReferenceProviderError(err error) *model.ProviderError {
+	var pe *model.ProviderError
+	if !errors.As(err, &pe) {
+		return nil
+	}
+	switch pe.Code {
+	case "AccessDeniedException", "InvalidKeyId", "DecryptionFailure", "EncryptionFailure", "DisabledException", "NotFoundException", "KMSInvalidStateException":
+		return pe
+	}
+	return nil
+}
+
 func paramDetail(e ParameterEntry, value string, nr *model.NormalizedRequest) map[string]any {
-	arn := nr.ResourceID(model.RTSSMParameter, strings.TrimPrefix(e.Name, "/"))
+	arn := parameterARN(nr, e.Name)
 	return map[string]any{
 		"Name":    e.Name,
 		"Type":    e.Type,

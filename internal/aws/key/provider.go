@@ -1607,7 +1607,26 @@ func (p *KeyProvider) GenerateRandom(ctx context.Context, nr *model.NormalizedRe
 
 // Encrypt implements model.KeyEncryptor.
 func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, encCtx map[string]string) ([]byte, error) {
-	e, err := p.store.GetKey(ctx, keyID)
+	raw := strings.TrimSpace(keyID)
+	resolvedID := raw
+	encAccount, encRegion := "", ""
+	if strings.HasPrefix(raw, "arn:") {
+		if parsed, aErr := awsarn.Parse(raw); aErr == nil {
+			encAccount, encRegion = parsed.AccountID, parsed.Region
+		}
+		if id, rerr := p.resolveKeyIDStr(ctx, encAccount, encRegion, raw); rerr != nil {
+			return nil, rerr
+		} else {
+			resolvedID = id
+		}
+	} else if strings.HasPrefix(raw, "alias/") {
+		if id, rerr := p.resolveKeyIDStr(ctx, p.seedAccountID, p.seedRegion, raw); rerr != nil {
+			return nil, rerr
+		} else {
+			resolvedID = id
+		}
+	}
+	e, err := p.store.GetKey(ctx, resolvedID)
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1615,7 +1634,7 @@ func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, enc
 		return nil, fmt.Errorf("kms: key disabled")
 	}
 	aad := marshalEncCtx(encCtx)
-	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(keyID))
+	keyMat, err := decryptData(p.serverDEK, e.KeyMaterial, []byte(resolvedID))
 	if err != nil {
 		return nil, fmt.Errorf("kms: load key material: %w", err)
 	}
@@ -1623,12 +1642,7 @@ func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, enc
 	if err != nil {
 		return nil, fmt.Errorf("kms: encrypt: %w", err)
 	}
-	// Extract account+region from keyID ARN if available (internal cross-service calls).
-	encAccount, encRegion := "", ""
-	if parsed, aErr := awsarn.Parse(keyID); aErr == nil {
-		encAccount, encRegion = parsed.AccountID, parsed.Region
-	}
-	return buildCiphertextBlob(keyID, encAccount, encRegion, ct), nil
+	return buildCiphertextBlob(resolvedID, encAccount, encRegion, ct), nil
 }
 
 // Decrypt2 implements model.KeyEncryptor.
