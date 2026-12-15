@@ -1,0 +1,21 @@
+{
+  "_source": {
+    "algorithm": "sha256",
+    "generator": "tools/aws/iamdata/generate.py",
+    "note": "SHA-256 checksums of every embedded AWS IAM data table.",
+    "retrieved": "2026-12-15"
+  },
+  "algorithm": "sha256",
+  "files": {
+    "iam-authorized-actions.json": "dc296756fa9f346759af5e52c8af9b3553426e043848a5b88bd096fccd2f9d96",
+    "iam-condition-keys.json": "375b712954de97a6bb2b834206081c3a035780899d342a05f20df13c9d6e3a49",
+    "iam-global-condition-keys.json": "e5a4521250aeb6801ec7ce1587786540c0d45d12ef8f8f42bbe4dedf93cd6ad9",
+    "iam-no-auth-operations.json": "bbe3674f7ae5a948e5a267853bbaedcff01bd08eab49ae3eb4c1f9849f65c10a",
+    "iam-passed-roles.json": "6ec57eca41ca34934bbe595a0d1a550ce3dcc8c5598e43ecb56345b466e15b03",
+    "iam-request-resources.json": "948e6bda34876f8671bd2d610fe17f3e09e49ebcfdea810cfc7a643ea6107db9",
+    "iam-service-namespaces.json": "0eba7a59aad98441ecfb060b12ab10fd01dc088a19f9f1bab288a38ee3c3b56a",
+    "known-unmapped.json": "d7ee5d9dc9be0082f18e03312f18077fb8b7c319c474be0a48984d32ef933bac",
+    "request-condition-keys.json": "7d88d623e9111ad98a8bd42b004deb739fd99c0ec111221b51744cc991a683f3",
+    "rest-routes.json": "2f4f46c388800bcbdcbc6b98574498984491280ffcf0b0d475f21252b7e36f3e"
+  }
+}

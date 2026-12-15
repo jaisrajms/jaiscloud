@@ -1,0 +1,81 @@
+{
+  "_source": {
+    "botocoreSource": "pinned-wheel",
+    "botocoreVersion": "1.44.22",
+    "botocoreWheel": "https://files.pythonhosted.org/packages/86/20/8221d03c7af7a8f8a6f323858938fdcd63ec81cbff7de9409a360f3b1834/botocore-1.44.22-py3-none-any.whl",
+    "botocoreWheelSha256": "fa327eefd8859c23fd0c0bc9868044f7ae60c180044c88fca077f54d37679d54",
+    "generator": "tools/aws/iamdata/generate.py",
+    "note": "Operations botocore marks as unsigned (authtype none / noAuth), grouped by target prefix, Query protocol and REST endpoint prefix. permissionless lists operations that still need credentials but require no IAM permission grant.",
+    "retrieved": "2026-12-15",
+    "serviceReference": "https://servicereference.us-east-1.amazonaws.com/"
+  },
+  "permissionless": [
+    "sts:GetCallerIdentity",
+    "sts:GetSessionToken"
+  ],
+  "query": [
+    "AssumeRoleWithSAML",
+    "AssumeRoleWithWebIdentity"
+  ],
+  "rest": {
+    "oidc": [
+      "CreateToken",
+      "RegisterClient",
+      "StartDeviceAuthorization"
+    ],
+    "portal.sso": [
+      "GetRoleCredentials",
+      "ListAccountRoles",
+      "ListAccounts",
+      "Logout"
+    ],
+    "signin": [
+      "CreateOAuth2Token",
+      "CreateOAuth2TokenWithTokenExchange"
+    ]
+  },
+  "targets": {
+    "AWSCognitoIdentityProviderService": [
+      "AssociateSoftwareToken",
+      "ChangePassword",
+      "CompleteWebAuthnRegistration",
+      "ConfirmDevice",
+      "ConfirmForgotPassword",
+      "ConfirmSignUp",
+      "DeleteUser",
+      "DeleteUserAttributes",
+      "DeleteWebAuthnCredential",
+      "ForgetDevice",
+      "ForgotPassword",
+      "GetDevice",
+      "GetTokensFromRefreshToken",
+      "GetUser",
+      "GetUserAttributeVerificationCode",
+      "GetUserAuthFactors",
+      "GlobalSignOut",
+      "InitiateAuth",
+      "ListDevices",
+      "ListUserSessions",
+      "ListWebAuthnCredentials",
+      "ResendConfirmationCode",
+      "RespondToAuthChallenge",
+      "RevokeToken",
+      "RevokeUserSession",
+      "SetUserMFAPreference",
+      "SetUserSettings",
+      "SignUp",
+      "StartWebAuthnRegistration",
+      "UpdateAuthEventFeedback",
+      "UpdateDeviceStatus",
+      "UpdateUserAttributes",
+      "VerifySoftwareToken",
+      "VerifyUserAttribute"
+    ],
+    "AWSCognitoIdentityService": [
+      "GetCredentialsForIdentity",
+      "GetId",
+      "GetOpenIdToken",
+      "UnlinkIdentity"
+    ]
+  }
+}

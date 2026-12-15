@@ -1,0 +1,2587 @@
+{
+  "_source": {
+    "botocoreSource": "pinned-wheel",
+    "botocoreVersion": "1.44.22",
+    "botocoreWheel": "https://files.pythonhosted.org/packages/86/20/8221d03c7af7a8f8a6f323858938fdcd63ec81cbff7de9409a360f3b1834/botocore-1.44.22-py3-none-any.whl",
+    "botocoreWheelSha256": "fa327eefd8859c23fd0c0bc9868044f7ae60c180044c88fca077f54d37679d54",
+    "generator": "tools/aws/iamdata/generate.py",
+    "note": "Operations listing iam:PassRole in the Service Authorization Reference. passedTo holds the operation's full iam:PassedToService service principals. roles lists request members naming role/role ARN/instance-profile inputs or ECS task definitions (taskDefinition=true), with each member mapped to one of the operation's passed-to principals.",
+    "retrieved": "2026-12-15",
+    "serviceReference": "https://servicereference.us-east-1.amazonaws.com/"
+  },
+  "notRead": {
+    "apigateway:CreateApi": "no botocore model for operation",
+    "apigateway:CreateAuthorizer": "request has no member naming an IAM role for the operation's passed-to services",
+    "apigateway:CreateIntegration": "no botocore model for operation",
+    "apigateway:ImportApi": "no botocore model for operation",
+    "apigateway:ImportRestApi": "request has no member naming an IAM role for the operation's passed-to services",
+    "apigateway:PutIntegration": "request has no member naming an IAM role for the operation's passed-to services",
+    "apigateway:PutRestApi": "request has no member naming an IAM role for the operation's passed-to services",
+    "apigateway:ReimportApi": "no botocore model for operation",
+    "apigateway:UpdateAccount": "request has no member naming an IAM role for the operation's passed-to services",
+    "apigateway:UpdateApi": "no botocore model for operation",
+    "apigateway:UpdateAuthorizer": "request has no member naming an IAM role for the operation's passed-to services",
+    "apigateway:UpdateIntegration": "request has no member naming an IAM role for the operation's passed-to services",
+    "cloudformation:CreateResource": "no botocore model for operation",
+    "cloudformation:DeleteResource": "no botocore model for operation",
+    "cloudformation:GetResource": "no botocore model for operation",
+    "cloudformation:ListResources": "no botocore model for operation",
+    "cloudformation:UpdateResource": "no botocore model for operation",
+    "cloudwatch:CreateDomainForOrganization": "no botocore model for operation",
+    "cloudwatch:CreateExperiment": "no botocore model for operation",
+    "cloudwatch:CreateIntegration": "no botocore model for operation",
+    "cloudwatch:CreateSpace": "no botocore model for operation",
+    "cloudwatch:UpdateExperiment": "no botocore model for operation",
+    "cloudwatch:UpdateIntegration": "no botocore model for operation",
+    "cloudwatch:UpdateSpace": "no botocore model for operation",
+    "cognito-idp:CreateGroup": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "cognito-idp:CreateUserImportJob": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "cognito-idp:CreateUserPool": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "cognito-idp:CreateUserPoolClient": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "cognito-idp:SetUserPoolMfaConfig": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "cognito-idp:UpdateGroup": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "cognito-idp:UpdateUserPool": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "cognito-idp:UpdateUserPoolClient": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "config:PutConformancePack": "request has no member naming an IAM role for the operation's passed-to services",
+    "config:PutOrganizationConformancePack": "request has no member naming an IAM role for the operation's passed-to services",
+    "config:PutRemediationConfigurations": "request has no member naming an IAM role for the operation's passed-to services",
+    "ecs:CreateDaemon": "request has no member naming an IAM role for the operation's passed-to services",
+    "ecs:UpdateDaemon": "request has no member naming an IAM role for the operation's passed-to services",
+    "elasticloadbalancing:CreateProxy": "no botocore model for operation",
+    "elasticmapreduce:CreateStudio": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "elasticmapreduce:StartNotebookExecution": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "elasticmapreduce:UpdateStudio": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "events:CreateEventSource": "no botocore model for operation",
+    "events:CreateSubscriber": "no botocore model for operation",
+    "events:UpdateEventSource": "no botocore model for operation",
+    "events:UpdateSubscriber": "no botocore model for operation",
+    "glue:CreateConnection": "request has no member naming an IAM role for the operation's passed-to services",
+    "glue:CreateTable": "request has no member naming an IAM role for the operation's passed-to services",
+    "glue:GetJob": "request has no member naming an IAM role for the operation's passed-to services",
+    "glue:GetJobs": "request has no member naming an IAM role for the operation's passed-to services",
+    "glue:TestConnection": "request has no member naming an IAM role for the operation's passed-to services",
+    "glue:UpdateConnection": "request has no member naming an IAM role for the operation's passed-to services",
+    "glue:UpdateTable": "request has no member naming an IAM role for the operation's passed-to services",
+    "lambda:AddEventSource": "no botocore model for operation",
+    "lambda:CreateMicrovmImage": "no botocore model for operation",
+    "lambda:CreateNetworkConnector": "no botocore model for operation",
+    "lambda:CreateWebFunction": "no botocore model for operation",
+    "lambda:CreateWebFunctionRevision": "no botocore model for operation",
+    "lambda:RunMicrovm": "no botocore model for operation",
+    "lambda:UpdateMicrovmImage": "no botocore model for operation",
+    "lambda:UpdateNetworkConnector": "no botocore model for operation",
+    "logs:PutAccountPolicy": "request has no member naming an IAM role for the operation's passed-to services",
+    "logs:StartQuery": "request has no member naming an IAM role for the operation's passed-to services",
+    "rds:CreateBlueGreenDeployment": "request has no member naming an IAM role for the operation's passed-to services",
+    "rds:ModifyOptionGroup": "request has no member naming an IAM role for the operation's passed-to services",
+    "redshift-serverless:UpdateLakehouseConfiguration": "request has no member naming an IAM role for the operation's passed-to services",
+    "redshift:ModifyLakehouseConfiguration": "request has no member naming an IAM role for the operation's passed-to services",
+    "s3:CreateAccessGrantsLocation": "Service Authorization Reference does not specify iam:PassedToService for this operation",
+    "ses:CreateRuleSet": "no botocore model for operation",
+    "ses:UpdateRuleSet": "no botocore model for operation",
+    "sns:CreatePlatformApplication": "request has no member naming an IAM role for the operation's passed-to services",
+    "sns:CreateTopic": "request has no member naming an IAM role for the operation's passed-to services",
+    "sns:SetPlatformApplicationAttributes": "request has no member naming an IAM role for the operation's passed-to services",
+    "sns:SetSMSAttributes": "request has no member naming an IAM role for the operation's passed-to services",
+    "sns:SetTopicAttributes": "request has no member naming an IAM role for the operation's passed-to services",
+    "sns:Subscribe": "request has no member naming an IAM role for the operation's passed-to services",
+    "ssm:CreateDocument": "request has no member naming an IAM role for the operation's passed-to services",
+    "ssm:DescribeAutomationStepExecutions": "request has no member naming an IAM role for the operation's passed-to services",
+    "ssm:GetAutomationExecution": "request has no member naming an IAM role for the operation's passed-to services",
+    "ssm:UpdateDocument": "request has no member naming an IAM role for the operation's passed-to services",
+    "ssm:UpdateServiceSetting": "request has no member naming an IAM role for the operation's passed-to services"
+  },
+  "operations": {
+    "athena:CreateWorkGroup": {
+      "passedTo": [
+        "athena.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Configuration.ExecutionRole",
+          "passedTo": "athena.amazonaws.com"
+        }
+      ]
+    },
+    "athena:StartSession": {
+      "passedTo": [
+        "athena.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ExecutionRole",
+          "passedTo": "athena.amazonaws.com"
+        }
+      ]
+    },
+    "athena:UpdateWorkGroup": {
+      "passedTo": [
+        "athena.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ConfigurationUpdates.ExecutionRole",
+          "passedTo": "athena.amazonaws.com"
+        }
+      ]
+    },
+    "backup:CreateBackupPlan": {
+      "passedTo": [
+        "malware-protection.guardduty.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "BackupPlan.ScanSettings[].ScannerRoleArn",
+          "passedTo": "malware-protection.guardduty.amazonaws.com"
+        }
+      ]
+    },
+    "backup:CreateBackupSelection": {
+      "passedTo": [
+        "backup.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "BackupSelection.IamRoleArn",
+          "passedTo": "backup.amazonaws.com"
+        }
+      ]
+    },
+    "backup:CreateRestoreTestingSelection": {
+      "passedTo": [
+        "restore-testing.backup.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RestoreTestingSelection.IamRoleArn",
+          "passedTo": "restore-testing.backup.amazonaws.com"
+        }
+      ]
+    },
+    "backup:StartBackupJob": {
+      "passedTo": [
+        "backup.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRoleArn",
+          "passedTo": "backup.amazonaws.com"
+        }
+      ]
+    },
+    "backup:StartCopyJob": {
+      "passedTo": [
+        "backup.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRoleArn",
+          "passedTo": "backup.amazonaws.com"
+        }
+      ]
+    },
+    "backup:StartRestoreJob": {
+      "passedTo": [
+        "backup.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRoleArn",
+          "passedTo": "backup.amazonaws.com"
+        }
+      ]
+    },
+    "backup:StartScanJob": {
+      "passedTo": [
+        "backup.amazonaws.com",
+        "malware-protection.guardduty.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRoleArn",
+          "passedTo": "backup.amazonaws.com"
+        },
+        {
+          "member": "ScannerRoleArn",
+          "passedTo": "backup.amazonaws.com"
+        }
+      ]
+    },
+    "backup:UpdateBackupPlan": {
+      "passedTo": [
+        "malware-protection.guardduty.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "BackupPlan.ScanSettings[].ScannerRoleArn",
+          "passedTo": "malware-protection.guardduty.amazonaws.com"
+        }
+      ]
+    },
+    "backup:UpdateRecoveryPointIndexSettings": {
+      "passedTo": [
+        "backup.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRoleArn",
+          "passedTo": "backup.amazonaws.com"
+        }
+      ]
+    },
+    "backup:UpdateRestoreTestingSelection": {
+      "passedTo": [
+        "restore-testing.backup.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RestoreTestingSelection.IamRoleArn",
+          "passedTo": "restore-testing.backup.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:ActivateType": {
+      "passedTo": [
+        "resources.cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ExecutionRoleArn",
+          "passedTo": "resources.cloudformation.amazonaws.com"
+        },
+        {
+          "member": "LoggingConfig.LogRoleArn",
+          "passedTo": "resources.cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:ContinueUpdateRollback": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:CreateChangeSet": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:CreateStack": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:CreateStackSet": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AdministrationRoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        },
+        {
+          "member": "ExecutionRoleName",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:DeleteStack": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:RegisterType": {
+      "passedTo": [
+        "resources.cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ExecutionRoleArn",
+          "passedTo": "resources.cloudformation.amazonaws.com"
+        },
+        {
+          "member": "LoggingConfig.LogRoleArn",
+          "passedTo": "resources.cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:RollbackStack": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:UpdateStack": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudformation:UpdateStackSet": {
+      "passedTo": [
+        "cloudformation.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AdministrationRoleARN",
+          "passedTo": "cloudformation.amazonaws.com"
+        },
+        {
+          "member": "ExecutionRoleName",
+          "passedTo": "cloudformation.amazonaws.com"
+        }
+      ]
+    },
+    "cloudfront:CreateRealtimeLogConfig": {
+      "passedTo": [
+        "cloudfront.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "EndPoints[].KinesisStreamConfig.RoleARN",
+          "passedTo": "cloudfront.amazonaws.com"
+        }
+      ]
+    },
+    "cloudfront:UpdateRealtimeLogConfig": {
+      "passedTo": [
+        "cloudfront.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "EndPoints[].KinesisStreamConfig.RoleARN",
+          "passedTo": "cloudfront.amazonaws.com"
+        }
+      ]
+    },
+    "cloudwatch:PutLogAlarm": {
+      "passedTo": [
+        "cloudwatch.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ActionLogLineRoleArn",
+          "passedTo": "cloudwatch.amazonaws.com"
+        },
+        {
+          "member": "ScheduledQueryConfiguration.ScheduledQueryRoleARN",
+          "passedTo": "cloudwatch.amazonaws.com"
+        }
+      ]
+    },
+    "cloudwatch:PutMetricStream": {
+      "passedTo": [
+        "streams.metrics.cloudwatch.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "streams.metrics.cloudwatch.amazonaws.com"
+        }
+      ]
+    },
+    "cognito-identity:SetIdentityPoolRoles": {
+      "passedTo": [
+        "cognito-identity.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleMappings.*.RulesConfiguration.Rules[].RoleARN",
+          "passedTo": "cognito-identity.amazonaws.com"
+        }
+      ]
+    },
+    "config:PutConfigurationAggregator": {
+      "passedTo": [
+        "config.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "OrganizationAggregationSource.RoleArn",
+          "passedTo": "config.amazonaws.com"
+        }
+      ]
+    },
+    "config:PutConfigurationRecorder": {
+      "passedTo": [
+        "config.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ConfigurationRecorder.roleARN",
+          "passedTo": "config.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:AssociateIamInstanceProfile": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "instanceProfile": true,
+          "member": "IamInstanceProfile.Arn",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "IamInstanceProfile.Name",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:CreateFlowLogs": {
+      "passedTo": [
+        "vpc-flow-logs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DeliverLogsPermissionArn",
+          "passedTo": "vpc-flow-logs.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:CreateLaunchTemplate": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "instanceProfile": true,
+          "member": "LaunchTemplateData.IamInstanceProfile.Arn",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "LaunchTemplateData.IamInstanceProfile.Name",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:CreateLaunchTemplateVersion": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "instanceProfile": true,
+          "member": "LaunchTemplateData.IamInstanceProfile.Arn",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "LaunchTemplateData.IamInstanceProfile.Name",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:ReplaceIamInstanceProfileAssociation": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "instanceProfile": true,
+          "member": "IamInstanceProfile.Arn",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "IamInstanceProfile.Name",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:RequestSpotFleet": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "SpotFleetRequestConfig.IamFleetRole",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "SpotFleetRequestConfig.LaunchSpecifications[].IamInstanceProfile.Arn",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "SpotFleetRequestConfig.LaunchSpecifications[].IamInstanceProfile.Name",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:RequestSpotInstances": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "instanceProfile": true,
+          "member": "LaunchSpecification.IamInstanceProfile.Arn",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "LaunchSpecification.IamInstanceProfile.Name",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "ec2:RunInstances": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "instanceProfile": true,
+          "member": "IamInstanceProfile.Arn",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "IamInstanceProfile.Name",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "ecr:CreatePullThroughCacheRule": {
+      "passedTo": [
+        "ecr.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "customRoleArn",
+          "passedTo": "ecr.amazonaws.com"
+        },
+        {
+          "member": "upstreamRoleArn",
+          "passedTo": "ecr.amazonaws.com"
+        }
+      ]
+    },
+    "ecr:CreateRepositoryCreationTemplate": {
+      "passedTo": [
+        "ecr.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "customRoleArn",
+          "passedTo": "ecr.amazonaws.com"
+        }
+      ]
+    },
+    "ecr:UpdatePullThroughCacheRule": {
+      "passedTo": [
+        "ecr.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "customRoleArn",
+          "passedTo": "ecr.amazonaws.com"
+        },
+        {
+          "member": "upstreamRoleArn",
+          "passedTo": "ecr.amazonaws.com"
+        }
+      ]
+    },
+    "ecr:UpdateRepositoryCreationTemplate": {
+      "passedTo": [
+        "ecr.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "customRoleArn",
+          "passedTo": "ecr.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:CreateCapacityProvider": {
+      "passedTo": [
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "managedInstancesProvider.infrastructureRoleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "managedInstancesProvider.instanceLaunchTemplate.ec2InstanceProfileArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:CreateExpressGatewayService": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com",
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "executionRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "infrastructureRoleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "taskDefinitionArn",
+          "passedTo": "ecs-tasks.amazonaws.com",
+          "taskDefinition": true
+        },
+        {
+          "member": "taskRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:CreateGateway": {
+      "passedTo": [
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "infrastructureRoleArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:CreateService": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com",
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "deploymentConfiguration.lifecycleHooks[].roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "loadBalancers[].advancedConfiguration.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "role",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "serviceConnectConfiguration.services[].tls.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "taskDefinition",
+          "passedTo": "ecs-tasks.amazonaws.com",
+          "taskDefinition": true
+        },
+        {
+          "member": "volumeConfigurations[].managedEBSVolume.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "vpcLatticeConfigurations[].roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:CreateTaskSet": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "loadBalancers[].advancedConfiguration.roleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "taskDefinition",
+          "passedTo": "ecs-tasks.amazonaws.com",
+          "taskDefinition": true
+        }
+      ]
+    },
+    "ecs:RegisterDaemonTaskDefinition": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "executionRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "taskRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:RegisterTaskDefinition": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "executionRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "taskRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:RunTask": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com",
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "overrides.executionRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "overrides.taskRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "taskDefinition",
+          "passedTo": "ecs-tasks.amazonaws.com",
+          "taskDefinition": true
+        },
+        {
+          "member": "volumeConfigurations[].managedEBSVolume.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:StartTask": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com",
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "overrides.executionRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "overrides.taskRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "taskDefinition",
+          "passedTo": "ecs-tasks.amazonaws.com",
+          "taskDefinition": true
+        },
+        {
+          "member": "volumeConfigurations[].managedEBSVolume.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:UpdateCapacityProvider": {
+      "passedTo": [
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "managedInstancesProvider.infrastructureRoleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "instanceProfile": true,
+          "member": "managedInstancesProvider.instanceLaunchTemplate.ec2InstanceProfileArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:UpdateExpressGatewayService": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com",
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "executionRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        },
+        {
+          "member": "taskDefinitionArn",
+          "passedTo": "ecs-tasks.amazonaws.com",
+          "taskDefinition": true
+        },
+        {
+          "member": "taskRoleArn",
+          "passedTo": "ecs-tasks.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:UpdateGateway": {
+      "passedTo": [
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "infrastructureRoleArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "ecs:UpdateService": {
+      "passedTo": [
+        "ecs-tasks.amazonaws.com",
+        "ecs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "deploymentConfiguration.lifecycleHooks[].roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "loadBalancers[].advancedConfiguration.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "serviceConnectConfiguration.services[].tls.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "taskDefinition",
+          "passedTo": "ecs-tasks.amazonaws.com",
+          "taskDefinition": true
+        },
+        {
+          "member": "volumeConfigurations[].managedEBSVolume.roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        },
+        {
+          "member": "vpcLatticeConfigurations[].roleArn",
+          "passedTo": "ecs.amazonaws.com"
+        }
+      ]
+    },
+    "eks:CreateAccessEntry": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "principalArn",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "eks:CreateAddon": {
+      "passedTo": [
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "podIdentityAssociations[].roleArn",
+          "passedTo": "eks.amazonaws.com"
+        },
+        {
+          "member": "serviceAccountRoleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:CreateCapability": {
+      "passedTo": [
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:CreateCluster": {
+      "passedTo": [
+        "ec2.amazonaws.com",
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "computeConfig.nodeRoleArn",
+          "passedTo": "eks.amazonaws.com"
+        },
+        {
+          "member": "roleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:CreateFargateProfile": {
+      "passedTo": [
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "podExecutionRoleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:CreateNodegroup": {
+      "passedTo": [
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "nodeRole",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:CreatePodIdentityAssociation": {
+      "passedTo": [
+        "pods.eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "pods.eks.amazonaws.com"
+        },
+        {
+          "member": "targetRoleArn",
+          "passedTo": "pods.eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:RegisterCluster": {
+      "passedTo": [
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "connectorConfig.roleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:UpdateAddon": {
+      "passedTo": [
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "podIdentityAssociations[].roleArn",
+          "passedTo": "eks.amazonaws.com"
+        },
+        {
+          "member": "serviceAccountRoleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:UpdateCapability": {
+      "passedTo": [
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:UpdateClusterConfig": {
+      "passedTo": [
+        "ec2.amazonaws.com",
+        "eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "computeConfig.nodeRoleArn",
+          "passedTo": "eks.amazonaws.com"
+        }
+      ]
+    },
+    "eks:UpdatePodIdentityAssociation": {
+      "passedTo": [
+        "pods.eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "pods.eks.amazonaws.com"
+        },
+        {
+          "member": "targetRoleArn",
+          "passedTo": "pods.eks.amazonaws.com"
+        }
+      ]
+    },
+    "elasticmapreduce:RunJobFlow": {
+      "passedTo": [
+        "application-autoscaling.amazonaws.com",
+        "ec2.amazonaws.com",
+        "elasticmapreduce.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AutoScalingRole",
+          "passedTo": "application-autoscaling.amazonaws.com"
+        },
+        {
+          "member": "JobFlowRole",
+          "passedTo": "ec2.amazonaws.com"
+        },
+        {
+          "member": "ServiceRole",
+          "passedTo": "elasticmapreduce.amazonaws.com"
+        }
+      ]
+    },
+    "elasticmapreduce:StartSession": {
+      "passedTo": [
+        "managed-compute.elasticmapreduce.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ExecutionRoleArn",
+          "passedTo": "managed-compute.elasticmapreduce.amazonaws.com"
+        }
+      ]
+    },
+    "emr-containers:CreateManagedEndpoint": {
+      "passedTo": [
+        "pods.eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "executionRoleArn",
+          "passedTo": "pods.eks.amazonaws.com"
+        }
+      ]
+    },
+    "emr-containers:StartJobRun": {
+      "passedTo": [
+        "pods.eks.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "executionRoleArn",
+          "passedTo": "pods.eks.amazonaws.com"
+        }
+      ]
+    },
+    "events:CreateEndpoint": {
+      "passedTo": [
+        "events.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "events.amazonaws.com"
+        }
+      ]
+    },
+    "events:PutRule": {
+      "passedTo": [
+        "events.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "events.amazonaws.com"
+        }
+      ]
+    },
+    "events:PutTargets": {
+      "passedTo": [
+        "events.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Targets[].RoleArn",
+          "passedTo": "events.amazonaws.com"
+        }
+      ]
+    },
+    "events:UpdateEndpoint": {
+      "passedTo": [
+        "events.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "events.amazonaws.com"
+        }
+      ]
+    },
+    "firehose:CreateDeliveryStream": {
+      "passedTo": [
+        "firehose.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AmazonOpenSearchServerlessDestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonOpenSearchServerlessDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonOpenSearchServerlessDestinationConfiguration.VpcConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonopensearchserviceDestinationConfiguration.DomainARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonopensearchserviceDestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonopensearchserviceDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonopensearchserviceDestinationConfiguration.VpcConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "DatabaseSourceConfiguration.DatabaseSourceAuthenticationConfiguration.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ElasticsearchDestinationConfiguration.DomainARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ElasticsearchDestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ElasticsearchDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ElasticsearchDestinationConfiguration.VpcConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ExtendedS3DestinationConfiguration.DataFormatConversionConfiguration.SchemaConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ExtendedS3DestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ExtendedS3DestinationConfiguration.S3BackupConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "HttpEndpointDestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "HttpEndpointDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "HttpEndpointDestinationConfiguration.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "IcebergDestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "IcebergDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "KinesisStreamSourceConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "MSKSourceConfiguration.AuthenticationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationConfiguration.S3BackupConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationConfiguration.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "S3DestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationConfiguration.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationConfiguration.SnowflakeRoleConfiguration.SnowflakeRole",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SplunkDestinationConfiguration.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SplunkDestinationConfiguration.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        }
+      ]
+    },
+    "firehose:UpdateDestination": {
+      "passedTo": [
+        "firehose.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AmazonOpenSearchServerlessDestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonOpenSearchServerlessDestinationUpdate.S3Update.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonopensearchserviceDestinationUpdate.DomainARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonopensearchserviceDestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "AmazonopensearchserviceDestinationUpdate.S3Update.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ElasticsearchDestinationUpdate.DomainARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ElasticsearchDestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ElasticsearchDestinationUpdate.S3Update.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ExtendedS3DestinationUpdate.DataFormatConversionConfiguration.SchemaConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ExtendedS3DestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "ExtendedS3DestinationUpdate.S3BackupUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "HttpEndpointDestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "HttpEndpointDestinationUpdate.S3Update.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "HttpEndpointDestinationUpdate.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "IcebergDestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "IcebergDestinationUpdate.S3Configuration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationUpdate.S3BackupUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationUpdate.S3Update.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "RedshiftDestinationUpdate.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "S3DestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationUpdate.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationUpdate.S3Update.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationUpdate.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SnowflakeDestinationUpdate.SnowflakeRoleConfiguration.SnowflakeRole",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SplunkDestinationUpdate.S3Update.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        },
+        {
+          "member": "SplunkDestinationUpdate.SecretsManagerConfiguration.RoleARN",
+          "passedTo": "firehose.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateCatalog": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "CatalogInput.CatalogProperties.DataLakeAccessProperties.DataTransferRole",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CatalogInput.CatalogProperties.IcebergOptimizationProperties.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CatalogInput.FederatedCatalog.SyncConfiguration.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateColumnStatisticsTaskSettings": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateCrawler": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateDataQualityEvaluationConfig": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateDevEndpoint": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateIntegrationResourceProperty": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "SourceProcessingProperties.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "TargetProcessingProperties.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateJob": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "CodeGenConfigurationNodes.*.CatalogKinesisSource.StreamingOptions.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CodeGenConfigurationNodes.*.DirectKinesisSource.StreamingOptions.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CodeGenConfigurationNodes.*.DynamoDBELTConnectorSource.ConnectionOptions.DynamodbStsRoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CodeGenConfigurationNodes.*.RedshiftSource.TmpDirIAMRole",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CodeGenConfigurationNodes.*.RedshiftTarget.TmpDirIAMRole",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateMLTransform": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateSession": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:CreateTableOptimizer": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "TableOptimizerConfiguration.roleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:PutDataCatalogEncryptionSettings": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DataCatalogEncryptionSettings.EncryptionAtRest.CatalogEncryptionServiceRole",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:StartBlueprintRun": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:StartColumnStatisticsTaskRun": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:StartDataQualityRuleRecommendationRun": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:StartDataQualityRulesetEvaluationRun": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateCatalog": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "CatalogInput.CatalogProperties.DataLakeAccessProperties.DataTransferRole",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CatalogInput.CatalogProperties.IcebergOptimizationProperties.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "CatalogInput.FederatedCatalog.SyncConfiguration.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateColumnStatisticsTaskSettings": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateCrawler": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateDataQualityEvaluationConfig": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateIntegrationResourceProperty": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "SourceProcessingProperties.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "TargetProcessingProperties.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateJob": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "JobUpdate.CodeGenConfigurationNodes.*.CatalogKinesisSource.StreamingOptions.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "JobUpdate.CodeGenConfigurationNodes.*.DirectKinesisSource.StreamingOptions.RoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "JobUpdate.CodeGenConfigurationNodes.*.DynamoDBELTConnectorSource.ConnectionOptions.DynamodbStsRoleArn",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "JobUpdate.CodeGenConfigurationNodes.*.RedshiftSource.TmpDirIAMRole",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "JobUpdate.CodeGenConfigurationNodes.*.RedshiftTarget.TmpDirIAMRole",
+          "passedTo": "glue.amazonaws.com"
+        },
+        {
+          "member": "JobUpdate.Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateMLTransform": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "glue:UpdateTableOptimizer": {
+      "passedTo": [
+        "glue.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "TableOptimizerConfiguration.roleArn",
+          "passedTo": "glue.amazonaws.com"
+        }
+      ]
+    },
+    "iam:AddRoleToInstanceProfile": {
+      "passedTo": [
+        "ec2.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleName",
+          "passedTo": "ec2.amazonaws.com"
+        }
+      ]
+    },
+    "kinesis:CreateChannel": {
+      "passedTo": [
+        "kinesis.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ServiceExecutionRoleARN",
+          "passedTo": "kinesis.amazonaws.com"
+        }
+      ]
+    },
+    "lambda:CreateCapacityProvider": {
+      "passedTo": [
+        "lambda.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "PermissionsConfig.CapacityProviderOperatorRoleArn",
+          "passedTo": "lambda.amazonaws.com"
+        }
+      ]
+    },
+    "lambda:CreateFunction": {
+      "passedTo": [
+        "lambda.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "lambda.amazonaws.com"
+        }
+      ]
+    },
+    "lambda:UpdateFunctionConfiguration": {
+      "passedTo": [
+        "lambda.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Role",
+          "passedTo": "lambda.amazonaws.com"
+        }
+      ]
+    },
+    "logs:CreateImportTask": {
+      "passedTo": [
+        "cloudtrail.amazonaws.com",
+        "logs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "importRoleArn",
+          "passedTo": "logs.amazonaws.com"
+        }
+      ]
+    },
+    "logs:CreateScheduledQuery": {
+      "passedTo": [
+        "logs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "destinationConfiguration.lookupTableConfiguration.roleArn",
+          "passedTo": "logs.amazonaws.com"
+        },
+        {
+          "member": "destinationConfiguration.s3Configuration.roleArn",
+          "passedTo": "logs.amazonaws.com"
+        },
+        {
+          "member": "executionRoleArn",
+          "passedTo": "logs.amazonaws.com"
+        }
+      ]
+    },
+    "logs:PutDestination": {
+      "passedTo": [
+        "logs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "logs.amazonaws.com"
+        }
+      ]
+    },
+    "logs:PutIntegration": {
+      "passedTo": [
+        "directquery.opensearchservice.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "resourceConfig.openSearchResourceConfig.dataSourceRoleArn",
+          "passedTo": "directquery.opensearchservice.amazonaws.com"
+        }
+      ]
+    },
+    "logs:PutSubscriptionFilter": {
+      "passedTo": [
+        "logs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "logs.amazonaws.com"
+        }
+      ]
+    },
+    "logs:UpdateScheduledQuery": {
+      "passedTo": [
+        "logs.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "destinationConfiguration.lookupTableConfiguration.roleArn",
+          "passedTo": "logs.amazonaws.com"
+        },
+        {
+          "member": "destinationConfiguration.s3Configuration.roleArn",
+          "passedTo": "logs.amazonaws.com"
+        },
+        {
+          "member": "executionRoleArn",
+          "passedTo": "logs.amazonaws.com"
+        }
+      ]
+    },
+    "rds:AddRoleToDBCluster": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:AddRoleToDBInstance": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:CreateDBCluster": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AssociatedRoles[].FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "AssociatedRoles[].RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:CreateDBInstance": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:CreateDBInstanceReadReplica": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:CreateDBProxy": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:ModifyDBCluster": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:ModifyDBInstance": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:ModifyDBProxy": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RemoveRoleFromDBCluster": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RemoveRoleFromDBInstance": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RestoreDBClusterFromS3": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AssociatedRoles[].FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "AssociatedRoles[].RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "S3IngestionRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AssociatedRoles[].FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "AssociatedRoles[].RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RestoreDBClusterToPointInTime": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AssociatedRoles[].FeatureName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "AssociatedRoles[].RoleArn",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RestoreDBInstanceFromS3": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "MonitoringRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        },
+        {
+          "member": "S3IngestionRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "passedTo": [
+        "rds-preview.amazonaws.com",
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DomainIAMRoleName",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "rds:StartExportTask": {
+      "passedTo": [
+        "rds.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRoleArn",
+          "passedTo": "rds.amazonaws.com"
+        }
+      ]
+    },
+    "redshift-serverless:CreateNamespace": {
+      "passedTo": [
+        "redshift-serverless.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "defaultIamRoleArn",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        },
+        {
+          "member": "iamRoles[]",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        },
+        {
+          "member": "identityConfiguration.systemRolesFederation.roles[]",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        }
+      ]
+    },
+    "redshift-serverless:CreateScheduledAction": {
+      "passedTo": [
+        "redshift-serverless.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        }
+      ]
+    },
+    "redshift-serverless:UpdateNamespace": {
+      "passedTo": [
+        "redshift-serverless.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "defaultIamRoleArn",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        },
+        {
+          "member": "iamRoles[]",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        },
+        {
+          "member": "identityConfiguration.systemRolesFederation.roles[]",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        }
+      ]
+    },
+    "redshift-serverless:UpdateScheduledAction": {
+      "passedTo": [
+        "redshift-serverless.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "redshift-serverless.amazonaws.com"
+        }
+      ]
+    },
+    "redshift:CreateCluster": {
+      "passedTo": [
+        "redshift.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DefaultIamRoleArn",
+          "passedTo": "redshift.amazonaws.com"
+        },
+        {
+          "member": "IamRoles[]",
+          "passedTo": "redshift.amazonaws.com"
+        },
+        {
+          "member": "IdentityConfiguration.SystemRolesFederation.Roles[]",
+          "passedTo": "redshift.amazonaws.com"
+        }
+      ]
+    },
+    "redshift:CreateScheduledAction": {
+      "passedTo": [
+        "redshift.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRole",
+          "passedTo": "redshift.amazonaws.com"
+        }
+      ]
+    },
+    "redshift:ModifyClusterIamRoles": {
+      "passedTo": [
+        "redshift.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AddIamRoles[]",
+          "passedTo": "redshift.amazonaws.com"
+        },
+        {
+          "member": "DefaultIamRoleArn",
+          "passedTo": "redshift.amazonaws.com"
+        },
+        {
+          "member": "RemoveIamRoles[]",
+          "passedTo": "redshift.amazonaws.com"
+        }
+      ]
+    },
+    "redshift:ModifyScheduledAction": {
+      "passedTo": [
+        "redshift.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRole",
+          "passedTo": "redshift.amazonaws.com"
+        }
+      ]
+    },
+    "redshift:RestoreFromClusterSnapshot": {
+      "passedTo": [
+        "redshift.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "DefaultIamRoleArn",
+          "passedTo": "redshift.amazonaws.com"
+        },
+        {
+          "member": "IamRoles[]",
+          "passedTo": "redshift.amazonaws.com"
+        },
+        {
+          "member": "IdentityConfiguration.SystemRolesFederation.Roles[]",
+          "passedTo": "redshift.amazonaws.com"
+        }
+      ]
+    },
+    "resource-groups:StartTagSyncTask": {
+      "passedTo": [
+        "resource-groups.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "resource-groups.amazonaws.com"
+        }
+      ]
+    },
+    "s3:PutBucketReplication": {
+      "passedTo": [
+        "s3.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ReplicationConfiguration.Role",
+          "passedTo": "s3.amazonaws.com"
+        }
+      ]
+    },
+    "secretsmanager:AssociateCrossAccountReplica": {
+      "passedTo": [
+        "secretsmanager.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ReplicationRoleARN",
+          "passedTo": "secretsmanager.amazonaws.com"
+        }
+      ]
+    },
+    "secretsmanager:RotateSecret": {
+      "passedTo": [
+        "secretsmanager.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ExternalSecretRotationRoleArn",
+          "passedTo": "secretsmanager.amazonaws.com"
+        }
+      ]
+    },
+    "ses:CreateConfigurationSetEventDestination": {
+      "passedTo": [
+        "ses.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "EventDestination.KinesisFirehoseDestination.IAMRoleARN",
+          "passedTo": "ses.amazonaws.com"
+        }
+      ]
+    },
+    "ses:CreateReceiptRule": {
+      "passedTo": [
+        "ses.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Rule.Actions[].ConnectAction.IAMRoleARN",
+          "passedTo": "ses.amazonaws.com"
+        },
+        {
+          "member": "Rule.Actions[].S3Action.IamRoleArn",
+          "passedTo": "ses.amazonaws.com"
+        }
+      ]
+    },
+    "ses:UpdateConfigurationSetEventDestination": {
+      "passedTo": [
+        "ses.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "EventDestination.KinesisFirehoseDestination.IAMRoleARN",
+          "passedTo": "ses.amazonaws.com"
+        }
+      ]
+    },
+    "ses:UpdateReceiptRule": {
+      "passedTo": [
+        "ses.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Rule.Actions[].ConnectAction.IAMRoleARN",
+          "passedTo": "ses.amazonaws.com"
+        },
+        {
+          "member": "Rule.Actions[].S3Action.IamRoleArn",
+          "passedTo": "ses.amazonaws.com"
+        }
+      ]
+    },
+    "sns:SetSubscriptionAttributes": {
+      "passedTo": [
+        "sns.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AttributeName",
+          "passedTo": "sns.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:CreateActivation": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRole",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:CreateAssociation": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AssociationDispatchAssumeRole",
+          "passedTo": "ssm.amazonaws.com"
+        },
+        {
+          "member": "TargetLocations[].ExecutionRoleName",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:CreateAssociationBatch": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AssociationDispatchAssumeRole",
+          "passedTo": "ssm.amazonaws.com"
+        },
+        {
+          "member": "Entries[].TargetLocations[].ExecutionRoleName",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:CreateCloudConnector": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:RegisterDefaultHostManagementConfiguration": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "RoleArn",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:RegisterTaskWithMaintenanceWindow": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ServiceRoleArn",
+          "passedTo": "ssm.amazonaws.com"
+        },
+        {
+          "member": "TaskInvocationParameters.RunCommand.ServiceRoleArn",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:SendCommand": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ServiceRoleArn",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:StartAutomationExecution": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "TargetLocations[].ExecutionRoleName",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:StartChangeRequestExecution": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "Runbooks[].TargetLocations[].ExecutionRoleName",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:UpdateAssociation": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "AssociationDispatchAssumeRole",
+          "passedTo": "ssm.amazonaws.com"
+        },
+        {
+          "member": "TargetLocations[].ExecutionRoleName",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:UpdateMaintenanceWindowTask": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "ServiceRoleArn",
+          "passedTo": "ssm.amazonaws.com"
+        },
+        {
+          "member": "TaskInvocationParameters.RunCommand.ServiceRoleArn",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "ssm:UpdateManagedInstanceRole": {
+      "passedTo": [
+        "ssm.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "IamRole",
+          "passedTo": "ssm.amazonaws.com"
+        }
+      ]
+    },
+    "states:CreateStateMachine": {
+      "passedTo": [
+        "states.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "states.amazonaws.com"
+        }
+      ]
+    },
+    "states:TestState": {
+      "passedTo": [
+        "states.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "states.amazonaws.com"
+        }
+      ]
+    },
+    "states:UpdateStateMachine": {
+      "passedTo": [
+        "states.amazonaws.com"
+      ],
+      "roles": [
+        {
+          "member": "roleArn",
+          "passedTo": "states.amazonaws.com"
+        }
+      ]
+    }
+  }
+}
