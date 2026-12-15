@@ -272,10 +272,12 @@ type taskDefinition struct {
 	Memory                  string           `json:"memory"`
 	NetworkMode             string           `json:"networkMode"`
 	RequiresCompatibilities []string         `json:"requiresCompatibilities"`
+	TaskRoleArn             string           `json:"taskRoleArn,omitempty"`
+	ExecutionRoleArn        string           `json:"executionRoleArn,omitempty"`
 }
 
 func (td taskDefinition) toWire() map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"family":                  td.Family,
 		"revision":                td.Revision,
 		"taskDefinitionArn":       td.TaskDefinitionArn,
@@ -286,6 +288,13 @@ func (td taskDefinition) toWire() map[string]any {
 		"networkMode":             td.NetworkMode,
 		"requiresCompatibilities": td.RequiresCompatibilities,
 	}
+	if td.TaskRoleArn != "" {
+		out["taskRoleArn"] = td.TaskRoleArn
+	}
+	if td.ExecutionRoleArn != "" {
+		out["executionRoleArn"] = td.ExecutionRoleArn
+	}
+	return out
 }
 
 // fargateCPUMemoryValid returns true if the (cpu, memory) pair is in the allowed
@@ -383,6 +392,8 @@ func (p *ContainerProvider) RegisterTaskDefinition(ctx context.Context, nr *mode
 		}
 	}
 
+	taskRoleArn, _ := nr.Params["taskRoleArn"].(string)
+	executionRoleArn, _ := nr.Params["executionRoleArn"].(string)
 	td := taskDefinition{
 		Family:                  family,
 		Revision:                revision,
@@ -393,6 +404,8 @@ func (p *ContainerProvider) RegisterTaskDefinition(ctx context.Context, nr *mode
 		Memory:                  memory,
 		NetworkMode:             networkMode,
 		RequiresCompatibilities: compat,
+		TaskRoleArn:             taskRoleArn,
+		ExecutionRoleArn:        executionRoleArn,
 	}
 	data, _ := json.Marshal(td)
 	id := fmt.Sprintf("%s:%d", family, revision)

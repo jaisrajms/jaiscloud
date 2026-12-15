@@ -8,8 +8,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -31,10 +31,13 @@ var (
 
 // STSProvider handles STS API operations.
 type STSProvider struct {
-	store          SessionStore
-	oidcIssuers    map[string]string // issuer URL → JWKS URL (nil = skip verification)
-	jwksCache      *JWKSCache
-	callerResolver CallerResolver
+	store                SessionStore
+	oidcIssuers          map[string]string // issuer URL → JWKS URL (nil = skip verification)
+	jwksCache            *JWKSCache
+	callerResolver       CallerResolver
+	trustResolver        TrustPolicyResolver
+	enforceTrustPolicies bool
+	trustSoftMode        bool
 }
 
 // SetCallerResolver wires the credential resolver used by GetCallerIdentity
@@ -178,7 +181,7 @@ func roleNameFromARN(roleARN string) string {
 	return parts[len(parts)-1]
 }
 
-func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *STSProvider) AssumeRole(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleArn := strParam(nr.Params, "RoleArn")
 	sessionName := strParam(nr.Params, "RoleSessionName")
 	durationSecs := intParam(nr.Params, "DurationSeconds", 3600)
@@ -209,6 +212,19 @@ func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest)
 		}
 	} else if parts := strings.Split(roleArn, "/"); len(parts) > 1 {
 		roleName = parts[len(parts)-1]
+	}
+
+	if err := validateMFARequest(nr); err != nil {
+		return nil, err
+	}
+	callerCI, hasCaller := p.resolveCallerForTrust(ctx, nr)
+	if err := p.checkTrustPolicy(ctx, nr, trustEvaluation{
+		Action:    "sts:AssumeRole",
+		RoleArn:   roleArn,
+		Caller:    callerCI,
+		HasCaller: hasCaller,
+	}); err != nil {
+		return nil, err
 	}
 
 	// Mint an LSIA access key encoding the target account.
@@ -279,7 +295,7 @@ func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest)
 	}
 
 	// Store session with identity, credential material and tag info.
-	if err := p.persistSession(accessKey, SessionConfig{
+	sessionCfg := SessionConfig{
 		Tags:                merged,
 		TransitiveTags:      mergedTransitive,
 		IAMContext:          map[string]any{},
@@ -294,7 +310,8 @@ func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest)
 		Policy:              policy,
 		PolicyArns:          policyArns,
 		PermissionsBoundary: permissionsBoundary,
-	}); err != nil {
+	}
+	if err := p.persistSession(accessKey, sessionCfg); err != nil {
 		return nil, err
 	}
 
@@ -316,7 +333,7 @@ func (p *STSProvider) AssumeRole(_ context.Context, nr *model.NormalizedRequest)
 	}), nil
 }
 
-func (p *STSProvider) AssumeRoleWithWebIdentity(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *STSProvider) AssumeRoleWithWebIdentity(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleArn := strParam(nr.Params, "RoleArn")
 	sessionName := strParam(nr.Params, "RoleSessionName")
 	webToken := strParam(nr.Params, "WebIdentityToken")
@@ -331,12 +348,28 @@ func (p *STSProvider) AssumeRoleWithWebIdentity(_ context.Context, nr *model.Nor
 			sessionName), 400)
 	}
 
-	subject, err := p.extractJWTSubjectWithVerification(webToken)
+	claims, subject, err := p.extractJWTClaimsWithVerification(webToken)
 	if err != nil {
 		return nil, err
 	}
 
 	targetAccount, roleName := accountAndRoleFromARN(roleArn, nr.AccountID)
+	issuer, _ := claims["iss"].(string)
+	partition := "aws"
+	if parsed, perr := awsarn.Parse(roleArn); perr == nil && parsed.Partition != "" {
+		partition = parsed.Partition
+	}
+	fedArn, candidates := webIdentityTrustInput(partition, targetAccount, issuer, claims)
+	if err := p.checkTrustPolicy(ctx, nr, trustEvaluation{
+		Action:              "sts:AssumeRoleWithWebIdentity",
+		RoleArn:             roleArn,
+		FederatedArn:        fedArn,
+		FederatedCandidates: candidates,
+		Issuer:              issuer,
+		Claims:              claims,
+	}); err != nil {
+		return nil, err
+	}
 	accessKey, err := identity.EncodeLSIA(targetAccount)
 	if err != nil {
 		return nil, stsErr("InternalError", "credential mint failed: "+err.Error(), 500)
@@ -377,7 +410,7 @@ func (p *STSProvider) AssumeRoleWithWebIdentity(_ context.Context, nr *model.Nor
 	}), nil
 }
 
-func (p *STSProvider) AssumeRoleWithSAML(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *STSProvider) AssumeRoleWithSAML(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	roleArn := strParam(nr.Params, "RoleArn")
 	durationSecs := intParam(nr.Params, "DurationSeconds", 3600)
 
@@ -386,6 +419,30 @@ func (p *STSProvider) AssumeRoleWithSAML(_ context.Context, nr *model.Normalized
 	}
 
 	targetAccount, roleName := accountAndRoleFromARN(roleArn, nr.AccountID)
+	principalArn := strings.TrimSpace(strParam(nr.Params, "PrincipalArn"))
+	samlAttrs := parseSAMLAttributes(strParam(nr.Params, "SAMLAssertion"))
+	if p.enforceTrustPolicies {
+		if principalArn == "" || !roleARNRegex.MatchString(principalArn) {
+			return nil, stsErr("AccessDenied", "AssumeRoleWithSAML requires a valid PrincipalArn under trust enforcement", 403)
+		}
+		// No SAML trust anchor/signature verifier is configured in the emulator;
+		// fail closed rather than accepting unsigned arbitrary XML.
+		if p.trustSoftMode {
+			slog.Warn("aws: SAML assertion verification unavailable; allowing in soft mode",
+				"role_arn", roleArn, "principal_arn", principalArn, "soft_mode", true)
+		} else {
+			return nil, stsErr("InvalidIdentityToken", "SAML assertion signature verification is not supported under IAM trust enforcement", 400)
+		}
+	}
+	if err := p.checkTrustPolicy(ctx, nr, trustEvaluation{
+		Action:              "sts:AssumeRoleWithSAML",
+		RoleArn:             roleArn,
+		FederatedArn:        principalArn,
+		FederatedCandidates: []string{principalArn},
+		SAMLAttrs:           samlAttrs,
+	}); err != nil {
+		return nil, err
+	}
 	accessKey, err := identity.EncodeLSIA(targetAccount)
 	if err != nil {
 		return nil, stsErr("InternalError", "credential mint failed: "+err.Error(), 500)
@@ -431,6 +488,9 @@ func (p *STSProvider) AssumeRoleWithSAML(_ context.Context, nr *model.Normalized
 }
 
 func (p *STSProvider) GetSessionToken(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := validateMFARequest(nr); err != nil {
+		return nil, err
+	}
 	durationSecs := intParam(nr.Params, "DurationSeconds", 43200)
 	if durationSecs < 900 || durationSecs > 129600 {
 		return nil, stsErr("ValidationError",
@@ -663,6 +723,11 @@ func inheritSession(dst *SessionConfig, src SessionConfig) {
 	if src.SessionKind != "" {
 		dst.SessionKind = src.SessionKind
 	}
+	if src.MFAKnown {
+		dst.MFAKnown = true
+		dst.MFAPresent = src.MFAPresent
+		dst.MFAAuthenticatedAt = src.MFAAuthenticatedAt
+	}
 }
 
 func applyCallerToSession(cfg *SessionConfig, caller CallerIdentity) {
@@ -683,6 +748,11 @@ func applyCallerToSession(cfg *SessionConfig, caller CallerIdentity) {
 	cfg.Policy = caller.Policy
 	cfg.PolicyArns = append([]string(nil), caller.PolicyArns...)
 	cfg.PermissionsBoundary = caller.PermissionsBoundary
+	if caller.MFAKnown {
+		cfg.MFAKnown = true
+		cfg.MFAPresent = caller.MFAPresent
+		cfg.MFAAuthenticatedAt = caller.MFAAuthenticatedAt
+	}
 	switch caller.Kind {
 	case "assumed-role":
 		cfg.SessionKind = "assumed-role"
@@ -769,44 +839,10 @@ func extractAccessKeyFromAuth(auth string) string {
 // would require external HTTP calls to the OIDC discovery endpoint and is out
 // of scope for the emulator. The token structure and expiry are validated here.
 func extractJWTSubject(token string) (string, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) < 2 {
-		return "unknown", nil
-	}
-	// add padding
-	payload := parts[1]
-	for len(payload)%4 != 0 {
-		payload += "="
-	}
-	decoded, err := base64.URLEncoding.DecodeString(payload)
+	claims, err := decodeJWTClaims(token)
 	if err != nil {
-		decoded, err = base64.StdEncoding.DecodeString(payload)
-		if err != nil {
-			return "unknown", nil
-		}
+		return "", err
 	}
-
-	// Parse as a generic JSON map so we can inspect exp/iat/sub.
-	var claims map[string]any
-	if jsonErr := json.Unmarshal(decoded, &claims); jsonErr != nil {
-		return "unknown", nil
-	}
-
-	// Validate expiry.
-	if expRaw, ok := claims["exp"]; ok {
-		var expUnix int64
-		switch v := expRaw.(type) {
-		case float64:
-			expUnix = int64(v)
-		case json.Number:
-			expUnix, _ = v.Int64()
-		}
-		if expUnix > 0 && expUnix < clock.Now().Unix() {
-			return "", model.NewProviderError("ExpiredTokenException", "Token has expired", 400)
-		}
-	}
-
-	// Extract sub claim.
 	if sub, ok := claims["sub"].(string); ok && sub != "" {
 		return sub, nil
 	}
@@ -839,17 +875,9 @@ func accountAndRoleFromARN(roleArn, callerAccount string) (account, roleName str
 // and verifies the JWT signature if so. Falls back to the basic extractJWTSubject
 // (expiry-only check) when OIDCIssuers is empty (back-compat for tests).
 func (p *STSProvider) extractJWTSubjectWithVerification(token string) (string, error) {
-	if len(p.oidcIssuers) == 0 {
-		// No OIDC config — use the legacy path (no signature verification).
-		return extractJWTSubject(token)
-	}
-	claims, err := p.jwksCache.verifyJWT(token, p.oidcIssuers)
+	_, subject, err := p.extractJWTClaimsWithVerification(token)
 	if err != nil {
-		return "", model.NewProviderError("InvalidIdentityToken",
-			"JWT signature verification failed: "+err.Error(), 400)
+		return "", err
 	}
-	if sub, ok := claims["sub"].(string); ok && sub != "" {
-		return sub, nil
-	}
-	return "unknown", nil
+	return subject, nil
 }

@@ -27,9 +27,11 @@ AWS auth: signature validation enabled; IAM policy enforcement enabled (soft mod
 
 ## Bypass and decision rules
 
-These are the contract for the enforcement feature; signature validation is
-implemented in this slice, while policy evaluation lands in the follow-up
-implementation sessions.
+These are the contract for the enforcement feature; signature validation,
+policy evaluation, request/resource resolution, condition context, trust
+policies and PassRole checks are implemented in this slice series, while the
+enforcement filter wiring and S3 resource-policy enforcement land in the
+follow-up implementation sessions.
 
 - With the flags disabled, every request is served exactly as before.
 - Signature validation is authentication only: unsigned requests pass through
@@ -224,7 +226,94 @@ banner, credential resolver (IAM access keys, persisted STS sessions, and the
 (memory snapshots and PostgreSQL), and full S3 signature verification
 (header, presigned URL, presigned POST, ordinary streaming PUT payload
 integrity, and `aws-chunked` chunk/trailer verification) are implemented.
-IAM policy evaluation and S3 authorization (bucket policies and ACLs) are
-follow-up implementation sessions. Real AWS documentation and SDK wire
+IAM policy evaluation, request/action/resource resolution, condition context,
+trust-policy evaluation, and PassRole checks are implemented; S3 authorization
+(bucket policies and ACLs) and the enforcement filter wiring are follow-up
+implementation sessions. Real AWS documentation and SDK wire
 behavior are authoritative where service behavior or error shapes are
 specified.
+
+## Request context, trust policies, and PassRole (IAM6)
+
+`internal/aws/authz` provides the transport-neutral request resolver used by
+the authorization filter:
+
+- **Operation resolver** (`Resolver.Resolve`): maps a wire service/action
+  (and REST method/path/query/headers where the codec action is absent) to the
+  ordered, de-duplicated `(action, resource)` pairs. It uses the generated
+  `iam-request-resources.json`, `iam-authorized-actions.json`,
+  `iam-no-auth-operations.json`, and `rest-routes.json` tables, including
+  adapter aliases and conditional companion actions. `sts:GetCallerIdentity`
+  and `sts:GetSessionToken` are marked `Permissionless`; unsigned operations
+  (for example `sts:AssumeRoleWithWebIdentity`/`AssumeRoleWithSAML` and
+  Cognito unauthenticated calls) are marked `NoAuth`. Operations absent from
+  the tables return an explicit `Unmapped` result (with the known-unmapped
+  reason when recorded) for the filter's permissive+log policy.
+- **Member extraction and resource resolution**: members are read from REST
+  path templates, query strings, headers, form bodies, JSON bodies and XML
+  bodies, honoring the table locations and ARN template fills. Service hooks
+  cover the core S3/S3 Control, SQS, SNS, DynamoDB, Kinesis, Secrets Manager,
+  SSM, IAM, KMS, Lambda, ECR, EventBridge, Step Functions and Glue cases
+  (URL/name/ID-to-ARN, partial/qualified Lambda ARNs, ECR registry IDs,
+  EventBridge default/custom buses, Glue catalog/database/table, S3 control
+  access points, S3 copy-source `s3:GetObject`). A request member that is
+  already an ARN is used directly. A resource reference with no value naming
+  it is not fabricated; unresolved references and operations without
+  resource-level bindings fall back to `*`. Conditional companion actions
+  from the tables are included only when their request members/feature flags
+  are present; S3 ACL/tagging/object-lock/version companions are gated by
+  their actual headers/query parameters.
+- **Condition context** (`BuildConditionContext`): supplies
+  `aws:PrincipalArn` (the underlying role ARN for assumed-role sessions),
+  `aws:PrincipalAccount` (`anonymous` for anonymous callers),
+  `aws:PrincipalType` (`Account` for account root,
+  `User`/`AssumedRole`/`FederatedUser`/`Service`/`Anonymous`),
+  `aws:CurrentTime`, `aws:SecureTransport`, `aws:SourceIp` (transport
+  `RemoteAddr` only; client-controlled `X-Forwarded-For` is never trusted),
+  `aws:RequestedRegion`, `aws:ViaAWSService`
+  (`true` for internal/service-principal calls, `false` for direct calls) /
+  `aws:ViaAWSMCPService`, `aws:SourceArn`/`aws:SourceAccount`,
+  `aws:username`/`aws:userid`, principal/request/resource tags (tag-key
+  suffixes preserved case-sensitively), MFA present/age from persisted session
+  data, service request condition keys from `request-condition-keys.json`
+  (headers/query/form/JSON/XML members), and S3 request condition keys from
+  actual headers/form/query/POST fields (`s3:x-amz-acl`,
+  `s3:x-amz-server-side-encryption*`, `s3:x-amz-copy-source`,
+  `s3:x-amz-grant-*`, object-lock/versioning/tag keys, object tag keys).
+  Missing keys are omitted so condition evaluation fails closed.
+- **Trust policies** (`EvaluateTrustPolicy` and STS wiring): the STS provider
+  evaluates `AssumeRolePolicyDocument` for `AssumeRole`,
+  `AssumeRoleWithWebIdentity`, and `AssumeRoleWithSAML` before minting
+  credentials. All principal representations are evaluated and an explicit
+  Deny on any representation (for example `Deny` on the federated provider
+  ARN alongside `Allow *`) wins. Trust statements require a matching
+  Principal/NotPrincipal; Service, Federated, AWS account/role ARN, wildcard,
+  explicit Deny, `sts:ExternalId`, session tags (`aws:RequestTag`/`aws:TagKeys`),
+  `sts:TagSession` and `sts:SetSourceIdentity` actions when tags/source
+  identity are supplied, OIDC claim condition keys (trailing-slash-normalized
+  issuer-host:claim), IpAddress/NotIpAddress conditions, and basic SAML
+  assertion keys are supported. Under trust enforcement OIDC requires
+  configured issuer/JWKS verification and rejects malformed/unverifiable or
+  missing-exp tokens; unsigned SAML assertions are rejected as unsupported
+  (default-off keeps legacy behavior). Federated principal matching uses only
+  provider ARN/issuer host candidates (partition-aware), not token audiences.
+  STS trust enforcement defaults off and is enabled with IAM enforcement
+  (`SetEnforceTrustPolicies`/`SetTrustPolicyResolver`); soft mode
+  (`SetTrustPolicySoftMode`) logs denials and allows the request instead of
+  hard-denying. With enforcement off existing permissive STS behavior is
+  unchanged. MFA TokenCode/SerialNumber requests fail closed because no TOTP
+  validator is configured; MFA state is never forged from an arbitrary code.
+- **PassRole** (`PassRoleAuthorizer.Check`): resolves role members from
+  `iam-passed-roles.json` and evaluates `iam:PassRole` with
+  `iam:PassedToService` through the policy evaluator. Instance-profile and ECS
+  task-definition references use optional role lookups (the IAM provider
+  supplies path-aware instance-profile role lookup and propagates errors/misses;
+  the ECS provider supplies task definition role lookup and returns role ARNs
+  in task-definition wire responses). Operations that authorize `iam:PassRole`
+  without a readable role member are surfaced through `UnreadReason` rather
+  than denying unrelated calls; missing lookup for a concrete instance
+  profile/task definition fails closed as unresolved. Session policies,
+  session policy ARNs, permissions boundaries, and principal tags propagate
+  into evaluation via `CollectPrincipalPolicies`; assumed-role callers collect
+  policies from the underlying role ARN, and federated users use their
+  session policy.
