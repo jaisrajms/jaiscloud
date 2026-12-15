@@ -84,6 +84,14 @@ type ResourcePolicyProvider interface {
 	PoliciesFor(ctx context.Context, req Request) ([]Policy, error)
 }
 
+// ResourceOwnerProvider optionally resolves the owning account of a resource
+// whose ARN does not encode an account (for example an S3 bucket ARN).
+// Providers that also implement this interface let cross-account evaluation
+// recognize foreign S3 resources.
+type ResourceOwnerProvider interface {
+	ResourceOwnerAccount(ctx context.Context, resource string) (string, error)
+}
+
 // NoOpSCP is an SCP provider that performs no evaluation. Use it (or leave the
 // hook nil) while Organizations is out of scope.
 type NoOpSCP struct{}
@@ -176,6 +184,17 @@ func (e *Evaluator) Evaluate(input EvaluationInput) Decision {
 			return implicitDeny(fmt.Sprintf("resource policy lookup failed: %v", err), nil, nil, nil, missingKeys(missing))
 		}
 		resourcePolicies = append(resourcePolicies, fromProvider...)
+	}
+	if req.ResourceOwnerAccount == "" && provider != nil {
+		if ownerProvider, ok := provider.(ResourceOwnerProvider); ok {
+			owner, err := ownerProvider.ResourceOwnerAccount(goCtx, req.Resource)
+			if err != nil {
+				return implicitDeny(fmt.Sprintf("resource owner lookup failed: %v", err), nil, nil, nil, missingKeys(missing))
+			}
+			if owner != "" {
+				req.ResourceOwnerAccount = owner
+			}
+		}
 	}
 
 	type groupResult struct {

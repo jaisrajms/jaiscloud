@@ -73,6 +73,31 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 		}
 	}
 
+	grants, grantErr := aclGrantsForRequest(nr)
+	if grantErr != nil {
+		return nil, model.NewProviderError("InvalidArgument", grantErr.Error(), 400)
+	}
+	cannedACL := strParam(nr.Params, "_acl")
+	if cannedACL != "" && len(grants) > 0 {
+		return nil, model.NewProviderError("InvalidArgument",
+			"Specifying both a canned ACL and grant headers is not allowed", 400)
+	}
+	bucketOwnerID := nr.AccountID
+	if bucketMeta, err := p.meta.GetBucket(ctx, bucket); err == nil {
+		if owner, _ := bucketMeta["AccountID"].(string); owner != "" {
+			bucketOwnerID = owner
+		}
+		if parseS3PublicAccessBlock(bucketMeta).BlockPublicAcls &&
+			(s3ACLRequestIsPublic(cannedACL, nil) || s3ACLGrantsPublic(grants)) {
+			return nil, model.NewProviderError("AccessDenied", "Access Denied", 403)
+		}
+		if ownership, _ := bucketMeta["ownership_controls"].(string); ownership == "BucketOwnerEnforced" {
+			if (cannedACL != "" && cannedACL != "bucket-owner-full-control") || len(grants) > 0 {
+				return nil, model.NewProviderError("AccessControlListNotSupported",
+					"The bucket does not allow ACLs", 400)
+			}
+		}
+	}
 	// P2-2: Determine blob storage key before writing so versioned blobs land at
 	// the right path and GetObject can find them via blobKeyForVersion.
 	vStatus, vErr := p.meta.GetBucketVersioning(ctx, bucket)
@@ -186,7 +211,13 @@ func (p *ObjectProvider) PutObject(ctx context.Context, nr *model.NormalizedRequ
 	meta.KMSKeyID = kmsKey
 	meta.SSECKeyMD5 = ssecMD5
 	// P2-4: ACL
-	meta.ACL = resolveACL(strParam(nr.Params, "_acl"), nr.AccountID)
+	if cannedACL != "" {
+		meta.ACL = resolveACLWithBucketOwner(cannedACL, nr.AccountID, bucketOwnerID)
+	} else if len(grants) > 0 {
+		meta.ACL = resolveACLFromGrants(grants, nr.AccountID)
+	} else {
+		meta.ACL = resolveACLWithBucketOwner("private", nr.AccountID, bucketOwnerID)
+	}
 
 	// P4.1: Object lock headers
 	lockMode := strParam(nr.Params, "_lock_mode")
@@ -477,6 +508,7 @@ func (p *ObjectProvider) GetObject(ctx context.Context, nr *model.NormalizedRequ
 	}
 	// P2-1: SSE headers
 	sseResponseData(data, m.Encryption, m.KMSKeyID, m.SSECKeyMD5)
+	objectLockResponseData(data, m)
 	// P2-2: version-id
 	if m.VersionID != "" {
 		data["_version_id"] = m.VersionID
@@ -611,6 +643,7 @@ func (p *ObjectProvider) HeadObject(ctx context.Context, nr *model.NormalizedReq
 		data["_tagging_count"] = len(m.Tags)
 	}
 	sseResponseData(data, m.Encryption, m.KMSKeyID, m.SSECKeyMD5)
+	objectLockResponseData(data, m)
 	if m.VersionID != "" {
 		data["_version_id"] = m.VersionID
 	}
@@ -715,16 +748,49 @@ func checkObjectLock(nr *model.NormalizedRequest, m objectstore.ObjectMeta) erro
 func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	dstBucket := strParam(nr.Params, "_bucket")
 	dstKey := strParam(nr.Params, "_key")
-	src := strings.TrimPrefix(strParam(nr.Params, "_copy_source"), "/")
-	parts := strings.SplitN(src, "/", 2)
-	if len(parts) != 2 {
+	srcRaw := strParam(nr.Params, "_copy_source")
+	srcBucket, srcKey, srcVersion, ok := s3ParseCopySource(srcRaw)
+	if !ok {
 		return nil, model.NewProviderError("InvalidArgument", "Invalid copy source", 400)
 	}
-	srcBucket, srcKey := parts[0], parts[1]
-
 	srcMeta, srcMarker, err := p.currentObjectMeta(ctx, srcBucket, srcKey)
+	if srcVersion != "" {
+		if status, _ := p.meta.GetBucketVersioning(ctx, srcBucket); isVersionedBucket(status) {
+			vm, verr := p.meta.GetObjectVersion(ctx, srcBucket, srcKey, srcVersion)
+			if verr != nil {
+				return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
+			}
+			srcMeta, srcMarker, err = vm, vm.IsDeleteMarker, nil
+		}
+	}
 	if err != nil || srcMarker {
 		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
+	}
+
+	grants, grantErr := aclGrantsForRequest(nr)
+	if grantErr != nil {
+		return nil, model.NewProviderError("InvalidArgument", grantErr.Error(), 400)
+	}
+	cannedACL := strParam(nr.Params, "_acl")
+	if cannedACL != "" && len(grants) > 0 {
+		return nil, model.NewProviderError("InvalidArgument",
+			"Specifying both a canned ACL and grant headers is not allowed", 400)
+	}
+	dstBucketOwnerID := nr.AccountID
+	if dstBucketMeta, berr := p.meta.GetBucket(ctx, dstBucket); berr == nil {
+		if owner, _ := dstBucketMeta["AccountID"].(string); owner != "" {
+			dstBucketOwnerID = owner
+		}
+		if parseS3PublicAccessBlock(dstBucketMeta).BlockPublicAcls &&
+			(s3ACLRequestIsPublic(cannedACL, nil) || s3ACLGrantsPublic(grants)) {
+			return nil, model.NewProviderError("AccessDenied", "Access Denied", 403)
+		}
+		if ownership, _ := dstBucketMeta["ownership_controls"].(string); ownership == "BucketOwnerEnforced" {
+			if (cannedACL != "" && cannedACL != "bucket-owner-full-control") || len(grants) > 0 {
+				return nil, model.NewProviderError("AccessControlListNotSupported",
+					"The bucket does not allow ACLs", 400)
+			}
+		}
 	}
 
 	// Copy-source conditional checks (params set by S3Codec).
@@ -760,7 +826,11 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	// Stream the source blob into the destination, computing the ETag and
 	// CRC32 in the same pass, so a copy holds O(buffer) memory rather than the
 	// whole object.
-	srcRC, err := p.blobs.GetStream(ctx, srcBucket, srcKey, 0, -1)
+	srcBlobKey := srcKey
+	if srcMeta.VersionID != "" {
+		srcBlobKey = blobKeyForVersion(srcKey, srcMeta.VersionID)
+	}
+	srcRC, err := p.blobs.GetStream(ctx, srcBucket, srcBlobKey, 0, -1)
 	if err != nil {
 		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
 	}
@@ -801,7 +871,13 @@ func (p *ObjectProvider) CopyObject(ctx context.Context, nr *model.NormalizedReq
 	dstMeta.KMSKeyID = kmsKey
 	dstMeta.SSECKeyMD5 = ssecMD5
 	// P2-4: ACL
-	dstMeta.ACL = resolveACL(strParam(nr.Params, "_acl"), nr.AccountID)
+	if cannedACL != "" {
+		dstMeta.ACL = resolveACLWithBucketOwner(cannedACL, nr.AccountID, dstBucketOwnerID)
+	} else if len(grants) > 0 {
+		dstMeta.ACL = resolveACLFromGrants(grants, nr.AccountID)
+	} else {
+		dstMeta.ACL = resolveACLWithBucketOwner("private", nr.AccountID, dstBucketOwnerID)
+	}
 
 	// P2-2: Versioning — use pre-generated versionID.
 	var versionID string

@@ -238,9 +238,17 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	if v := r.Header.Get("x-amz-tagging-directive"); v != "" {
 		params["_tagging_directive"] = v
 	}
-	// P2-4: ACL
+	// P2-4: ACL + explicit grant headers
 	if v := r.Header.Get("x-amz-acl"); v != "" {
 		params["_acl"] = v
+	}
+	for _, hdr := range []string{
+		"x-amz-grant-full-control", "x-amz-grant-read", "x-amz-grant-read-acp",
+		"x-amz-grant-write", "x-amz-grant-write-acp",
+	} {
+		if v := r.Header.Get(hdr); v != "" {
+			params["_"+strings.ReplaceAll(strings.TrimPrefix(hdr, "x-amz-"), "-", "_")] = v
+		}
 	}
 	// P2-3: Object Lock bypass
 	if v := r.Header.Get("x-amz-bypass-governance-retention"); v != "" {
@@ -332,6 +340,7 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 				Key       string `xml:"Key"`
 				VersionId string `xml:"VersionId"`
 			} `xml:"Object"`
+			BypassGovernanceRetention bool `xml:"BypassGovernanceRetention"`
 		}
 		if xml.Unmarshal(body, &deleteReq) == nil {
 			objs := make([]any, 0, len(deleteReq.Objects))
@@ -343,6 +352,9 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 				objs = append(objs, entry)
 			}
 			params["Delete"] = map[string]any{"Object": objs}
+			if deleteReq.BypassGovernanceRetention {
+				params["_bypass_governance_retention"] = "true"
+			}
 		}
 	}
 
@@ -890,6 +902,7 @@ func (c *S3Codec) Encode(nr *model.NormalizedRequest, resp *model.ProviderRespon
 			}
 		}
 		s3ApplyStoredObjectHeaders(h, resp.Data)
+		s3EmitObjectLockHeaders(h, nr, resp.Data)
 		// Response header overrides (response-content-disposition etc.)
 		if overrides, ok := resp.Data["_response_overrides"].(map[string]string); ok {
 			for k, v := range overrides {
@@ -956,6 +969,9 @@ func (c *S3Codec) Encode(nr *model.NormalizedRequest, resp *model.ProviderRespon
 	// HeadObject / HeadBucket — headers only, no body
 	if nr.Action == "HeadObject" || nr.Action == "HeadBucket" {
 		h := s3MetaHeaders(resp.Data)
+		if nr.Action == "HeadObject" {
+			s3EmitObjectLockHeaders(h, nr, resp.Data)
+		}
 		return resp.HTTPStatus, h, nil
 	}
 
@@ -1063,6 +1079,25 @@ func s3MetaHeaders(data map[string]any) http.Header {
 	s3ApplyStoredObjectHeaders(h, data)
 	s3EmitVersionSSEHeaders(h, data)
 	return h
+}
+
+func s3EmitObjectLockHeaders(h http.Header, nr *model.NormalizedRequest, data map[string]any) {
+	if nr == nil || nr.Params == nil {
+		return
+	}
+	if v, _ := nr.Params["_authz_return_object_lock_retention"].(bool); v {
+		if mode, _ := data["_object_lock_mode"].(string); mode != "" {
+			h.Set("x-amz-object-lock-mode", mode)
+		}
+		if until, _ := data["_object_lock_retain_until_date"].(string); until != "" {
+			h.Set("x-amz-object-lock-retain-until-date", until)
+		}
+	}
+	if v, _ := nr.Params["_authz_return_object_lock_legal_hold"].(bool); v {
+		if hold, _ := data["_object_lock_legal_hold"].(string); hold != "" {
+			h.Set("x-amz-object-lock-legal-hold", hold)
+		}
+	}
 }
 
 func s3ApplyStoredObjectHeaders(h http.Header, data map[string]any) {

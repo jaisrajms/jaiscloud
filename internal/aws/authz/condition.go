@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/url"
@@ -44,6 +45,9 @@ type Principal struct {
 
 	FederatedProvider string
 	Service           string
+	// CanonicalUser is the S3 canonical-user identifier for the principal.
+	// The emulator uses the owning account ID as its canonical ID.
+	CanonicalUser string
 
 	Tags                map[string]string
 	Policy              string
@@ -101,9 +105,13 @@ func (p Principal) Account() string {
 func (p Principal) ToPolicyContext() policy.PrincipalContext {
 	kind := p.PrincipalType()
 	ctx := policy.PrincipalContext{
-		AccountID: p.Account(),
-		ARN:       p.ARN,
-		Service:   p.Service,
+		AccountID:     p.Account(),
+		ARN:           p.ARN,
+		Service:       p.Service,
+		CanonicalUser: p.CanonicalUser,
+	}
+	if ctx.CanonicalUser == "" && kind != PrincipalAnonymous && ctx.AccountID != "" {
+		ctx.CanonicalUser = ctx.AccountID
 	}
 	switch kind {
 	case PrincipalRoot:
@@ -144,6 +152,9 @@ type ConditionOptions struct {
 	ResourceTags map[string]string
 	// Now overrides the clock for aws:CurrentTime/MFA age (tests).
 	Now time.Time
+	// ResourceAccount optionally supplies the owning account of the primary
+	// resource for aws:ResourceAccount / s3:ResourceAccount condition keys.
+	ResourceAccount string
 	// Data overrides the embedded tables (tests/service wiring).
 	Data *data.Data
 }
@@ -251,6 +262,19 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	if sourceAccount != "" {
 		set("aws:SourceAccount", sourceAccount)
 	}
+	resourceAccount := opts.ResourceAccount
+	if resourceAccount == "" {
+		resourceAccount = req.ResourceAccount
+	}
+	if resourceAccount == "" {
+		resourceAccount = req.AccountID
+	}
+	if resourceAccount != "" && resourceAccount != "*" {
+		set("aws:ResourceAccount", resourceAccount)
+		if strings.EqualFold(req.Service, "s3") {
+			set("s3:ResourceAccount", resourceAccount)
+		}
+	}
 
 	for k, v := range p.Tags {
 		if k != "" {
@@ -349,8 +373,105 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	}
 	if strings.HasPrefix(strings.ToLower(action), "s3:") || strings.EqualFold(req.Service, "s3") {
 		populateS3ConditionKeys(members, set, resourceTags, rtags)
+		populateS3AuthConditionKeys(req, members, set, now)
+		populateS3ListDefaults(action, ctx, set)
 	}
 	return ctx, nil
+}
+
+// populateS3AuthConditionKeys adds S3 authentication/transport condition keys
+// derived from the request form: s3:authType, s3:signatureAge,
+// s3:signatureversion and s3:TlsVersion.
+func populateS3AuthConditionKeys(req Request, members *Members, set func(string, ...string), now time.Time) {
+	headers := req.Headers
+	if headers == nil && req.Raw != nil {
+		headers = req.Raw.Header
+	}
+	query := req.Query
+	if query == nil && req.Raw != nil && req.Raw.URL != nil {
+		query = req.Raw.URL.Query()
+	}
+	if query == nil && members != nil {
+		query = members.RawQuery()
+	}
+	authHeader := ""
+	if headers != nil {
+		authHeader = strings.TrimSpace(headers.Get("Authorization"))
+	}
+	presigned := false
+	if query != nil && (query.Get("X-Amz-Credential") != "" || query.Get("X-Amz-Signature") != "" ||
+		strings.EqualFold(query.Get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256") ||
+		(query.Get("AWSAccessKeyId") != "" && query.Get("Signature") != "")) {
+		presigned = true
+	}
+	if authHeader != "" {
+		set("s3:authType", "REST-HEADER")
+	} else if presigned {
+		set("s3:authType", "REST-QUERY-STRING")
+	}
+	switch {
+	case strings.HasPrefix(strings.ToUpper(authHeader), "AWS4-HMAC-SHA256"),
+		query != nil && strings.EqualFold(query.Get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256"):
+		set("s3:signatureversion", "AWS4-HMAC-SHA256")
+	case strings.HasPrefix(strings.ToUpper(authHeader), "AWS "),
+		query != nil && query.Get("AWSAccessKeyId") != "" && query.Get("Signature") != "":
+		set("s3:signatureversion", "AWS")
+	}
+	if presigned && query != nil {
+		if rawDate := strings.TrimSpace(query.Get("X-Amz-Date")); rawDate != "" {
+			if signedAt, err := time.Parse("20060102T150405Z", rawDate); err == nil {
+				age := now.Sub(signedAt).Milliseconds()
+				if age < 0 {
+					age = 0
+				}
+				set("s3:signatureAge", strconv.FormatInt(age, 10))
+			}
+		}
+	}
+	if version := s3TLSVersion(req); version != "" {
+		set("s3:TlsVersion", version)
+	}
+}
+
+func s3TLSVersion(req Request) string {
+	if req.Raw != nil && req.Raw.TLS != nil && req.Raw.TLS.Version != 0 {
+		switch req.Raw.TLS.Version {
+		case tls.VersionTLS10:
+			return "TLSv1"
+		case tls.VersionTLS11:
+			return "TLSv1.1"
+		case tls.VersionTLS12:
+			return "TLSv1.2"
+		case tls.VersionTLS13:
+			return "TLSv1.3"
+		default:
+			return tls.VersionName(req.Raw.TLS.Version)
+		}
+	}
+	if req.TLS || (req.Raw != nil && req.Raw.TLS != nil) {
+		return "TLSv1.2"
+	}
+	return ""
+}
+
+// populateS3ListDefaults materializes the S3 list condition key defaults used
+// by AWS: prefix/delimiter default to the empty string and max-keys defaults to
+// 1000, so negated guardrails evaluate consistently when parameters are
+// omitted.
+func populateS3ListDefaults(action string, ctx *policy.MapContext, set func(string, ...string)) {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "s3:listbucket", "s3:listbucketversions":
+	default:
+		return
+	}
+	for _, key := range []string{"s3:prefix", "s3:delimiter"} {
+		if _, ok := ctx.Get(key); !ok {
+			set(key, "")
+		}
+	}
+	if _, ok := ctx.Get("s3:max-keys"); !ok {
+		set("s3:max-keys", "1000")
+	}
 }
 
 func uniqueStringsSorted(in []string) []string {

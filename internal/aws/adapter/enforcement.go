@@ -140,17 +140,24 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 			*r = *r.WithContext(auth.ContextWithCredential(r.Context(), cred))
 		}
 	}
+	anonymousS3 := false
 	if cred == nil {
-		return a.handleMissingEnforcementCredential(r, nr)
-	}
-	if cred.AccountID != "" {
-		nr.AccountID = cred.AccountID
-		if nr.Region != "" && a != nil {
-			nr.ResourceID = a.ResourceIDFor(nr.Region, cred.AccountID)
+		if nr.Service != "s3" {
+			return a.handleMissingEnforcementCredential(r, nr)
 		}
-	}
-	if cred.AccessKeyID != "" {
-		nr.AccessKey = cred.AccessKeyID
+		// Unsigned S3 requests are evaluated as an anonymous principal against
+		// bucket policies, ACLs and public access settings.
+		anonymousS3 = true
+	} else {
+		if cred.AccountID != "" {
+			nr.AccountID = cred.AccountID
+			if nr.Region != "" && a != nil {
+				nr.ResourceID = a.ResourceIDFor(nr.Region, cred.AccountID)
+			}
+		}
+		if cred.AccessKeyID != "" {
+			nr.AccessKey = cred.AccessKeyID
+		}
 	}
 
 	req := authz.RequestFromNormalized(nr, body)
@@ -160,14 +167,24 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 	if req.AccountID == "" {
 		req.AccountID = nr.AccountID
 	}
-	principal := auth.PrincipalFromCredential(cred)
+	principal := authz.Principal{Kind: authz.PrincipalAnonymous}
+	if !anonymousS3 {
+		principal = auth.PrincipalFromCredential(cred)
+	}
 	requestID := reqctx.GetRequestID(r.Context())
-	result := filter.Authorize(r.Context(), authz.FilterInput{
+	filterInput := authz.FilterInput{
 		Request:   req,
 		Principal: principal,
 		RequestID: requestID,
-	})
+	}
+	result := filter.Authorize(r.Context(), filterInput)
+	if result.ForwardedError != nil {
+		return model.NewProviderError(result.ForwardedError.Code, result.ForwardedError.Message, result.ForwardedError.Status)
+	}
 	if result.Allowed {
+		if nr.Service == "s3" {
+			a.applyS3ReturnedOnlyHeaders(r, nr, filter, filterInput, result)
+		}
 		if result.SoftDenied && len(result.Denials) > 0 {
 			denial := result.Denials[0]
 			middleware.RecordAuthDenial("aws", nr.Service, authDenialActionLabel(nr, result, denial),
@@ -194,20 +211,6 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 }
 
 func (a *AWSAdapter) handleMissingEnforcementCredential(r *http.Request, nr *model.NormalizedRequest) *model.ProviderError {
-	// Anonymous S3 requests are authorized by bucket policies/ACLs in the S3
-	// enforcement stage, preserving existing public bucket behavior.
-	if nr.Service == "s3" {
-		path := ""
-		if r.URL != nil {
-			path = r.URL.Path
-		}
-		slog.Debug("aws: IAM enforcement deferring anonymous S3 request to resource policy evaluation",
-			"action", nr.Action,
-			"method", r.Method,
-			"path", sanitizeLogValue(path),
-		)
-		return nil
-	}
 	if a.enforcement != nil && a.enforcement.filter != nil && a.enforcement.filter.Resolver != nil {
 		req := authz.RequestFromNormalized(nr, nil)
 		res := a.enforcement.filter.Resolver.ResolveContext(r.Context(), req)
@@ -223,6 +226,46 @@ func (a *AWSAdapter) handleMissingEnforcementCredential(r *http.Request, nr *mod
 	}
 	logAuthFailureWithAction(r, nr.Service, nr.Action, aerr, pe)
 	return pe
+}
+
+// applyS3ReturnedOnlyHeaders computes the optional S3 object-lock response
+// header permissions for GetObject/HeadObject. The provider stores the lock
+// metadata on the response; the codec emits those headers only when the caller
+// is allowed s3:GetObjectRetention / s3:GetObjectLegalHold.
+func (a *AWSAdapter) applyS3ReturnedOnlyHeaders(r *http.Request, nr *model.NormalizedRequest, filter *authz.Filter, input authz.FilterInput, result authz.FilterResult) {
+	if nr == nil || filter == nil || (nr.Action != "GetObject" && nr.Action != "HeadObject") {
+		return
+	}
+	resource := ""
+	for _, pair := range result.Resolution.Actions {
+		if pair.Resource != "" && pair.Resource != "*" {
+			resource = pair.Resource
+			break
+		}
+	}
+	if resource == "" && nr.Params != nil {
+		bucket, _ := nr.Params["_bucket"].(string)
+		key, _ := nr.Params["_key"].(string)
+		if bucket != "" && key != "" {
+			resource = "arn:aws:s3:::" + bucket + "/" + key
+		}
+	}
+	if resource == "" {
+		return
+	}
+	if nr.Params == nil {
+		nr.Params = map[string]any{}
+	}
+	if filter.CheckAction(r.Context(), input, "s3:GetObjectRetention", resource) {
+		nr.Params["_authz_return_object_lock_retention"] = true
+	} else {
+		delete(nr.Params, "_authz_return_object_lock_retention")
+	}
+	if filter.CheckAction(r.Context(), input, "s3:GetObjectLegalHold", resource) {
+		nr.Params["_authz_return_object_lock_legal_hold"] = true
+	} else {
+		delete(nr.Params, "_authz_return_object_lock_legal_hold")
+	}
 }
 
 type denialProtocol uint8

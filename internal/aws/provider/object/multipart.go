@@ -260,14 +260,24 @@ func (p *ObjectProvider) UploadPartCopy(ctx context.Context, nr *model.Normalize
 	uploadID := strParam(nr.Params, "uploadId")
 	partNumber := intParam(nr.Params, "partNumber", 0)
 
-	src := strings.TrimPrefix(strParam(nr.Params, "_copy_source"), "/")
-	parts := strings.SplitN(src, "/", 2)
-	if len(parts) != 2 {
+	srcBucket, srcKey, srcVersion, ok := s3ParseCopySource(strParam(nr.Params, "_copy_source"))
+	if !ok {
 		return nil, model.NewProviderError("InvalidArgument", "Invalid copy source", 400)
 	}
-	srcBucket, srcKey := parts[0], parts[1]
-
-	srcMeta, err := p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
+	var srcMeta objectstore.ObjectMeta
+	var err error
+	if srcVersion != "" {
+		if status, _ := p.meta.GetBucketVersioning(ctx, srcBucket); isVersionedBucket(status) {
+			srcMeta, err = p.meta.GetObjectVersion(ctx, srcBucket, srcKey, srcVersion)
+			if err != nil {
+				return nil, model.NewProviderError("NoSuchVersion", "The specified version does not exist", 404)
+			}
+		} else {
+			srcMeta, err = p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
+		}
+	} else {
+		srcMeta, err = p.meta.GetObjectMeta(ctx, srcBucket, srcKey)
+	}
 	if err != nil {
 		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
 	}
@@ -282,7 +292,11 @@ func (p *ObjectProvider) UploadPartCopy(ctx context.Context, nr *model.Normalize
 		}
 	}
 
-	rc, err := p.blobs.GetStream(ctx, srcBucket, srcKey, offset, length)
+	srcBlobKey := srcKey
+	if srcMeta.VersionID != "" {
+		srcBlobKey = blobKeyForVersion(srcKey, srcMeta.VersionID)
+	}
+	rc, err := p.blobs.GetStream(ctx, srcBucket, srcBlobKey, offset, length)
 	if err != nil {
 		return nil, model.NewProviderError("NoSuchKey", "Source key does not exist", 404)
 	}

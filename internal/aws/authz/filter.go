@@ -66,6 +66,9 @@ type FilterResult struct {
 	// but its role member is not readable in the generated table. The request
 	// remains permitted by design while the gap is surfaced in logs.
 	PassRoleUnreadReason string
+	// ForwardedError is a non-authorization error from a forwarded service
+	// call (for example a missing or disabled SSE-KMS key).
+	ForwardedError *ForwardedError
 }
 
 // Filter evaluates AWS IAM policies for incoming requests. It is transport
@@ -84,6 +87,11 @@ type Filter struct {
 	// PassRole evaluates iam:PassRole for operations that pass a role to a
 	// service. When nil, a default authorizer is built from Resolver/Policies.
 	PassRole *PassRoleAuthorizer
+	// S3KMS and KMSKeys implement forwarded KMS authorization for S3 SSE-KMS
+	// operations (kms:GenerateDataKey/kms:Decrypt evaluated with key policies
+	// and S3 service condition keys).
+	S3KMS   S3KMSResolver
+	KMSKeys KMSKeyInfoProvider
 	// SoftMode logs policy denials but allows the request. Configure it before
 	// serving requests; it is immutable while the filter handles traffic.
 	SoftMode bool
@@ -148,6 +156,9 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 	if input.Principal.PrincipalType() == PrincipalRoot {
 		result.Bypass = "root"
 		result.Reason = "root principal bypasses policy evaluation"
+		if kres := f.authorizeS3KMS(ctx, input, res, policy.IdentityPolicies{}, f.now()); kres.ForwardedError != nil {
+			result.ForwardedError = kres.ForwardedError
+		}
 		return result
 	}
 	if res.Unmapped {
@@ -191,12 +202,20 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 		if ctxBuilderReq.Action == "" {
 			ctxBuilderReq.Action = res.Operation
 		}
+		if ctxBuilderReq.ResourceAccount == "" && f.ResourcePolicies != nil {
+			if ownerProvider, ok := f.ResourcePolicies.(policy.ResourceOwnerProvider); ok {
+				if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, pair.Resource); oerr == nil && owner != "" {
+					ctxBuilderReq.ResourceAccount = owner
+				}
+			}
+		}
 		condCtx, err := BuildConditionContext(ctxBuilderReq, ConditionOptions{
-			Action:       pair.Action,
-			Principal:    input.Principal,
-			ResourceTags: input.ResourceTags,
-			Now:          now,
-			Data:         f.Resolver.Data,
+			Action:          pair.Action,
+			Principal:       input.Principal,
+			ResourceTags:    input.ResourceTags,
+			ResourceAccount: ctxBuilderReq.ResourceAccount,
+			Now:             now,
+			Data:            f.Resolver.Data,
 		})
 		if err != nil {
 			denial := Denial{
@@ -237,6 +256,23 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 		return f.finishDenial(input, result)
 	}
 
+	kres := f.authorizeS3KMS(ctx, input, res, identities, now)
+	result.Denials = append(result.Denials, kres.Denials...)
+	result.Decisions = append(result.Decisions, kres.Decisions...)
+	if kres.ForwardedError != nil {
+		result.ForwardedError = kres.ForwardedError
+		result.Allowed = false
+		return result
+	}
+	if len(kres.Denials) > 0 {
+		if kres.SoftDenied {
+			result.SoftDenied = true
+		} else if !kres.Allowed {
+			result.Allowed = false
+			result.Reason = kres.Reason
+		}
+		return result
+	}
 	if pass := f.passRoleAuthorizer(); pass != nil {
 		decision := pass.Check(ctx, PassRoleInput{
 			Request:          input.Request,

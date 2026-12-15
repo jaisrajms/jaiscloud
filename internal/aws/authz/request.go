@@ -52,6 +52,10 @@ type Request struct {
 	// ResourceTags holds tags of the primary resource when a service provider
 	// supplies them for aws:ResourceTag condition keys.
 	ResourceTags map[string]string
+
+	// ResourceAccount optionally identifies the owning account of the primary
+	// resource (for example an S3 bucket owner) for ResourceAccount keys.
+	ResourceAccount string
 }
 
 // RequestFromNormalized adapts a decoded NormalizedRequest (and optional raw

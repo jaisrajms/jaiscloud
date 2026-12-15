@@ -607,6 +607,15 @@ func buildIAMEnforcementFilter(cfg *config.Config, app *AppContext) (*awsiamauth
 	if cfg != nil {
 		enforcement.SoftMode = cfg.AWSIAMSoftMode
 	}
+	if app != nil {
+		if app.KeyP != nil {
+			enforcement.KMSKeys = app.KeyP
+		}
+		if app.ObjectP != nil {
+			enforcement.ResourcePolicies = app.ObjectP
+			enforcement.S3KMS = app.ObjectP
+		}
+	}
 	if app != nil && app.IAMP != nil {
 		enforcement.Policies = app.IAMP
 		enforcement.PassRole = awsiamauthz.NewPassRoleAuthorizer(authzResolver)

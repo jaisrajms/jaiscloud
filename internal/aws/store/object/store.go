@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+// AtomicObjectMetaStore is an optional extension implemented by metadata
+// stores that support lock/CAS-style read-mutate-write updates. ObjectMeta
+// updates (tags, ACLs, object lock) use it to keep the current-object index
+// and version records consistent without lost updates under concurrency.
+type AtomicObjectMetaStore interface {
+	UpdateObjectMetaAtomic(ctx context.Context, bucket, key string, mutate func(meta *ObjectMeta) error) error
+	UpdateObjectVersionAtomic(ctx context.Context, bucket, key, versionID string, mutate func(meta *ObjectMeta) error) error
+}
+
 // ObjectMeta holds metadata for a single stored object.
 type ObjectMeta struct {
 	Key  string `json:"key"`

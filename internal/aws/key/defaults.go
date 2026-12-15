@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/clock"
@@ -41,7 +42,66 @@ var awsManagedKeys = []awsManagedKeyDef{
 func (p *KeyProvider) SeedDefaults(ctx context.Context, accountID, region string) error {
 	p.seedAccountID = accountID
 	p.seedRegion = region
+	p.invalidateManagedCache()
 	return p.ensureAWSManagedKeys(ctx, accountID, region)
+}
+
+func managedScopeKey(accountID, region string) string { return accountID + "|" + region }
+func managedAliasKey(accountID, region, alias string) string {
+	return accountID + "|" + region + "|" + alias
+}
+
+func (p *KeyProvider) invalidateManagedCache() {
+	p.managedMu.Lock()
+	defer p.managedMu.Unlock()
+	p.managedScopes = nil
+	p.managedAliases = nil
+}
+
+func lookupManagedKeyDef(alias string) (awsManagedKeyDef, bool) {
+	for _, def := range awsManagedKeys {
+		if def.Alias == alias {
+			return def, true
+		}
+	}
+	return awsManagedKeyDef{}, false
+}
+
+// ensureManagedAliasForRequest lazily materializes only the specific
+// AWS-managed alias needed by a request (for example alias/aws/s3), instead of
+// materializing the entire managed-key catalog for arbitrary client scope.
+func (p *KeyProvider) ensureManagedAliasForRequest(ctx context.Context, accountID, region, alias string) {
+	if accountID == "" || region == "" {
+		return
+	}
+	// When the provider has a known seeded account/region, never materialize
+	// AWS-managed aliases in an arbitrary client-supplied account/region.
+	if p.seedAccountID != "" && p.seedRegion != "" &&
+		(accountID != p.seedAccountID || region != p.seedRegion) {
+		return
+	}
+	alias = strings.ToLower(strings.TrimSpace(alias))
+	def, ok := lookupManagedKeyDef(alias)
+	if !ok {
+		return
+	}
+	p.managedMu.Lock()
+	defer p.managedMu.Unlock()
+	if p.managedScopes == nil {
+		p.managedScopes = map[string]bool{}
+	}
+	if p.managedAliases == nil {
+		p.managedAliases = map[string]bool{}
+	}
+	if p.managedScopes[managedScopeKey(accountID, region)] || p.managedAliases[managedAliasKey(accountID, region, alias)] {
+		return
+	}
+	if err := p.ensureManagedDefsLocked(ctx, accountID, region, []awsManagedKeyDef{def}); err != nil {
+		slog.Warn("kms: materialize AWS-managed key alias failed",
+			"account", accountID, "region", region, "alias", alias, "err", err)
+		return
+	}
+	p.managedAliases[managedAliasKey(accountID, region, alias)] = true
 }
 
 // ensureManagedKeysForRequest materializes the AWS-managed keys for the scope
@@ -60,12 +120,14 @@ func (p *KeyProvider) Name() string { return "kms-defaults" }
 
 // OnRestore re-materializes the AWS-managed keys after a state import.
 func (p *KeyProvider) OnRestore(ctx context.Context) error {
+	p.invalidateManagedCache()
 	return p.ensureAWSManagedKeys(ctx, p.seedAccountID, p.seedRegion)
 }
 
 // Reset implements admin.Resetter. It re-materializes the AWS-managed keys
 // after the key store has been wiped.
 func (p *KeyProvider) Reset(ctx context.Context) {
+	p.invalidateManagedCache()
 	if err := p.ensureAWSManagedKeys(ctx, p.seedAccountID, p.seedRegion); err != nil {
 		slog.Warn("kms: reseed AWS-managed keys failed", "err", err)
 	}
@@ -75,8 +137,28 @@ func (p *KeyProvider) ensureAWSManagedKeys(ctx context.Context, accountID, regio
 	if accountID == "" || region == "" {
 		return nil
 	}
+	p.managedMu.Lock()
+	defer p.managedMu.Unlock()
+	if p.managedScopes == nil {
+		p.managedScopes = map[string]bool{}
+	}
+	if p.managedAliases == nil {
+		p.managedAliases = map[string]bool{}
+	}
+	scopeKey := managedScopeKey(accountID, region)
+	if p.managedScopes[scopeKey] {
+		return nil
+	}
+	if err := p.ensureManagedDefsLocked(ctx, accountID, region, awsManagedKeys); err != nil {
+		return err
+	}
+	p.managedScopes[scopeKey] = true
+	return nil
+}
+
+func (p *KeyProvider) ensureManagedDefsLocked(ctx context.Context, accountID, region string, defs []awsManagedKeyDef) error {
 	orphans := p.unaliasedManagedKeysByDescription(ctx, accountID, region)
-	for _, def := range awsManagedKeys {
+	for _, def := range defs {
 		existing, err := p.store.GetAlias(ctx, accountID, region, def.Alias)
 		switch {
 		case err == nil:

@@ -346,6 +346,78 @@ func (s *MemoryS3ObjectMetaStore) PutObjectMeta(_ context.Context, bucket, key s
 	return nil
 }
 
+// UpdateObjectMetaAtomic updates the current object metadata and its matching
+// version record under a single store lock.
+func (s *MemoryS3ObjectMetaStore) UpdateObjectMetaAtomic(_ context.Context, bucket, key string, mutate func(meta *ObjectMeta) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.buckets[bucket]; !exists {
+		return fmt.Errorf("NoSuchBucket")
+	}
+	m, ok := s.objects[bucket][key]
+	if !ok {
+		return fmt.Errorf("NoSuchKey")
+	}
+	if err := mutate(&m); err != nil {
+		return err
+	}
+	m.Key = key
+	if m.LastModified.IsZero() {
+		m.LastModified = clock.Now()
+	}
+	s.objects[bucket][key] = m
+	if m.VersionID != "" {
+		vs := s.versions[bucket][key]
+		for i := range vs {
+			if vs[i].VersionID == m.VersionID {
+				updated := m
+				updated.IsLatest = vs[i].IsLatest
+				updated.IsDeleteMarker = vs[i].IsDeleteMarker
+				vs[i] = updated
+				s.versions[bucket][key] = vs
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// UpdateObjectVersionAtomic updates one version record (and mirrors it into
+// the current-object index when that version is the current one) under a
+// single store lock.
+func (s *MemoryS3ObjectMetaStore) UpdateObjectVersionAtomic(_ context.Context, bucket, key, versionID string, mutate func(meta *ObjectMeta) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.buckets[bucket]; !exists {
+		return fmt.Errorf("NoSuchBucket")
+	}
+	vs := s.versions[bucket][key]
+	idx := -1
+	for i := range vs {
+		if vs[i].VersionID == versionID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("NoSuchVersion")
+	}
+	m := vs[idx]
+	if err := mutate(&m); err != nil {
+		return err
+	}
+	m.Key = key
+	m.VersionID = versionID
+	m.IsLatest = vs[idx].IsLatest
+	m.IsDeleteMarker = vs[idx].IsDeleteMarker
+	vs[idx] = m
+	s.versions[bucket][key] = vs
+	if cur, ok := s.objects[bucket][key]; ok && cur.VersionID == versionID {
+		s.objects[bucket][key] = m
+	}
+	return nil
+}
+
 func (s *MemoryS3ObjectMetaStore) GetObjectMeta(_ context.Context, bucket, key string) (ObjectMeta, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

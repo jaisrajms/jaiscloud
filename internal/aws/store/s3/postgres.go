@@ -183,6 +183,153 @@ func (s *PostgresS3ObjectMetaStore) PutObjectMeta(ctx context.Context, bucket, k
 	return err
 }
 
+type pgxRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanPostgresObjectRow(row pgxRowScanner) (ObjectMeta, error) {
+	var m ObjectMeta
+	var metaRaw, tagsRaw []byte
+	err := row.Scan(&m.Key, &m.ETag, &m.CRC32, &m.Size, &m.ContentType, &m.LastModified,
+		&metaRaw, &m.StorageClass, &m.VersionID, &tagsRaw, &m.Encryption, &m.KMSKeyID,
+		&m.SSECKeyMD5, &m.LockMode, &m.LockRetainUntil, &m.LegalHoldStatus, &m.ACL,
+		&m.ChecksumAlgorithm, &m.ChecksumValue)
+	if err != nil {
+		return ObjectMeta{}, err
+	}
+	json.Unmarshal(metaRaw, &m.Metadata)
+	json.Unmarshal(tagsRaw, &m.Tags)
+	return m, nil
+}
+
+func scanPostgresVersionRow(row pgxRowScanner) (ObjectMeta, error) {
+	var m ObjectMeta
+	var metaRaw, tagsRaw []byte
+	err := row.Scan(&m.Key, &m.ETag, &m.CRC32, &m.Size, &m.ContentType, &m.LastModified,
+		&metaRaw, &m.StorageClass, &m.VersionID, &m.IsDeleteMarker, &m.IsLatest, &m.LockMode,
+		&m.LockRetainUntil, &m.LegalHoldStatus, &m.ACL, &m.Encryption, &m.KMSKeyID,
+		&m.SSECKeyMD5, &tagsRaw, &m.ChecksumAlgorithm, &m.ChecksumValue)
+	if err != nil {
+		return ObjectMeta{}, err
+	}
+	json.Unmarshal(metaRaw, &m.Metadata)
+	json.Unmarshal(tagsRaw, &m.Tags)
+	return m, nil
+}
+
+// UpdateObjectMetaAtomic updates current object metadata and its matching
+// latest version record in a single transaction under a row lock.
+func (s *PostgresS3ObjectMetaStore) UpdateObjectMetaAtomic(ctx context.Context, bucket, key string, mutate func(meta *ObjectMeta) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	row := tx.QueryRow(ctx, `
+		SELECT key, etag, crc32, size, content_type, last_modified, metadata, storage_class,
+		       version_id, tags, encryption, kms_key_id, ssec_key_md5, lock_mode,
+		       lock_retain_until, legal_hold_status, acl, checksum_algorithm, checksum_value
+		FROM jc_s3_objects WHERE bucket=$1 AND key=$2 FOR UPDATE
+	`, bucket, key)
+	m, err := scanPostgresObjectRow(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("NoSuchKey")
+	}
+	if err != nil {
+		return err
+	}
+	if err := mutate(&m); err != nil {
+		return err
+	}
+	metaRaw, _ := json.Marshal(m.Metadata)
+	tagsRaw, _ := json.Marshal(m.Tags)
+	if _, err := tx.Exec(ctx, `
+		UPDATE jc_s3_objects
+		SET etag=$3, crc32=$4, size=$5, content_type=$6, last_modified=$7, metadata=$8,
+		    storage_class=$9, version_id=$10, tags=$11, encryption=$12, kms_key_id=$13,
+		    ssec_key_md5=$14, lock_mode=$15, lock_retain_until=$16, legal_hold_status=$17,
+		    acl=$18, checksum_algorithm=$19, checksum_value=$20
+		WHERE bucket=$1 AND key=$2
+	`, bucket, key, m.ETag, m.CRC32, m.Size, m.ContentType, m.LastModified,
+		json.RawMessage(metaRaw), m.StorageClass, m.VersionID, json.RawMessage(tagsRaw),
+		m.Encryption, m.KMSKeyID, m.SSECKeyMD5, m.LockMode, m.LockRetainUntil,
+		m.LegalHoldStatus, m.ACL, m.ChecksumAlgorithm, m.ChecksumValue); err != nil {
+		return err
+	}
+	if m.VersionID != "" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE jc_s3_object_versions
+			SET metadata=$4, tags=$5, lock_mode=$6, lock_retain_until=$7,
+			    legal_hold_status=$8, acl=$9
+			WHERE bucket=$1 AND key=$2 AND version_id=$3
+		`, bucket, key, m.VersionID, json.RawMessage(metaRaw), json.RawMessage(tagsRaw),
+			m.LockMode, m.LockRetainUntil, m.LegalHoldStatus, m.ACL); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// UpdateObjectVersionAtomic updates a specific version row (and mirrors it
+// into the current-object index when that version is current) in a single
+// transaction under row locks.
+func (s *PostgresS3ObjectMetaStore) UpdateObjectVersionAtomic(ctx context.Context, bucket, key, versionID string, mutate func(meta *ObjectMeta) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	row := tx.QueryRow(ctx, `
+		SELECT key, etag, crc32, size, content_type, last_modified, metadata, storage_class,
+		       version_id, is_delete_marker, is_latest, lock_mode, lock_retain_until,
+		       legal_hold_status, acl, encryption, kms_key_id, ssec_key_md5, tags,
+		       checksum_algorithm, checksum_value
+		FROM jc_s3_object_versions WHERE bucket=$1 AND key=$2 AND version_id=$3 FOR UPDATE
+	`, bucket, key, versionID)
+	m, err := scanPostgresVersionRow(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("NoSuchVersion")
+	}
+	if err != nil {
+		return err
+	}
+	if err := mutate(&m); err != nil {
+		return err
+	}
+	m.VersionID = versionID
+	metaRaw, _ := json.Marshal(m.Metadata)
+	tagsRaw, _ := json.Marshal(m.Tags)
+	if _, err := tx.Exec(ctx, `
+		UPDATE jc_s3_object_versions
+		SET etag=$4, crc32=$5, size=$6, content_type=$7, last_modified=$8, metadata=$9,
+		    storage_class=$10, lock_mode=$11, lock_retain_until=$12, legal_hold_status=$13,
+		    acl=$14, encryption=$15, kms_key_id=$16, ssec_key_md5=$17, tags=$18,
+		    checksum_algorithm=$19, checksum_value=$20
+		WHERE bucket=$1 AND key=$2 AND version_id=$3
+	`, bucket, key, versionID, m.ETag, m.CRC32, m.Size, m.ContentType, m.LastModified,
+		json.RawMessage(metaRaw), m.StorageClass, m.LockMode, m.LockRetainUntil,
+		m.LegalHoldStatus, m.ACL, m.Encryption, m.KMSKeyID, m.SSECKeyMD5,
+		json.RawMessage(tagsRaw), m.ChecksumAlgorithm, m.ChecksumValue); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE jc_s3_objects
+		SET etag=$4, crc32=$5, size=$6, content_type=$7, last_modified=$8, metadata=$9,
+		    storage_class=$10, tags=$11, encryption=$12, kms_key_id=$13, ssec_key_md5=$14,
+		    lock_mode=$15, lock_retain_until=$16, legal_hold_status=$17, acl=$18,
+		    checksum_algorithm=$19, checksum_value=$20
+		WHERE bucket=$1 AND key=$2 AND version_id=$3
+	`, bucket, key, versionID, m.ETag, m.CRC32, m.Size, m.ContentType, m.LastModified,
+		json.RawMessage(metaRaw), m.StorageClass, json.RawMessage(tagsRaw), m.Encryption,
+		m.KMSKeyID, m.SSECKeyMD5, m.LockMode, m.LockRetainUntil, m.LegalHoldStatus,
+		m.ACL, m.ChecksumAlgorithm, m.ChecksumValue); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *PostgresS3ObjectMetaStore) GetObjectMeta(ctx context.Context, bucket, key string) (ObjectMeta, error) {
 	var m ObjectMeta
 	var metaRaw, tagsRaw []byte
@@ -521,11 +668,12 @@ func (s *PostgresS3ObjectMetaStore) PutObjectVersion(ctx context.Context, bucket
 }
 
 func (s *PostgresS3ObjectMetaStore) UpdateObjectVersion(ctx context.Context, bucket, key string, meta ObjectMeta) error {
+	tagsRaw, _ := json.Marshal(meta.Tags)
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE jc_s3_object_versions
-		SET lock_mode=$1, lock_retain_until=$2, legal_hold_status=$3
-		WHERE bucket=$4 AND key=$5 AND version_id=$6
-	`, meta.LockMode, meta.LockRetainUntil, meta.LegalHoldStatus, bucket, key, meta.VersionID)
+		SET lock_mode=$1, lock_retain_until=$2, legal_hold_status=$3, acl=$4, tags=$5
+		WHERE bucket=$6 AND key=$7 AND version_id=$8
+	`, meta.LockMode, meta.LockRetainUntil, meta.LegalHoldStatus, meta.ACL, json.RawMessage(tagsRaw), bucket, key, meta.VersionID)
 	if err != nil {
 		return err
 	}
