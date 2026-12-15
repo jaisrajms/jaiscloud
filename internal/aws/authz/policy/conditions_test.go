@@ -184,8 +184,8 @@ func TestConditionIPAddressAndNotIPAddress(t *testing.T) {
 
 func TestConditionUnsupportedOperatorFailsClosed(t *testing.T) {
 	cases := []string{
-		"DateLessThan",
-		"BinaryEquals",
+		"DateBefore",
+		"BinaryNotEquals",
 		"BogusOperator",
 		"StringEqualsExtra",
 		"BadQualifier:StringEquals",

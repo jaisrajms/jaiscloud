@@ -531,7 +531,7 @@ func TestEvaluatorMalformedAndConditionErrorsFailClosed(t *testing.T) {
 	}
 
 	allowBadCond := inlinePolicy(t, "bad-allow",
-		`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*","Condition":{"DateLessThan":{"aws:CurrentTime":"2030-01-01T00:00:00Z"}}}]}`)
+		`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*","Condition":{"BogusOperator":{"aws:CurrentTime":"2030-01-01T00:00:00Z"}}}]}`)
 	decision = ev.Evaluate(EvaluationInput{
 		Request:  Request{Action: "s3:GetObject", Resource: "*"},
 		Identity: IdentityPolicies{Identity: []Policy{allowBadCond}},
@@ -541,7 +541,7 @@ func TestEvaluatorMalformedAndConditionErrorsFailClosed(t *testing.T) {
 	}
 
 	denyBadCond := inlinePolicy(t, "bad-deny",
-		`{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"s3:GetObject","Resource":"*","Condition":{"DateLessThan":{"aws:CurrentTime":"2030-01-01T00:00:00Z"}}}]}`)
+		`{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"s3:GetObject","Resource":"*","Condition":{"BogusOperator":{"aws:CurrentTime":"2030-01-01T00:00:00Z"}}}]}`)
 	decision = ev.Evaluate(EvaluationInput{
 		Request:  Request{Action: "s3:GetObject", Resource: "*"},
 		Identity: IdentityPolicies{Identity: []Policy{denyBadCond}},

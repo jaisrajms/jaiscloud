@@ -124,15 +124,23 @@ Condition operators are matched case-insensitively. Supported base operators:
 - ARN: `ARNEquals`, `ARNNotEquals`, `ARNLike`, `ARNNotLike`
 - Boolean/presence: `Bool`, `Null`
 - IP: `IpAddress`, `NotIpAddress`
+- Date: `DateEquals`, `DateNotEquals`, `DateLessThan`, `DateLessThanEquals`,
+  `DateGreaterThan`, `DateGreaterThanEquals`; operands accept ISO 8601/RFC 3339
+  timestamps (including fractional seconds and numeric timezone offsets) and
+  Unix epoch seconds, compared as UTC instants
+- Binary: `BinaryEquals`; policy and context operands must be strict standard
+  padded base64 and are compared as decoded bytes
 
 `ForAllValues:` and `ForAnyValue:` set qualifiers are supported for the
 operators that accept them; `Null` rejects both set qualifiers and `IfExists`.
 The `IfExists` suffix is supported for the non-`Null` operators (for example
-`StringEqualsIfExists`). An absent context key evaluates a positive operator as
-false, `IfExists` and `ForAllValues` as true, and negated single-value operators
-as true (supporting Deny guardrails); `Null` tests key presence. Unsupported
-operators or malformed negated operands fail closed. Policy variables such as
-`${aws:username}` and `${aws:PrincipalTag/team}` are expanded for
+`StringEqualsIfExists` and `DateLessThanIfExists`). An absent context key
+evaluates a positive operator as false, `IfExists` and `ForAllValues` as true,
+and negated single-value operators as true (supporting Deny guardrails); `Null`
+tests key presence. Unsupported operators or malformed policy operands
+(including malformed dates and base64 values) fail closed with a condition
+evaluation error; malformed context operands do not match. Policy variables
+such as `${aws:username}` and `${aws:PrincipalTag/team}` are expanded for
 `2012-10-17` documents and disabled for legacy `2008-10-17` documents.
 
 Populated global request keys include `aws:PrincipalArn`,
