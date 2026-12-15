@@ -55,7 +55,7 @@ func TestExtractRequestCredentialSigV4Header(t *testing.T) {
 		{"malformed part", "AWS4-HMAC-SHA256 Credential=" + testCredential + ", Broken", KindIncomplete},
 		{"duplicate parameter", "AWS4-HMAC-SHA256 Credential=" + testCredential + ", Credential=" + testCredential + ", SignedHeaders=host, Signature=abc", KindIncomplete},
 		{"short scope", "AWS4-HMAC-SHA256 Credential=AKIA/20261215/us-east-1/s3, SignedHeaders=host, Signature=abc", KindIncomplete},
-		{"sigv4a", "AWS4-ECDSA-P256-SHA256 Credential=AKIA/20261215/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc", KindUnsupportedAlgorithm},
+		{"sigv4a bad scope", "AWS4-ECDSA-P256-SHA256 Credential=AKIA/20261215/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc", KindIncomplete},
 		{"unreadable", "Bearer token", KindIncomplete},
 	}
 	for _, tc := range bad {
@@ -132,7 +132,7 @@ func TestExtractRequestCredentialPresigned(t *testing.T) {
 	}{
 		{"missing algorithm", func(q url.Values) { q.Del("X-Amz-Algorithm") }, KindIncomplete},
 		{"wrong algorithm", func(q url.Values) { q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256-BAD") }, KindIncomplete},
-		{"sigv4a algorithm", func(q url.Values) { q.Set("X-Amz-Algorithm", AlgorithmSigV4a) }, KindUnsupportedAlgorithm},
+		{"sigv4a algorithm", func(q url.Values) { q.Set("X-Amz-Algorithm", AlgorithmSigV4a) }, KindIncomplete},
 		{"missing credential", func(q url.Values) { q.Del("X-Amz-Credential") }, KindIncomplete},
 		{"bad credential scope", func(q url.Values) { q.Set("X-Amz-Credential", "AKIA/20261215/s3") }, KindIncomplete},
 		{"missing signed headers", func(q url.Values) { q.Del("X-Amz-SignedHeaders") }, KindIncomplete},
@@ -193,7 +193,7 @@ func TestExtractS3PostCredential(t *testing.T) {
 		{"credential without date", func(f map[string]string) { delete(f, "x-amz-date") }, KindIncomplete},
 		{"date mismatch", func(f map[string]string) { f["x-amz-date"] = "20261216T120000Z" }, KindIncomplete},
 		{"wrong algorithm", func(f map[string]string) { f["x-amz-algorithm"] = "AWS4-OTHER" }, KindIncomplete},
-		{"sigv4a algorithm", func(f map[string]string) { f["x-amz-algorithm"] = AlgorithmSigV4a }, KindUnsupportedAlgorithm},
+		{"sigv4a algorithm", func(f map[string]string) { f["x-amz-algorithm"] = AlgorithmSigV4a }, KindAccessDenied},
 		{"sigv2 fields", func(f map[string]string) {
 			delete(f, "x-amz-credential")
 			delete(f, "x-amz-algorithm")

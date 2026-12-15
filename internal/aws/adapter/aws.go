@@ -159,7 +159,7 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 func (a *AWSAdapter) EnrichRequest(r *http.Request, defaultRegion, defaultAccountID string) (region, accountID, accessKey string) {
 	ident := identity.FromRequest(r)
 	accountID = ident.AccountID
-	region = identity.NormaliseRegion(ident.Region, defaultRegion)
+	region = ident.ResolveRegion(defaultRegion)
 	accessKey = ident.AccessKey
 	// With signature validation or IAM enforcement enabled a request that
 	// resolved an IAM access key or STS session routes to that credential's
@@ -211,7 +211,8 @@ func isAnonymousS3Request(r *http.Request) bool {
 }
 
 func isSigV4Request(r *http.Request) bool {
-	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(r.Header.Get("Authorization"))), auth.AlgorithmSigV4) {
+	authHeader := strings.ToUpper(strings.TrimSpace(r.Header.Get("Authorization")))
+	if strings.HasPrefix(authHeader, auth.AlgorithmSigV4) || strings.HasPrefix(authHeader, auth.AlgorithmSigV4a) {
 		return true
 	}
 	q := r.URL.Query()
