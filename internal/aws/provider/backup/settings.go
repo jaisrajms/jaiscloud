@@ -17,29 +17,40 @@ const (
 )
 
 type regionSettings struct {
-	OptIn      map[string]bool `json:"OptIn"`
-	Management map[string]bool `json:"Management"`
+	OptIn       map[string]bool `json:"OptIn"`
+	Management  map[string]bool `json:"Management"`
+	Incremental map[string]bool `json:"Incremental"`
 }
 
+// defaultRegionSettings models the settings an account has before it calls
+// UpdateRegionSettings. Every supported resource type is opted in, AWS Backup's
+// full-management defaults are enabled for DynamoDB and EFS, and incremental
+// backup opt-in is unset.
 func defaultRegionSettings() regionSettings {
 	optIn := map[string]bool{}
 	for _, name := range []string{
-		"Aurora", "DocumentDB", "DynamoDB", "EBS", "EC2", "EFS", "FSx",
-		"Neptune", "RDS", "S3", "SAP HANA", "Storage Gateway", "Timestream",
-		"VirtualMachine",
+		"Aurora", "CloudFormation", "DocumentDB", "DSQL", "DynamoDB", "EBS",
+		"EC2", "EFS", "EKS", "FSx", "Neptune", "RDS", "Redshift",
+		"Redshift Serverless", "S3", "SAP HANA on Amazon EC2", "Storage Gateway",
+		"Timestream", "VirtualMachine",
 	} {
 		optIn[name] = true
 	}
-	return regionSettings{OptIn: optIn, Management: map[string]bool{}}
+	return regionSettings{
+		OptIn:      optIn,
+		Management: map[string]bool{"DynamoDB": true, "EFS": true},
+	}
 }
 
 func (p *Provider) loadRegionSettings(ctx context.Context, account, region string) regionSettings {
-	settings := defaultRegionSettings()
 	e, err := p.resources.Get(ctx, account, region, rtRegionSettings, settingsID)
 	if err != nil {
-		return settings
+		return defaultRegionSettings()
 	}
-	_ = json.Unmarshal(e.Data, &settings)
+	var settings regionSettings
+	if err := json.Unmarshal(e.Data, &settings); err != nil {
+		return defaultRegionSettings()
+	}
 	if settings.OptIn == nil {
 		settings.OptIn = map[string]bool{}
 	}
@@ -58,29 +69,51 @@ func (p *Provider) saveRegionSettings(ctx context.Context, account, region strin
 	return p.resources.Update(ctx, account, region, entry)
 }
 
+func boolMapParam(params map[string]any, key string) (map[string]bool, bool) {
+	raw, ok := params[key]
+	if !ok || raw == nil {
+		return nil, false
+	}
+	switch m := raw.(type) {
+	case map[string]any:
+		out := make(map[string]bool, len(m))
+		for k, v := range m {
+			if b, ok := v.(bool); ok {
+				out[k] = b
+			}
+		}
+		return out, true
+	case map[string]bool:
+		out := make(map[string]bool, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return out, true
+	}
+	return nil, false
+}
+
 func (p *Provider) DescribeRegionSettings(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	settings := p.loadRegionSettings(ctx, nr.AccountID, nr.Region)
 	return provider.OK(map[string]any{
 		"ResourceTypeOptInPreference":      settings.OptIn,
 		"ResourceTypeManagementPreference": settings.Management,
+		"ResourceTypeOptInIncremental":     settings.Incremental,
 	}), nil
 }
 
 func (p *Provider) UpdateRegionSettings(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	settings := p.loadRegionSettings(ctx, nr.AccountID, nr.Region)
-	if v, ok := nr.Params["ResourceTypeOptInPreference"].(map[string]any); ok {
-		for k, raw := range v {
-			if b, ok := raw.(bool); ok {
-				settings.OptIn[k] = b
-			}
-		}
+	// Each supplied map replaces the stored map exactly (keys set to false are
+	// kept); a map omitted from the request leaves the stored map unchanged.
+	if v, ok := boolMapParam(nr.Params, "ResourceTypeOptInPreference"); ok {
+		settings.OptIn = v
 	}
-	if v, ok := nr.Params["ResourceTypeManagementPreference"].(map[string]any); ok {
-		for k, raw := range v {
-			if b, ok := raw.(bool); ok {
-				settings.Management[k] = b
-			}
-		}
+	if v, ok := boolMapParam(nr.Params, "ResourceTypeManagementPreference"); ok {
+		settings.Management = v
+	}
+	if v, ok := boolMapParam(nr.Params, "ResourceTypeOptInIncremental"); ok {
+		settings.Incremental = v
 	}
 	if err := p.saveRegionSettings(ctx, nr.AccountID, nr.Region, settings); err != nil {
 		return nil, err

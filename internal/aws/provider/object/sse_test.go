@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -538,5 +539,37 @@ func TestMultipart_SSECWrongPartKeyAndPlaintextAtRest(t *testing.T) {
 	}
 	if head.Data["_ssec_key_md5"] != key.md5 {
 		t.Fatalf("HEAD lost the SSE-C key MD5: %v", head.Data)
+	}
+}
+
+// TestMultipart_CompleteLocationHonorsXForwardedProto verifies that the
+// multipart Location uses the same external scheme as queue URLs: a request
+// forwarded by a TLS-terminating proxy (X-Forwarded-Proto: https over plain
+// HTTP) yields an https Location.
+func TestMultipart_CompleteLocationHonorsXForwardedProto(t *testing.T) {
+	ctx := context.Background()
+	p, _, _ := newSSEProvider(t)
+	cr, err := p.CreateMultipartUpload(ctx, &model.NormalizedRequest{Params: map[string]any{"_bucket": "b", "_key": "mp"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadID := cr.Data["UploadId"].(string)
+	if _, err := p.UploadPart(ctx, &model.NormalizedRequest{Params: map[string]any{
+		"_bucket": "b", "_key": "mp", "uploadId": uploadID, "partNumber": "1", "_body": []byte("hello"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://s3.us-west-2.amazonaws.com/b/mp", nil)
+	req.Host = "s3.us-west-2.amazonaws.com"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	resp, err := p.CompleteMultipartUpload(ctx, &model.NormalizedRequest{
+		Params: map[string]any{"_bucket": "b", "_key": "mp", "uploadId": uploadID},
+		Raw:    req,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Data["Location"]; got != "https://s3.us-west-2.amazonaws.com/b/mp" {
+		t.Fatalf("Location = %v, want https URL from X-Forwarded-Proto", got)
 	}
 }

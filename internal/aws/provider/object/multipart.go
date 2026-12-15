@@ -190,12 +190,16 @@ func (p *ObjectProvider) CompleteMultipartUpload(ctx context.Context, nr *model.
 		slog.Warn("CompleteMultipartUpload: failed to put object meta", "bucket", bucket, "key", key, "err", err)
 	}
 
-	scheme := "http"
-	if nr.Raw.TLS != nil {
-		scheme = "https"
+	scheme := model.RequestScheme(nr.Raw)
+	host := ""
+	if nr.Raw != nil {
+		host = nr.Raw.Host
+	}
+	if host == "" {
+		host = fmt.Sprintf("localhost:%d", nr.Port)
 	}
 	respData := map[string]any{
-		"Location": fmt.Sprintf("%s://%s/%s/%s", scheme, nr.Raw.Host, bucket, key),
+		"Location": fmt.Sprintf("%s://%s/%s/%s", scheme, host, bucket, key),
 		"Bucket":   bucket,
 		"Key":      key,
 		"ETag":     multipartETag,

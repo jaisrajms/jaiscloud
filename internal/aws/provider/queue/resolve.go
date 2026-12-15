@@ -115,9 +115,7 @@ func publicQueueURL(nr *model.NormalizedRequest, account, name string) string {
 	scheme := "http"
 	host := ""
 	if nr.Raw != nil {
-		if nr.Raw.TLS != nil {
-			scheme = "https"
-		}
+		scheme = model.RequestScheme(nr.Raw)
 		host = nr.Raw.Host
 	}
 	if host == "" {
