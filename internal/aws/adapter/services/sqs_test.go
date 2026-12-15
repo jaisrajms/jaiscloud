@@ -30,6 +30,13 @@ func queryRequest(t *testing.T, body string) *http.Request {
 	return r
 }
 
+func pathQueryRequest(t *testing.T, target, body string) *http.Request {
+	t.Helper()
+	r := httptest.NewRequest("POST", target, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return r
+}
+
 // ─── Decode tests ─────────────────────────────────────────────────────────────
 
 func TestDecode_JSON_CreateQueue(t *testing.T) {
@@ -101,6 +108,75 @@ func TestDecode_Query_SendMessageBatch_NumberedParams(t *testing.T) {
 	}
 	if entries[1]["Id"] != "m2" || entries[1]["MessageBody"] != "world" {
 		t.Fatalf("entry[1] mismatch: %v", entries[1])
+	}
+}
+
+func TestDecode_Query_QueueURLFromPath(t *testing.T) {
+	actions := []string{
+		"DeleteQueue", "GetQueueAttributes", "SetQueueAttributes",
+		"SendMessage", "ReceiveMessage", "DeleteMessage",
+		"ChangeMessageVisibility", "PurgeQueue",
+		"SendMessageBatch", "DeleteMessageBatch", "ChangeMessageVisibilityBatch",
+		"TagQueue", "UntagQueue", "ListQueueTags",
+		"StartMessageMoveTask", "CancelMessageMoveTask", "ListMessageMoveTasks",
+		"ListDeadLetterSourceQueues", "AddPermission", "RemovePermission",
+	}
+	for _, action := range actions {
+		t.Run(action, func(t *testing.T) {
+			body := "Action=" + action + "&Version=2012-11-05"
+			r := pathQueryRequest(t, "http://emulator.example:4566/000000000000/t1", body)
+			nr, err := codec.Decode(r, []byte(body))
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			want := "http://emulator.example:4566/000000000000/t1"
+			if got := nr.Params["QueueUrl"]; got != want {
+				t.Fatalf("expected QueueUrl %q, got %v", want, got)
+			}
+		})
+	}
+}
+
+func TestDecode_Query_QueueURLFromPathHTTPS(t *testing.T) {
+	body := "Action=ReceiveMessage&Version=2012-11-05&WaitTimeSeconds=0"
+	r := pathQueryRequest(t, "https://emulator.example:4566/000000000000/t1", body)
+	nr, err := codec.Decode(r, []byte(body))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	want := "https://emulator.example:4566/000000000000/t1"
+	if got := nr.Params["QueueUrl"]; got != want {
+		t.Fatalf("expected QueueUrl %q, got %v", want, got)
+	}
+}
+
+func TestDecode_Query_ExplicitQueueURLWinsOverPath(t *testing.T) {
+	body := "Action=ReceiveMessage&Version=2012-11-05&QueueUrl=http%3A%2F%2Fother.example%2F000%2Fbody-q"
+	r := pathQueryRequest(t, "http://emulator.example:4566/000000000000/path-q", body)
+	nr, err := codec.Decode(r, []byte(body))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	want := "http://other.example/000/body-q"
+	if got := nr.Params["QueueUrl"]; got != want {
+		t.Fatalf("expected explicit QueueUrl %q, got %v", want, got)
+	}
+}
+
+func TestDecode_Query_PathNotQueueURL(t *testing.T) {
+	paths := []string{"/", "/t1", "/000/t1/extra", "/000/", "//t1"}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			body := "Action=ReceiveMessage&Version=2012-11-05"
+			r := pathQueryRequest(t, path, body)
+			nr, err := codec.Decode(r, []byte(body))
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			if got, exists := nr.Params["QueueUrl"]; exists {
+				t.Fatalf("path %q must not synthesize QueueUrl, got %v", path, got)
+			}
+		})
 	}
 }
 

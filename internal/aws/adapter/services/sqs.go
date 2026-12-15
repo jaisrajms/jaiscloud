@@ -86,6 +86,16 @@ func (c *SQSCodec) decodeQuery(r *http.Request, body []byte) (*model.NormalizedR
 		return nil, fmt.Errorf("missing Action parameter")
 	}
 
+	// Legacy query-protocol clients (e.g. AWS SDK for Java v1) address the
+	// queue through the request path (/<account>/<queue>) and omit QueueUrl
+	// from the form body. Treat that path as the QueueUrl when the caller did
+	// not supply one explicitly; an explicit QueueUrl always wins.
+	if !values.Has("QueueUrl") {
+		if queueURL := queueURLFromPath(r); queueURL != "" {
+			values.Set("QueueUrl", queueURL)
+		}
+	}
+
 	params := flattenQueryParams(values, action)
 
 	nr := &model.NormalizedRequest{
@@ -215,6 +225,34 @@ var sqsErrorCodeMap = map[string]string{
 }
 
 // ─── Query protocol helpers ───────────────────────────────────────────────────
+
+// queueURLFromPath reconstructs the public queue URL from a request path of the
+// form /<account-id>/<queue-name> using the request's own scheme and host. It
+// returns "" for any other path shape.
+func queueURLFromPath(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return ""
+	}
+	scheme := r.URL.Scheme
+	if scheme == "" {
+		scheme = "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+	}
+	host := r.Host
+	if host == "" {
+		host = r.URL.Host
+	}
+	if host == "" {
+		return ""
+	}
+	return scheme + "://" + host + "/" + parts[0] + "/" + parts[1]
+}
 
 func mergeQueryAndForm(r *http.Request, body []byte) url.Values {
 	values := r.URL.Query()
