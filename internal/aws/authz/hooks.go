@@ -21,13 +21,44 @@ func registerDefaultResourceHooks(r *Resolver) {
 	r.RegisterHook("logs", ResourceHookFunc(hookLogs))
 	r.RegisterHook("cloudwatch", ResourceHookFunc(hookCloudWatch))
 	r.RegisterHook("monitoring", ResourceHookFunc(hookCloudWatch))
-	r.RegisterHook("ecr", ResourceHookFunc(hookECR))
+	r.RegisterHook("ecr", ResourceHookFunc(hookECRSweep))
 	r.RegisterHook("events", ResourceHookFunc(hookEvents))
 	r.RegisterHook("states", ResourceHookFunc(hookStepFunctions))
-	r.RegisterHook("glue", ResourceHookFunc(hookGlue))
-	r.RegisterHook("ecs", ResourceHookFunc(hookECS))
+	r.RegisterHook("glue", ResourceHookFunc(hookGlueSweep))
+	r.RegisterHook("ecs", ResourceHookFunc(hookECSSweep))
 	r.RegisterHook("s3", ResourceHookFunc(hookS3))
 	r.RegisterHook("sts", ResourceHookFunc(hookSTS))
+	// IAM12 service sweep hooks.
+	r.RegisterHook("ec2", ResourceHookFunc(hookEC2))
+	r.RegisterHook("eks", ResourceHookFunc(hookEKS))
+	r.RegisterHook("rds", ResourceHookFunc(hookRDS))
+	r.RegisterHook("redshift", ResourceHookFunc(hookRedshift))
+	r.RegisterHook("redshift-data", ResourceHookFunc(hookRedshiftData))
+	r.RegisterHook("redshift-serverless", ResourceHookFunc(hookRedshiftServerless))
+	r.RegisterHook("route53", ResourceHookFunc(hookRoute53))
+	r.RegisterHook("cloudfront", ResourceHookFunc(hookCloudFront))
+	r.RegisterHook("apigateway", ResourceHookFunc(hookAPIGateway))
+	r.RegisterHook("execute-api", ResourceHookFunc(hookExecuteAPI))
+	r.RegisterHook("cognito-idp", ResourceHookFunc(hookCognitoIDP))
+	r.RegisterHook("cognito-identity", ResourceHookFunc(hookCognitoIdentity))
+	r.RegisterHook("email", ResourceHookFunc(hookSES))
+	r.RegisterHook("ses", ResourceHookFunc(hookSES))
+	r.RegisterHook("elasticache", ResourceHookFunc(hookElastiCache))
+	r.RegisterHook("emr", ResourceHookFunc(hookEMR))
+	r.RegisterHook("elasticmapreduce", ResourceHookFunc(hookEMR))
+	r.RegisterHook("emr-containers", ResourceHookFunc(hookEMRContainers))
+	r.RegisterHook("firehose", ResourceHookFunc(hookFirehose))
+	r.RegisterHook("athena", ResourceHookFunc(hookAthena))
+	r.RegisterHook("backup", ResourceHookFunc(hookBackup))
+	r.RegisterHook("config", ResourceHookFunc(hookConfig))
+	r.RegisterHook("resource-groups", ResourceHookFunc(hookResourceGroups))
+	r.RegisterHook("tagging", ResourceHookFunc(hookTagging))
+	r.RegisterHook("tag", ResourceHookFunc(hookTagging))
+	r.RegisterHook("acm", ResourceHookFunc(hookACM))
+	r.RegisterHook("acm-pca", ResourceHookFunc(hookACMPCA))
+	r.RegisterHook("elasticloadbalancing", ResourceHookFunc(hookELBv2))
+	r.RegisterHook("lakeformation", ResourceHookFunc(hookLakeFormation))
+	r.RegisterHook("cloudformation", ResourceHookFunc(hookCloudFormation))
 }
 
 func rawParamString(m *Members, keys ...string) string {
@@ -1431,35 +1462,6 @@ func eventBridgeEntries(ctx ResourceContext) []string {
 	return buses
 }
 
-// ─── ECR ─────────────────────────────────────────────────────────────────────
-
-func hookECR(ctx ResourceContext) ([]ResolvedResource, bool) {
-	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
-		return nil, true
-	}
-	values := memberValues(ctx, "repositoryName", "RepositoryName")
-	if len(values) == 0 {
-		return nil, false
-	}
-	part, region := ctx.Request.partition(), ctx.Request.region()
-	account := ctx.Request.account()
-	if rid := rawParamString(ctx.Members, "registryId", "RegistryId"); len(rid) == 12 {
-		account = rid
-	}
-	var out []ResolvedResource
-	for _, v := range values {
-		if isARN(v) {
-			out = append(out, res(v, "repository", "ecr"))
-		} else if v != "" {
-			out = append(out, res(fmt.Sprintf("arn:%s:ecr:%s:%s:repository/%s", part, region, account, v), "repository", "ecr"))
-		}
-	}
-	if len(out) == 0 {
-		return nil, false
-	}
-	return out, true
-}
-
 // ─── EventBridge ─────────────────────────────────────────────────────────────
 
 func hookEvents(ctx ResourceContext) ([]ResolvedResource, bool) {
@@ -2006,142 +2008,6 @@ func cloudWatchResourceType(arn string) string {
 		return "metric-stream"
 	}
 	return "alarm"
-}
-
-// ─── Glue ────────────────────────────────────────────────────────────────────
-
-func hookGlue(ctx ResourceContext) ([]ResolvedResource, bool) {
-	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
-		return nil, true
-	}
-	part, region := ctx.Request.partition(), ctx.Request.region()
-	account := ctx.Request.account()
-	catalogAccount := account
-	if catalogID := strings.TrimSpace(memberValue(ctx, "CatalogId")); catalogID != "" {
-		if isARN(catalogID) {
-			if parsed := strings.SplitN(catalogID, ":", 6); len(parsed) == 6 && parsed[4] != "" {
-				catalogAccount = parsed[4]
-			}
-		} else if looksLikeAccountID(catalogID) {
-			catalogAccount = catalogID
-		}
-	}
-	var out []ResolvedResource
-	hasType := func(t string) bool {
-		for _, rt := range ctx.Mapping.ResourceTypes {
-			if rt == t {
-				return true
-			}
-		}
-		return false
-	}
-	// Glue's catalog ARN is always arn:<partition>:glue:<region>:<catalogAccount>:catalog;
-	// database/table resources live under that catalog account.
-	if hasType("rootcatalog") || hasType("catalog") || hasType("database") || hasType("table") {
-		catalogARN := fmt.Sprintf("arn:%s:glue:%s:%s:catalog", part, region, catalogAccount)
-		typ := "catalog"
-		if hasType("rootcatalog") {
-			typ = "rootcatalog"
-		}
-		if hasType("rootcatalog") || hasType("catalog") {
-			out = append(out, res(catalogARN, typ, "glue"))
-		}
-	}
-	dbName := memberValue(ctx, "DatabaseName")
-	if dbName == "" && ctx.Operation == "CreateDatabase" {
-		dbName = memberValue(ctx, "DatabaseInput.Name")
-	}
-	if hasType("database") && dbName != "" {
-		out = append(out, res(fmt.Sprintf("arn:%s:glue:%s:%s:database/%s", part, region, catalogAccount, dbName), "database", "glue"))
-	}
-	if hasType("table") {
-		tableName := memberValue(ctx, "TableName")
-		if tableName == "" {
-			// CreateTable/UpdateTable carry the table name inside TableInput.
-			tableName = memberValue(ctx, "TableInput.Name")
-		}
-		if tableName == "" {
-			tableName = memberValue(ctx, "Name")
-		}
-		if dbName != "" && tableName != "" {
-			out = append(out, res(fmt.Sprintf("arn:%s:glue:%s:%s:table/%s/%s", part, region, catalogAccount, dbName, tableName), "table", "glue"))
-		}
-	}
-	if hasType("job") {
-		jobName := memberValue(ctx, "JobName")
-		if jobName == "" {
-			jobName = memberValue(ctx, "Name")
-		}
-		if jobName != "" {
-			out = append(out, res(fmt.Sprintf("arn:%s:glue:%s:%s:job/%s", part, region, account, jobName), "job", "glue"))
-		}
-	}
-	if len(out) == 0 {
-		return nil, false
-	}
-	return dedupeResources(out), true
-}
-
-// ─── ECS ─────────────────────────────────────────────────────────────────────
-
-func hookECS(ctx ResourceContext) ([]ResolvedResource, bool) {
-	if len(ctx.Mapping.ResourceTypes) == 0 && len(ctx.Mapping.Resources) == 0 {
-		return nil, true
-	}
-	part, region := ctx.Request.partition(), ctx.Request.region()
-	account := ctx.Request.account()
-	var out []ResolvedResource
-	hasType := func(t string) bool {
-		for _, rt := range ctx.Mapping.ResourceTypes {
-			if rt == t {
-				return true
-			}
-		}
-		return false
-	}
-	if hasType("task-definition") {
-		if ctx.Operation == "RegisterTaskDefinition" {
-			family := memberValue(ctx, "family")
-			if family != "" {
-				out = append(out, res(fmt.Sprintf("arn:%s:ecs:%s:%s:task-definition/%s:*", part, region, account, family), "task-definition", "ecs"))
-			}
-		} else {
-			for _, td := range memberValues(ctx, "taskDefinition", "taskDefinitionArn") {
-				if td == "" {
-					continue
-				}
-				if isARN(td) {
-					out = append(out, res(td, "task-definition", "ecs"))
-					continue
-				}
-				family := td
-				rev := "*"
-				if i := strings.LastIndexByte(td, ':'); i > 0 {
-					family = td[:i]
-					rev = td[i+1:]
-				}
-				out = append(out, res(fmt.Sprintf("arn:%s:ecs:%s:%s:task-definition/%s:%s", part, region, account, family, rev), "task-definition", "ecs"))
-			}
-		}
-	}
-	if hasType("service") {
-		cluster := memberValue(ctx, "cluster")
-		service := memberValue(ctx, "serviceName")
-		if cluster != "" && service != "" {
-			if isARN(cluster) {
-				if idx := strings.LastIndex(cluster, "/"); idx >= 0 {
-					cluster = cluster[idx+1:]
-				}
-			}
-			out = append(out, res(fmt.Sprintf("arn:%s:ecs:%s:%s:service/%s/%s", part, region, account, cluster, service), "service", "ecs"))
-		} else if service != "" {
-			out = append(out, res(fmt.Sprintf("arn:%s:ecs:%s:%s:service/default/%s", part, region, account, service), "service", "ecs"))
-		}
-	}
-	if len(out) == 0 {
-		return nil, false
-	}
-	return dedupeResources(out), true
 }
 
 // ─── S3 / S3 Control ─────────────────────────────────────────────────────────

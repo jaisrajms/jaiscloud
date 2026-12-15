@@ -15,6 +15,9 @@ func dataServiceDependentPairs(ctx ResourceContext, resolved []ResolvedResource)
 	case "secretsmanager":
 		return secretsManagerDependentPairs(ctx, resolved)
 	default:
+		if pairs := sweepDependentPairs(ctx, resolved); len(pairs) > 0 {
+			return pairs
+		}
 		return nil
 	}
 }

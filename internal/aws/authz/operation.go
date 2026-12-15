@@ -139,6 +139,13 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 		return res
 	}
 	namespace, ok := r.Data.NamespaceForService(input.Service)
+	if !ok && strings.EqualFold(input.Service, "lakeformation") {
+		// Lake Formation's two served operations are not present in the
+		// generated S3/RequestResources table (it has no service entry there),
+		// so they are mapped explicitly to their IAM actions and the account
+		// catalog resource.
+		namespace, ok = "lakeformation", true
+	}
 	if !ok {
 		res.Unmapped = true
 		res.UnmappedReason = "no IAM namespace for AWS service " + input.Service
@@ -203,7 +210,13 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 		// Browser POST uploads authorize as PutObject with the POST bucket/key.
 		lookupAction = "PutObject"
 	}
-	lookup, mapped := r.Data.LookupOperation(input.Service, lookupAction)
+	var lookup data.OperationLookup
+	var mapped bool
+	if namespace == "lakeformation" {
+		lookup, mapped = builtinOperationLookup(namespace, action)
+	} else {
+		lookup, mapped = r.Data.LookupOperation(input.Service, lookupAction)
+	}
 	if !mapped {
 		res.Unmapped = true
 		if reason, ok := r.Data.KnownUnmappedReason(input.Service, action); ok {
@@ -318,13 +331,7 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 			}
 			continue
 		}
-		companionResources := resolved
-		if isTaggingAction(comp.Action) && len(resolved) > 1 {
-			// Tag-on-create actions tag the resource being created (the first
-			// resolved resource), not referenced resources such as an event bus
-			// or layer.
-			companionResources = resolved[:1]
-		}
+		companionResources := companionResourcesFor(rctx, comp, resolved)
 		for _, resource := range companionResources {
 			res.Actions = appendUniqueActionResource(res.Actions, ActionResource{
 				Action:       comp.Action,
@@ -467,6 +474,9 @@ func companionApplies(ctx ResourceContext, comp data.CompanionAction) bool {
 		if handled, applies := s3CompanionApplies(ctx, comp); handled {
 			return applies
 		}
+	}
+	if handled, applies := sweepCompanionApplies(ctx, comp); handled {
+		return applies
 	}
 	if ctx.Namespace == "secretsmanager" && ctx.Operation == "BatchGetSecretValue" {
 		return false

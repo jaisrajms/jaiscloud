@@ -353,6 +353,12 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	for k, v := range rtags {
 		if k != "" {
 			set("aws:RequestTag/"+k, v)
+			switch strings.ToLower(req.Service) {
+			case "elasticmapreduce", "emr":
+				set("elasticmapreduce:RequestTag/"+k, v)
+			case "rds":
+				set("rds:req-tag/"+k, v)
+			}
 		}
 	}
 	tagKeys := extractTagKeys(members)
@@ -394,6 +400,7 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 			case "kms":
 				set("kms:ResourceTag/"+k, v)
 			}
+			setServiceTagAliases(aliasService, k, v, opts.Resource, set)
 		}
 	}
 
@@ -475,6 +482,7 @@ func BuildConditionContext(req Request, opts ConditionOptions) (*policy.MapConte
 	if strings.EqualFold(req.Service, "dynamodb") {
 		populateDynamoDBConditionKeys(members, req, action, set)
 	}
+	populateServiceConditionKeys(req, action, members, set, p, opts)
 	return ctx, nil
 }
 
@@ -988,13 +996,15 @@ func requestTags(m *Members) map[string]string {
 	if params := m.RawParams(); params != nil {
 		for k, v := range params {
 			lk := strings.ToLower(k)
-			switch lk {
-			case "tags", "tagging", "tagset", "resourcetags":
+			if strings.HasSuffix(lk, "tags") || lk == "tagstoadd" || lk == "tags" || lk == "tagging" || lk == "tagset" || lk == "resourcetags" {
 				if str, ok := v.(string); ok {
 					parseTaggingString(str)
 				} else {
 					addPairs(v)
 				}
+				continue
+			}
+			switch lk {
 			case "_tagging":
 				if str, ok := v.(string); ok {
 					parseTaggingString(str)
