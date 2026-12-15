@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"sync"
+	"time"
 )
 
 // Tag holds a single key/value pair with case-preserved key.
@@ -26,6 +27,22 @@ type SessionConfig struct {
 	Account         string `json:"account,omitempty"`           // 12-digit target account ID
 	RoleName        string `json:"role_name,omitempty"`         // role assumed (without path)
 	RoleSessionName string `json:"role_session_name,omitempty"` // session name from AssumeRole
+
+	// Credential material and lifecycle fields. These are needed to
+	// authenticate requests signed with STS-issued temporary credentials and
+	// survive snapshot/restore because SessionConfig is serialized as JSON.
+	SecretAccessKey     string    `json:"secret_access_key,omitempty"`
+	SessionToken        string    `json:"session_token,omitempty"`
+	Expiration          time.Time `json:"expiration,omitempty"`
+	SessionKind         string    `json:"session_kind,omitempty"` // assumed-role | federated-user | session-token
+	RoleArn             string    `json:"role_arn,omitempty"`
+	FederatedUserName   string    `json:"federated_user_name,omitempty"`
+	UserName            string    `json:"user_name,omitempty"`
+	UserID              string    `json:"user_id,omitempty"`
+	PrincipalArn        string    `json:"principal_arn,omitempty"`
+	Policy              string    `json:"policy,omitempty"`
+	PolicyArns          []string  `json:"policy_arns,omitempty"`
+	PermissionsBoundary string    `json:"permissions_boundary,omitempty"`
 }
 
 // SessionStore persists session configs keyed by AccessKeyId.

@@ -128,8 +128,9 @@ func flattenIAMQueryParams(values url.Values) map[string]any {
 	// Parse TagKeys.member.N → []any of strings
 	params["TagKeys"] = parseMemberStrings(values, "TagKeys")
 
-	// Parse PolicyArns.member.N.arn → []any (used by GetFederationToken etc.)
-	params["PolicyArns"] = parseMemberStrings(values, "PolicyArns")
+	// Parse PolicyArns.member.N.arn → []any (used by AssumeRole,
+	// AssumeRoleWithSAML, AssumeRoleWithWebIdentity and GetFederationToken).
+	params["PolicyArns"] = parsePolicyArns(values)
 
 	// Parse ActionNames.member.N → []any of strings (SimulatePolicy)
 	params["ActionNames"] = parseMemberStrings(values, "ActionNames")
@@ -164,6 +165,27 @@ func parseMemberKeyValue(values url.Values, prefix string) []any {
 			break
 		}
 		out = append(out, map[string]any{"Key": k, "Value": v})
+	}
+	return out
+}
+
+// parsePolicyArns parses the Query-protocol PolicyArns.member.N.arn shape
+// (the AWS SDKs serialize the member as lowercase "arn"), with tolerance for
+// capitalized or bare member forms.
+func parsePolicyArns(values url.Values) []any {
+	var out []any
+	for i := 1; ; i++ {
+		v := values.Get(fmt.Sprintf("PolicyArns.member.%d.arn", i))
+		if v == "" {
+			v = values.Get(fmt.Sprintf("PolicyArns.member.%d.Arn", i))
+		}
+		if v == "" {
+			v = values.Get(fmt.Sprintf("PolicyArns.member.%d", i))
+		}
+		if v == "" {
+			break
+		}
+		out = append(out, v)
 	}
 	return out
 }
