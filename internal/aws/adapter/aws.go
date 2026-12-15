@@ -17,8 +17,9 @@ import (
 // AWSAdapter routes incoming HTTP requests to the appropriate service codec.
 // Implements adapter.CloudAdapter.
 type AWSAdapter struct {
-	codecs   map[string]adapter.Codec // keyed by service name, e.g. "sqs"
-	verifier *auth.Verifier           // nil while signature validation is disabled
+	codecs      map[string]adapter.Codec // keyed by service name, e.g. "sqs"
+	verifier    *auth.Verifier           // nil while signature validation is disabled
+	enforcement *iamEnforcementState     // nil while IAM policy enforcement is disabled
 }
 
 func NewAdapter(codecs map[string]adapter.Codec) *AWSAdapter {
@@ -58,7 +59,7 @@ func (a *AWSAdapter) ServiceToProvider(service string) string {
 // Identifies the service, selects the codec, and decodes the request.
 func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.NormalizedRequest, adapter.Codec, error) {
 	service, source := DetectService(r, body)
-	if service == "" && a.verifier != nil && isS3BrowserPostRequest(r) {
+	if service == "" && a.authPipelineEnabled() && isS3BrowserPostRequest(r) {
 		service = "s3"
 		source = SourceS3Post
 	}
@@ -80,7 +81,7 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 		slog.Error("aws: no codec for service", "service", service, "err", err)
 		return nil, nil, err
 	}
-	if a.verifier != nil && service == "s3" && isS3BrowserPostRequest(r) {
+	if a.authPipelineEnabled() && service == "s3" && isS3BrowserPostRequest(r) {
 		*r = *awsservices.WithS3PostObjectRequest(r)
 	}
 	if a.verifier != nil {
@@ -89,7 +90,7 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 				decoded, cred, aerr := a.verifyS3BufferedChunked(r, body)
 				if aerr != nil {
 					pe := authErrorToProviderError(aerr, service, r)
-					logAuthFailure(r, service, aerr, pe)
+					logAuthFailureWithBody(r, service, body, aerr, pe)
 					return nil, wrapAuthErrorCodec(codec, r, body, service), pe
 				}
 				if cred != nil {
@@ -115,14 +116,14 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 						Reason:  "missing_declared_payload_hash",
 					}
 					pe := authErrorToProviderError(aerr, service, r)
-					logAuthFailure(r, service, aerr, pe)
+					logAuthFailureWithBody(r, service, body, aerr, pe)
 					return nil, wrapAuthErrorCodec(codec, r, body, service), pe
 				}
 			}
 			cred, aerr := a.verifier.VerifyRequest(r.Context(), r, opts)
 			if aerr != nil {
 				pe := authErrorToProviderError(aerr, service, r)
-				logAuthFailure(r, service, aerr, pe)
+				logAuthFailureWithBody(r, service, body, aerr, pe)
 				return nil, wrapAuthErrorCodec(codec, r, body, service), pe
 			}
 			if cred != nil {
@@ -133,6 +134,11 @@ func (a *AWSAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 					"account", cred.AccountID,
 				)
 			}
+		}
+	}
+	if a.verifier == nil && a.enforcement != nil {
+		if pe := a.preDecodeEnforcementAuth(r, service, body); pe != nil {
+			return nil, wrapAuthErrorCodec(codec, r, body, service), pe
 		}
 	}
 	nr, err := codec.Decode(r, body)
@@ -151,21 +157,21 @@ func (a *AWSAdapter) EnrichRequest(r *http.Request, defaultRegion, defaultAccoun
 	accountID = ident.AccountID
 	region = identity.NormaliseRegion(ident.Region, defaultRegion)
 	accessKey = ident.AccessKey
-	// With signature validation enabled a request that authenticated as an IAM
-	// access key or STS session routes to that credential's account. This only
-	// applies to SigV4 requests; unsigned/legacy routing keeps its exact
-	// pre-validation behavior.
-	if a.verifier != nil {
+	// With signature validation or IAM enforcement enabled a request that
+	// resolved an IAM access key or STS session routes to that credential's
+	// account. This only applies to SigV4 requests; unsigned/legacy routing
+	// keeps its exact pre-authentication behavior.
+	if a.authPipelineEnabled() {
 		if cred, ok := auth.CredentialFromContext(r.Context()); ok {
 			if cred.AccountID != "" {
 				accountID = cred.AccountID
 			}
-		} else if a.verifier.Resolver != nil && accessKey != "" && isSigV4Request(r) {
+		} else if resolver := a.authResolver(); resolver != nil && accessKey != "" && isSigV4Request(r) {
 			token := r.Header.Get("X-Amz-Security-Token")
 			if token == "" {
 				token = r.URL.Query().Get("X-Amz-Security-Token")
 			}
-			if cred, aerr := a.verifier.Resolver.Resolve(r.Context(), accessKey, token); aerr == nil && cred.AccountID != "" {
+			if cred, aerr := resolver.Resolve(r.Context(), accessKey, token); aerr == nil && cred.AccountID != "" {
 				accountID = cred.AccountID
 			}
 		}
@@ -184,17 +190,31 @@ func isSigV4Request(r *http.Request) bool {
 // AuthorizeRequest implements gateway.RequestAuthorizer. With signature
 // validation enabled it completes the S3 authentication checks that need the
 // decoded action or a streaming body (presigned POST, aws-chunked uploads, and
-// payload-integrity wrapping for deferred streaming PUTs). It is a no-op while
-// signature validation is disabled, preserving default wire behavior.
+// payload-integrity wrapping for deferred streaming PUTs). With IAM enforcement
+// enabled it resolves the credential if needed and evaluates the request's IAM
+// policies. With both features disabled it is a no-op, preserving default wire
+// behavior.
 func (a *AWSAdapter) AuthorizeRequest(r *http.Request, body []byte, nr *model.NormalizedRequest) *model.ProviderError {
-	return a.authorizeS3Request(r, body, nr)
+	if a.verifier != nil {
+		if pe := a.authorizeS3Request(r, body, nr); pe != nil {
+			return pe
+		}
+	}
+	if a.enforcement != nil {
+		return a.authorizeIAMRequest(r, body, nr)
+	}
+	return nil
 }
 
-// DecorateAuthorizationError implements gateway.RequestAuthorizer. The no-op
-// authorizer never returns an error, so this passes the encoded response
-// through unchanged.
-func (a *AWSAdapter) DecorateAuthorizationError(_ *model.NormalizedRequest, _ *model.ProviderError, status int, headers http.Header, body []byte) (int, http.Header, []byte) {
-	return status, headers, body
+func (a *AWSAdapter) authPipelineEnabled() bool {
+	return a != nil && (a.verifier != nil || a.enforcement != nil)
+}
+
+// DecorateAuthorizationError implements gateway.RequestAuthorizer. It adjusts
+// protocol-specific error metadata (for example X-Amzn-Errortype for REST-JSON
+// denials) and otherwise passes the codec-encoded response through unchanged.
+func (a *AWSAdapter) DecorateAuthorizationError(nr *model.NormalizedRequest, perr *model.ProviderError, status int, headers http.Header, body []byte) (int, http.Header, []byte) {
+	return decorateAuthorizationError(nr, perr, status, headers, body)
 }
 
 // ResourceIDFor implements adapter.CloudAdapter.

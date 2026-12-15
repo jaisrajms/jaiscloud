@@ -7,8 +7,13 @@ import (
 
 	"github.com/spf13/viper"
 
+	"jaiscloud/internal/aws/authz"
+	keyprovider "jaiscloud/internal/aws/key"
+	iamprovider "jaiscloud/internal/aws/provider/iam"
+	secretprovider "jaiscloud/internal/aws/secret"
 	"jaiscloud/internal/config"
 	"jaiscloud/internal/model"
+	"jaiscloud/internal/store"
 )
 
 // TestEffectiveLambdaMode locks the docker-mode daemon probe: a docker mode
@@ -50,22 +55,22 @@ func TestAuthStatusBanner(t *testing.T) {
 		{
 			"default off",
 			&config.Config{},
-			"AWS auth: signature validation disabled; IAM policy enforcement disabled",
+			"AWS auth: signature validation disabled; IAM policy enforcement disabled; deployer seed disabled",
 		},
 		{
 			"signatures only",
 			&config.Config{AWSValidateSignatures: true},
-			"AWS auth: signature validation enabled; IAM policy enforcement disabled",
+			"AWS auth: signature validation enabled; IAM policy enforcement disabled; deployer seed disabled",
 		},
 		{
 			"enforcement",
 			&config.Config{AWSIAMEnforcement: true},
-			"AWS auth: signature validation disabled; IAM policy enforcement enabled",
+			"AWS auth: signature validation disabled; IAM policy enforcement enabled; deployer seed disabled; warning: IAM enforcement without signature validation does not verify caller credentials",
 		},
 		{
-			"soft mode",
-			&config.Config{AWSValidateSignatures: true, AWSIAMEnforcement: true, AWSIAMSoftMode: true},
-			"AWS auth: signature validation enabled; IAM policy enforcement enabled (soft mode)",
+			"soft mode with seed",
+			&config.Config{AWSValidateSignatures: true, AWSIAMEnforcement: true, AWSIAMSoftMode: true, AWSIAMSeedDeployer: true},
+			"AWS auth: signature validation enabled; IAM policy enforcement enabled (soft mode); deployer seed enabled",
 		},
 	}
 	for _, tc := range cases {
@@ -129,4 +134,47 @@ func TestAWSAuthEnvUsedWhenFlagNotSet(t *testing.T) {
 	if !cfg.AWSIAMEnforcement || !cfg.AWSIAMSoftMode {
 		t.Errorf("env flags not applied: enforcement=%v soft=%v", cfg.AWSIAMEnforcement, cfg.AWSIAMSoftMode)
 	}
+}
+
+func TestAWSIAMSeedDeployerFlagRegistered(t *testing.T) {
+	cmd := startCmd()
+	f := cmd.Flags().Lookup("aws-iam-seed-deployer")
+	if f == nil {
+		t.Fatal("flag --aws-iam-seed-deployer not registered")
+	}
+	if f.DefValue != "false" {
+		t.Fatalf("flag --aws-iam-seed-deployer default = %q, want false", f.DefValue)
+	}
+}
+
+func TestBuildIAMEnforcementFilterWiresResolversAndPassRole(t *testing.T) {
+	keyP := keyprovider.New(keyprovider.NewMemoryKeyStore(), nil, []byte("01234567890123456789012345678901"))
+	secretP := secretprovider.New(secretprovider.NewMemorySecretStore(), nil)
+	iamP := iamprovider.New(store.NewMemoryResourceStore())
+	app := &AppContext{IAMP: iamP, KeyP: keyP, SecretP: secretP}
+	filter, err := buildIAMEnforcementFilter(&config.Config{AWSIAMSoftMode: true}, app)
+	if err != nil {
+		t.Fatalf("buildIAMEnforcementFilter: %v", err)
+	}
+	if filter == nil || filter.Resolver == nil {
+		t.Fatal("missing filter/resolver")
+	}
+	if filter.Resolver.KMSKeyResolver != keyP {
+		t.Fatalf("KMSKeyResolver = %#v, want KeyProvider", filter.Resolver.KMSKeyResolver)
+	}
+	if filter.Resolver.SecretResolver != secretP {
+		t.Fatalf("SecretResolver = %#v, want SecretProvider", filter.Resolver.SecretResolver)
+	}
+	if _, ok := filter.Policies.(*iamprovider.IAMProvider); !ok {
+		t.Fatalf("Policies = %T, want IAM provider", filter.Policies)
+	}
+	if filter.PassRole == nil || filter.PassRole.Resolver != filter.Resolver || filter.PassRole.Policies != iamP {
+		t.Fatalf("PassRole wiring = %+v", filter.PassRole)
+	}
+	if !filter.SoftMode {
+		t.Fatal("soft mode not wired")
+	}
+	// Compile-time sanity that the resolver interfaces are wired.
+	var _ authz.KMSKeyResolver = filter.Resolver.KMSKeyResolver
+	var _ authz.SecretARNResolver = filter.Resolver.SecretResolver
 }

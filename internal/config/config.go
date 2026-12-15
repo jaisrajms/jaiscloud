@@ -79,6 +79,7 @@ type Config struct {
 	AWSValidateSignatures bool
 	AWSIAMEnforcement     bool
 	AWSIAMSoftMode        bool
+	AWSIAMSeedDeployer    bool
 
 	// IMDSEnabled turns on the AWS instance-metadata emulator endpoints at the
 	// gateway. Requires Cloud == "aws". Independent of executor mode so the
@@ -219,6 +220,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		viper.SetDefault("aws_validate_signatures", false)
 		viper.SetDefault("aws_iam_enforcement", false)
 		viper.SetDefault("aws_iam_soft_mode", false)
+		viper.SetDefault("aws_iam_seed_deployer", false)
 		viper.SetDefault("lambda_image", "")
 		viper.SetDefault("lambda_network", "jaiscloud-net")
 		viper.SetDefault("lambda_keepalive_secs", 300)
@@ -308,6 +310,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		cfg.AWSValidateSignatures = viper.GetBool("aws_validate_signatures")
 		cfg.AWSIAMEnforcement = viper.GetBool("aws_iam_enforcement")
 		cfg.AWSIAMSoftMode = viper.GetBool("aws_iam_soft_mode")
+		cfg.AWSIAMSeedDeployer = viper.GetBool("aws_iam_seed_deployer")
 		cfg.LambdaImage = viper.GetString("lambda_image")
 		cfg.LambdaNetwork = viper.GetString("lambda_network")
 		cfg.LambdaKeepaliveSecs = viper.GetInt("lambda_keepalive_secs")

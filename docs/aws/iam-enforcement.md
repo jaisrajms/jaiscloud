@@ -12,6 +12,7 @@ wire behavior.
 | `--aws-validate-signatures` | `JAISCLOUD_AWS_VALIDATE_SIGNATURES` | `false` | Verify AWS SigV4 request signatures (authentication only; does not evaluate policies) |
 | `--aws-iam-enforcement` | `JAISCLOUD_AWS_IAM_ENFORCEMENT` | `false` | Evaluate IAM policies and deny unauthorized requests |
 | `--aws-iam-soft-mode` | `JAISCLOUD_AWS_IAM_SOFT_MODE` | `false` | With enforcement enabled, log would-be denials without denying requests |
+| `--aws-iam-seed-deployer` | `JAISCLOUD_AWS_IAM_SEED_DEPLOYER` | `false` | Idempotently seed the documented `jaiscloud-deployer` user with AdministratorAccess and deterministic credentials |
 
 Precedence is: CLI flag (when explicitly set) > `JAISCLOUD_AWS_*` environment
 variable > default `false`. `--aws-iam-soft-mode` requires
@@ -21,17 +22,24 @@ error.
 The startup log reports the effective state:
 
 ```
-AWS auth: signature validation disabled; IAM policy enforcement disabled
-AWS auth: signature validation enabled; IAM policy enforcement enabled (soft mode)
+AWS auth: signature validation disabled; IAM policy enforcement disabled; deployer seed disabled
+AWS auth: signature validation enabled; IAM policy enforcement enabled (soft mode); deployer seed disabled
+AWS auth: signature validation disabled; IAM policy enforcement enabled; deployer seed disabled; warning: IAM enforcement without signature validation does not verify caller credentials
 ```
+
+Enabling `--aws-iam-enforcement` without `--aws-validate-signatures` resolves
+the caller's access key to an IAM identity but does not verify the request
+signature, so a client that knows an access key ID can claim that identity.
+Use signature validation alongside enforcement whenever credentials are not
+otherwise trusted; the startup banner and docs call this out explicitly.
 
 ## Bypass and decision rules
 
 These are the contract for the enforcement feature; signature validation,
 policy evaluation, request/resource resolution, condition context, trust
-policies and PassRole checks are implemented in this slice series, while the
-enforcement filter wiring and S3 resource-policy enforcement land in the
-follow-up implementation sessions.
+policies, PassRole checks, and the enforcement filter are implemented. S3
+resource-policy/ACL enforcement and per-service resource-policy providers
+remain follow-up sessions.
 
 - With the flags disabled, every request is served exactly as before.
 - Signature validation is authentication only: unsigned requests pass through
@@ -44,7 +52,8 @@ follow-up implementation sessions.
 - `sts:GetCallerIdentity` and `sts:GetSessionToken` are allowed without a policy
   grant (credentials are still checked).
 - Soft mode evaluates the same rules as hard mode and logs the decision, but
-  allows the request through.
+  allows the request through. Authentication failures for unknown, inactive,
+  expired, or missing credentials are still rejected in soft mode.
 
 ## Error shapes
 
@@ -52,7 +61,8 @@ Denials use the AWS wire error for the routed protocol, implemented by the
 service codec:
 
 - AWS JSON 1.0/1.1: HTTP 400 `AccessDeniedException`.
-- REST-JSON: HTTP 403 `AccessDeniedException`.
+- REST-JSON (for example Lambda, API Gateway, EKS, Account): HTTP 403
+  `AccessDeniedException` with `X-Amzn-Errortype`.
 - Query/REST-XML (including S3): HTTP 403 XML `AccessDenied`; SNS uses
   `AuthorizationError`, EC2 uses `UnauthorizedOperation`.
 - Signature validation failures use the per-protocol names such as
@@ -227,11 +237,12 @@ banner, credential resolver (IAM access keys, persisted STS sessions, and the
 (header, presigned URL, presigned POST, ordinary streaming PUT payload
 integrity, and `aws-chunked` chunk/trailer verification) are implemented.
 IAM policy evaluation, request/action/resource resolution, condition context,
-trust-policy evaluation, and PassRole checks are implemented; S3 authorization
-(bucket policies and ACLs) and the enforcement filter wiring are follow-up
-implementation sessions. Real AWS documentation and SDK wire
-behavior are authoritative where service behavior or error shapes are
-specified.
+trust-policy evaluation, PassRole checks, the enforcement filter (hard/soft
+mode, bypass rules, protocol-correct denials, structured logs), and the opt-in
+deployer seed are implemented. S3 resource-policy/ACL authorization and the
+per-service resource-policy providers remain follow-up implementation sessions.
+Real AWS documentation and SDK wire behavior are authoritative where service
+behavior or error shapes are specified.
 
 ## Request context, trust policies, and PassRole (IAM6)
 
@@ -273,8 +284,10 @@ the authorization filter:
   `aws:RequestedRegion`, `aws:ViaAWSService`
   (`true` for internal/service-principal calls, `false` for direct calls) /
   `aws:ViaAWSMCPService`, `aws:SourceArn`/`aws:SourceAccount`,
-  `aws:username`/`aws:userid`, principal/request/resource tags (tag-key
-  suffixes preserved case-sensitively), MFA present/age from persisted session
+  `aws:username`/`aws:userid`, principal/request tags and caller-supplied
+  resource tags (tag-key suffixes preserved case-sensitively; the wire adapter
+  does not yet supply service resource tags as noted above), MFA present/age
+  from persisted session
   data, service request condition keys from `request-condition-keys.json`
   (headers/query/form/JSON/XML members), and S3 request condition keys from
   actual headers/form/query/POST fields (`s3:x-amz-acl`,
@@ -317,3 +330,88 @@ the authorization filter:
   into evaluation via `CollectPrincipalPolicies`; assumed-role callers collect
   policies from the underlying role ARN, and federated users use their
   session policy.
+
+## Enforcement filter (IAM7)
+
+With `--aws-iam-enforcement` enabled, the AWS adapter authenticates/resolves the
+presented credential (the `test` root stand-in, active IAM access keys, or
+unexpired STS sessions) before the service codec decodes the request. Unknown,
+inactive, missing-token, and expired credentials are rejected with the
+protocol's authentication error; signature verification remains controlled by
+`--aws-validate-signatures`, and when both flags are enabled the verified
+credential is cached on the request context so enforcement does not resolve it
+a second time. Header and presigned-query credentials are resolved before
+decode; S3 browser POST credentials carried in multipart form fields can only
+be read after the S3 codec parses the form, so that request shape is
+authenticated immediately after decode. An `Authorization` header or presigned
+query on a multipart POST still takes precedence and is handled before the
+form fields. Malformed or incomplete credential headers, unsupported SigV4a,
+mixed header+presign requests, and S3 POST forms carrying signing/policy fields
+without a complete SigV4 credential are refused rather than treated as
+anonymous.
+
+After decode the request is resolved to its IAM actions/resources and evaluated
+against the caller's identity-based policies (user/role/group inline and
+attached managed policies), session policy, permissions boundary, optional
+resource-policy/SCP hooks, and `iam:PassRole` checks for operations that pass a
+role to a service. Denials are recorded with a structured log
+(principal, action, resource, policy type, explicit vs implicit, reason, and
+request ID, without secret or token values) and returned through the service
+codec in the routed protocol's error envelope:
+
+- AWS JSON 1.0/1.1: HTTP 400 `AccessDeniedException`.
+- REST-JSON: HTTP 403 `AccessDeniedException` with `X-Amzn-Errortype`.
+- Query and REST-XML: HTTP 403 XML `AccessDenied`; SNS uses
+  `AuthorizationError` and EC2 uses `UnauthorizedOperation`.
+- S3: HTTP 403 S3 XML `AccessDenied` (anonymous S3 remains delegated to bucket
+  policy/ACL enforcement).
+
+The denial message uses the AWS-style `User: <caller ARN> is not authorized to
+perform: <action> on resource: <resource> because ...` format, naming the
+refusing policy type and the deciding managed policy ARN or inline policy name
+for explicit denies. In soft mode (`--aws-iam-soft-mode`) the same evaluation
+and structured denial log are produced, but the request is allowed through.
+Unmapped operations are allowed with a warning log carrying the explicit
+known-unmapped reason; `sts:GetCallerIdentity` and `sts:GetSessionToken` remain
+permissionless while still requiring a valid credential; no-auth operations
+allow unsigned requests. IAM management actions (`iam:*`) are enforced like any
+other service action. Operations that authorize `iam:PassRole` but whose role
+member is not readable in the generated table remain permissive by design, and
+the `UnreadReason` is surfaced on the filter result and as a structured
+`unread_reason` warning log.
+
+Denials also increment the Prometheus counter `jaiscloud_auth_denials_total`
+with `cloud`, `service`, `action`, `reason`, `phase` (`authn`/`authz`), and
+`soft` labels; pre-decode authentication failures record the inferred action
+where the request shape exposes it.
+
+Resource-tag condition limitation: `aws:ResourceTag/*` keys are not yet looked
+up by the wire adapter, so service resource tags are not populated on requests
+and conditions against `aws:ResourceTag/*` fail closed (a missing key does not
+satisfy positive operators). `authz.FilterInput.ResourceTags` remains an
+explicit hook for callers/service providers that have tags; wiring per-service
+resource tag lookups is deferred to the service resourcer waves.
+
+## Deployer seed
+
+`--aws-iam-seed-deployer` (`JAISCLOUD_AWS_IAM_SEED_DEPLOYER`, default `false`)
+creates an idempotent local deployer IAM principal at startup for use with
+enforcement enabled:
+
+| Field | Value |
+|---|---|
+| User name | `jaiscloud-deployer` |
+| User ARN | `arn:aws:iam::<account-id>:user/jaiscloud-deployer` |
+| Managed policy | `arn:aws:iam::aws:policy/AdministratorAccess` |
+| Access key ID | `AKIAJSCLOUDDEPLOY001` |
+| Secret access key | `jaiscloud-deployer-secret-key-0000000001` |
+
+Seeding reuses an existing user (preserving its ARN/ID/path; a missing ARN is
+repaired path-aware), restores the deterministic active access key if it is
+missing, inactive, or altered (including removing stale key rows for the
+deterministic key ID), and re-attaches `AdministratorAccess` when the attachment
+is absent. Startup seeding runs after any `state.json` restore, and the IAM
+provider registers reset and post-restore hooks so the deployer survives admin
+reset, service reset, snapshot import/revert, and restart without creating
+duplicates. Seeding again after a reset recreates the same documented
+credentials. With the flag off no deployer user is created.

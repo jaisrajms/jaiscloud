@@ -119,3 +119,26 @@ func TestMetrics_StatusCodeLabel(t *testing.T) {
 		t.Errorf("expected status=400 label in Prometheus output")
 	}
 }
+
+func TestMetrics_RecordAuthDenialLabels(t *testing.T) {
+	middleware.RecordAuthDenial("aws", "iam", "ListUsers", "implicitDeny", "authz", false)
+	middleware.RecordAuthDenial("aws", "s3", "PutObject", "presigned_post_missing_fields", "authn", false)
+	middleware.RecordAuthDenial("aws", "s3", "DeleteObject", "explicitDeny", "authz", true)
+
+	metricsReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	metricsRec := httptest.NewRecorder()
+	promhttp.Handler().ServeHTTP(metricsRec, metricsReq)
+	body := metricsRec.Body.String()
+	if !strings.Contains(body, "jaiscloud_auth_denials_total") {
+		t.Fatalf("metrics output missing auth denial counter")
+	}
+	for _, want := range []string{
+		`cloud="aws"`, `service="iam"`, `action="ListUsers"`, `reason="implicitDeny"`, `phase="authz"`,
+		`service="s3"`, `action="PutObject"`, `reason="presigned_post_missing_fields"`, `phase="authn"`,
+		`action="DeleteObject"`, `reason="explicitDeny"`, `soft="true"`, `soft="false"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("auth denial metric missing %q", want)
+		}
+	}
+}
