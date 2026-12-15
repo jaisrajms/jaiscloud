@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"jaiscloud/internal/aws/authz"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 )
@@ -853,6 +855,12 @@ func s3DetectAction(method, bucket, key string, query url.Values, headers http.H
 // ─── Encode ───────────────────────────────────────────────────────────────────
 
 func (c *S3Codec) Encode(nr *model.NormalizedRequest, resp *model.ProviderResponse) (int, http.Header, []byte) {
+	status, headers, body := c.encode(nr, resp)
+	s3FilterReturnedOnlyHeaders(nr, headers)
+	return status, headers, body
+}
+
+func (c *S3Codec) encode(nr *model.NormalizedRequest, resp *model.ProviderResponse) (int, http.Header, []byte) {
 	// Browser POST Object success response.
 	if nr.Action == "PostObject" {
 		h := http.Header{}
@@ -1084,22 +1092,74 @@ func s3MetaHeaders(data map[string]any) http.Header {
 	return h
 }
 
-func s3EmitObjectLockHeaders(h http.Header, nr *model.NormalizedRequest, data map[string]any) {
-	if nr == nil || nr.Params == nil {
+// s3ReturnedOnlyHeaderNames lists the generated returnedOnlyIf response
+// headers for GetObject/HeadObject. It is used as a fail-closed fallback when
+// the metadata gate itself cannot be loaded or evaluated; tests assert it
+// stays equal to the generated metadata wireNames.
+var s3ReturnedOnlyHeaderNames = []string{
+	"x-amz-object-lock-legal-hold",
+	"x-amz-object-lock-mode",
+	"x-amz-object-lock-retain-until-date",
+	"x-amz-tagging-count",
+}
+
+// indirected for fail-closed codec tests.
+var filterS3ReturnedOnlyFields = authz.FilterReturnedOnlyFields
+
+func s3RequestContext(nr *model.NormalizedRequest) context.Context {
+	if nr != nil && nr.Raw != nil {
+		if ctx := nr.Raw.Context(); ctx != nil {
+			return ctx
+		}
+	}
+	return context.Background()
+}
+
+func s3FilterReturnedOnlyHeaders(nr *model.NormalizedRequest, h http.Header) {
+	if nr == nil || h == nil || (nr.Action != "GetObject" && nr.Action != "HeadObject") {
 		return
 	}
-	if v, _ := nr.Params["_authz_return_object_lock_retention"].(bool); v {
-		if mode, _ := data["_object_lock_mode"].(string); mode != "" {
-			h.Set("x-amz-object-lock-mode", mode)
-		}
-		if until, _ := data["_object_lock_retain_until_date"].(string); until != "" {
-			h.Set("x-amz-object-lock-retain-until-date", until)
+	ctx := s3RequestContext(nr)
+	if authz.RequestFieldAuthorizerForRequest(ctx, nr) == nil {
+		return
+	}
+	resource := strings.TrimSpace(nr.GetMeta(authz.ReturnedOnlyResourceMetaKey))
+	if resource == "" {
+		bucket, _ := nr.Params["_bucket"].(string)
+		key, _ := nr.Params["_key"].(string)
+		if bucket != "" && key != "" {
+			partition := strings.TrimSpace(nr.GetMeta("aws_partition"))
+			if partition == "" {
+				partition = "aws"
+			}
+			resource = "arn:" + partition + ":s3:::" + bucket + "/" + key
 		}
 	}
-	if v, _ := nr.Params["_authz_return_object_lock_legal_hold"].(bool); v {
-		if hold, _ := data["_object_lock_legal_hold"].(string); hold != "" {
-			h.Set("x-amz-object-lock-legal-hold", hold)
+	if err := filterS3ReturnedOnlyFields(ctx, nr, "s3", nr.Action, nil, h, resource); err != nil {
+		for _, name := range s3ReturnedOnlyHeaderNames {
+			authz.DeleteResponseHeader(h, name)
 		}
+	}
+}
+
+func s3EmitObjectLockHeaders(h http.Header, nr *model.NormalizedRequest, data map[string]any) {
+	if nr == nil {
+		return
+	}
+	ctx := s3RequestContext(nr)
+	if authz.RequestFieldAuthorizerForRequest(ctx, nr) == nil {
+		// Default-off parity: object-lock response headers remain
+		// enforcement-only, matching pre-existing behavior.
+		return
+	}
+	if mode, _ := data["_object_lock_mode"].(string); mode != "" {
+		h.Set("x-amz-object-lock-mode", mode)
+	}
+	if until, _ := data["_object_lock_retain_until_date"].(string); until != "" {
+		h.Set("x-amz-object-lock-retain-until-date", until)
+	}
+	if hold, _ := data["_object_lock_legal_hold"].(string); hold != "" {
+		h.Set("x-amz-object-lock-legal-hold", hold)
 	}
 }
 

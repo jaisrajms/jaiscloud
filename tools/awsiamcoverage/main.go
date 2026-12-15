@@ -690,7 +690,7 @@ func render(rows []serviceRow, totals map[string]int, known map[string]string) [
 	fmt.Fprintf(&b, "  - uncovered: %d\n", totals["uncovered"])
 	fmt.Fprintf(&b, "- Covered inventory operations: %d/%d\n", totals["covered"], totals["inventory"])
 	fmt.Fprintf(&b, "- Known-unmapped operations recorded in `known-unmapped.json` (registry-wide, including operations outside the inventory): %d\n", totals["known_unmapped_registry"])
-	fmt.Fprintf(&b, "- Returned-only response field metadata in `iam-returned-only-if.json`: %d fields across %d operations (provider enforcement per service deferred to IAM24/W7.4; see `docs/aws/iam-enforcement.md`)\n", totals["returned_only_fields"], totals["returned_only_operations"])
+	fmt.Fprintf(&b, "- Returned-only response field metadata in `iam-returned-only-if.json`: %d fields across %d operations (enforced through `authz.ResponseFieldGate` in provider/adapter response paths; see `docs/aws/iam-enforcement.md`)\n", totals["returned_only_fields"], totals["returned_only_operations"])
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation built-in mappings do not resolve to the exact catalog action/resource, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.")
 	fmt.Fprintln(&b)

@@ -42,16 +42,18 @@ Where a request names a resource by a URL or opaque identifier (for example an
 SQS `QueueUrl`), `fill` records the member and the caller's service-specific
 resolver decides how to convert it to an ARN.
 
+`returnedOnlyIf` response-field metadata in `iam-returned-only-if.json` is
+generated and enforced through `authz.ResponseFieldGate` in the Lambda, S3 and
+Secrets Manager response paths (see `docs/aws/iam-enforcement.md`); it is not
+a deferred table.
+
 The following advanced tables are deliberately deferred because they require
 per-service AWS documentation rules beyond the Service Authorization Reference
 and botocore shapes:
 
 - Request-conditional companion tables (`perEntry`, `preconditions`,
   `conditionallyRequired`, `always` companions, tagging companions) beyond the
-  Service Authorization Reference extra actions. `returnedOnlyIf` response-field
-  metadata is generated in `iam-returned-only-if.json`; provider-side
-  enforcement for data/sweep services beyond the existing Lambda/S3 gates is
-  deferred to the enforcement session (`docs/aws/iam-enforcement.md`).
+  Service Authorization Reference extra actions.
 - Service-documentation condition-key formats and value transformations
   (ARN given by name/alias, map keys, formatted/concatenated values, elapsed
   time keys, and service-specific keys whose names differ from request
@@ -124,13 +126,16 @@ permissionless operations, known-unmapped reporting, inventory coverage
 discriminators (`RESTRouteForOperation`, `MatchRestRoutesRequest`,
 `MatchRestRoute`). The shared `authz.ResponseFieldGate` helpers apply the
 returned-only metadata to body maps and headers using the request-context field
-authorizer (call-context authorizer takes precedence over construction), with
-default-off parity and compatibility with the existing Lambda/S3 gates.
-`FilterWithResource` preserves the single-resource callback API while resolving
-per-item resources from metadata `resourcePath`; `FilterWithItemResource`
-exposes the containing list/map item context. Constructors and filters return
-errors/fail closed for missing tables, nil resolvers, malformed metadata paths,
-and empty resolved resources.
+authorizer with uniform precedence: the call-context authorizer overrides the
+raw-request context fallback (the same rule used by
+`RequestFieldAuthorizerForRequest` and `FilterReturnedOnlyFields`). Gate
+evaluation memoizes per `(action, resource)` within one filter pass, preserves
+default-off parity, and follows filter soft-mode semantics (soft-mode denials
+are logged and fields are kept). `FilterWithResource` preserves the
+single-resource callback API while resolving per-item resources from metadata
+`resourcePath`; `FilterWithItemResource` exposes the containing list/map item
+context. Constructors and filters return errors/fail closed for missing tables,
+nil resolvers, malformed metadata paths, and empty resolved resources.
 
 ## Validation
 

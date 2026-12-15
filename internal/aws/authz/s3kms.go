@@ -442,68 +442,7 @@ func (f *Filter) CheckAction(ctx context.Context, input FilterInput, action, res
 	if f == nil || f.Resolver == nil || strings.TrimSpace(action) == "" || strings.TrimSpace(resource) == "" {
 		return false
 	}
-	if input.Principal.PrincipalType() == PrincipalRoot {
-		return true
-	}
-	ctx = contextOrBackground(ctx)
-	identities, err := f.collectIdentities(ctx, input.Principal)
-	if err != nil {
-		return false
-	}
-	checkReq := input.Request
-	ownerAccount := resourceOwnerAccount(resource)
-	if f.ResourcePolicies != nil {
-		if ownerProvider, ok := f.ResourcePolicies.(policy.ResourceOwnerProvider); ok {
-			if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, resource); oerr != nil {
-				return false
-			} else if owner != "" {
-				ownerAccount = owner
-			}
-		}
-	}
-	resourceTags, s3ObjectTags, s3BucketTags, s3Split, terr := f.resolveResourceTags(ctx, action, resource, checkReq, input.ResourceTags)
-	if terr != nil {
-		return false
-	}
-	condOpts := ConditionOptions{
-		Action:          action,
-		Principal:       input.Principal,
-		Resource:        resource,
-		ResourceTags:    resourceTags,
-		ResourceAccount: ownerAccount,
-		Now:             f.now(),
-		Data:            f.Resolver.Data,
-	}
-	if s3Split {
-		condOpts.S3ObjectTags = s3ObjectTags
-		condOpts.S3BucketTags = s3BucketTags
-	}
-	condCtx, err := BuildConditionContext(checkReq, condOpts)
-	if err != nil {
-		return false
-	}
-	evaluator := f.Evaluator
-	if evaluator == nil {
-		evaluator = &policy.Evaluator{}
-	}
-	evalReq := policy.Request{
-		Action:               action,
-		Resource:             resource,
-		Principal:            input.Principal.ToPolicyContext(),
-		Context:              condCtx,
-		ResourceOwnerAccount: ownerAccount,
-	}
-	if reqProvider, ok := f.ResourcePolicies.(RequiresResourcePolicyAllowProvider); ok {
-		evalReq.RequireResourceAllow = reqProvider.RequiresResourcePolicyAllow(ctx, evalReq)
-	}
-	dec := evaluator.Evaluate(policy.EvaluationInput{
-		Request:                evalReq,
-		Identity:               identities,
-		ResourcePolicyProvider: f.ResourcePolicies,
-		SCP:                    f.SCP,
-		GoContext:              ctx,
-	})
-	return dec.Allowed
+	return f.AllowsAction(ctx, input, action, resource)
 }
 
 // forwardedEncryptionContext returns the effective S3 SSE-KMS encryption

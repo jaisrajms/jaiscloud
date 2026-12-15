@@ -314,6 +314,38 @@ func TestEnforcementLambdaPassRoleAndReturnedOnlyIfTags(t *testing.T) {
 	if _, has := cfgResp.Data["Tags"]; !has {
 		t.Fatalf("GetFunctionConfiguration tags missing with lambda:ListTags: %#v", cfgResp.Data)
 	}
+	// Explicit deny in a policy wins over the allow for the returned-only field.
+	denyDoc := `{"Version":"2012-10-17","Statement":[` +
+		`{"Effect":"Allow","Action":["lambda:GetFunction","lambda:GetFunctionConfiguration","lambda:ListTags"],"Resource":"*"},` +
+		`{"Effect":"Deny","Action":"lambda:ListTags","Resource":"*"}]}`
+	h.putUserPolicy(t, "fn-reader", "tags", denyDoc)
+	getNR, _, pe = h.execute(t, getReq, nil)
+	if pe != nil {
+		t.Fatalf("GetFunction explicit ListTags deny denied whole request: %+v", pe)
+	}
+	resp, err = funcP.GetFunction(context.Background(), getNR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, has := resp.Data["Tags"]; has {
+		t.Fatalf("GetFunction tags returned despite explicit ListTags deny: %#v", resp.Data)
+	}
+	if cfgMap, _ := resp.Data["Configuration"].(map[string]any); cfgMap != nil {
+		if _, has := cfgMap["Tags"]; has {
+			t.Fatalf("GetFunction Configuration.Tags returned despite explicit ListTags deny: %#v", cfgMap)
+		}
+	}
+	configNR, _, pe = h.execute(t, configReq, nil)
+	if pe != nil {
+		t.Fatalf("GetFunctionConfiguration explicit ListTags deny denied whole request: %+v", pe)
+	}
+	cfgResp, err = funcP.GetFunctionConfiguration(context.Background(), configNR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, has := cfgResp.Data["Tags"]; has {
+		t.Fatalf("GetFunctionConfiguration tags returned despite explicit ListTags deny: %#v", cfgResp.Data)
+	}
 }
 
 type stubLambdaRoleLookup struct{ roles map[string]string }

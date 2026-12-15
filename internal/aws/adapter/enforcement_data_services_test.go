@@ -672,3 +672,62 @@ func TestDataEnforcementSecretsBatchPerEntryExplicitDenyNoLeak(t *testing.T) {
 		t.Fatalf("allowed secret value missing from response: %s", encoded)
 	}
 }
+
+func TestDataEnforcementSecretsBatchSoftModeKeepsValues(t *testing.T) {
+	h := newDataEnforcementHarness(t, true)
+	h.filter.SoftMode = true
+	logs := captureEnforcementLogs(t)
+	secretNR := func(params map[string]any) *model.NormalizedRequest {
+		return &model.NormalizedRequest{
+			Service: "secretsmanager", AccountID: "000000000000", Region: "us-east-1",
+			Clock: clock.FixedClock{T: h.now}, Params: params,
+			ResourceID: arn.ResourceID("us-east-1", "000000000000"),
+		}
+	}
+	create := func(name, value string) string {
+		resp, err := h.secretP.Routes()["Secret.CreateSecret"](context.Background(), secretNR(map[string]any{
+			"Name": name, "SecretString": value,
+		}))
+		if err != nil {
+			t.Fatalf("CreateSecret: %v", err)
+		}
+		return resp.Data["ARN"].(string)
+	}
+	alpha := create("soft-batch/alpha", "alpha-value")
+	bravo := create("soft-batch/bravo", "bravo-value")
+	key, secret := h.createUser(t, h.accountID, "soft-batch-reader",
+		`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"secretsmanager:BatchGetSecretValue","Resource":"*"}]}`)
+	body, _ := json.Marshal(map[string]any{"SecretIdList": []string{alpha, bravo}})
+	headers := map[string]string{"Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "secretsmanager.BatchGetSecretValue"}
+	signed := []string{"content-length", "content-type", "x-amz-target"}
+	nr, _, pe := h.execute(t, http.MethodPost, "http://localhost:4566/", body, key, secret, "secretsmanager", headers, signed)
+	if pe != nil {
+		t.Fatalf("soft-mode BatchGetSecretValue request denied: %+v", pe)
+	}
+	resp, err := h.secretP.Routes()["Secret.BatchGetSecretValue"](context.Background(), nr)
+	if err != nil {
+		t.Fatalf("BatchGetSecretValue provider: %v", err)
+	}
+	values := resp.Data["SecretValues"].([]map[string]any)
+	if len(values) != 2 {
+		t.Fatalf("soft-mode SecretValues = %#v, want both metadata+values entries", values)
+	}
+	got := map[string]string{}
+	for _, item := range values {
+		arn, _ := item["ARN"].(string)
+		val, _ := item["SecretString"].(string)
+		got[arn] = val
+	}
+	if got[alpha] != "alpha-value" || got[bravo] != "bravo-value" {
+		t.Fatalf("soft-mode secret values = %#v, want no metadata-only entries", got)
+	}
+	if errs := resp.Data["Errors"].([]map[string]any); len(errs) != 0 {
+		t.Fatalf("soft-mode Errors = %#v, want none", errs)
+	}
+	logText := logs.String()
+	for _, want := range []string{"soft mode", "soft_mode=true", "secretsmanager:GetSecretValue"} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("soft-mode BatchGetSecretValue log missing %q: %s", want, logText)
+		}
+	}
+}

@@ -121,9 +121,9 @@ tables and checksums untouched.
   Lambda tags, S3 object-lock retention/legal-hold and tagging response
   headers, and Secrets Manager `BatchGetSecretValue` secret values. S3
   event-hold response members (`ObjectLockEventHold*`) are excluded until the
-  provider/AWS object model supports them. Provider enforcement per service is
-  tracked separately in `docs/aws/iam-enforcement.md` (existing Lambda/S3
-  gates remain compatible). Regeneration stamps the pinned botocore version
+  provider/AWS object model supports them via `RETURNED_ONLY_IF_EXCLUDED`.
+  Providers enforce the metadata through `authz.ResponseFieldGate` (see
+  `docs/aws/iam-enforcement.md`). Regeneration stamps the pinned botocore version
   and retrieval date and validates override shapes against the pinned
   botocore output model where the member exists; `--check` validates
   checked-in checksums/shapes offline.
@@ -152,5 +152,5 @@ companion tables (`perEntry`, `preconditions`, `conditionallyRequired`,
 value formats, service-documentation role lookup rules, non-botocore/legacy
 REST routes, tag-on-create tables, and request-condition key member matching
 beyond exact normalized member names. `returnedOnlyIf` metadata is generated
-(see above); applying it in data/sweep service providers is a separate
-enforcement session.
+(see above) and enforced in the covered provider/adapter response paths
+through `authz.ResponseFieldGate`.

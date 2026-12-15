@@ -2,9 +2,11 @@ package secret_test
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
+	"jaiscloud/internal/aws/authz"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 
@@ -104,4 +106,82 @@ func TestSecretProvider_BatchGetStillReportsMissingSecret(t *testing.T) {
 	require.Len(t, errs, 1)
 	assert.Equal(t, "batch/missing", errs[0]["SecretId"])
 	_ = provider.OK
+}
+
+type secretFieldAuthorizer map[string]bool
+
+func (a secretFieldAuthorizer) AllowsField(_ context.Context, action, resource string) bool {
+	return a[action+"|"+resource]
+}
+
+func TestSecretProvider_BatchGetReturnedOnlyFieldsGate(t *testing.T) {
+	p := newSecretProvider(t)
+	routes := p.Routes()
+	alpha := callSecret(t, routes, "CreateSecret", map[string]any{"Name": "batch/alpha", "SecretString": "alpha-value"})["ARN"].(string)
+	bravo := callSecret(t, routes, "CreateSecret", map[string]any{"Name": "batch/bravo", "SecretString": "bravo-value"})["ARN"].(string)
+	charlie := callSecret(t, routes, "CreateSecret", map[string]any{"Name": "batch/charlie", "SecretBinary": "Y2hhcmxpZS1iaW4="})["ARN"].(string)
+
+	nrWithAuthorizer := func(authorizer authz.FieldAuthorizer) *model.NormalizedRequest {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://localhost/", nil)
+		if authorizer != nil {
+			req = req.WithContext(authz.ContextWithFieldAuthorizer(req.Context(), authorizer))
+		}
+		nr := snr(map[string]any{"SecretIdList": []any{alpha, bravo, charlie}})
+		nr.Raw = req
+		return nr
+	}
+
+	// Default-off parity: every secret value is returned unchanged.
+	plainResp, err := routes["Secret.BatchGetSecretValue"](context.Background(), nrWithAuthorizer(nil))
+	require.NoError(t, err)
+	plainValues := plainResp.Data["SecretValues"].([]map[string]any)
+	require.Len(t, plainValues, 3)
+	assert.Equal(t, "alpha-value", plainValues[0]["SecretString"])
+	assert.Equal(t, "bravo-value", plainValues[1]["SecretString"])
+	assert.NotNil(t, plainValues[2]["SecretBinary"])
+
+	// Per-item returnedOnlyIf authorization: only alpha may include its value.
+	// Denied items keep their metadata and the Errors list is untouched.
+	authorizer := secretFieldAuthorizer{
+		"secretsmanager:GetSecretValue|" + alpha: true,
+	}
+	resp, err := routes["Secret.BatchGetSecretValue"](context.Background(), nrWithAuthorizer(authorizer))
+	require.NoError(t, err)
+	values := resp.Data["SecretValues"].([]map[string]any)
+	require.Len(t, values, 3)
+	assert.Equal(t, alpha, values[0]["ARN"])
+	assert.Equal(t, "alpha-value", values[0]["SecretString"])
+	assert.Equal(t, bravo, values[1]["ARN"])
+	assert.Equal(t, "batch/bravo", values[1]["Name"])
+	_, hasBravo := values[1]["SecretString"]
+	assert.False(t, hasBravo, "denied SecretString must not be returned")
+	assert.Equal(t, charlie, values[2]["ARN"])
+	_, hasCharlie := values[2]["SecretBinary"]
+	assert.False(t, hasCharlie, "denied SecretBinary must not be returned")
+	assert.Empty(t, resp.Data["Errors"].([]map[string]any))
+
+	// Existing per-secret AuthorizeResource errors are preserved alongside
+	// the response-field gate.
+	nr := nrWithAuthorizer(secretFieldAuthorizer{})
+	nr.AuthorizeResource = func(_ context.Context, action, resource string) (bool, string) {
+		if action == "secretsmanager:GetSecretValue" && resource == bravo {
+			return false, "explicit deny preserved for " + bravo
+		}
+		return true, ""
+	}
+	gatedResp, err := routes["Secret.BatchGetSecretValue"](context.Background(), nr)
+	require.NoError(t, err)
+	gatedValues := gatedResp.Data["SecretValues"].([]map[string]any)
+	require.Len(t, gatedValues, 2)
+	for _, item := range gatedValues {
+		_, hasString := item["SecretString"]
+		_, hasBinary := item["SecretBinary"]
+		assert.False(t, hasString || hasBinary, "denied secret value leaked: %#v", item)
+		assert.NotEmpty(t, item["ARN"])
+	}
+	gatedErrs := gatedResp.Data["Errors"].([]map[string]any)
+	require.Len(t, gatedErrs, 1)
+	assert.Equal(t, bravo, gatedErrs[0]["SecretId"])
+	assert.Equal(t, "AccessDeniedException", gatedErrs[0]["ErrorCode"])
+	assert.Contains(t, gatedErrs[0]["Message"], "explicit deny preserved for "+bravo)
 }

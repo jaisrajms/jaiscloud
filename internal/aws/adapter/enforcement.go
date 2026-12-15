@@ -192,8 +192,8 @@ func (a *AWSAdapter) authorizeIAMRequest(r *http.Request, body []byte, nr *model
 		return model.NewProviderError(result.ForwardedError.Code, result.ForwardedError.Message, result.ForwardedError.Status)
 	}
 	if result.Allowed {
-		if nr.Service == "s3" {
-			a.applyS3ReturnedOnlyHeaders(r, nr, filter, filterInput, result)
+		if resource := firstResolvedResource(result.Resolution); resource != "" {
+			nr.SetMeta(authz.ReturnedOnlyResourceMetaKey, resource)
 		}
 		// Mark the request only when the KMS key policy was actually evaluated
 		// by the filter so the provider does not duplicate the legacy
@@ -274,44 +274,15 @@ func (a *AWSAdapter) handleMissingEnforcementCredential(r *http.Request, nr *mod
 	return pe
 }
 
-// applyS3ReturnedOnlyHeaders computes the optional S3 object-lock response
-// header permissions for GetObject/HeadObject. The provider stores the lock
-// metadata on the response; the codec emits those headers only when the caller
-// is allowed s3:GetObjectRetention / s3:GetObjectLegalHold.
-func (a *AWSAdapter) applyS3ReturnedOnlyHeaders(r *http.Request, nr *model.NormalizedRequest, filter *authz.Filter, input authz.FilterInput, result authz.FilterResult) {
-	if nr == nil || filter == nil || (nr.Action != "GetObject" && nr.Action != "HeadObject") {
-		return
-	}
-	resource := ""
-	for _, pair := range result.Resolution.Actions {
+// firstResolvedResource returns the primary concrete ARN resolved by the
+// enforcement filter, skipping wildcard-only resolutions.
+func firstResolvedResource(res authz.Resolution) string {
+	for _, pair := range res.Actions {
 		if pair.Resource != "" && pair.Resource != "*" {
-			resource = pair.Resource
-			break
+			return pair.Resource
 		}
 	}
-	if resource == "" && nr.Params != nil {
-		bucket, _ := nr.Params["_bucket"].(string)
-		key, _ := nr.Params["_key"].(string)
-		if bucket != "" && key != "" {
-			resource = "arn:aws:s3:::" + bucket + "/" + key
-		}
-	}
-	if resource == "" {
-		return
-	}
-	if nr.Params == nil {
-		nr.Params = map[string]any{}
-	}
-	if filter.CheckAction(r.Context(), input, "s3:GetObjectRetention", resource) {
-		nr.Params["_authz_return_object_lock_retention"] = true
-	} else {
-		delete(nr.Params, "_authz_return_object_lock_retention")
-	}
-	if filter.CheckAction(r.Context(), input, "s3:GetObjectLegalHold", resource) {
-		nr.Params["_authz_return_object_lock_legal_hold"] = true
-	} else {
-		delete(nr.Params, "_authz_return_object_lock_legal_hold")
-	}
+	return ""
 }
 
 type denialProtocol uint8

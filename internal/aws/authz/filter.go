@@ -398,6 +398,10 @@ func (f *Filter) Authorize(ctx context.Context, input FilterInput) FilterResult 
 // AllowsAction evaluates one additional action/resource pair for the same
 // caller without re-resolving the original request. It is used for
 // response-field gates (returnedOnlyIf) and service-level companion checks.
+// In soft mode a denial is logged like other soft-mode denials and reported as
+// allowed, matching the filter's soft-mode semantics. Anonymous principals are
+// evaluated through resource-policy evaluation (for example public S3 bucket
+// policies granting a companion action), not automatically denied.
 func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, resource string) bool {
 	if f == nil {
 		return true
@@ -405,15 +409,41 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	action = strings.TrimSpace(action)
+	resource = strings.TrimSpace(resource)
 	if action == "" || resource == "" {
 		return false
 	}
-	if input.Principal.PrincipalType() == PrincipalRoot || input.Principal.PrincipalType() == PrincipalAnonymous {
-		return input.Principal.PrincipalType() == PrincipalRoot
+	if input.Principal.PrincipalType() == PrincipalRoot {
+		return true
+	}
+	allowed, denial := f.evaluateAllowsAction(ctx, input, action, resource)
+	if allowed {
+		return true
+	}
+	if f.SoftMode {
+		f.logActionDenial(input, action, denial, true)
+		return true
+	}
+	return false
+}
+
+func (f *Filter) evaluateAllowsAction(ctx context.Context, input FilterInput, action, resource string) (bool, Denial) {
+	denied := func(policyType, reason, decisionReason string) (bool, Denial) {
+		denial := Denial{
+			Action:         action,
+			Resource:       resource,
+			EvalDecision:   "implicitDeny",
+			PolicyType:     policyType,
+			Reason:         reason,
+			DecisionReason: decisionReason,
+		}
+		denial.Message = notAuthorizedMessage(input.Principal, denial)
+		return false, denial
 	}
 	identities, err := f.collectIdentities(ctx, input.Principal)
 	if err != nil {
-		return false
+		return denied("identity-based policy", implicitDenyPhrase(action, "identity-based policy"), "identity policies: "+err.Error())
 	}
 	evaluator := f.Evaluator
 	if evaluator == nil {
@@ -427,7 +457,7 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 	if f.ResourcePolicies != nil {
 		if ownerProvider, ok := f.ResourcePolicies.(policy.ResourceOwnerProvider); ok {
 			if owner, oerr := ownerProvider.ResourceOwnerAccount(ctx, resource); oerr != nil {
-				return false
+				return denied("resource-based policy", implicitDenyPhrase(action, "resource-based policy"), "resource owner lookup failed: "+oerr.Error())
 			} else if owner != "" {
 				ownerAccount = owner
 			}
@@ -435,7 +465,7 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 	}
 	resourceTags, s3ObjectTags, s3BucketTags, s3Split, terr := f.resolveResourceTags(ctx, action, resource, input.Request, input.ResourceTags)
 	if terr != nil {
-		return false
+		return denied("resource-based policy", implicitDenyPhrase(action, "resource-based policy"), "resource tag lookup failed: "+terr.Error())
 	}
 	condOpts := ConditionOptions{
 		Action:          action,
@@ -460,12 +490,17 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 	}
 	condCtx, err := BuildConditionContext(input.Request, condOpts)
 	if err != nil {
-		return false
+		return denied("identity-based policy", implicitDenyPhrase(action, "identity-based policy"), "condition context: "+err.Error())
 	}
 	service := ""
 	if f.Resolver != nil && f.Resolver.Data != nil && input.Request.Service != "" {
 		if ns, ok := f.Resolver.Data.NamespaceForService(input.Request.Service); ok {
 			service = ns
+		}
+	}
+	if service == "" {
+		if i := strings.IndexByte(action, ':'); i > 0 {
+			service = action[:i]
 		}
 	}
 	evalReq := policy.Request{
@@ -488,7 +523,21 @@ func (f *Filter) AllowsAction(ctx context.Context, input FilterInput, action, re
 		SCP:                    f.SCP,
 		GoContext:              ctx,
 	})
-	return dec.Allowed
+	if dec.Allowed {
+		return true, Denial{}
+	}
+	pair := ActionResource{Action: action, Resource: resource}
+	return false, buildDenial(input.Principal, pair, dec)
+}
+
+func (f *Filter) logActionDenial(input FilterInput, action string, denial Denial, soft bool) {
+	result := FilterResult{
+		Allowed:    false,
+		Denials:    []Denial{denial},
+		Reason:     denial.Message,
+		Resolution: Resolution{Service: input.Request.Service, Operation: action},
+	}
+	f.logDenial(input, result, denial, soft)
 }
 
 // actionResourceType infers the ResourceType of a single action/resource pair
