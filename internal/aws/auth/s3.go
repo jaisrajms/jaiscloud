@@ -25,6 +25,11 @@ const (
 	StreamingPayloadSigned        = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"
 	StreamingPayloadSignedTrailer = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"
 	StreamingUnsignedTrailer      = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
+
+	// SigV4a aws-chunked streaming markers are recognized as unsupported
+	// forms; their per-chunk ECDSA signatures are not verified yet.
+	StreamingPayloadSigV4aSigned        = "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD"
+	StreamingPayloadSigV4aSignedTrailer = "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER"
 )
 
 type s3StreamingKind uint8

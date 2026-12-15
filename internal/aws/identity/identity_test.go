@@ -117,6 +117,60 @@ func TestFromRequest_SigV2Query(t *testing.T) {
 	}
 }
 
+func TestFromRequest_SigV4aHeaderAndQuery(t *testing.T) {
+	r := makeReq("AWS4-ECDSA-P256-SHA256 Credential=420420420420/20260516/s3/aws4_request, SignedHeaders=host;x-amz-date;x-amz-region-set, Signature=abc")
+	r.Header.Set("X-Amz-Region-Set", "us-west-2,us-east-1")
+	p := identity.FromRequest(r)
+	if p.AccountID != "420420420420" || p.Region != "us-east-1" || p.AccessKey != "420420420420" || p.Source != identity.SourceSigV4Header {
+		t.Fatalf("sigv4a header identity = %+v", p)
+	}
+	if len(p.RegionSet) != 2 || p.RegionSet[0] != "us-west-2" || p.RegionSet[1] != "us-east-1" {
+		t.Fatalf("sigv4a header region set = %#v", p.RegionSet)
+	}
+	if got := p.ResolveRegion("us-east-1"); got != "us-east-1" {
+		t.Fatalf("ResolveRegion(us-east-1) = %q, want configured us-east-1", got)
+	}
+	if got := p.ResolveRegion("us-west-2"); got != "us-west-2" {
+		t.Fatalf("ResolveRegion(us-west-2) = %q, want configured us-west-2 in set", got)
+	}
+	if got := p.ResolveRegion("eu-west-1"); got != "eu-west-1" {
+		t.Fatalf("ResolveRegion(eu-west-1) = %q, want configured fallback when not in set", got)
+	}
+
+	q := makeReqQuery("X-Amz-Algorithm=AWS4-ECDSA-P256-SHA256&X-Amz-Credential=111111111111%2F20260516%2Fs3%2Faws4_request&X-Amz-Region-Set=eu-central-1")
+	p = identity.FromRequest(q)
+	if p.AccountID != "111111111111" || p.Region != "eu-central-1" || p.AccessKey != "111111111111" || p.Source != identity.SourceSigV4Query {
+		t.Fatalf("sigv4a query identity = %+v", p)
+	}
+	if got := p.ResolveRegion("us-east-1"); got != "us-east-1" {
+		t.Fatalf("single-region ResolveRegion(us-east-1) = %q, want configured fallback", got)
+	}
+	if got := p.ResolveRegion("eu-central-1"); got != "eu-central-1" {
+		t.Fatalf("single-region ResolveRegion(eu-central-1) = %q, want matching configured region", got)
+	}
+
+	wildcard := makeReqQuery("X-Amz-Algorithm=AWS4-ECDSA-P256-SHA256&X-Amz-Credential=111111111111%2F20260516%2Fs3%2Faws4_request&X-Amz-Region-Set=*")
+	p = identity.FromRequest(wildcard)
+	if p.Region != identity.DefaultRegion || len(p.RegionSet) != 1 || p.RegionSet[0] != "*" {
+		t.Fatalf("wildcard sigv4a identity = %+v", p)
+	}
+	if got := p.ResolveRegion("ap-south-1"); got != "ap-south-1" {
+		t.Fatalf("wildcard ResolveRegion(ap-south-1) = %q, want configured wildcard match", got)
+	}
+
+	multiNoDefault := makeReqQuery("X-Amz-Algorithm=AWS4-ECDSA-P256-SHA256&X-Amz-Credential=111111111111%2F20260516%2Fs3%2Faws4_request&X-Amz-Region-Set=us-west-2,eu-west-1")
+	p = identity.FromRequest(multiNoDefault)
+	if p.Region != "" {
+		t.Fatalf("multi-region no-default Region = %q, want empty rather than first region", p.Region)
+	}
+	if got := p.ResolveRegion("us-east-1"); got != "us-east-1" {
+		t.Fatalf("multi-region no-default ResolveRegion(us-east-1) = %q, want configured fallback", got)
+	}
+	if got := p.ResolveRegion("eu-west-1"); got != "eu-west-1" {
+		t.Fatalf("multi-region no-default ResolveRegion(eu-west-1) = %q, want configured region in set", got)
+	}
+}
+
 // TestFromRequest_Anonymous covers requests with no credential at all.
 func TestFromRequest_Anonymous(t *testing.T) {
 	r := makeReq("")

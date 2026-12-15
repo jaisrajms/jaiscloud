@@ -10,8 +10,7 @@ const (
 	// KindIncomplete is a malformed or incomplete SigV4 request (missing
 	// Authorization parts, signed host, or presign parameters).
 	KindIncomplete ErrorKind = iota + 1
-	// KindUnsupportedAlgorithm is an explicitly unsupported signing algorithm
-	// (currently SigV4a).
+	// KindUnsupportedAlgorithm is an explicitly unsupported signing algorithm.
 	KindUnsupportedAlgorithm
 	// KindInvalidAccessKey is an unknown or inactive credential.
 	KindInvalidAccessKey
@@ -67,20 +66,24 @@ func (e *Error) Error() string {
 }
 
 const (
-	messageInvalidSecurityToken = "The security token included in the request is invalid."
-	messageExpiredToken         = "The security token included in the request has expired."
-	messageSignatureMismatch    = "The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method. Consult the service documentation for details."
-	messageIncompleteSignature  = "The request signature does not conform to AWS standards."
-	messageMissingAuthParts     = "Authorization header requires 'Credential' (in the form <access key>/<date>/<region>/<service>/aws4_request), 'SignedHeaders' and 'Signature' parameters."
-	messageMissingHostHeader    = "'Host' or ':authority' must be a 'SignedHeader' in the AWS Authorization."
-	messageMissingDateHeader    = "Authorization header requires existence of either a 'X-Amz-Date' or a 'Date' header."
-	messageUnsupportedAlgorithm = "The authorization mechanism you have provided is not supported."
-	messageInvalidPresignExpiry = "Presigned request requires X-Amz-Expires between 1 and 604800."
-	messageInvalidPresignAlg    = "Presigned request requires X-Amz-Algorithm=AWS4-HMAC-SHA256."
-	messageInvalidPayloadHash   = "x-amz-content-sha256 must be a SHA-256 hex digest or a valid AWS payload marker."
-	messagePayloadMismatch      = "The provided 'x-amz-content-sha256' header does not match what was computed."
-	messageAccessDenied         = "Access Denied"
-	messageIncompleteBody       = "You did not provide the number of bytes specified by the Content-Length HTTP header."
+	messageInvalidSecurityToken       = "The security token included in the request is invalid."
+	messageExpiredToken               = "The security token included in the request has expired."
+	messageSignatureMismatch          = "The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method. Consult the service documentation for details."
+	messageIncompleteSignature        = "The request signature does not conform to AWS standards."
+	messageMissingAuthParts           = "Authorization header requires 'Credential' (in the form <access key>/<date>/<region>/<service>/aws4_request), 'SignedHeaders' and 'Signature' parameters."
+	messageMissingSigV4aAuthParts     = "Authorization header requires 'Credential' (in the form <access key>/<date>/<service>/aws4_request), 'SignedHeaders' and 'Signature' parameters."
+	messageMissingHostHeader          = "'Host' or ':authority' must be a 'SignedHeader' in the AWS Authorization."
+	messageMissingDateHeader          = "Authorization header requires existence of either a 'X-Amz-Date' or a 'Date' header."
+	messageUnsupportedAlgorithm       = "The authorization mechanism you have provided is not supported."
+	messageInvalidPresignExpiry       = "Presigned request requires X-Amz-Expires between 1 and 604800."
+	messageInvalidPresignAlg          = "Presigned request requires X-Amz-Algorithm=AWS4-HMAC-SHA256 or AWS4-ECDSA-P256-SHA256."
+	messageMissingRegionSet           = "SigV4a requests require an X-Amz-Region-Set header or query parameter."
+	messageInvalidRegionSet           = "X-Amz-Region-Set must be a comma-separated list of AWS regions or wildcard patterns."
+	messageUnsupportedSigV4aStreaming = "AWS SigV4a aws-chunked streaming uploads are not supported."
+	messageInvalidPayloadHash         = "x-amz-content-sha256 must be a SHA-256 hex digest or a valid AWS payload marker."
+	messagePayloadMismatch            = "The provided 'x-amz-content-sha256' header does not match what was computed."
+	messageAccessDenied               = "Access Denied"
+	messageIncompleteBody             = "You did not provide the number of bytes specified by the Content-Length HTTP header."
 )
 
 func invalidAccessKeyError(accessKeyID, reason string) *Error {

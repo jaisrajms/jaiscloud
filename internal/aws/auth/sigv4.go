@@ -19,7 +19,8 @@ import (
 const (
 	// AlgorithmSigV4 is the AWS Signature Version 4 HMAC-SHA256 algorithm.
 	AlgorithmSigV4 = "AWS4-HMAC-SHA256"
-	// AlgorithmSigV4a is explicitly refused rather than verified.
+	// AlgorithmSigV4a is the AWS Signature Version 4a ECDSA P-256 SHA-256
+	// algorithm.
 	AlgorithmSigV4a = "AWS4-ECDSA-P256-SHA256"
 
 	amzDateLayout        = "20060102T150405Z"
@@ -43,7 +44,8 @@ func (s CredentialScope) CredentialScopeString() string {
 }
 
 // ParseCredentialScope parses an accessKey/date/region/service/aws4_request
-// credential scope. SigV4a scopes (four parts) are rejected here.
+// SigV4 credential scope. SigV4a scopes (four parts) are parsed by
+// ParseSigV4aCredentialScope.
 func ParseCredentialScope(credential string) (CredentialScope, bool) {
 	parts := strings.Split(credential, "/")
 	if len(parts) != 5 {
@@ -71,9 +73,9 @@ func ParseCredentialScope(credential string) (CredentialScope, bool) {
 	}, true
 }
 
-// Verifier verifies AWS SigV4 request signatures (Authorization header or
-// presigned query string). It is authentication only: unsigned requests and
-// non-SigV4 authorization schemes pass through untouched.
+// Verifier verifies AWS SigV4 and SigV4a request signatures (Authorization
+// header or presigned query string). It is authentication only: unsigned
+// requests and non-SigV4 authorization schemes pass through untouched.
 //
 // The verifier is deliberately built from small exported primitives so a
 // follow-up streaming verifier (for example S3 chunked uploads) can reuse the
@@ -110,6 +112,8 @@ type VerifyOptions struct {
 }
 
 type parsedSigV4 struct {
+	algorithm     string
+	sigV4a        bool
 	credential    string
 	signedHeaders string
 	signature     string
@@ -117,11 +121,12 @@ type parsedSigV4 struct {
 	expires       int64
 	presigned     bool
 	sessionToken  string
+	regionSet     string
 }
 
 // VerifyRequest verifies a signed request. It returns (nil, nil) for unsigned
 // requests or non-SigV4 authorization schemes, (credential, nil) when verified,
-// or (nil, err) when a SigV4 request is refused.
+// or (nil, err) when a SigV4/SigV4a request is refused.
 func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts VerifyOptions) (*Credential, *Error) {
 	if v == nil {
 		return nil, nil
@@ -144,17 +149,19 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 
 	if authHeader != "" {
 		upperHeader := strings.ToUpper(authHeader)
-		if strings.HasPrefix(upperHeader, AlgorithmSigV4a) {
-			return nil, &Error{
-				Kind:    KindUnsupportedAlgorithm,
-				Message: messageUnsupportedAlgorithm,
-				Reason:  "unsupported_sigv4a",
-			}
-		}
-		if !strings.HasPrefix(upperHeader, AlgorithmSigV4) {
+		isKnownSigV4 := strings.HasPrefix(upperHeader, AlgorithmSigV4)
+		isKnownSigV4a := strings.HasPrefix(upperHeader, AlgorithmSigV4a)
+		if !isKnownSigV4 && !isKnownSigV4a {
 			if rawPresign {
 				return nil, incompleteError("mixed_authorization",
 					"Request uses both an Authorization header and presigned query parameters.")
+			}
+			if strings.HasPrefix(upperHeader, "AWS4-") {
+				return nil, &Error{
+					Kind:    KindUnsupportedAlgorithm,
+					Message: messageUnsupportedAlgorithm,
+					Reason:  "unsupported_algorithm",
+				}
 			}
 			// Non-SigV4 authorization scheme: authentication leaves it to the
 			// authorization stage or a service-specific verifier.
@@ -183,9 +190,30 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 		return nil, nil
 	}
 
-	scope, ok := ParseCredentialScope(parsed.credential)
-	if !ok {
-		return nil, incompleteError("invalid_credential_scope", messageMissingAuthParts)
+	var (
+		scope                   CredentialScope
+		scope4                  SigV4aCredentialScope
+		accessID                string
+		scopeDate, scopeService string
+	)
+	if parsed.sigV4a {
+		var ok bool
+		scope4, ok = ParseSigV4aCredentialScope(parsed.credential)
+		if !ok {
+			return nil, incompleteError("invalid_credential_scope", messageMissingSigV4aAuthParts)
+		}
+		accessID = scope4.AccessKeyID
+		scopeDate = scope4.Date
+		scopeService = scope4.Service
+	} else {
+		var ok bool
+		scope, ok = ParseCredentialScope(parsed.credential)
+		if !ok {
+			return nil, incompleteError("invalid_credential_scope", messageMissingAuthParts)
+		}
+		accessID = scope.AccessKeyID
+		scopeDate = scope.Date
+		scopeService = scope.Service
 	}
 	if !ContainsSignedHeader(parsed.signedHeaders, "host") {
 		return nil, incompleteError("missing_signed_host", messageMissingHostHeader)
@@ -195,7 +223,19 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 			"There were headers present in the request which were not signed")
 	}
 
-	cred, rerr := v.Resolver.Resolve(ctx, scope.AccessKeyID, parsed.sessionToken)
+	var regionSet []string
+	if parsed.sigV4a {
+		if strings.TrimSpace(parsed.regionSet) == "" {
+			return nil, incompleteError("missing_region_set", messageMissingRegionSet)
+		}
+		var ok bool
+		regionSet, ok = parseSigV4aRegionSet(parsed.regionSet)
+		if !ok {
+			return nil, incompleteError("invalid_region_set", messageInvalidRegionSet)
+		}
+	}
+
+	cred, rerr := v.Resolver.Resolve(ctx, accessID, parsed.sessionToken)
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -213,7 +253,7 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 				Kind:        KindExpiredSignature,
 				Message:     "Signature expired: " + amzDate + " is now earlier than " + now.Add(-time.Duration(parsed.expires)*time.Second).UTC().Format(amzDateLayout),
 				Reason:      "presigned_expired",
-				AccessKeyID: scope.AccessKeyID,
+				AccessKeyID: accessID,
 			}
 		}
 	}
@@ -222,7 +262,7 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 			Kind:        KindNotYetValid,
 			Message:     "Signature not yet current: " + amzDate + " is still later than " + now.Add(skew).UTC().Format(amzDateLayout),
 			Reason:      "signature_not_yet_valid",
-			AccessKeyID: scope.AccessKeyID,
+			AccessKeyID: accessID,
 		}
 	}
 	if !parsed.presigned && parsed.requestTime.Before(now.Add(-skew)) {
@@ -230,36 +270,45 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 			Kind:        KindExpiredSignature,
 			Message:     "Signature expired: " + amzDate + " is now earlier than " + now.Add(-skew).UTC().Format(amzDateLayout),
 			Reason:      "signature_expired",
-			AccessKeyID: scope.AccessKeyID,
+			AccessKeyID: accessID,
 		}
 	}
-	if len(amzDate) < 8 || amzDate[:8] != scope.Date {
+	if len(amzDate) < 8 || amzDate[:8] != scopeDate {
 		return nil, &Error{
 			Kind: KindScopeMismatch,
 			Message: "Date in Credential scope does not match YYYYMMDD from ISO-8601 version of date from HTTP: '" +
-				scope.Date + "' != '" + amzDate[:8] + "'.",
+				scopeDate + "' != '" + amzDate[:8] + "'.",
 			Reason:      "scope_date_mismatch",
-			AccessKeyID: scope.AccessKeyID,
+			AccessKeyID: accessID,
 		}
 	}
-	if opts.ExpectedService != "" && !strings.EqualFold(scope.Service, opts.ExpectedService) {
+	if opts.ExpectedService != "" && !strings.EqualFold(scopeService, opts.ExpectedService) {
 		return nil, &Error{
 			Kind:        KindScopeMismatch,
 			Message:     "Credential should be scoped to correct service: '" + opts.ExpectedService + "'",
 			Reason:      "scope_service_mismatch",
-			AccessKeyID: scope.AccessKeyID,
+			AccessKeyID: accessID,
 		}
 	}
 	expectedRegion := opts.ExpectedRegion
 	if expectedRegion == "" {
 		expectedRegion = v.ExpectedRegion
 	}
-	if expectedRegion != "" && scope.Region != expectedRegion {
+	if parsed.sigV4a {
+		if expectedRegion != "" && !sigV4aRegionSetContains(regionSet, expectedRegion) {
+			return nil, &Error{
+				Kind:        KindScopeMismatch,
+				Message:     "Credential should be scoped to correct region: '" + expectedRegion + "'",
+				Reason:      "scope_region_mismatch",
+				AccessKeyID: accessID,
+			}
+		}
+	} else if expectedRegion != "" && scope.Region != expectedRegion {
 		return nil, &Error{
 			Kind:        KindScopeMismatch,
 			Message:     "Credential should be scoped to correct region: '" + expectedRegion + "'",
 			Reason:      "scope_region_mismatch",
-			AccessKeyID: scope.AccessKeyID,
+			AccessKeyID: accessID,
 		}
 	}
 
@@ -271,28 +320,43 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 	if len(canonicalURIs) == 0 {
 		uriService := opts.ExpectedService
 		if uriService == "" {
-			uriService = scope.Service
+			uriService = scopeService
 		}
 		canonicalURIs = []string{CanonicalURI(uriService, requestRawPath(r))}
 	}
-	isS3 := strings.EqualFold(scope.Service, "s3")
+	isS3 := strings.EqualFold(scopeService, "s3")
 	payloadHashes, s3DeclaredHash, payloadErr := payloadHashCandidates(r, parsed, opts, isS3)
 	if payloadErr != nil {
 		return nil, payloadErr
 	}
 
 	matched := false
-	for _, payloadHash := range payloadHashes {
-		for _, canonicalURI := range canonicalURIs {
-			if SignatureMatches(cred.SecretAccessKey, scope, amzDate, r.Method,
-				canonicalURI, canonicalQuery, canonicalHeaders, parsed.signedHeaders,
-				payloadHash, parsed.signature) {
-				matched = true
-				break
+	if parsed.sigV4a {
+		key, keyErr := DeriveSigV4aPrivateKey(scope4.AccessKeyID, cred.SecretAccessKey)
+		if keyErr != nil {
+			return nil, &Error{
+				Kind:        KindSignatureMismatch,
+				Message:     messageSignatureMismatch,
+				Reason:      "sigv4a_key_derivation_failed",
+				AccessKeyID: accessID,
 			}
 		}
-		if matched {
-			break
+		matched = sigV4aSignatureMatchesWithKey(&key.PublicKey, scope4, amzDate, r.Method,
+			canonicalURIs, canonicalQuery, canonicalHeaders, parsed.signedHeaders,
+			payloadHashes, parsed.signature)
+	} else {
+		for _, payloadHash := range payloadHashes {
+			for _, canonicalURI := range canonicalURIs {
+				if SignatureMatches(cred.SecretAccessKey, scope, amzDate, r.Method,
+					canonicalURI, canonicalQuery, canonicalHeaders, parsed.signedHeaders,
+					payloadHash, parsed.signature) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
 		}
 	}
 	if !matched {
@@ -300,7 +364,7 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 			Kind:        KindSignatureMismatch,
 			Message:     messageSignatureMismatch,
 			Reason:      "signature_mismatch",
-			AccessKeyID: scope.AccessKeyID,
+			AccessKeyID: accessID,
 		}
 	}
 	if s3DeclaredHash != "" && opts.BodyHash == "" {
@@ -309,7 +373,7 @@ func (v *Verifier) VerifyRequest(ctx context.Context, r *http.Request, opts Veri
 				Kind:        KindPayloadMismatch,
 				Message:     messagePayloadMismatch,
 				Reason:      "payload_hash_mismatch",
-				AccessKeyID: scope.AccessKeyID,
+				AccessKeyID: accessID,
 			}
 		}
 	}
@@ -362,8 +426,38 @@ func unsignedAMZHeaders(r *http.Request, signedHeaders string) []string {
 	return unsigned
 }
 
-func parseHeaderAuthorization(r *http.Request, auth string) (*parsedSigV4, *Error) {
-	rest := strings.TrimSpace(auth[len(AlgorithmSigV4):])
+type authorizationHeaderParts struct {
+	algorithm     string
+	credential    string
+	signedHeaders string
+	signature     string
+}
+
+func missingAuthPartsMessage(sigV4a bool) string {
+	if sigV4a {
+		return messageMissingSigV4aAuthParts
+	}
+	return messageMissingAuthParts
+}
+
+// parseAuthorizationHeaderParts parses the common Credential/SignedHeaders/
+// Signature fields of a SigV4 or SigV4a Authorization header. Malformed and
+// missing parameters use the SigV4a-specific credential-form message for
+// SigV4a headers.
+func parseAuthorizationHeaderParts(auth string) (authorizationHeaderParts, *Error) {
+	trimmed := strings.TrimSpace(auth)
+	upper := strings.ToUpper(trimmed)
+	var parts authorizationHeaderParts
+	switch {
+	case strings.HasPrefix(upper, AlgorithmSigV4a):
+		parts.algorithm = AlgorithmSigV4a
+	case strings.HasPrefix(upper, AlgorithmSigV4):
+		parts.algorithm = AlgorithmSigV4
+	default:
+		return authorizationHeaderParts{}, incompleteError("invalid_authorization_algorithm", messageIncompleteSignature)
+	}
+	missingMessage := missingAuthPartsMessage(parts.algorithm == AlgorithmSigV4a)
+	rest := strings.TrimSpace(trimmed[len(parts.algorithm):])
 	values := map[string]string{}
 	for _, part := range strings.Split(rest, ",") {
 		part = strings.TrimSpace(part)
@@ -372,46 +466,60 @@ func parseHeaderAuthorization(r *http.Request, auth string) (*parsedSigV4, *Erro
 		}
 		eq := strings.IndexByte(part, '=')
 		if eq <= 0 {
-			return nil, incompleteError("malformed_authorization", messageMissingAuthParts)
+			return authorizationHeaderParts{}, incompleteError("malformed_authorization", missingMessage)
 		}
 		name := strings.TrimSpace(part[:eq])
+		if name == "" {
+			return authorizationHeaderParts{}, incompleteError("malformed_authorization", missingMessage)
+		}
 		val := strings.TrimSpace(part[eq+1:])
 		if _, dup := values[name]; dup {
-			return nil, incompleteError("duplicate_authorization_parameter", messageMissingAuthParts)
+			return authorizationHeaderParts{}, incompleteError("duplicate_authorization_parameter", missingMessage)
 		}
 		values[name] = val
 	}
-	credential := values["Credential"]
-	signedHeaders := values["SignedHeaders"]
-	signature := values["Signature"]
-	if credential == "" || signedHeaders == "" || signature == "" {
-		return nil, incompleteError("missing_authorization_parameter", messageMissingAuthParts)
+	parts.credential = values["Credential"]
+	parts.signedHeaders = values["SignedHeaders"]
+	parts.signature = values["Signature"]
+	if parts.credential == "" || parts.signedHeaders == "" || parts.signature == "" {
+		return authorizationHeaderParts{}, incompleteError("missing_authorization_parameter", missingMessage)
 	}
+	return parts, nil
+}
 
+func parseHeaderAuthorization(r *http.Request, auth string) (*parsedSigV4, *Error) {
+	parts, perr := parseAuthorizationHeaderParts(auth)
+	if perr != nil {
+		return nil, perr
+	}
 	requestTime, _, ok := requestTimeFromHeaders(r)
 	if !ok {
 		return nil, incompleteError("missing_or_invalid_date", messageMissingDateHeader)
 	}
 
-	return &parsedSigV4{
-		credential:    credential,
-		signedHeaders: signedHeaders,
-		signature:     signature,
+	parsed := &parsedSigV4{
+		algorithm:     parts.algorithm,
+		sigV4a:        parts.algorithm == AlgorithmSigV4a,
+		credential:    parts.credential,
+		signedHeaders: parts.signedHeaders,
+		signature:     parts.signature,
 		requestTime:   requestTime,
 		sessionToken:  r.Header.Get("X-Amz-Security-Token"),
-	}, nil
+	}
+	if parsed.sigV4a {
+		parsed.regionSet = requestHeaderValue(r, "x-amz-region-set")
+	}
+	return parsed, nil
 }
 
 func parsePresignedQuery(r *http.Request, params []queryParam) (*parsedSigV4, *Error) {
 	algorithm, _ := firstQueryParam(params, "X-Amz-Algorithm")
-	if strings.EqualFold(algorithm, AlgorithmSigV4a) {
-		return nil, &Error{
-			Kind:    KindUnsupportedAlgorithm,
-			Message: messageUnsupportedAlgorithm,
-			Reason:  "unsupported_sigv4a",
-		}
-	}
-	if algorithm != AlgorithmSigV4 {
+	sigV4a := false
+	switch algorithm {
+	case AlgorithmSigV4:
+	case AlgorithmSigV4a:
+		sigV4a = true
+	default:
 		return nil, incompleteError("invalid_presign_algorithm", messageInvalidPresignAlg)
 	}
 
@@ -419,7 +527,7 @@ func parsePresignedQuery(r *http.Request, params []queryParam) (*parsedSigV4, *E
 	signedHeaders, _ := firstQueryParam(params, "X-Amz-SignedHeaders")
 	signature, _ := firstQueryParam(params, "X-Amz-Signature")
 	if credential == "" || signedHeaders == "" || signature == "" {
-		return nil, incompleteError("missing_presign_parameter", messageMissingAuthParts)
+		return nil, incompleteError("missing_presign_parameter", missingAuthPartsMessage(sigV4a))
 	}
 
 	dateValue, ok := firstQueryParam(params, "X-Amz-Date")
@@ -449,7 +557,9 @@ func parsePresignedQuery(r *http.Request, params []queryParam) (*parsedSigV4, *E
 		}
 	}
 
-	return &parsedSigV4{
+	parsed := &parsedSigV4{
+		algorithm:     algorithm,
+		sigV4a:        sigV4a,
 		credential:    credential,
 		signedHeaders: signedHeaders,
 		signature:     signature,
@@ -457,7 +567,28 @@ func parsePresignedQuery(r *http.Request, params []queryParam) (*parsedSigV4, *E
 		expires:       expires,
 		presigned:     true,
 		sessionToken:  token,
-	}, nil
+	}
+	if sigV4a {
+		regionSet, err := sigV4aPresignRegionSet(r, params)
+		if err != nil {
+			return nil, err
+		}
+		parsed.regionSet = regionSet
+	}
+	return parsed, nil
+}
+
+func sigV4aPresignRegionSet(r *http.Request, params []queryParam) (string, *Error) {
+	queryValue, hasQuery := firstQueryParam(params, "X-Amz-Region-Set")
+	queryValue = strings.TrimSpace(queryValue)
+	headerValue := strings.TrimSpace(requestHeaderValue(r, "x-amz-region-set"))
+	if hasQuery && queryValue != "" {
+		if headerValue != "" && headerValue != queryValue {
+			return "", incompleteError("invalid_region_set", messageInvalidRegionSet)
+		}
+		return queryValue, nil
+	}
+	return headerValue, nil
 }
 
 func requestTimeFromHeaders(r *http.Request) (time.Time, string, bool) {
@@ -481,6 +612,9 @@ func requestTimeFromHeaders(r *http.Request) (time.Time, string, bool) {
 
 func payloadHashCandidates(r *http.Request, parsed *parsedSigV4, opts VerifyOptions, isS3 bool) ([]string, string, *Error) {
 	if opts.BodyHash != "" {
+		if IsSigV4aStreamingPayloadSentinel(opts.BodyHash) {
+			return nil, "", unsupportedSigV4aStreamingError()
+		}
 		if !IsValidPayloadHash(opts.BodyHash) {
 			return nil, "", incompleteError("invalid_payload_hash", messageInvalidPayloadHash)
 		}
@@ -500,6 +634,8 @@ func payloadHashCandidates(r *http.Request, parsed *parsedSigV4, opts VerifyOpti
 			// body must not verify.
 		case IsValidPayloadSentinel(declared):
 			return []string{declared}, "", nil
+		case IsSigV4aStreamingPayloadSentinel(declared):
+			return nil, "", unsupportedSigV4aStreamingError()
 		default:
 			return nil, "", incompleteError("invalid_payload_hash", messageInvalidPayloadHash)
 		}
@@ -525,6 +661,14 @@ func incompleteError(reason, message string) *Error {
 		message = messageIncompleteSignature
 	}
 	return &Error{Kind: KindIncomplete, Message: message, Reason: reason}
+}
+
+func unsupportedSigV4aStreamingError() *Error {
+	return &Error{
+		Kind:    KindIncomplete,
+		Message: messageUnsupportedSigV4aStreaming,
+		Reason:  "unsupported_sigv4a_streaming",
+	}
 }
 
 // requestRawPath returns the path as sent on the wire, preferring the encoded
@@ -727,16 +871,28 @@ func IsSHA256Hex(value string) bool {
 }
 
 // IsValidPayloadSentinel reports whether value is one of the explicit AWS
-// x-amz-content-sha256 payload markers.
+// x-amz-content-sha256 payload markers accepted by the verifier. SigV4a
+// streaming markers are recognized separately but not accepted until their
+// per-chunk ECDSA signatures can be verified.
 func IsValidPayloadSentinel(value string) bool {
 	switch value {
 	case "UNSIGNED-PAYLOAD",
 		"STREAMING-AWS4-HMAC-SHA256-PAYLOAD",
 		"STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
 		"STREAMING-AWS4-HMAC-SHA256-EVENTS",
-		"STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD",
-		"STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER",
 		"STREAMING-UNSIGNED-PAYLOAD-TRAILER":
+		return true
+	}
+	return false
+}
+
+// IsSigV4aStreamingPayloadSentinel reports whether value is a recognized
+// SigV4a aws-chunked streaming payload marker. Verification of these forms is
+// not implemented, so callers refuse them with a protocol-correct error
+// instead of treating them as valid signed payload hashes.
+func IsSigV4aStreamingPayloadSentinel(value string) bool {
+	switch value {
+	case StreamingPayloadSigV4aSigned, StreamingPayloadSigV4aSignedTrailer:
 		return true
 	}
 	return false

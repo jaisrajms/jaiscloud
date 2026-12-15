@@ -522,20 +522,20 @@ func TestVerifyRequestIncompleteAndSigV4a(t *testing.T) {
 			kind: KindIncomplete,
 		},
 		{
-			name: "sigv4a header",
+			name: "sigv4a header missing date",
 			req: func() *http.Request {
 				r := httptest.NewRequest(http.MethodPost, "http://localhost:4566/", nil)
 				r.Header.Set("Authorization", "AWS4-ECDSA-P256-SHA256 Credential=test/20261214/sqs/aws4_request, SignedHeaders=host, Signature=deadbeef")
 				return r
 			},
-			kind: KindUnsupportedAlgorithm,
+			kind: KindIncomplete,
 		},
 		{
-			name: "sigv4a presigned query",
+			name: "sigv4a presigned query incomplete",
 			req: func() *http.Request {
 				return httptest.NewRequest(http.MethodGet, "http://localhost:4566/?X-Amz-Algorithm=AWS4-ECDSA-P256-SHA256&X-Amz-Credential=test%2F20261214%2Fsqs%2Faws4_request", nil)
 			},
-			kind: KindUnsupportedAlgorithm,
+			kind: KindIncomplete,
 		},
 	}
 	for _, tc := range cases {

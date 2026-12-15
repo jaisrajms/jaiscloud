@@ -1,7 +1,7 @@
 # AWS IAM enforcement
 
-JaisCloud's AWS emulator has opt-in request authentication (SigV4 signature
-validation) and IAM policy enforcement. Both are disabled by default so existing
+JaisCloud's AWS emulator has opt-in request authentication (SigV4/SigV4a
+signature validation) and IAM policy enforcement. Both are disabled by default so existing
 workflows with dummy credentials (for example `test`/`test`) keep their current
 wire behavior.
 
@@ -14,7 +14,7 @@ authorization tables with `make aws-iam-coverage`.
 
 | Flag | Environment variable | Default | Purpose |
 |---|---|---|---|
-| `--aws-validate-signatures` | `JAISCLOUD_AWS_VALIDATE_SIGNATURES` | `false` | Verify AWS SigV4 request signatures (authentication only; does not evaluate policies) |
+| `--aws-validate-signatures` | `JAISCLOUD_AWS_VALIDATE_SIGNATURES` | `false` | Verify AWS SigV4 and SigV4a request signatures (authentication only; does not evaluate policies) |
 | `--aws-iam-enforcement` | `JAISCLOUD_AWS_IAM_ENFORCEMENT` | `false` | Evaluate IAM policies and deny unauthorized requests |
 | `--aws-iam-soft-mode` | `JAISCLOUD_AWS_IAM_SOFT_MODE` | `false` | With enforcement enabled, log would-be denials without denying requests |
 | `--aws-iam-seed-deployer` | `JAISCLOUD_AWS_IAM_SEED_DEPLOYER` | `false` | Idempotently seed the documented `jaiscloud-deployer` user with AdministratorAccess and deterministic credentials |
@@ -223,10 +223,11 @@ evaluated here.
   credentials. Account routing from 12-digit/LSIA access keys still works as
   before when `--aws-validate-signatures` is off.
 
-### SigV4 verification
+### SigV4 and SigV4a verification
 
-Both the `Authorization: AWS4-HMAC-SHA256` header form and SigV4 presigned
-query strings are verified:
+Both SigV4 (`Authorization: AWS4-HMAC-SHA256`) and SigV4a
+(`Authorization: AWS4-ECDSA-P256-SHA256`) header forms and presigned query
+strings are verified:
 
 - the canonical URI is deterministic per service: S3 signs the wire path as
   sent without a second encoding, normalization, or dot-segment collapsing,
@@ -243,31 +244,44 @@ query strings are verified:
   as `foo` are refused. For S3, a signed hex `x-amz-content-sha256` is verified
   against the payload separately so a body mismatch is reported as
   `XAmzContentSHA256Mismatch` rather than `SignatureDoesNotMatch`;
-- the credential scope must be
+- the SigV4 credential scope must be
   `<access-key>/<date>/<region>/<service>/aws4_request`, with the scope date
   matching `X-Amz-Date`/`Date`, the scope service matching the routed service,
   and the scope region matching the configured emulator region
   (`JAISCLOUD_REGION`, default `us-east-1`). Clients must sign requests for
   the configured region;
+- SigV4a uses the four-part credential scope
+  `<access-key>/<date>/<service>/aws4_request` and requires a signed
+  `X-Amz-Region-Set` header (or `X-Amz-Region-Set` query parameter on
+  presigned requests). The region set is a comma-separated list of regions or
+  `*` wildcard patterns and must include the configured emulator region (or
+  match it via a wildcard such as `us-east-*`). Multi-region sets route to the
+  configured/default emulator region when it is covered; if it is not covered,
+  routing stays on the configured region and verification rejects the scope
+  mismatch. The signing key is derived
+  from the access key pair with the AWS4A counter-mode HMAC-SHA256 KDF and
+  signatures are strict ASN.1 DER ECDSA P-256 over the SHA-256 string-to-sign;
+  malformed/non-hex DER and unsupported `AWS4-*` algorithms are refused;
 - header signatures must be within a 15-minute clock-skew window;
-- presigned queries require `X-Amz-Algorithm=AWS4-HMAC-SHA256`,
-  `X-Amz-Expires` between 1 and 604800 seconds, a signing time no more than 15
-  minutes in the future, and are refused at or after `X-Amz-Date +
-  X-Amz-Expires`; a malformed query string on a presigned request is refused
-  as incomplete rather than treated as unsigned;
+- presigned queries require `X-Amz-Algorithm=AWS4-HMAC-SHA256` or
+  `AWS4-ECDSA-P256-SHA256`, `X-Amz-Expires` between 1 and 604800 seconds, a
+  signing time no more than 15 minutes in the future, and are refused at or
+  after `X-Amz-Date + X-Amz-Expires`; a malformed query string on a presigned
+  request is refused as incomplete rather than treated as unsigned;
 - a mixed request carrying both an `Authorization` header and presigned query
   markers is refused as incomplete; a non-SigV4 `Authorization` header cannot
   bypass presigned-query verification;
-- signature and session-token comparisons are constant time;
-- SigV4a (`AWS4-ECDSA-P256-SHA256`) is refused explicitly as unsupported.
+- signature and session-token comparisons are constant time, and temporary
+  credentials still require a matching, unexpired `X-Amz-Security-Token`.
 
 ### S3 presigned URLs and POST uploads
 
 S3 presigned URLs (GET, PUT, and other object operations) are verified from
 the query-string credential scope, signed headers, expiration, and
 `X-Amz-Security-Token` when present; unsigned payloads use
-`UNSIGNED-PAYLOAD` and do not require reading the upload body. The signature
-bound to the raw wire path cannot be replayed against another path.
+`UNSIGNED-PAYLOAD` and do not require reading the upload body. Both SigV4 and
+SigV4a presigned URLs are supported. The signature bound to the raw wire path
+cannot be replayed against another path.
 
 S3 browser POST uploads (`multipart/form-data`) carry their credentials in
 form fields. When signature validation is enabled, the S3 codec streams the
@@ -282,8 +296,9 @@ in policy conditions (excluding `file`, `policy`, the `x-amz-*` signing
 fields, and `x-ignore-*` fields), and malformed or incomplete policies fail
 closed. Forms carrying policy or signing fields without a complete valid SigV4
 POST are refused rather than treated as anonymous; unsupported SigV2/SigV4a
-signing fields are refused. An unsigned form with no signing fields passes
-through to authorization. `${filename}` is expanded to the uploaded file's
+signing fields are refused (S3 browser POST is SigV4-only, so SigV4a POST
+fields return the policy `AccessDenied` unsupported-signing-algorithm error).
+An unsigned form with no signing fields passes through to authorization. `${filename}` is expanded to the uploaded file's
 basename, duplicate form fields are comma-joined, the file part must be single
 and last, and standard form fields (`acl`, tagging, cache/response headers,
 storage class, website redirect, metadata, SSE, and object-lock fields) are
@@ -323,6 +338,12 @@ buffered XML-body request, without buffering the whole object:
   `io.ErrUnexpectedEOF`/short Content-Length reads) or a decoded length
   mismatch returns `IncompleteBody`, a bad chunk/trailer signature returns
   `SignatureDoesNotMatch`, and a bad trailing checksum returns `BadDigest`.
+- `STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD` /
+  `STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER` are recognized as
+  unsupported SigV4a streaming markers, not accepted signed payload sentinels;
+  SigV4a per-chunk ECDSA verification is deferred, so header, presigned, and
+  streaming requests carrying them are refused with a protocol-correct
+  incomplete signature error rather than accepted unverified.
 
 Chunks are streamed as they are decoded; only a fixed-size read buffer and
 per-chunk/trailer checksum state are retained. Anonymous/public requests pass
@@ -624,7 +645,7 @@ immediately, and lookup/parse errors fail closed.
 
 The configuration flags, pre-dispatch raw-request authorizer hook, startup
 banner, credential resolver (IAM access keys, persisted STS sessions, and the
-`test` root stand-in), SigV4 header/query verification, STS session persistence
+`test` root stand-in), SigV4/SigV4a header/query verification, STS session persistence
 (memory snapshots and PostgreSQL), and full S3 signature verification
 (header, presigned URL, presigned POST, ordinary streaming PUT payload
 integrity, and `aws-chunked` chunk/trailer verification) are implemented.
@@ -766,10 +787,12 @@ decode; S3 browser POST credentials carried in multipart form fields can only
 be read after the S3 codec parses the form, so that request shape is
 authenticated immediately after decode. An `Authorization` header or presigned
 query on a multipart POST still takes precedence and is handled before the
-form fields. Malformed or incomplete credential headers, unsupported SigV4a,
-mixed header+presign requests, and S3 POST forms carrying signing/policy fields
-without a complete SigV4 credential are refused rather than treated as
-anonymous.
+form fields. Malformed or incomplete credential headers, unknown `AWS4-*`
+algorithms, mixed header+presign requests, and S3 POST forms carrying
+signing/policy fields without a complete SigV4 credential are refused rather
+than treated as anonymous. SigV4a header and presigned-query credentials are
+resolved like SigV4 credentials (region-set scope validation is enforced when
+signature validation is enabled).
 
 After decode the request is resolved to its IAM actions/resources and evaluated
 against the caller's identity-based policies (user/role/group inline and
@@ -1412,8 +1435,9 @@ enforcement:
   guardrails. Resource tag lookups and fields documented as gaps fail closed
   for positive conditions; do not assume tag-based controls work for services
   listed as gaps.
-- SigV4a (`AWS4-ECDSA-P256-SHA256`) is refused as unsupported; only SigV4
-  HMAC-SHA256 header, presigned query and S3 POST/streaming forms are verified.
+- SigV4a (`AWS4-ECDSA-P256-SHA256`) header and presigned-query verification is
+  implemented; SigV4a per-chunk `aws-chunked` streaming verification and S3
+  browser POST SigV4a are refused as unsupported forms.
 
 ## Testing and coverage commands
 
@@ -1460,8 +1484,11 @@ not be read as covering them:
   divergence report is generated; the local acceptance suite and static
   coverage matrix above are the conformance evidence, and real AWS
   documentation and SDK wire behavior remain the authority.
-- **SigV4a is unsupported and refused explicitly.** No ECDSA signature
-  verification is implemented.
+- **SigV4a streaming and browser POST are not implemented.** SigV4a header and
+  presigned-query requests are verified, but ECDSA-signed `aws-chunked`
+  per-chunk/trailer signatures and S3 browser POST SigV4a forms are refused
+  with protocol-correct errors; `STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD*`
+  payload markers are not accepted as valid sentinels.
 - **Service-specific data-plane authorization is out of scope:** RDS IAM
   database authentication proxies/tokens, API Gateway `execute-api`/AppSync
   JWT/OIDC/SAML data-plane authorizers, IoT MQTT auth, and similar

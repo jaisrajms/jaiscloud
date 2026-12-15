@@ -3,12 +3,16 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -454,6 +458,216 @@ func signRawHeaderRequest(t *testing.T, req *http.Request, payloadHash, accessKe
 	sig := hex.EncodeToString(auth.HMACSHA256(auth.DeriveSigningKey(secretKey, scope.Date, scope.Region, scope.Service), []byte(toSign)))
 	req.Header.Set("Authorization", auth.AlgorithmSigV4+" Credential="+accessKey+"/"+scope.CredentialScopeString()+
 		", SignedHeaders="+signedHeaders+", Signature="+sig)
+}
+
+func signRawSigV4aHeaderRequest(t *testing.T, req *http.Request, payloadHash, accessKey, secretKey, regionSet, service string, signedAt time.Time) {
+	t.Helper()
+	amzDate := signedAt.UTC().Format("20060102T150405Z")
+	req.Header.Set("X-Amz-Date", amzDate)
+	req.Header.Set("X-Amz-Region-Set", regionSet)
+	headers := map[string]string{
+		"host":             req.Host,
+		"x-amz-date":       amzDate,
+		"x-amz-region-set": regionSet,
+	}
+	for k, vs := range req.Header {
+		lower := strings.ToLower(k)
+		if strings.HasPrefix(lower, "x-amz-") || lower == "content-type" {
+			v := ""
+			if len(vs) > 0 {
+				v = vs[0]
+			}
+			headers[lower] = v
+		}
+	}
+	names := make([]string, 0, len(headers))
+	for k := range headers {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	signedHeaders := strings.Join(names, ";")
+	canonicalHeaders := auth.CanonicalHeaders(signedHeaders, func(name string) string { return headers[name] })
+	rawPath := req.URL.EscapedPath()
+	if rawPath == "" {
+		rawPath = "/"
+	}
+	scope := auth.SigV4aCredentialScope{AccessKeyID: accessKey, Date: amzDate[:8], Service: service}
+	canonical := req.Method + "\n" + auth.CanonicalURI(service, rawPath) + "\n" +
+		auth.CanonicalQueryString(req.URL.RawQuery, false) + "\n" + canonicalHeaders + "\n" +
+		signedHeaders + "\n" + payloadHash
+	toSign := auth.AlgorithmSigV4a + "\n" + amzDate + "\n" + scope.CredentialScopeString() + "\n" + auth.SHA256Hex([]byte(canonical))
+	key, err := auth.DeriveSigV4aPrivateKey(accessKey, secretKey)
+	if err != nil {
+		t.Fatalf("derive sigv4a key: %v", err)
+	}
+	digest := sha256.Sum256([]byte(toSign))
+	sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatalf("sign sigv4a: %v", err)
+	}
+	req.Header.Set("Authorization", auth.AlgorithmSigV4a+" Credential="+accessKey+"/"+scope.CredentialScopeString()+
+		", SignedHeaders="+signedHeaders+", Signature="+hex.EncodeToString(sig))
+}
+
+func TestAWSSigV4aHeaderVerificationAndErrorEnvelopes(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	srv, _ := newSigV4ServerAt(t, store.NewMemoryResourceStore(), stsprovider.NewMemorySessionStore(), now)
+	bodyBytes := []byte("{}")
+
+	newSQSReq := func(secretKey string) *http.Request {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/", bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/x-amz-json-1.0")
+		req.Header.Set("X-Amz-Target", "AmazonSQS.ListQueues")
+		signRawSigV4aHeaderRequest(t, req, auth.SHA256Hex(bodyBytes), "test", secretKey, "us-east-1", "sqs", now)
+		return req
+	}
+
+	resp, err := http.DefaultClient.Do(newSQSReq("test"))
+	if err != nil {
+		t.Fatalf("valid sigv4a request: %v", err)
+	}
+	respBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid sigv4a status=%d body=%s", resp.StatusCode, respBody)
+	}
+
+	resp, err = http.DefaultClient.Do(newSQSReq("wrong"))
+	if err != nil {
+		t.Fatalf("wrong-secret sigv4a request: %v", err)
+	}
+	respBody, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !bytes.Contains(respBody, []byte("InvalidSignatureException")) {
+		t.Fatalf("wrong-secret sigv4a status=%d body=%s", resp.StatusCode, respBody)
+	}
+
+	missingRegion := newSQSReq("test")
+	missingRegion.Header.Del("X-Amz-Region-Set")
+	resp, err = http.DefaultClient.Do(missingRegion)
+	if err != nil {
+		t.Fatalf("missing-region sigv4a request: %v", err)
+	}
+	respBody, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(respBody, []byte("IncompleteSignatureException")) {
+		t.Fatalf("missing region status=%d body=%s", resp.StatusCode, respBody)
+	}
+
+	unknownAlg, _ := http.NewRequest(http.MethodPost, srv.URL+"/", bytes.NewReader(bodyBytes))
+	unknownAlg.Header.Set("Content-Type", "application/x-amz-json-1.0")
+	unknownAlg.Header.Set("X-Amz-Target", "AmazonSQS.ListQueues")
+	unknownAlg.Header.Set("Authorization", "AWS4-ECDSA-P384-SHA384 Credential=test/20261214/sqs/aws4_request, SignedHeaders=host, Signature=abc")
+	resp, err = http.DefaultClient.Do(unknownAlg)
+	if err != nil {
+		t.Fatalf("unknown-alg request: %v", err)
+	}
+	respBody, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(respBody, []byte("IncompleteSignatureException")) {
+		t.Fatalf("unknown algorithm status=%d body=%s", resp.StatusCode, respBody)
+	}
+
+	// S3 protocol envelopes: wrong signature and malformed DER are both
+	// 403 SignatureDoesNotMatch XML errors.
+	s3Req, _ := http.NewRequest(http.MethodGet, srv.URL+"/bucket/key", nil)
+	signRawSigV4aHeaderRequest(t, s3Req, auth.SHA256Hex(nil), "test", "wrong", "us-east-1", "s3", now)
+	resp, err = http.DefaultClient.Do(s3Req)
+	if err != nil {
+		t.Fatalf("s3 wrong-secret request: %v", err)
+	}
+	respBody, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !bytes.Contains(respBody, []byte("SignatureDoesNotMatch")) {
+		t.Fatalf("s3 wrong-secret status=%d body=%s", resp.StatusCode, respBody)
+	}
+
+	s3BadDER, _ := http.NewRequest(http.MethodGet, srv.URL+"/bucket/key", nil)
+	signRawSigV4aHeaderRequest(t, s3BadDER, auth.SHA256Hex(nil), "test", "test", "us-east-1", "s3", now)
+	authHeader := s3BadDER.Header.Get("Authorization")
+	s3BadDER.Header.Set("Authorization", authHeader[:strings.LastIndex(authHeader, "Signature=")+len("Signature=")]+"deadbeef")
+	resp, err = http.DefaultClient.Do(s3BadDER)
+	if err != nil {
+		t.Fatalf("s3 malformed-DER request: %v", err)
+	}
+	respBody, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !bytes.Contains(respBody, []byte("SignatureDoesNotMatch")) {
+		t.Fatalf("s3 malformed DER status=%d body=%s", resp.StatusCode, respBody)
+	}
+}
+
+func TestAWSSigV4aStreamingSentinelRefused(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	srv, _ := newSigV4ServerAt(t, store.NewMemoryResourceStore(), stsprovider.NewMemorySessionStore(), now)
+	for _, sentinel := range []string{
+		auth.StreamingPayloadSigV4aSigned,
+		auth.StreamingPayloadSigV4aSignedTrailer,
+	} {
+		t.Run("header "+sentinel, func(t *testing.T) {
+			body := "0\r\n\r\n"
+			req, _ := http.NewRequest(http.MethodPut, srv.URL+"/bucket/key", strings.NewReader(body))
+			req.Header.Set("Content-Encoding", "aws-chunked")
+			req.Header.Set("X-Amz-Content-Sha256", sentinel)
+			signRawSigV4aHeaderRequest(t, req, sentinel, "test", "test", "us-east-1", "s3", now)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			respBody, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(respBody, []byte("IncompleteSignature")) {
+				t.Fatalf("status=%d body=%s, want S3 IncompleteSignature 400", resp.StatusCode, respBody)
+			}
+		})
+
+		t.Run("presigned "+sentinel, func(t *testing.T) {
+			u, err := url.Parse(srv.URL + "/bucket/key")
+			if err != nil {
+				t.Fatalf("parse server url: %v", err)
+			}
+			amzDate := now.Format("20060102T150405Z")
+			scope := auth.SigV4aCredentialScope{AccessKeyID: "test", Date: amzDate[:8], Service: "s3"}
+			q := url.Values{}
+			q.Set("X-Amz-Algorithm", auth.AlgorithmSigV4a)
+			q.Set("X-Amz-Credential", "test/"+scope.CredentialScopeString())
+			q.Set("X-Amz-Date", amzDate)
+			q.Set("X-Amz-Expires", "60")
+			q.Set("X-Amz-Region-Set", "us-east-1")
+			q.Set("X-Amz-SignedHeaders", "host;x-amz-content-sha256")
+			rawQuery := q.Encode()
+			canonical := "GET\n/bucket/key\n" + auth.CanonicalQueryString(rawQuery, true) + "\n" +
+				auth.CanonicalHeaders("host;x-amz-content-sha256", func(name string) string {
+					if name == "host" {
+						return u.Host
+					}
+					return sentinel
+				}) + "\nhost;x-amz-content-sha256\n" + sentinel
+			toSign := auth.AlgorithmSigV4a + "\n" + amzDate + "\n" + scope.CredentialScopeString() + "\n" +
+				auth.SHA256Hex([]byte(canonical))
+			key, err := auth.DeriveSigV4aPrivateKey("test", "test")
+			if err != nil {
+				t.Fatalf("derive key: %v", err)
+			}
+			digest := sha256.Sum256([]byte(toSign))
+			sig, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+			if err != nil {
+				t.Fatalf("sign: %v", err)
+			}
+			u.RawQuery = rawQuery + "&X-Amz-Signature=" + hex.EncodeToString(sig)
+			req, _ := http.NewRequest(http.MethodGet, u.String(), nil)
+			req.Header.Set("X-Amz-Content-Sha256", sentinel)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("presigned request: %v", err)
+			}
+			respBody, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || !bytes.Contains(respBody, []byte("IncompleteSignature")) {
+				t.Fatalf("status=%d body=%s, want S3 IncompleteSignature 400", resp.StatusCode, respBody)
+			}
+		})
+	}
 }
 
 func TestAWSSigV4SDKv2S3PutObject(t *testing.T) {

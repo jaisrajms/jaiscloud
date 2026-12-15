@@ -30,16 +30,15 @@ func DetectService(r *http.Request, body []byte) (service string, source Detecti
 		}
 	}
 
-	// Priority 2: SigV4 Authorization scope — covers all signed services.
+	// Priority 2: SigV4/SigV4a Authorization scope — covers all signed services.
 	if auth := r.Header.Get("Authorization"); auth != "" {
 		if svc := extractSigV4Service(auth); svc != "" && knownServices[svc] {
 			return svc, SourceSigV4
 		}
 	}
 
-	// Priority 2.5: Presigned URL - X-Amz-Credential query param with SigV4
-	// scope. SigV4a credentials have four parts; recognize them only so the
-	// authentication layer can refuse them explicitly.
+	// Priority 2.5: Presigned URL - X-Amz-Credential query param with
+	// SigV4/SigV4a scope. SigV4a credentials have four parts.
 	if cred := r.URL.Query().Get("X-Amz-Credential"); cred != "" {
 		if c, ok := ParseSigV4Credential("Credential=" + cred); ok && knownServices[c.Service] {
 			return c.Service, SourceSigV4
@@ -141,16 +140,17 @@ func ParseSigV4Credential(value string) (SigV4Cred, bool) {
 	}, true
 }
 
-// extractSigV4Service parses the service name from an AWS SigV4 Authorization
-// header, including a SigV4a header so it can be refused by name later.
+// extractSigV4Service parses the service name from an AWS SigV4 or SigV4a
+// Authorization header.
 func extractSigV4Service(auth string) string {
-	if c, ok := ParseSigV4Credential(auth); ok {
+	trimmed := strings.TrimSpace(auth)
+	if c, ok := ParseSigV4Credential(trimmed); ok {
 		return c.Service
 	}
-	if strings.HasPrefix(strings.TrimSpace(auth), "AWS4-ECDSA-P256-SHA256") {
+	if strings.HasPrefix(strings.ToUpper(trimmed), "AWS4-ECDSA-P256-SHA256") {
 		const marker = "Credential="
-		if idx := strings.Index(auth, marker); idx >= 0 {
-			cred := auth[idx+len(marker):]
+		if idx := strings.Index(trimmed, marker); idx >= 0 {
+			cred := trimmed[idx+len(marker):]
 			if end := strings.IndexByte(cred, ','); end >= 0 {
 				cred = cred[:end]
 			}

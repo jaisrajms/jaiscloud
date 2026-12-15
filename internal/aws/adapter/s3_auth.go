@@ -122,6 +122,9 @@ func (a *AWSAdapter) verifyS3ChunkedRequest(r *http.Request, body []byte, nr *mo
 		return nil
 	}
 	declared := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256"))
+	if auth.IsSigV4aStreamingPayloadSentinel(declared) {
+		return a.s3AuthError(r, unsupportedSigV4aStreamingAuthError())
+	}
 	hasAuthHeader := strings.TrimSpace(r.Header.Get("Authorization")) != ""
 	signed := hasAuthHeader || isSigV4PresignRequest(r)
 
@@ -183,6 +186,9 @@ func (a *AWSAdapter) verifyS3ChunkedRequest(r *http.Request, body []byte, nr *mo
 		}
 		setS3DecodedParams(nr, decoded)
 		return nil
+	}
+	if auth.IsSigV4aStreamingPayloadSentinel(declared) {
+		return a.s3AuthError(r, unsupportedSigV4aStreamingAuthError())
 	}
 	if strings.HasPrefix(strings.ToUpper(declared), "STREAMING-") {
 		return a.s3AuthError(r, &auth.Error{
@@ -271,6 +277,9 @@ func readS3ChunkedBytes(body []byte, sess *auth.S3StreamingSession) ([]byte, *au
 // the framing. It returns the decoded payload for the codec.
 func (a *AWSAdapter) verifyS3BufferedChunked(r *http.Request, body []byte) ([]byte, *auth.Credential, *auth.Error) {
 	declared := strings.TrimSpace(r.Header.Get("X-Amz-Content-Sha256"))
+	if auth.IsSigV4aStreamingPayloadSentinel(declared) {
+		return nil, nil, unsupportedSigV4aStreamingAuthError()
+	}
 	hasAuthHeader := strings.TrimSpace(r.Header.Get("Authorization")) != ""
 	signed := hasAuthHeader || isSigV4PresignRequest(r)
 
@@ -351,6 +360,14 @@ func streamingSessionKind(marker string) (string, bool) {
 		return marker, true
 	}
 	return "", false
+}
+
+func unsupportedSigV4aStreamingAuthError() *auth.Error {
+	return &auth.Error{
+		Kind:    auth.KindIncomplete,
+		Message: "AWS SigV4a aws-chunked streaming uploads are not supported.",
+		Reason:  "unsupported_sigv4a_streaming",
+	}
 }
 
 func attachVerifiedCredential(r *http.Request, nr *model.NormalizedRequest, cred *auth.Credential) {
