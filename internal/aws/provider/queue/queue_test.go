@@ -565,6 +565,47 @@ func TestCreateQueue_ReturnsRequestHost(t *testing.T) {
 	}
 }
 
+func TestQueueURLsHonorXForwardedProto(t *testing.T) {
+	p, _, _ := setup(t)
+	create := nr(map[string]any{"QueueName": testQueueName})
+	create.Raw = httptest.NewRequest("GET", "/", nil)
+	create.Raw.Host = "sqs.us-west-2.amazonaws.com"
+	create.Raw.Header.Set("X-Forwarded-Proto", "https")
+	resp, err := p.Routes()["Queue.CreateQueue"](context.Background(), create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "https://sqs.us-west-2.amazonaws.com/000000000000/test-queue"
+	if got := resp.Data["QueueUrl"]; got != want {
+		t.Fatalf("CreateQueue QueueUrl = %v, want %s", got, want)
+	}
+
+	get := nr(map[string]any{"QueueName": testQueueName})
+	get.Raw = httptest.NewRequest("GET", "/", nil)
+	get.Raw.Host = "sqs.us-west-2.amazonaws.com"
+	get.Raw.Header.Set("X-Forwarded-Proto", "https")
+	resp, err = p.Routes()["Queue.GetQueueUrl"](context.Background(), get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Data["QueueUrl"]; got != want {
+		t.Fatalf("GetQueueUrl QueueUrl = %v, want %s", got, want)
+	}
+
+	list := nr(map[string]any{})
+	list.Raw = httptest.NewRequest("GET", "/", nil)
+	list.Raw.Host = "sqs.us-west-2.amazonaws.com"
+	list.Raw.Header.Set("X-Forwarded-Proto", "https")
+	resp, err = p.Routes()["Queue.ListQueues"](context.Background(), list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls := resp.Data["QueueUrls"].([]string)
+	if len(urls) != 1 || urls[0] != want {
+		t.Fatalf("ListQueues = %v, want [%s]", urls, want)
+	}
+}
+
 func TestCreateQueue_PolicyReadBack(t *testing.T) {
 	p, _, _ := setup(t)
 	policy := `{"Version":"2012-10-17","Statement":[]}`
