@@ -516,3 +516,127 @@ func TestKMSResourceTagsLookup(t *testing.T) {
 		t.Fatalf("missing kms tags = %v, %v", missing, err)
 	}
 }
+
+func TestKMSGrantPoliciesSharedEvaluation(t *testing.T) {
+	p := newReviewKeyProvider(t)
+	ctx := context.Background()
+	keyID, keyARN := createReviewKey(t, p, "")
+	alice := policy.PrincipalContext{
+		Type: policy.PrincipalTypeUser, AccountID: "123456789012",
+		ARN: "arn:aws:iam::123456789012:user/alice",
+	}
+	bob := policy.PrincipalContext{
+		Type: policy.PrincipalTypeUser, AccountID: "123456789012",
+		ARN: "arn:aws:iam::123456789012:user/bob",
+	}
+	objARN := "arn:aws:s3:::bucket/key"
+	createGrant := func(params map[string]any) (string, string) {
+		t.Helper()
+		base := map[string]any{"KeyId": keyID, "GranteePrincipal": alice.ARN, "Operations": []any{"GenerateDataKey", "Decrypt"}}
+		for k, v := range params {
+			base[k] = v
+		}
+		resp, err := p.CreateGrant(ctx, kmsTestNR(base))
+		if err != nil {
+			t.Fatalf("CreateGrant: %v", err)
+		}
+		return resp.Data["GrantId"].(string), resp.Data["GrantToken"].(string)
+	}
+	evaluate := func(req policy.Request, pols []policy.Policy) policy.Decision {
+		if req.ResourceOwnerAccount == "" {
+			req.ResourceOwnerAccount = "123456789012"
+		}
+		req.RequireResourceAllow = true
+		return (&policy.Evaluator{}).Evaluate(policy.EvaluationInput{Request: req, ResourcePolicies: pols})
+	}
+
+	// Equals constraint matches only the exact effective S3 encryption context;
+	// an unrelated context pair does not satisfy it.
+	grantID, grantToken := createGrant(map[string]any{
+		"RetiringPrincipal": bob.ARN,
+		"Constraints": map[string]any{
+			"EncryptionContextEquals": map[string]any{"aws:s3:arn": objARN},
+		},
+	})
+	exact := map[string]any{"EncryptionContext": map[string]any{"aws:s3:arn": objARN}}
+	pols, err := p.KMSGrantPolicies(ctx, keyARN, "kms:GenerateDataKey", exact)
+	if err != nil || len(pols) != 1 || !strings.HasPrefix(pols[0].Identity.Name, "Grant:") {
+		t.Fatalf("KMSGrantPolicies exact = %+v, %v", pols, err)
+	}
+	// The grant grants the grantee directly (no identity policy required).
+	if dec := evaluate(policy.Request{
+		Action: "kms:GenerateDataKey", Resource: keyARN, Principal: alice,
+		Params: exact,
+	}, pols); !dec.Allowed {
+		t.Fatalf("direct grant should allow alice: %+v", dec)
+	}
+	// Another principal is not authorized by a grant to alice, and the
+	// retiring principal is not a use-grantee for GenerateDataKey.
+	if dec := evaluate(policy.Request{
+		Action: "kms:GenerateDataKey", Resource: keyARN, Principal: bob,
+		Params: exact,
+	}, pols); dec.Allowed || dec.EvalDecision != "implicitDeny" {
+		t.Fatalf("wrong grantee should be implicitly denied: %+v", dec)
+	}
+	for _, mismatch := range []map[string]any{
+		{"EncryptionContext": map[string]any{"aws:s3:arn": objARN, "tenant": "blue"}},
+		{"EncryptionContext": map[string]any{"aws:s3:arn": "arn:aws:s3:::bucket/other"}},
+		{"EncryptionContext": map[string]any{"tenant": "blue"}},
+	} {
+		pols, err = p.KMSGrantPolicies(ctx, keyARN, "kms:GenerateDataKey", mismatch)
+		if err != nil || len(pols) != 0 {
+			t.Fatalf("equals mismatch %v = %+v, %v", mismatch, pols, err)
+		}
+	}
+	// Operation mismatch: the grant has GenerateDataKey/Decrypt, not Encrypt.
+	if pols, err = p.KMSGrantPolicies(ctx, keyARN, "kms:Encrypt", exact); err != nil || len(pols) != 0 {
+		t.Fatalf("operation mismatch = %+v, %v", pols, err)
+	}
+
+	// RetiringPrincipal can retire the grant (when GrantId/token is supplied),
+	// but other principals cannot.
+	retireReq := policy.Request{
+		Action: "kms:RetireGrant", Resource: keyARN, Principal: bob,
+		Params: map[string]any{"GrantId": grantID, "GrantToken": grantToken},
+	}
+	pols, err = p.PoliciesFor(ctx, retireReq)
+	if err != nil {
+		t.Fatalf("PoliciesFor RetireGrant: %v", err)
+	}
+	if dec := evaluate(retireReq, pols); !dec.Allowed {
+		t.Fatalf("retiring principal should retire grant: %+v", dec)
+	}
+	other := policy.PrincipalContext{
+		Type: policy.PrincipalTypeUser, AccountID: "123456789012",
+		ARN: "arn:aws:iam::123456789012:user/carol",
+	}
+	retireReq.Principal = other
+	if dec := evaluate(retireReq, pols); dec.Allowed {
+		t.Fatalf("unrelated principal must not retire grant: %+v", dec)
+	}
+	// Retiring through the provider removes the grant from future evaluation.
+	if _, err := p.RetireGrant(ctx, kmsTestNR(map[string]any{"GrantId": grantID})); err != nil {
+		t.Fatalf("RetireGrant: %v", err)
+	}
+	if pols, err = p.KMSGrantPolicies(ctx, keyARN, "kms:GenerateDataKey", exact); err != nil || len(pols) != 0 {
+		t.Fatalf("retired grant still returned: %+v, %v", pols, err)
+	}
+
+	// Subset constraint matches when the extra encryption context contains the
+	// constrained pairs and fails when a constrained pair differs.
+	createGrant(map[string]any{
+		"Operations": []any{"Decrypt"},
+		"Constraints": map[string]any{
+			"EncryptionContextSubset": map[string]any{"aws:s3:arn": objARN, "tenant": "blue"},
+		},
+	})
+	subsetParams := map[string]any{"EncryptionContext": map[string]any{"aws:s3:arn": objARN, "tenant": "blue", "extra": "yes"}}
+	if pols, err = p.KMSGrantPolicies(ctx, keyARN, "kms:Decrypt", subsetParams); err != nil || len(pols) != 1 {
+		t.Fatalf("subset match = %+v, %v", pols, err)
+	}
+	if pols, err = p.KMSGrantPolicies(ctx, keyARN, "kms:Decrypt", map[string]any{
+		"EncryptionContext": map[string]any{"aws:s3:arn": objARN, "tenant": "red"},
+	}); err != nil || len(pols) != 0 {
+		t.Fatalf("subset mismatch = %+v, %v", pols, err)
+	}
+}

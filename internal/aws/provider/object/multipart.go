@@ -30,16 +30,26 @@ func (p *ObjectProvider) CreateMultipartUpload(ctx context.Context, nr *model.No
 	// SSE is chosen when the upload is created, as in real S3: the
 	// CompleteMultipartUpload request carries no SSE selection of its own. The
 	// SSE-C key itself is never stored, only its MD5.
-	enc, kmsKey, ssecMD5, err := p.resolveSSE(ctx, nr, bucket)
+	sse, err := p.resolveSSE(ctx, nr, bucket)
 	if err != nil {
 		return nil, err
 	}
-	uploadMeta[uploadMetaSSE] = enc
-	if kmsKey != "" {
-		uploadMeta[uploadMetaKMSKeyID] = kmsKey
+	uploadMeta[uploadMetaSSE] = sse.Encryption
+	if sse.KMSKeyID != "" {
+		uploadMeta[uploadMetaKMSKeyID] = sse.KMSKeyID
 	}
-	if ssecMD5 != "" {
-		uploadMeta[uploadMetaSSECKeyMD5] = ssecMD5
+	if sse.SSECKeyMD5 != "" {
+		uploadMeta[uploadMetaSSECKeyMD5] = sse.SSECKeyMD5
+	}
+	if sse.BucketKeyEnabled {
+		uploadMeta[uploadMetaBucketKeyEnabled] = true
+	}
+	if len(sse.EncryptionContext) > 0 {
+		ctxCopy := make(map[string]string, len(sse.EncryptionContext))
+		for k, v := range sse.EncryptionContext {
+			ctxCopy[k] = v
+		}
+		uploadMeta[uploadMetaEncryptionContext] = ctxCopy
 	}
 	if err := p.meta.InitMultipart(ctx, bucket, key, uploadID, uploadMeta); err != nil {
 		return nil, err
@@ -49,24 +59,25 @@ func (p *ObjectProvider) CreateMultipartUpload(ctx context.Context, nr *model.No
 		"Key":      key,
 		"UploadId": uploadID,
 	}
-	sseResponseData(respData, enc, kmsKey, ssecMD5)
+	sseResponseData(respData, sse.Encryption, sse.KMSKeyID, sse.SSECKeyMD5, sse.BucketKeyEnabled)
 	return provider.OK(respData), nil
 }
 
-// Upload-meta keys recording the SSE selection of a multipart upload.
-const (
-	uploadMetaSSE        = "sse-algorithm"
-	uploadMetaKMSKeyID   = "sse-kms-key-id"
-	uploadMetaSSECKeyMD5 = "ssec-key-md5"
-)
-
-// uploadSSE returns the SSE selection recorded by CreateMultipartUpload. ok is
-// false for an upload created before the selection was recorded.
-func uploadSSE(uploadMeta map[string]any) (enc, kmsKey, ssecMD5 string, ok bool) {
-	enc, ok = uploadMeta[uploadMetaSSE].(string)
-	kmsKey, _ = uploadMeta[uploadMetaKMSKeyID].(string)
-	ssecMD5, _ = uploadMeta[uploadMetaSSECKeyMD5].(string)
-	return enc, kmsKey, ssecMD5, ok
+// uploadSSE returns the SSE selection recorded by CreateMultipartUpload.
+// Recorded is false for an upload created before the selection was recorded.
+func uploadSSE(uploadMeta map[string]any) sseResolved {
+	enc, ok := uploadMeta[uploadMetaSSE].(string)
+	kmsKey, _ := uploadMeta[uploadMetaKMSKeyID].(string)
+	ssecMD5, _ := uploadMeta[uploadMetaSSECKeyMD5].(string)
+	bucketKey, _ := uploadMeta[uploadMetaBucketKeyEnabled].(bool)
+	return sseResolved{
+		Encryption:        enc,
+		KMSKeyID:          kmsKey,
+		SSECKeyMD5:        ssecMD5,
+		BucketKeyEnabled:  bucketKey,
+		EncryptionContext: uploadEncryptionContext(uploadMeta),
+		Recorded:          ok,
+	}
 }
 
 func (p *ObjectProvider) UploadPart(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -81,8 +92,8 @@ func (p *ObjectProvider) UploadPart(ctx context.Context, nr *model.NormalizedReq
 
 	// An SSE-C upload needs the same customer key on every part.
 	if _, _, uploadMeta, err := p.meta.GetMultipartMeta(ctx, uploadID); err == nil {
-		if _, _, ssecMD5, _ := uploadSSE(uploadMeta); ssecMD5 != "" {
-			if err := checkSSECKey(nr, objectstore.ObjectMeta{SSECKeyMD5: ssecMD5}, "_"); err != nil {
+		if sse := uploadSSE(uploadMeta); sse.SSECKeyMD5 != "" {
+			if err := checkSSECKey(nr, objectstore.ObjectMeta{SSECKeyMD5: sse.SSECKeyMD5}, "_"); err != nil {
 				return nil, err
 			}
 		}
@@ -177,15 +188,17 @@ func (p *ObjectProvider) CompleteMultipartUpload(ctx context.Context, nr *model.
 
 	ct, userMeta := extractUploadMeta(uploadMeta)
 	// P2-1: SSE for completed multipart, as selected at CreateMultipartUpload.
-	enc, kmsKey, ssecMD5, recorded := uploadSSE(uploadMeta)
-	if !recorded {
-		enc, kmsKey, ssecMD5, _ = p.resolveSSE(ctx, nr, bucket)
+	sse := uploadSSE(uploadMeta)
+	if !sse.Recorded {
+		sse, _ = p.resolveSSE(ctx, nr, bucket)
 	}
 	finalMeta := objectstore.ObjectMeta{
 		Key: key, ETag: multipartETag, CRC32: crc32Val, Size: totalSize,
-		ContentType: ct, Metadata: userMeta, LastModified: clock.Now(),
-		StorageClass: "STANDARD", Encryption: enc, KMSKeyID: kmsKey, SSECKeyMD5: ssecMD5,
+		ContentType: ct, Metadata: cloneMetadataMap(userMeta), LastModified: clock.Now(),
+		StorageClass: "STANDARD", Encryption: sse.Encryption, KMSKeyID: sse.KMSKeyID, SSECKeyMD5: sse.SSECKeyMD5,
 	}
+	setS3BucketKeyEnabledMeta(&finalMeta, sse.BucketKeyEnabled)
+	setS3EncryptionContextMeta(&finalMeta, sse.EncryptionContext)
 	if err := p.meta.PutObjectMeta(ctx, bucket, key, finalMeta); err != nil {
 		slog.Warn("CompleteMultipartUpload: failed to put object meta", "bucket", bucket, "key", key, "err", err)
 	}
@@ -204,7 +217,7 @@ func (p *ObjectProvider) CompleteMultipartUpload(ctx context.Context, nr *model.
 		"Key":      key,
 		"ETag":     multipartETag,
 	}
-	sseResponseData(respData, enc, kmsKey, ssecMD5)
+	sseResponseData(respData, sse.Encryption, sse.KMSKeyID, sse.SSECKeyMD5, sse.BucketKeyEnabled)
 	return provider.OK(respData), nil
 }
 

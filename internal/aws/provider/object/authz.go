@@ -11,6 +11,7 @@ import (
 
 	"jaiscloud/internal/aws/authz"
 	authzpolicy "jaiscloud/internal/aws/authz/policy"
+	objectstore "jaiscloud/internal/aws/store/object"
 )
 
 // s3BucketFromResource extracts the bucket and key from an S3 bucket/object
@@ -600,90 +601,118 @@ func isS3KMSAlgorithm(algo string) bool {
 	return lower == "aws:kms" || strings.HasPrefix(lower, "aws:kms:")
 }
 
-func (p *ObjectProvider) s3WriteKMSKey(ctx context.Context, req authz.Request, bucket string) string {
+func s3RequestBoolValue(req authz.Request, header string, paramAliases ...string) (bool, bool) {
+	raw := s3RequestValue(req, header, paramAliases...)
+	if raw == "" {
+		return false, false
+	}
+	return strings.EqualFold(strings.TrimSpace(raw), "true"), true
+}
+
+func s3RequestKMSEncryptionContext(req authz.Request) map[string]string {
+	encCtx, ok := authz.ParseS3KMSEncryptionContext(s3RequestValue(req, "x-amz-server-side-encryption-context", "_server_side_encryption_context"))
+	if !ok {
+		return nil
+	}
+	return encCtx
+}
+
+func (p *ObjectProvider) s3WriteKMSKey(ctx context.Context, req authz.Request, bucket string) (keyRef string, bucketKey bool, encCtx map[string]string) {
 	sseAlgo := s3RequestValue(req, "x-amz-server-side-encryption", "_server_side_encryption")
-	keyRef := s3RequestValue(req, "x-amz-server-side-encryption-aws-kms-key-id", "_server_side_encryption_aws_kms_key_id")
+	keyRef = s3RequestValue(req, "x-amz-server-side-encryption-aws-kms-key-id", "_server_side_encryption_aws_kms_key_id")
 	ssecAlgo := s3RequestValue(req, "x-amz-server-side-encryption-customer-algorithm", "_server_side_encryption_customer_algorithm")
 	// SSE-C replaces server-side KMS encryption (and combining SSE-C with
 	// x-amz-server-side-encryption is an InvalidArgument error); it never
 	// requires kms:GenerateDataKey.
 	if ssecAlgo != "" {
-		return ""
+		return "", false, nil
 	}
+	var ruleKey string
+	hasRuleKMS := false
+	bucketKeyDefault := false
+	// A key-id-only header is ignored by resolveSSE when
+	// x-amz-server-side-encryption is absent; the bucket default encryption
+	// rule applies instead. BucketKeyEnabled is likewise inherited from the
+	// bucket default unless the request header explicitly overrides it.
+	if meta, err := p.meta.GetBucket(ctx, bucket); err == nil {
+		if rule, ok := meta["encryption_rule"].(map[string]any); ok {
+			if algorithm, _ := rule["Algorithm"].(string); isS3KMSAlgorithm(algorithm) {
+				hasRuleKMS = true
+				ruleKey, _ = rule["KMSKeyID"].(string)
+				if ruleKey == "" {
+					ruleKey = "alias/aws/s3"
+				}
+				bucketKeyDefault = bucketDefaultBucketKeyEnabled(meta)
+			}
+		}
+	}
+	reqBucketKey, hasReqBucketKey := s3RequestBoolValue(req, "x-amz-server-side-encryption-bucket-key-enabled", "_server_side_encryption_bucket_key_enabled")
+	effectiveBucketKey := bucketKeyDefault
+	if hasReqBucketKey {
+		effectiveBucketKey = reqBucketKey
+	}
+	encCtx = s3RequestKMSEncryptionContext(req)
 	if sseAlgo != "" {
 		if !isS3KMSAlgorithm(sseAlgo) {
-			return ""
+			return "", false, nil
 		}
 		if keyRef == "" {
 			keyRef = "alias/aws/s3"
 		}
-		return keyRef
+		return keyRef, effectiveBucketKey, encCtx
 	}
-	// A key-id-only header is ignored by resolveSSE when
-	// x-amz-server-side-encryption is absent; the bucket default encryption
-	// rule applies instead.
-	if meta, err := p.meta.GetBucket(ctx, bucket); err == nil {
-		if rule, ok := meta["encryption_rule"].(map[string]any); ok {
-			if algorithm, _ := rule["Algorithm"].(string); isS3KMSAlgorithm(algorithm) {
-				keyRef, _ := rule["KMSKeyID"].(string)
-				if keyRef == "" {
-					keyRef = "alias/aws/s3"
-				}
-				return keyRef
-			}
-		}
+	if hasRuleKMS {
+		return ruleKey, effectiveBucketKey, encCtx
 	}
-	return ""
+	return "", false, nil
 }
 
 // s3ReadObjectMeta resolves the object version served by GetObject/HeadObject
 // and copy sources: a versionId is honored only on a versioned bucket, while an
 // unversioned bucket ignores versionId and serves the current object.
-func (p *ObjectProvider) s3ReadObjectMeta(ctx context.Context, bucket, key, versionID string) (string, string, bool) {
+func (p *ObjectProvider) s3ReadObjectMeta(ctx context.Context, bucket, key, versionID string) (encryption, kmsKeyID string, bucketKey bool, encCtx map[string]string, ok bool) {
 	if p == nil || p.meta == nil || bucket == "" || key == "" {
-		return "", "", false
+		return "", "", false, nil, false
 	}
-	var (
-		encryption string
-		kmsKeyID   string
-	)
+	var m objectstore.ObjectMeta
 	if versionID != "" {
 		status, _ := p.meta.GetBucketVersioning(ctx, bucket)
 		if isVersionedBucket(status) {
-			m, err := p.meta.GetObjectVersion(ctx, bucket, key, versionID)
-			if err != nil || m.IsDeleteMarker {
-				return "", "", false
+			vm, err := p.meta.GetObjectVersion(ctx, bucket, key, versionID)
+			if err != nil || vm.IsDeleteMarker {
+				return "", "", false, nil, false
 			}
-			encryption, kmsKeyID = m.Encryption, m.KMSKeyID
+			m = vm
 		} else {
-			m, marker, err := p.currentObjectMeta(ctx, bucket, key)
+			vm, marker, err := p.currentObjectMeta(ctx, bucket, key)
 			if err != nil || marker {
-				return "", "", false
+				return "", "", false, nil, false
 			}
-			encryption, kmsKeyID = m.Encryption, m.KMSKeyID
+			m = vm
 		}
 	} else {
-		m, marker, err := p.currentObjectMeta(ctx, bucket, key)
+		vm, marker, err := p.currentObjectMeta(ctx, bucket, key)
 		if err != nil || marker {
-			return "", "", false
+			return "", "", false, nil, false
 		}
-		encryption, kmsKeyID = m.Encryption, m.KMSKeyID
+		m = vm
 	}
-	if !isS3KMSAlgorithm(encryption) {
-		return "", "", false
+	if !isS3KMSAlgorithm(m.Encryption) {
+		return "", "", false, nil, false
 	}
+	kmsKeyID = m.KMSKeyID
 	if kmsKeyID == "" {
 		kmsKeyID = "alias/aws/s3"
 	}
-	return kmsKeyID, encryption, true
+	return m.Encryption, kmsKeyID, s3BucketKeyEnabledFromMeta(m), s3EncryptionContextFromMeta(m), true
 }
 
-func (p *ObjectProvider) s3ObjectKMSKey(ctx context.Context, req authz.Request, bucket, key, versionID string) (keyRef, objectARN string) {
-	keyID, _, ok := p.s3ReadObjectMeta(ctx, bucket, key, versionID)
+func (p *ObjectProvider) s3ObjectKMSKey(ctx context.Context, req authz.Request, bucket, key, versionID string) (keyRef, objectARN string, bucketKey bool, encCtx map[string]string) {
+	_, keyID, bucketKey, encCtx, ok := p.s3ReadObjectMeta(ctx, bucket, key, versionID)
 	if !ok {
-		return "", ""
+		return "", "", false, nil
 	}
-	return keyID, s3ObjectARN(req, bucket, key)
+	return keyID, s3ObjectARN(req, bucket, key), bucketKey, encCtx
 }
 
 func s3ParseCopySource(raw string) (bucket, key, versionID string, ok bool) {
@@ -736,29 +765,29 @@ func s3RequestUploadID(req authz.Request) string {
 	return ""
 }
 
-// s3UploadKMSKey returns the KMS key selected for an active multipart upload.
+// s3UploadKMSKey returns the KMS selection for an active multipart upload.
 // recorded reports whether the upload stored an SSE selection; found reports
 // whether the upload metadata was loaded.
-func (p *ObjectProvider) s3UploadKMSKey(ctx context.Context, req authz.Request) (keyRef string, recorded, found bool) {
+func (p *ObjectProvider) s3UploadKMSKey(ctx context.Context, req authz.Request) (keyRef string, bucketKey bool, encCtx map[string]string, recorded, found bool) {
 	uploadID := s3RequestUploadID(req)
 	if uploadID == "" {
-		return "", false, false
+		return "", false, nil, false, false
 	}
 	_, _, uploadMeta, err := p.meta.GetMultipartMeta(ctx, uploadID)
 	if err != nil {
-		return "", false, false
+		return "", false, nil, false, false
 	}
-	enc, kmsKey, ssecMD5, ok := uploadSSE(uploadMeta)
-	if !ok {
-		return "", false, true
+	sse := uploadSSE(uploadMeta)
+	if !sse.Recorded {
+		return "", false, nil, false, true
 	}
-	if ssecMD5 != "" || !isS3KMSAlgorithm(enc) {
-		return "", true, true
+	if sse.SSECKeyMD5 != "" || !isS3KMSAlgorithm(sse.Encryption) {
+		return "", false, nil, true, true
 	}
-	if kmsKey == "" {
-		kmsKey = "alias/aws/s3"
+	if sse.KMSKeyID == "" {
+		sse.KMSKeyID = "alias/aws/s3"
 	}
-	return kmsKey, true, true
+	return sse.KMSKeyID, sse.BucketKeyEnabled, sse.EncryptionContext, true, true
 }
 
 // S3KMSRequirements implements authz.S3KMSResolver. It derives the KMS calls
@@ -775,7 +804,8 @@ func (p *ObjectProvider) s3UploadKMSKey(ctx context.Context, req authz.Request) 
 //   - versionId semantics matching the object provider (ignored on
 //     unversioned buckets, version-specific on versioned buckets);
 //   - allocation from S3's encryption context key aws:s3:arn (the affected
-//     object ARN).
+//     object ARN, or the bucket ARN when an S3 Bucket Key is enabled), plus
+//     any additional encryption-context pairs supplied by the request/object.
 func (p *ObjectProvider) S3KMSRequirements(ctx context.Context, req authz.Request) ([]authz.KMSRequirement, error) {
 	if p == nil || p.meta == nil || !strings.EqualFold(req.Service, "s3") {
 		return nil, nil
@@ -799,26 +829,29 @@ func (p *ObjectProvider) S3KMSRequirements(ctx context.Context, req authz.Reques
 	}
 	bucketAccount, bucketRegion := scope(bucket)
 	var out []authz.KMSRequirement
-	add := func(action, keyRef, objectARN, account, region string) {
+	add := func(action, keyRef, objectARN, account, region string, bucketKey bool, encCtx map[string]string) {
 		if action == "" || keyRef == "" || objectARN == "" {
 			return
 		}
 		for _, existing := range out {
-			if existing.Action == action && existing.KeyRef == keyRef && existing.ObjectARN == objectARN {
+			if existing.Action == action && existing.KeyRef == keyRef && existing.ObjectARN == objectARN &&
+				existing.BucketKeyEnabled == bucketKey && stringMapsEqual(existing.EncryptionContext, encCtx) {
 				return
 			}
 		}
 		out = append(out, authz.KMSRequirement{
-			Action:    action,
-			KeyRef:    keyRef,
-			ObjectARN: objectARN,
-			AccountID: account,
-			Region:    region,
+			Action:            action,
+			KeyRef:            keyRef,
+			ObjectARN:         objectARN,
+			AccountID:         account,
+			Region:            region,
+			BucketKeyEnabled:  bucketKey,
+			EncryptionContext: copyStringMap(encCtx),
 		})
 	}
 	addDestination := func() {
-		if keyRef := p.s3WriteKMSKey(ctx, req, bucket); keyRef != "" && key != "" {
-			add("kms:GenerateDataKey", keyRef, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion)
+		if keyRef, bucketKey, encCtx := p.s3WriteKMSKey(ctx, req, bucket); keyRef != "" && key != "" {
+			add("kms:GenerateDataKey", keyRef, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion, bucketKey, encCtx)
 		}
 	}
 	copySource := s3RequestValue(req, "x-amz-copy-source", "_copy_source")
@@ -827,9 +860,9 @@ func (p *ObjectProvider) S3KMSRequirements(ctx context.Context, req authz.Reques
 		if !ok {
 			return
 		}
-		if keyRef, objectARN := p.s3ObjectKMSKey(ctx, req, srcBucket, srcKey, srcVersion); keyRef != "" {
+		if keyRef, objectARN, bucketKey, encCtx := p.s3ObjectKMSKey(ctx, req, srcBucket, srcKey, srcVersion); keyRef != "" {
 			account, region := scope(srcBucket)
-			add("kms:Decrypt", keyRef, objectARN, account, region)
+			add("kms:Decrypt", keyRef, objectARN, account, region, bucketKey, encCtx)
 		}
 	}
 
@@ -840,29 +873,52 @@ func (p *ObjectProvider) S3KMSRequirements(ctx context.Context, req authz.Reques
 		addDestination()
 		addCopySourceDecrypt()
 	case "UploadPart":
-		if uploadKey, _, _ := p.s3UploadKMSKey(ctx, req); uploadKey != "" && key != "" {
-			add("kms:Decrypt", uploadKey, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion)
+		if uploadKey, bucketKey, encCtx, _, _ := p.s3UploadKMSKey(ctx, req); uploadKey != "" && key != "" {
+			add("kms:Decrypt", uploadKey, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion, bucketKey, encCtx)
 		}
 	case "UploadPartCopy":
-		if uploadKey, _, _ := p.s3UploadKMSKey(ctx, req); uploadKey != "" && key != "" {
-			add("kms:Decrypt", uploadKey, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion)
+		if uploadKey, bucketKey, encCtx, _, _ := p.s3UploadKMSKey(ctx, req); uploadKey != "" && key != "" {
+			add("kms:Decrypt", uploadKey, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion, bucketKey, encCtx)
 		}
 		addCopySourceDecrypt()
 	case "CompleteMultipartUpload":
-		uploadKey, recorded, _ := p.s3UploadKMSKey(ctx, req)
+		uploadKey, bucketKey, encCtx, recorded, _ := p.s3UploadKMSKey(ctx, req)
 		if !recorded {
-			uploadKey = p.s3WriteKMSKey(ctx, req, bucket)
+			uploadKey, bucketKey, encCtx = p.s3WriteKMSKey(ctx, req, bucket)
 		}
 		if uploadKey != "" && key != "" {
-			add("kms:Decrypt", uploadKey, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion)
+			add("kms:Decrypt", uploadKey, s3ObjectARN(req, bucket, key), bucketAccount, bucketRegion, bucketKey, encCtx)
 		}
 	case "GetObject", "HeadObject", "GetObjectAttributes", "SelectObjectContent":
 		versionID := s3RequestVersionID(req)
-		if keyRef, objectARN := p.s3ObjectKMSKey(ctx, req, bucket, key, versionID); keyRef != "" {
-			add("kms:Decrypt", keyRef, objectARN, bucketAccount, bucketRegion)
+		if keyRef, objectARN, bucketKey, encCtx := p.s3ObjectKMSKey(ctx, req, bucket, key, versionID); keyRef != "" {
+			add("kms:Decrypt", keyRef, objectARN, bucketAccount, bucketRegion, bucketKey, encCtx)
 		}
 	}
 	return out, nil
+}
+
+func stringMapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // s3ExistingObjectTagActions are the S3 actions whose condition-key table

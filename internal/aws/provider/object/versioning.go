@@ -300,46 +300,61 @@ func (p *ObjectProvider) DeleteBucketTagging(ctx context.Context, nr *model.Norm
 
 // ─── P2-1: SSE ────────────────────────────────────────────────────────────────
 
-func (p *ObjectProvider) resolveSSE(ctx context.Context, nr *model.NormalizedRequest, bucket string) (encryption, kmsKeyID, ssecKeyMD5 string, err error) {
+func (p *ObjectProvider) resolveSSE(ctx context.Context, nr *model.NormalizedRequest, bucket string) (sseResolved, error) {
 	sseAlgo := strParam(nr.Params, "_server_side_encryption")
 	ssecAlgo := strParam(nr.Params, "_server_side_encryption_customer_algorithm")
 	if sseAlgo != "" && ssecAlgo != "" {
-		return "", "", "", model.NewProviderError("InvalidArgument",
+		return sseResolved{}, model.NewProviderError("InvalidArgument",
 			"x-amz-server-side-encryption and SSE-C are mutually exclusive", 400)
 	}
 	if ssecAlgo != "" {
 		if ssecAlgo != "AES256" {
-			return "", "", "", model.NewProviderError("InvalidEncryptionAlgorithmError",
+			return sseResolved{}, model.NewProviderError("InvalidEncryptionAlgorithmError",
 				"The encryption request you specified is not valid. Supported value: AES256", 400)
 		}
 		keyB64 := strParam(nr.Params, "_server_side_encryption_customer_key")
 		keyMD5 := strParam(nr.Params, "_server_side_encryption_customer_key_md5")
 		keyBytes, decErr := base64.StdEncoding.DecodeString(keyB64)
 		if decErr != nil || len(keyBytes) != 32 {
-			return "", "", "", model.NewProviderError("InvalidArgument",
+			return sseResolved{}, model.NewProviderError("InvalidArgument",
 				"The secret key was invalid for the specified algorithm", 400)
 		}
 		h := md5.Sum(keyBytes)
 		computedMD5 := base64.StdEncoding.EncodeToString(h[:])
 		if keyMD5 != computedMD5 {
-			return "", "", "", model.NewProviderError("InvalidArgument",
+			return sseResolved{}, model.NewProviderError("InvalidArgument",
 				"The calculated MD5 hash of the key did not match the hash that was provided", 400)
 		}
-		return "AES256", "", computedMD5, nil
+		return sseResolved{Encryption: "AES256", SSECKeyMD5: computedMD5}, nil
 	}
+	bucketMeta, _ := p.meta.GetBucket(ctx, bucket)
+	bucketKeyDefault := bucketDefaultBucketKeyEnabled(bucketMeta)
 	if sseAlgo != "" {
 		kmsKey := strParam(nr.Params, "_server_side_encryption_aws_kms_key_id")
-		return sseAlgo, kmsKey, "", nil
+		if !isS3KMSAlgorithm(sseAlgo) {
+			return sseResolved{Encryption: sseAlgo, KMSKeyID: kmsKey}, nil
+		}
+		return sseResolved{
+			Encryption:        sseAlgo,
+			KMSKeyID:          kmsKey,
+			BucketKeyEnabled:  s3RequestBucketKeyEnabled(nr, bucketKeyDefault),
+			EncryptionContext: s3RequestEncryptionContext(nr),
+		}, nil
 	}
 	// No explicit SSE — apply bucket default.
-	bucketMeta, _ := p.meta.GetBucket(ctx, bucket)
 	if rule, ok := bucketMeta["encryption_rule"].(map[string]any); ok {
 		if algo, ok := rule["Algorithm"].(string); ok {
 			kmsKey, _ := rule["KMSKeyID"].(string)
-			return algo, kmsKey, "", nil
+			sel := sseResolved{Encryption: algo}
+			if isS3KMSAlgorithm(algo) {
+				sel.KMSKeyID = kmsKey
+				sel.BucketKeyEnabled = s3RequestBucketKeyEnabled(nr, bucketKeyDefault)
+				sel.EncryptionContext = s3RequestEncryptionContext(nr)
+			}
+			return sel, nil
 		}
 	}
-	return "AES256", "", "", nil // AWS default since Jan 2023
+	return sseResolved{Encryption: "AES256"}, nil // AWS default since Jan 2023
 }
 
 // SSE-C read errors, as real S3 reports them for GetObject, HeadObject and a
@@ -390,7 +405,7 @@ func checkSSECKey(nr *model.NormalizedRequest, m objectstore.ObjectMeta, prefix 
 	return nil
 }
 
-func sseResponseData(data map[string]any, enc, kmsKey, ssecMD5 string) {
+func sseResponseData(data map[string]any, enc, kmsKey, ssecMD5 string, bucketKeyEnabled bool) {
 	if enc != "" {
 		data["_sse"] = enc
 	}
@@ -400,6 +415,9 @@ func sseResponseData(data map[string]any, enc, kmsKey, ssecMD5 string) {
 	if ssecMD5 != "" {
 		data["_ssec_algo"] = "AES256"
 		data["_ssec_key_md5"] = ssecMD5
+	}
+	if bucketKeyEnabled {
+		data["_sse_bucket_key_enabled"] = true
 	}
 }
 

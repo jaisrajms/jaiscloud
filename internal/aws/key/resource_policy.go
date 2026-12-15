@@ -73,7 +73,46 @@ func (p *KeyProvider) PoliciesFor(ctx context.Context, req policy.Request) ([]po
 	if err != nil {
 		return nil, err
 	}
+	grantPolicies, err := buildGrantPolicies(keyARN, action, grants, req)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, grantPolicies...), nil
+}
+
+// KMSGrantPolicies returns the KMS grant-derived resource policies that match
+// keyARN, action and the supplied request parameters (for example
+// EncryptionContext for S3 SSE-KMS grant constraints). It is used by
+// service-forwarded authorization such as S3 SSE-KMS and shares the grant
+// operation, constraint and grantee/retiring principal evaluation used by
+// PoliciesFor. It implements authz.KMSGrantPolicyProvider.
+func (p *KeyProvider) KMSGrantPolicies(ctx context.Context, keyARN, action string, params map[string]any) ([]policy.Policy, error) {
+	if p == nil || p.store == nil {
+		return nil, nil
+	}
+	keyARN = strings.TrimSpace(keyARN)
+	keyID, _, _, _, ok := parseKeyARN(keyARN)
+	if !ok {
+		return nil, nil
+	}
+	action = strings.TrimSpace(action)
+	if !strings.HasPrefix(strings.ToLower(action), "kms:") {
+		return nil, nil
+	}
+	grants, err := p.store.ListGrants(ctx, keyID)
+	if err != nil {
+		return nil, err
+	}
+	return buildGrantPolicies(keyARN, action, grants, policy.Request{
+		Action:   action,
+		Resource: keyARN,
+		Params:   params,
+	})
+}
+
+func buildGrantPolicies(keyARN, action string, grants []GrantEntry, req policy.Request) ([]policy.Policy, error) {
 	operation := strings.TrimPrefix(action, action[:4])
+	var out []policy.Policy
 	for _, g := range grants {
 		if !grantMatchesRequest(g, action, operation, req) {
 			continue
