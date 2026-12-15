@@ -69,6 +69,13 @@ type Resolver struct {
 	DynamoDBStreamResolver     StreamARNResolver
 	StepFunctionsTokenResolver TaskTokenResolver
 
+	// ServiceResourceConditionResolver resolves condition keys from stored
+	// service resource state (for example API Gateway apigateway:Resource/*).
+	ServiceResourceConditionResolver ServiceResourceConditionResolver
+	// ExecuteAPIDomainResolver resolves custom-domain execute-api invocations
+	// to the API/stage/resource and domain ARN for execute-api:viaDomainArn.
+	ExecuteAPIDomainResolver ExecuteAPIDomainResolver
+
 	resourceHooks map[string]ResourceHook
 }
 
@@ -271,6 +278,7 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 		KinesisStreamResolver:      r.KinesisStreamResolver,
 		DynamoDBStreamResolver:     r.DynamoDBStreamResolver,
 		StepFunctionsTokenResolver: r.StepFunctionsTokenResolver,
+		ExecuteAPIDomainResolver:   r.ExecuteAPIDomainResolver,
 	}
 	var resolved []ResolvedResource
 	handled := false

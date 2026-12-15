@@ -79,6 +79,7 @@ func RequestFromNormalized(nr *model.NormalizedRequest, body []byte) Request {
 	req.Action = nr.Action
 	req.Region = nr.Region
 	req.AccountID = nr.AccountID
+	req.Partition = strings.TrimSpace(nr.GetMeta("aws_partition"))
 	req.Params = nr.Params
 	req.Body = body
 	req.SourceArn = nr.SourceArn

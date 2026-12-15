@@ -158,7 +158,9 @@ only; `X-Forwarded-For` is never trusted), `aws:ViaAWSService`,
 `aws:ResourceTag/*`. Keys that cannot be established are omitted so conditions
 fail closed. Service keys include the generated request-member keys from
 `request-condition-keys.json` and the service-specific S3, KMS, DynamoDB, SNS
-and SSM keys described in the sections below. Resource tag aliases are
+and SSM keys described in the sections below; API Gateway also resolves stored
+`apigateway:Resource/*` keys and custom-domain `execute-api:viaDomainArn`
+(documented under the service coverage matrix). Resource tag aliases are
 populated for services with a tag lookup (`ec2:ResourceTag/*`,
 `ecs:ResourceTag/*`, `ecr:ResourceTag/*`, `elasticloadbalancing:ResourceTag/*`,
 `elasticmapreduce:ResourceTag/*`, `iam:ResourceTag/*`, `rds:req-tag/*` and RDS
@@ -1461,8 +1463,8 @@ The IAM12 sweep covers every service registered in
 | Redshift Serverless (`redshift-serverless`) | `redshift-serverless` | `CreateNamespace`/`GetNamespace`/`UpdateNamespace`/`DeleteNamespace` consistently resolve `namespace/*` because provider namespace ARNs contain server-generated UUIDs; workgroups resolve `workgroup/<name>` consistently with provider ARNs; tag APIs by `resourceArn` | `redshift-serverless:endpointAccessId`, `managedWorkgroupName`, `namespaceId`, `recoveryPointId`, `roleType`, `snapshotId`, `tableRestoreRequestId`, `workgroupId` | Provider `redshift_serverless_tags` store | `redshift-serverless:TagResource` on create when tags supplied | Namespace ARN cannot be derived from the request name without a provider lookup; wildcard family used consistently for all namespace operations |
 | Route53 (`route53`) | `route53` | Hosted zones, health checks, delegation sets, changes, tag APIs by `ResourceType`/`ResourceId`; IDs strip leading `/hostedzone/`, `/healthcheck/`, `/delegationset/`, `/change/`; create operations on `*` per service reference | `route53:ChangeResourceRecordSetsActions`, `NormalizedRecordNames`, `RecordTypes`, `VPCs` | Provider tag store via `ResourceTagRequestProvider` using the request account (Route53 ARNs omit account; no synthetic default account) | None | No service-prefixed Route53 tag alias in the AWS condition-key table (only `aws:ResourceTag`) |
 | CloudFront (`cloudfront`) | `cloudfront` | Distributions (`distribution/<Id>`) and tagging APIs by `Resource` ARN; `CreateDistribution` on `*` | Tag keys only | Distribution tags from provider store; other CloudFront ARN types have no stored tag record and fail closed | None | Only distribution CRUD/tagging is served; cache/origin policies/streaming resources only occur as tag ARNs and their tag APIs are not modelled |
-| API Gateway management (`apigateway`) | `apigateway` | REST APIs, resources, methods, integrations/responses, deployments, stages, request validators, domain names/base-path mappings, usage plans/keys, API keys, exports, tags; `GetTags`/`TagResource`/`UntagResource` authorize the actual tagged resource ARN (not `/tags/<encoded>`); method actions `GET`/`POST`/`PUT`/`PATCH`/`DELETE` from the table | `apigateway:Request/ApiName`, `ApiKeyRequired`, `DisableExecuteApiEndpoint`, `AuthorizerType`/`Uri`, `EndpointType`, `RoutingMode`, `SecurityPolicy`, `MtlsTrustStoreUri`/`Version`, `RestApiId`, `Stage`/`StageName`, `Method`, `DomainNameArn` (ARN form), `AccessLoggingDestination`/`Format`; nested JSON paths supported | Provider `apigw_tag` store keyed by resource ARN, looked up with the request account via `TagsForRequest` for accountless ARNs | Tagging-on-create `apigateway:PUT` when tags supplied; `UpdateRestApiPolicy`/`UpdateDomainNamePolicy` when policy supplied; `AddCertificateToDomain` for certificate fields; TagResource/UntagResource sibling method companions target the same resource ARN | HTTP/WebSocket API (`/apis`) data plane CRUD is not served by the provider; `apigateway:Resource/*` keys are not resolved from stored resource state |
-| execute-api (`execute-api`) | `execute-api` | Invoke resolves `arn:<part>:execute-api:<region>:<account>:<apiId>/<stage>/<METHOD>/<resourcePath>` from codec params | `execute-api:viaDomainArn` not populated (no domain lookup) | No own tag store; positive tag conditions fail closed (API Gateway resource tags are separate) | None | Domain-name invoke shape is not exercised by the execute-api codec |
+| API Gateway management (`apigateway`) | `apigateway` | REST APIs, resources, methods, integrations/responses, deployments, stages, request validators, domain names/base-path mappings, usage plans/keys, API keys, exports, tags; `GetTags`/`TagResource`/`UntagResource` authorize the actual tagged resource ARN (not `/tags/<encoded>`); method actions `GET`/`POST`/`PUT`/`PATCH`/`DELETE` from the table | Request keys: `apigateway:Request/ApiName`, `ApiKeyRequired`, `DisableExecuteApiEndpoint`, `AuthorizerType`/`Uri`, `EndpointType`, `RoutingMode`, `SecurityPolicy`, `MtlsTrustStoreUri`/`Version`, `RestApiId`, `Stage`/`StageName`, `Method`, `RouteAuthorizationType`, `DomainNameArn` (ARN form), `AccessLoggingDestination`/`Format`; stored-resource keys: `apigateway:Resource/ApiName`, `EndpointType`, `DisableExecuteApiEndpoint`, `SecurityPolicy` (RestApi), `ApiKeyRequired`, `RouteAuthorizationType` (Method), `AccessLoggingDestination`/`Format` (Stage), `EndpointType`, `SecurityPolicy`, `RoutingMode`, `MtlsTrustStoreUri`/`Version` (DomainName); nested JSON paths supported | Provider `apigw_tag` store keyed by resource ARN, looked up with the request account via `TagsForRequest` for accountless ARNs; stored API/resource/method/stage/domain state read with request account+region scope, dispatched by exact ARN shape and resourceType (child Method/Integration/Response/DomainName-mapping ARNs never inherit parent keys), domain names normalized lowercase without port/trailing dot, and conflicting ARN scope or store/JSON/ownership errors fail closed | Tagging-on-create `apigateway:PUT` when tags supplied; `UpdateRestApiPolicy`/`UpdateDomainNamePolicy` when policy supplied; `AddCertificateToDomain` for certificate fields; TagResource/UntagResource sibling method companions target the same resource ARN | HTTP/WebSocket API (`/apis`) data plane CRUD and authorizer/authorizer-URI resources are not served by the provider, so `apigateway:Resource/AuthorizerType`/`AuthorizerUri`/`CognitoUserPoolArn`/`ConditionBasePaths`/`Priority`/portal keys are not populated; method `RouteAuthorizationType` reflects the stored method `authorizationType`; missing resources omit resource keys (positive conditions fail closed) while store/JSON/mismatch errors fail closed |
+| execute-api (`execute-api`) | `execute-api` | Standard invoke resolves `arn:<part>:execute-api:<region>:<account>:<apiId>/<stage>/<METHOD>/<resourcePath>` from codec params; custom-domain Host invoke resolves base-path mappings (longest matching segment prefix, including root `(none)`) to the mapped REST API id/stage/resource path; codec also retains legacy `/apiId/stage/resource` params so enforcement-off provider Invoke falls back for arbitrary hosts without a stored domain mapping | `execute-api:viaDomainArn` populated as `arn:<part>:execute-api:<region>:<account>:/domainnames/<normalizedDomain>` (partition-aware from the request) for public REST custom domains mapped through a base path mapping; omitted for standard execute-api hosts; with enforcement enabled unknown domains, unmatched base paths, stage-less mappings, malformed mapping JSON and storage errors fail closed | No own tag store; positive tag conditions fail closed (API Gateway resource tags are separate) | None | Only public REST v1 custom domains with a non-empty base-path-mapping stage are supported; private custom-domain `+DomainIdentifier` ARNs, HTTP/WebSocket API mappings, custom-domain authorizer/JWT semantics, and stage-less mappings are unsupported; domain resolution store/JSON/I/O errors return sanitized 500-class provider errors rather than 404 or internal details; base path matching is exact segment-prefix longest-match |
 | Cognito User Pools (`cognito-idp`) | `cognito-idp` | User pools by `UserPoolId`; self-service/no-auth calls use the table's no-auth status; `CreateUserPool` on `*` | Tag keys only | Provider persists `UserPoolTags` from `CreateUserPool`/`UpdateUserPool` and resolves pool ARNs (account/region/pool scoped) | `cognito-idp:TagResource` on create when tags supplied | Dedicated `TagResource`/`UntagResource` routes are not served; `UpdateUserPool` replaces tags when `UserPoolTags` is supplied (omitted preserves, empty clears) |
 | Cognito Identity (`cognito-identity`) | `cognito-identity` | Identity pools by `IdentityPoolId`; `CreateIdentityPool` on `*`; GetId/GetCredentials/GetOpenIdToken are no-auth | Tag keys only | Provider persists `IdentityPoolTags` from `CreateIdentityPool`/`UpdateIdentityPool` and resolves identity-pool ARNs | `cognito-identity:TagResource` on create when tags supplied | Dedicated `TagResource`/`UntagResource` routes are not served; `UpdateIdentityPool` replaces tags when `IdentityPoolTags` is supplied (omitted preserves, empty clears) |
 | SES (`email`) | `ses` | SendEmail/SendRawEmail/SendBulkTemplatedEmail resolve sender identity (`Source`), configuration set and template; verify/list/delete/quota operations on `*` | `ses:FromAddress`, `ses:FromDisplayName`, `ses:Recipients` (nested Destination maps and flat Query keys `Destination.*Addresses.member.N`, `Destinations.member.N`, `Destinations.member.N.Destination.*Addresses.member.N`) | Gap: SES v1 has no tag APIs/storage in this provider (SESv2 unserved); positive tag conditions fail closed | SendRawEmail/SendTemplatedEmail extra actions from the reference are suppressed for `ses` namespace (not required for ordinary SendEmail) | SES v2 APIs and policy tags are not served; raw MIME-only sender is not guessed |
@@ -1481,6 +1483,70 @@ The IAM12 sweep covers every service registered in
 | ELBv2 (`elasticloadbalancing`) | `elasticloadbalancing` | Load balancers/target groups/listeners by provider ARN shapes (hash segments wildcarded on create), tag APIs by `ResourceArns`; Describe* and `CreateLoadBalancer` wildcard variants per table | `elasticloadbalancing:Scheme`, `CreateAction`, `ListenerProtocol`, `SecurityPolicy`; tag alias `elasticloadbalancing:ResourceTag/<k>` | Provider `elbv2_tags` store | `elasticloadbalancing:AddTags` when tags supplied on `CreateLoadBalancer` | Listener rules and trust stores exist only as tag ARNs; Describe* operations use `*` per service reference |
 | Lake Formation (`lakeformation`) | `lakeformation` | Built-in operation mapping; `PutDataLakeSettings`/`GetDataLakeSettings` act on the account catalog ARN | None | Gap: no Lake Formation tag APIs or tag store for the two served data-lake-settings operations; positive tag conditions fail closed | None | Only the two served data-lake-settings operations are mapped; other Lake Formation APIs are not served |
 | CloudFormation (`cloudformation`) | `cloudformation` | Stacks by `StackName`/stack ARN (`stack/<name>/*`); `ListStacks`/`ValidateTemplate` on `*`; change-set operations use the stack resource | None | Provider persists `CreateStack`/`UpdateStack` Tags and resolves stack ARNs (stack name plus full ARN id scoping; account/region) | `cloudformation:TagResource` on create/update when tags supplied; PassRole from the PassRole table | Stack policy/tag condition keys and stack-set/TagResource APIs are not served |
+
+### API Gateway stored-resource conditions and execute-api custom domains (IAM25)
+
+- **Stored management resource keys.** With IAM enforcement enabled, the
+  resolver's optional stored-resource condition lookup is wired to the API
+  Gateway provider. For evaluated `apigateway` resources with a concrete ARN,
+  `apigateway:Resource/*` condition keys are read from the request's
+  account/region scope (management ARNs are accountless): RestApi supplies
+  `ApiName`, `EndpointType` (default `EDGE` when absent),
+  `DisableExecuteApiEndpoint` and `SecurityPolicy`; Method supplies
+  `ApiKeyRequired` and `RouteAuthorizationType` (the stored method's
+  `authorizationType`); Stage supplies `AccessLoggingDestination` and
+  `AccessLoggingFormat`; DomainName supplies `EndpointType`, `SecurityPolicy`,
+  `RoutingMode`, `MtlsTrustStoreUri` and `MtlsTrustStoreVersion`. Resource
+  keys are populated alongside request-derived `apigateway:Request/*` keys.
+  Create/update requests persist these fields (including nested endpoint
+  configuration, access-log settings, mutual TLS and domain security/routing
+  fields) and method `apiKeyRequired`/`authorizerId` for subsequent lookups.
+- **Fail-closed behavior and strict dispatch.** Stored keys are populated only
+  for exact validated ARN shapes (`/restapis/<id>`,
+  `/restapis/<id>/resources/<rid>/methods/<method>`,
+  `/restapis/<id>/stages/<stage>`, `/domainnames/<domain>`) paired with a
+  compatible `resourceType` when one is supplied. Malformed, blank-id,
+  five-segment/truncated and trailing-segment ARNs are rejected without
+  panicking; Integration, IntegrationResponse, MethodResponse, BasePathMapping,
+  Resource/collection and other child ARNs never inherit Method/DomainName
+  keys. A missing resource omits its stored keys so positive conditions fail
+  closed; store errors, malformed stored JSON, and a resource whose stored id,
+  API id, stage name, method or domain name disagrees with the evaluated ARN
+  are returned as condition-context errors and deny even a wildcard allow.
+  Lookups are scoped strictly to `req.AccountID`/`req.Region`: non-empty ARN
+  account/region values that conflict with the request scope return no keys,
+  and API Gateway management ARNs never synthesize an account. Domain names
+  are normalized (lowercase, port and trailing dot stripped) on create,
+  update, lookup, conditions and emitted ARNs. RestApi and Method wire shapes
+  now include the persisted `endpointConfiguration`, `disableExecuteApiEndpoint`,
+  `securityPolicy`, `apiKeyRequired` and `authorizerId` fields where AWS
+  returns them, and update patch operations persist those values.
+  `AllowsAction` and per-action/field-authorizer paths populate `Resource`
+  and inferred `ResourceType` just like `Authorize`.
+- **execute-api custom domains.** The execute-api codec records candidate
+  custom-domain Host and request path for non-local hosts while preserving the
+  legacy `/{apiId}/{stage}/{resource}` fallback params. With enforcement on,
+  authorization resolves the custom-domain Host; with enforcement off (and
+  when no stored domain mapping exists) provider `Invoke` preserves the legacy
+  fallback for local/service/cluster/arbitrary hosts, and an unknown/unmatched
+  or stage-less mapping falls back rather than changing existing wire behavior.
+  The provider resolves the public REST custom-domain record and base path
+  mappings for the request account/region, selecting the longest matching
+  base path (including root `(none)`) and requiring a mapped REST API id and
+  stage. Authorization (resource ARN and `execute-api:viaDomainArn`) and
+  provider invocation use the same mapping; the codec preserves standard
+  execute-api host behavior, including China partition hosts.
+  `execute-api:viaDomainArn` is the partition-aware domain ARN
+  `arn:<partition>:execute-api:<region>:<account>:/domainnames/<domainName>`
+  where the partition comes from the request (`req.Partition`/`aws_partition`
+  metadata, including `aws-cn`). Under enforcement, unknown domains, unmatched
+  base paths, missing stage mappings, malformed mapping/resource JSON and
+  storage errors fail closed and deny even wildcard allows; provider `Invoke`
+  classifies storage/JSON/I/O failures as sanitized 500-class errors instead
+  of 404 or raw internal strings. Standard execute-api hosts never populate
+  `viaDomainArn`. Private custom domains (`+DomainIdentifier`), HTTP/WebSocket
+  API mappings, stage-less mappings, custom-domain authorizer and
+  JWT/OIDC/SAML data-plane semantics are unsupported/documented as gaps.
 
 ### Companion and conditional action rules added by the sweep
 
@@ -1593,9 +1659,13 @@ Known gaps left for later waves:
   Redshift and Redshift Serverless providers. Dedicated EKS/Cognito
   `TagResource`/`UntagResource` routes are not served (Cognito create/update
   tags are persisted; EKS tags are captured on create).
-- API Gateway `apigateway:Resource/*` condition keys are not resolved from
-  stored resource state (request-derived `apigateway:Request/*` keys are
-  populated); `execute-api:viaDomainArn` is not populated.
+- API Gateway request-derived `apigateway:Request/*` keys and stored-resource
+  `apigateway:Resource/*` keys for supported RestApi/Method/Stage/DomainName
+  fields are populated; authorizer/portal/routing-rule resource keys are not
+  modelled because those management APIs are not served. Custom-domain
+  `execute-api:viaDomainArn` covers public REST base-path mappings only;
+  private domain identifier ARNs, HTTP/WebSocket mappings, stage-less
+  mappings and custom-domain authorizers are unsupported and fail closed.
 - Athena query-execution IDs, Redshift Serverless namespace names (all
   namespace operations use `namespace/*`; workgroups use `workgroup/<name>`),
   EKS nodegroup/addon UUIDs, and new resource identifiers use documented
@@ -1773,8 +1843,10 @@ not be read as covering them:
   database authentication proxies/tokens, API Gateway `execute-api`/AppSync
   JWT/OIDC/SAML data-plane authorizers, IoT MQTT auth, and similar
   protocol-specific authorizers are not modelled. `execute-api` management
-  invoke resolution exists, but domain-name authorizer semantics and
-  `execute-api:viaDomainArn` are not populated.
+  invoke resolution and public REST custom-domain `execute-api:viaDomainArn`
+  are implemented; custom-domain authorizer/policy semantics, private domain
+  identifier ARNs, and HTTP/WebSocket domain mappings are not populated and
+  fail closed.
 - **MFA is virtual-device only.** IAM virtual MFA device APIs plus RFC 6238
   TOTP validation for `EnableMFADevice`/`ResyncMFADevice` and STS
   `SerialNumber`/`TokenCode` are implemented, with one-use time-step tracking,
@@ -1818,8 +1890,13 @@ not be read as covering them:
   function/configuration `Tags` (`lambda:ListTags`) and S3 object-lock
   retention/legal-hold response headers. Data-service and sweep-service
   `returnedOnlyIf` fields are not filtered.
-- **Condition/resource-resolution limitations:** API Gateway
-  `apigateway:Resource/*` keys are not resolved from stored state; DynamoDB
+- **Condition/resource-resolution limitations:** API Gateway stored
+  `apigateway:Resource/*` keys cover RestApi (`ApiName`, `EndpointType`,
+  `DisableExecuteApiEndpoint`, `SecurityPolicy`), Method (`ApiKeyRequired`,
+  `RouteAuthorizationType`), Stage (`AccessLoggingDestination`/`Format`) and
+  DomainName (`EndpointType`, `SecurityPolicy`, `RoutingMode`,
+  `MtlsTrustStoreUri`/`Version`) state; authorizer/portal/routing-rule keys
+  and private custom-domain identifier ARNs remain unsupported. DynamoDB
   PartiQL and fine-grained `dynamodb:LeadingKeys` extraction are partial; SSM
   document resource policies are not implemented; `ssm`
   `/aws/reference/secretsmanager/`
@@ -1840,8 +1917,9 @@ not be read as covering them:
   policy, grant and identity evaluation including Bucket Key/encryption-context
   request context).
 - **Unserved APIs** (including HTTP/WebSocket API Gateway management under
-  `/apis`, many extended RDS/Redshift/Glue/SES v2/S3 Control operations and
-  other AWS operations absent from the emulator) are not available regardless
+  `/apis`, private custom-domain identifier ARNs, many extended
+  RDS/Redshift/Glue/SES v2/S3 Control operations and other AWS operations
+  absent from the emulator) are not available regardless
   of authorization. Operations in the conformance inventory that are
   deliberately unmapped are listed with reasons in
   [`docs/aws/iam-enforcement-coverage.md`](iam-enforcement-coverage.md) and are

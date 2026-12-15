@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"strings"
 
@@ -36,15 +37,17 @@ func (c *ExecuteAPICodec) Decode(r *http.Request, body []byte) (*model.Normalize
 		"_httpMethod": r.Method,
 	}
 
+	hostname := requestHostname(r.Host)
+	lowerHost := strings.ToLower(hostname)
+
 	// Extract apiId from Host header (e.g. "abc123.execute-api.us-east-1.amazonaws.com").
 	apiID := ""
-	host := r.Host
-	if idx := strings.Index(host, ".execute-api."); idx > 0 {
-		apiID = host[:idx]
+	standardHost := false
+	if idx := strings.Index(lowerHost, ".execute-api."); idx > 0 {
+		apiID = hostname[:idx]
+		standardHost = true
 	}
 
-	// Path: /{stage}/{resource+}
-	// Strip leading slash and split.
 	rawPath := strings.TrimPrefix(r.URL.Path, "/")
 	pathParts := strings.SplitN(rawPath, "/", 2)
 
@@ -57,28 +60,44 @@ func (c *ExecuteAPICodec) Decode(r *http.Request, body []byte) (*model.Normalize
 		resourcePath = "/" + pathParts[1]
 	}
 
-	// Fall back: if no apiId from Host, try first path segment as apiId when
-	// path looks like /{apiId}/{stage}/{resource+} (standard AWS API Gateway path routing).
-	if apiID == "" && len(pathParts) >= 1 {
-		// Heuristic: treat first segment as apiId only if it is short (≤12 chars)
-		// and second+ segments are present.  Otherwise treat first as stage.
-		if len(pathParts[0]) <= 12 && len(pathParts) >= 2 {
-			apiID = pathParts[0]
-			subParts := strings.SplitN(pathParts[1], "/", 2)
-			if len(subParts) >= 1 {
-				stageName = subParts[0]
-			}
-			if len(subParts) >= 2 {
-				resourcePath = "/" + subParts[1]
-			} else {
-				resourcePath = "/"
+	if standardHost {
+		// Path: /{stage}/{resource+}
+		params["_apiId"] = apiID
+		params["_stageName"] = stageName
+		params["_resourcePath"] = resourcePath
+	} else {
+		// Preserve the legacy /{apiId}/{stage}/{resource+} path fallback for
+		// local, service, cluster and arbitrary hosts.
+		if apiID == "" && len(pathParts) >= 1 {
+			if len(pathParts[0]) <= 12 && len(pathParts) >= 2 {
+				apiID = pathParts[0]
+				subParts := strings.SplitN(pathParts[1], "/", 2)
+				if len(subParts) >= 1 {
+					stageName = subParts[0]
+				}
+				if len(subParts) >= 2 {
+					resourcePath = "/" + subParts[1]
+				} else {
+					resourcePath = "/"
+				}
 			}
 		}
+		params["_apiId"] = apiID
+		params["_stageName"] = stageName
+		params["_resourcePath"] = resourcePath
+		if hostname != "" && !isLocalExecuteAPIHost(hostname) {
+			// Candidate custom-domain invocation (for example
+			// api.example.com/base/resource). Authorization resolves stored
+			// base path mappings; default-off provider Invoke falls back to
+			// the legacy params above when no domain mapping exists.
+			params["_domainName"] = hostname
+			requestPath := r.URL.Path
+			if requestPath == "" {
+				requestPath = "/"
+			}
+			params["_requestPath"] = requestPath
+		}
 	}
-
-	params["_apiId"] = apiID
-	params["_stageName"] = stageName
-	params["_resourcePath"] = resourcePath
 
 	// Forward query string and headers as params.
 	for k, vs := range r.URL.Query() {
@@ -95,6 +114,35 @@ func (c *ExecuteAPICodec) Decode(r *http.Request, body []byte) (*model.Normalize
 	}, nil
 }
 
+func requestHostname(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	if strings.HasPrefix(host, "[") {
+		if idx := strings.Index(host, "]"); idx >= 0 {
+			return host[1:idx]
+		}
+	}
+	if idx := strings.LastIndexByte(host, ':'); idx >= 0 && strings.Count(host, ":") == 1 {
+		return host[:idx]
+	}
+	return host
+}
+
+func isLocalExecuteAPIHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "host.docker.internal" {
+		return true
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return true
+	}
+	return strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazonaws.com.cn")
+}
 func (c *ExecuteAPICodec) Encode(nr *model.NormalizedRequest, resp *model.ProviderResponse) (int, http.Header, []byte) {
 	h := http.Header{}
 	// If the upstream integration returned raw bytes, pass them through.
