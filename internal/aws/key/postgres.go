@@ -414,6 +414,10 @@ type pgKMSSnap struct {
 	Keys    []pgKMSKeyRow   `json:"keys"`
 	Aliases []pgKMSAliasRow `json:"aliases"`
 	Grants  []pgKMSGrantRow `json:"grants"`
+	// DEK is the raw server-DEK blob from jc_kms_dek (already KEK-wrapped when
+	// a master key is configured). Carrying it in the snapshot keeps restored
+	// key material decryptable on a fresh database / instance.
+	DEK []byte `json:"dek,omitempty"`
 }
 
 type pgKMSKeyRow struct {
@@ -503,7 +507,14 @@ func (s *PostgresKeyStore) Snapshot(ctx context.Context, w io.Writer) error {
 		return err
 	}
 
-	return json.NewEncoder(w).Encode(pgKMSSnap{Keys: keys, Aliases: aliases, Grants: grants})
+	var dekBlob []byte
+	if blob, err := s.LoadDEK(ctx); err == nil {
+		dekBlob = blob
+	} else if !errors.Is(err, ErrKeyNotFound) {
+		return fmt.Errorf("kms snapshot dek: %w", err)
+	}
+
+	return json.NewEncoder(w).Encode(pgKMSSnap{Keys: keys, Aliases: aliases, Grants: grants, DEK: dekBlob})
 }
 
 func (s *PostgresKeyStore) Restore(ctx context.Context, r io.Reader) error {
@@ -517,6 +528,13 @@ func (s *PostgresKeyStore) Restore(ctx context.Context, r io.Reader) error {
 	}
 	defer tx.Rollback(ctx)
 
+	if len(snap.DEK) > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO jc_kms_dek (id, dek_blob) VALUES (1, $1)
+			ON CONFLICT (id) DO UPDATE SET dek_blob = EXCLUDED.dek_blob`, snap.DEK); err != nil {
+			return fmt.Errorf("kms restore dek: %w", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_grants`); err != nil {
 		return fmt.Errorf("kms restore delete grants: %w", err)
 	}

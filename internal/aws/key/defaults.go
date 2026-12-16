@@ -120,6 +120,9 @@ func (p *KeyProvider) Name() string { return "kms-defaults" }
 
 // OnRestore re-materializes the AWS-managed keys after a state import.
 func (p *KeyProvider) OnRestore(ctx context.Context) error {
+	if err := p.ReloadDEK(ctx); err != nil {
+		return err
+	}
 	p.invalidateManagedCache()
 	return p.ensureAWSManagedKeys(ctx, p.seedAccountID, p.seedRegion)
 }
@@ -128,6 +131,21 @@ func (p *KeyProvider) OnRestore(ctx context.Context) error {
 // after the key store has been wiped.
 func (p *KeyProvider) Reset(ctx context.Context) {
 	p.invalidateManagedCache()
+	// A store Reset clears the DEK row in memory/file modes (Postgres keeps
+	// its server-level row). Re-persist the running provider's DEK so a later
+	// export still carries it and restored key material stays decryptable.
+	if p.store != nil {
+		dek, kekHex := p.dekState()
+		blob, err := EncodeDEKBlob(dek, kekHex)
+		if err != nil {
+			slog.Error("kms: reset: encode DEK failed", "err", err)
+			return
+		}
+		if err := p.store.StoreDEK(ctx, blob); err != nil {
+			slog.Error("kms: reset: store DEK failed", "err", err)
+			return
+		}
+	}
 	if err := p.ensureAWSManagedKeys(ctx, p.seedAccountID, p.seedRegion); err != nil {
 		slog.Warn("kms: reseed AWS-managed keys failed", "err", err)
 	}
@@ -230,7 +248,7 @@ func (p *KeyProvider) createAWSManagedKey(ctx context.Context, accountID, region
 	if err != nil {
 		return KeyEntry{}, fmt.Errorf("kms: generate AWS managed key material: %w", err)
 	}
-	encMaterial, err := encryptData(p.serverDEK, keyMaterial, []byte(keyID))
+	encMaterial, err := encryptData(p.currentDEK(), keyMaterial, []byte(keyID))
 	if err != nil {
 		return KeyEntry{}, fmt.Errorf("kms: encrypt AWS managed key material: %w", err)
 	}

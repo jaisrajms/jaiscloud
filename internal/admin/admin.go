@@ -971,14 +971,19 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 		storesRestored++
 	}
 
-	// Call post-restore hooks. Failures are logged but do not fail the import.
+	// Call post-restore hooks. A hook failure aborts the import with a 500 and
+	// triggers the same reset rollback as a store restore failure, so a
+	// half-restored instance (e.g. KMS unable to reload its DEK) is not
+	// reported as a successful import.
 	h.mu.Lock()
 	hooks := make([]PostRestoreHook, len(h.postRestoreHooks))
 	copy(hooks, h.postRestoreHooks)
 	h.mu.Unlock()
 	for _, hook := range hooks {
 		if err := hook.OnRestore(r.Context()); err != nil {
-			slog.Warn("admin: post-restore hook failed", "hook", hook.Name(), "err", err)
+			restoreErr = fmt.Errorf("post-restore hook %s: %w", hook.Name(), err)
+			http.Error(w, "post-restore "+hook.Name()+": "+err.Error(), http.StatusInternalServerError)
+			return
 		}
 	}
 

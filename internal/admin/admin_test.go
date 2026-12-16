@@ -458,6 +458,45 @@ func TestImport_RestoreFailure_RollsBackToEmpty(t *testing.T) {
 	}
 }
 
+type failingRestoreHook struct {
+	called bool
+	err    error
+}
+
+func (h *failingRestoreHook) Name() string { return "failing-hook" }
+func (h *failingRestoreHook) OnRestore(context.Context) error {
+	h.called = true
+	return h.err
+}
+
+func TestImport_PostRestoreHookFailure_RollsBack(t *testing.T) {
+	h := NewHandler()
+	h.SetMeta(HandlerMeta{Cloud: "aws"})
+	snap := &mockSnapshotter{isEmpty: true}
+	h.RegisterSnapshotter("store1", snap)
+	h.RegisterResetter(snap)
+	hook := &failingRestoreHook{err: errTest("kms reload failed")}
+	h.RegisterPostRestoreHook(hook)
+
+	env := SnapshotEnvelope{
+		SchemaVersion: 3, Cloud: "aws",
+		Stores: map[string]json.RawMessage{"store1": json.RawMessage(`{"k":"v"}`)},
+	}
+	body, _ := json.Marshal(env)
+	rec := httptest.NewRecorder()
+	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on post-restore hook failure, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !hook.called {
+		t.Fatal("expected post-restore hook to run")
+	}
+	if snap.data != nil {
+		t.Fatalf("expected store rollback after hook failure, got %v", snap.data)
+	}
+}
+
 func TestImport_KEKMismatch_Rejected(t *testing.T) {
 	h := NewHandler()
 	h.SetMeta(HandlerMeta{Cloud: "aws"})

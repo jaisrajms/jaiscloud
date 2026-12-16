@@ -68,6 +68,13 @@ func TestPostgresParameterStoreLabelScopingAndHistoryMetadata(t *testing.T) {
 		KMSKeyID: "key-old-b", Value: encrypt(accountB, "key-old-b", "v1-B"),
 	}
 	require.NoError(t, s.PutParameter(ctx, e1B, false))
+	// Archive account B's v1 into history too, so the KMS metadata check below
+	// exercises both accounts independently.
+	e2B := &parameter.ParameterEntry{
+		AccountID: accountB, Region: region, Name: name, Type: "SecureString",
+		KMSKeyID: "key-new-b", Value: encrypt(accountB, "key-new-b", "v2-B"),
+	}
+	require.NoError(t, s.PutParameter(ctx, e2B, true))
 	_, err = s.LabelParameterVersion(ctx, accountB, name, 1, []string{"beta"})
 	require.NoError(t, err)
 

@@ -949,6 +949,79 @@ jobs:
           JAISCLOUD_GCP_BIN: ${{ github.workspace }}/jaiscloud-gcp
         run: go test -tags gcp_persistence -p 1 -count=1 -timeout 300s ./...
 
+  # Full export/import matrix for both cloud binaries across all three storage
+  # backends: in-memory (--ephemeral), file (state.json + session blobs), and
+  # PostgreSQL (--dsn). Each mode seeds a cross-section of resources across the
+  # cloud's services, exports, resets and re-imports, and also imports the
+  # snapshot into a fresh instance (including a fresh Postgres schema).
+  test-export-import:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: jaiscloud
+          POSTGRES_PASSWORD: jaiscloud
+          POSTGRES_DB: jaiscloud
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.27'
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-export-import-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-export-import-
+            ${{ runner.os }}-go-
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Build jaiscloud binaries
+        run: |
+          go build -o jaiscloud-aws ./cmd/jaiscloud-aws/
+          go build -o jaiscloud-gcp ./cmd/jaiscloud-gcp/
+
+      - name: Wait for Postgres
+        run: |
+          for i in {1..30}; do
+            if (echo > /dev/tcp/localhost/5432) 2>/dev/null; then
+              echo "postgres ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres did not become ready"; exit 1
+
+      - name: Run export/import matrix (memory, file, postgres; AWS + GCP)
+        env:
+          JAISCLOUD_DSN: postgres://jaiscloud:jaiscloud@localhost:5432/jaiscloud
+          JAISCLOUD_AWS_BINARY: ${{ github.workspace }}/jaiscloud-aws
+          JAISCLOUD_GCP_BINARY: ${{ github.workspace }}/jaiscloud-gcp
+        run: go test -count=1 -v -timeout 600s ./tests/exportimport/
+
+      - name: Run AWS Postgres persistence unit tests
+        env:
+          JAISCLOUD_DSN: postgres://jaiscloud:jaiscloud@localhost:5432/jaiscloud
+        run: >
+          go test -p 1 -count=1
+          ./internal/aws/key/... ./internal/aws/parameter/...
+          ./internal/aws/sts/... ./internal/aws/store/s3/...
+
   # The opt-in async long-running-operation mode is a different code path from
   # the synchronous default (operations are persisted in flight and settled on
   # operations.get), and nothing else in CI turns it on. Run the live async-LRO

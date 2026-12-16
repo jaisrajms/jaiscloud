@@ -212,6 +212,22 @@ func startCmd() *cobra.Command {
 			app := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider, resolver, samlAnchors)
 			cleanup := app.Cleanup
 			defer func() { cleanup() }()
+			if app.KeyP != nil {
+				app.KeyP.SetKEK(cfg.KMSMasterKey)
+			}
+			// In memory/file modes bootstrapDEK generates a fresh DEK on every
+			// start; persist its encoded blob in the KeyStore so state.json and
+			// export snapshots carry it (Postgres already persisted it in
+			// jc_kms_dek via LoadOrCreateDEK).
+			if cfg.DSN == "" && app.KeyStore != nil {
+				blob, err := keyprovider.EncodeDEKBlob(dek, cfg.KMSMasterKey)
+				if err != nil {
+					return fmt.Errorf("kms bootstrap: %w", err)
+				}
+				if err := app.KeyStore.StoreDEK(ctx, blob); err != nil {
+					return fmt.Errorf("kms bootstrap: store dek: %w", err)
+				}
+			}
 			app.IAMP.ConfigureDeployerSeed(cfg.AWSIAMSeedDeployer, cfg.AccountID)
 			var serviceCallAuth *awsiamauthz.ServiceCallAuthorizer
 			if cfg.AWSIAMEnforcement {
@@ -247,6 +263,7 @@ func startCmd() *cobra.Command {
 			adminHandler := buildAdminHandler(s, app.StreamStore, app.KeyStore, app.SecretStore, app.ParamStore, app.LambdaResetter, app.ESMProvider, app.EventsProvider, app.QueueP, app.LogsP, app.CWP, app.ComputeP, app.KeyP, app.IAMP)
 			registerServiceResetters(adminHandler, app, s)
 			adminHandler.RegisterSnapshotter("cw_logs", app.LogsP)
+			adminHandler.RegisterSnapshotter("cloudwatch_metrics", app.CWP)
 			adminHandler.SetLambdaCodeFetcher(app.LambdaCode)
 			adminHandler.SetCWAlarmEvaluator(app.CWP.Evaluator())
 			adminHandler.SetFirehoseFlusher(app.FirehoseP)
@@ -349,6 +366,16 @@ func startCmd() *cobra.Command {
 							}
 						}
 						slog.Info("startup: state restored from snapshot", "path", stateFile, "stores", len(env.Stores))
+						// A restored keys snapshot can carry a different server
+						// DEK; reload it (and re-ensure AWS-managed keys) so
+						// restored KMS key material stays decryptable. Failing to
+						// decode a mismatched/corrupt DEK is fatal rather than
+						// running with a divergent in-memory key.
+						if app.KeyP != nil {
+							if err := app.KeyP.OnRestore(ctx); err != nil {
+								return fmt.Errorf("startup: restore KMS DEK: %w", err)
+							}
+						}
 					}
 				}
 
