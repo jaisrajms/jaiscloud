@@ -381,6 +381,7 @@ func startCmd() *cobra.Command {
 			// transport-neutral core is shared by the REST provider and the gRPC
 			// adapter below, so both transports mint identical credentials.
 			iamCredentialsCore := iamcredentialscore.New(stores.resources)
+			iamCredentialsCore.SetIAMAuthEnabled(cfg.GCPValidateCredentials || cfg.GCPIAMEnforcement)
 			iamCredentialsP := restiamcredentials.NewProvider(iamCredentialsCore, cfg.ProjectID)
 			// The registry is the only way into a service: calls between services go
 			// through it (internal/gcp/seams), so a plugin that overrides a key is
@@ -1621,7 +1622,7 @@ func startCmd() *cobra.Command {
 					ProjectID:      cfg.ProjectID,
 					ServiceAccount: cfg.GCPServiceAccount,
 				})
-				if credentialVerifier != nil {
+				if credentialVerifier != nil && cfg.GCPValidateCredentials {
 					tokenSvc.SetVerifier(credentialVerifier)
 				}
 				gatewayOpts = append(gatewayOpts, gateway.WithExtraRoutes(func(r chi.Router) {

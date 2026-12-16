@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	grpcutil "jaiscloud/internal/gcp/grpc"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/dataproc"
 )
@@ -46,6 +47,11 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 	body, err := policyBody(req.GetPolicy())
 	if err != nil {
 		return nil, mapError(err)
+	}
+	if res, ok := iamauth.ParseIAMPolicyResource(req.GetResource()); ok {
+		if err := iamauth.ValidatePolicyWriteContext(ctx, s.core.Resources(), res, body); err != nil {
+			return nil, mapError(err)
+		}
 	}
 	pol, err := s.core.SetIamPolicy(ctx, req.GetResource(), body)
 	if err != nil {
