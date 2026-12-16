@@ -1,9 +1,11 @@
 package lambda
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -80,5 +82,35 @@ func TestAsyncQueueDistinguishesSuccessAndFailureDestinations(t *testing.T) {
 	}
 	if strings.Contains(failureBody, `"condition":"Success"`) {
 		t.Fatalf("failure record reused success condition: %s", failureBody)
+	}
+}
+
+type sizeAwareInvoker struct {
+	err  error
+	size int
+}
+
+func (a *sizeAwareInvoker) InvokeInternal(context.Context, string, []byte) ([]byte, error) {
+	return nil, a.err
+}
+
+func (a *sizeAwareInvoker) functionRegistrySize(context.Context) int { return a.size }
+
+func TestAsyncQueueLogsRegistrySizeOnFailure(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(old)
+
+	q := NewAsyncQueue(&sizeAwareInvoker{err: errors.New("function \"missing\" not found"), size: 7}, nil)
+	job := asyncInvokeJob{
+		funcARN:     "arn:aws:lambda:us-east-1:111122223333:function:worker",
+		payload:     []byte(`{}`),
+		maxAttempts: 1,
+	}
+	q.processJob(context.Background(), job)
+	logged := buf.String()
+	if !strings.Contains(logged, "registry_size=7") {
+		t.Fatalf("failure log missing registry size: %s", logged)
 	}
 }

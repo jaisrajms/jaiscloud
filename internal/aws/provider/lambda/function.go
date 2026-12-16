@@ -441,7 +441,7 @@ func (p *FunctionProvider) createConfig(ctx context.Context, account, region str
 	return p.resources.Create(ctx, account, region, entry)
 }
 
-func (p *FunctionProvider) loadConfig(ctx context.Context, account, region, name string) (functionConfig, error) {
+func (p *FunctionProvider) loadConfigEntry(ctx context.Context, account, region, name string) (store.ResourceEntry, functionConfig, error) {
 	entry, err := p.resources.Get(ctx, account, region, resTypeFunction, name)
 	if errors.Is(err, store.ErrNotFound) && account == "" && region == "" {
 		// Internal callers (the event-source poller, SNS, ...) know only a function
@@ -457,10 +457,18 @@ func (p *FunctionProvider) loadConfig(ctx context.Context, account, region, name
 		}
 	}
 	if err != nil {
-		return functionConfig{}, err
+		return store.ResourceEntry{}, functionConfig{}, err
 	}
 	var cfg functionConfig
-	return cfg, json.Unmarshal(entry.Data, &cfg)
+	if err := json.Unmarshal(entry.Data, &cfg); err != nil {
+		return store.ResourceEntry{}, functionConfig{}, err
+	}
+	return entry, cfg, nil
+}
+
+func (p *FunctionProvider) loadConfig(ctx context.Context, account, region, name string) (functionConfig, error) {
+	_, cfg, err := p.loadConfigEntry(ctx, account, region, name)
+	return cfg, err
 }
 
 // resolveConfig returns the functionConfig for (name, qualifier).
@@ -469,6 +477,21 @@ func (p *FunctionProvider) resolveConfig(ctx context.Context, account, region, n
 	if qualifier == "" || qualifier == "$LATEST" {
 		cfg, err := p.loadConfig(ctx, account, region, name)
 		return cfg, "$LATEST", err
+	}
+	if account == "" || region == "" {
+		// Alias and version rows live in the same scope as the base function.
+		// Resolve an unscoped reference's scope through the base config first.
+		entry, cfg, err := p.loadConfigEntry(ctx, account, region, name)
+		if err != nil {
+			return functionConfig{}, "", err
+		}
+		if account == "" {
+			account = entry.Account
+		}
+		if region == "" {
+			region = entry.Region
+		}
+		account, region = resolveScopeFromFunctionARN(cfg.FunctionArn, account, region)
 	}
 	// Numeric version
 	if _, err := strconv.ParseInt(qualifier, 10, 64); err == nil {
@@ -999,21 +1022,41 @@ func (p *FunctionProvider) UpdateFunctionCode(ctx context.Context, nr *model.Nor
 
 // ─── Invoke ───────────────────────────────────────────────────────────────────
 
-// InvokeInternal invokes a Lambda function directly (used by ESM pollers).
+// InvokeInternal invokes a Lambda function directly (used by the async queue
+// and internal callers). functionName may be a bare name, a partial ARN, or a
+// full ARN, optionally carrying a version or alias qualifier.
 func (p *FunctionProvider) InvokeInternal(ctx context.Context, functionName string, payload []byte) ([]byte, error) {
-	cfg, err := p.loadConfig(ctx, "", "", functionName)
+	cfg, version, account, region, err := p.resolveInvocationTarget(ctx, functionName)
+	if errors.Is(err, store.ErrNotFound) {
+		// The queued invocation can race a concurrent config write or a store
+		// restore. Retry the lookup once before treating the target as missing.
+		cfg, version, account, region, err = p.resolveInvocationTarget(ctx, functionName)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("function %q not found: %w", functionName, err)
 	}
+	result, err := p.invokeResolved(ctx, cfg, version, account, region, payload, "")
+	if err != nil {
+		return nil, err
+	}
+	return result.Payload, nil
+}
+
+// invokeResolved executes an invocation against an already-resolved function
+// configuration and qualifier version.
+func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfig, resolvedVersion, accountID, region string, payload []byte, logType string) (lambdaexec.InvokeResult, error) {
 	req := lambdaexec.InvokeRequest{
 		FunctionName: cfg.FunctionName,
+		CodeVersion:  resolvedVersion,
 		Runtime:      cfg.Runtime,
 		Handler:      cfg.Handler,
 		MemoryMB:     cfg.MemorySize,
 		TimeoutSecs:  cfg.Timeout,
 		EnvVars:      cfg.Environment,
 		Payload:      payload,
+		AccountID:    accountID,
 		Layers:       p.resolveLayerInfos(cfg.Layers),
+		LogType:      logType,
 	}
 	timeout := time.Duration(cfg.Timeout) * time.Second
 	if timeout <= 0 {
@@ -1021,8 +1064,15 @@ func (p *FunctionProvider) InvokeInternal(ctx context.Context, functionName stri
 	}
 	invCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, err := p.executor.Invoke(invCtx, req)
-	return result.Payload, err
+	fnARN := cfg.FunctionArn
+	fnAccount, fnRegion := accountID, region
+	if fnARN != "" {
+		if parts := strings.SplitN(fnARN, ":", 6); len(parts) == 6 {
+			fnRegion, fnAccount = parts[3], parts[4]
+		}
+		invCtx = servicecall.WithSourceScope(invCtx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
+	}
+	return p.executor.Invoke(invCtx, req)
 }
 
 // resolveLayerInfos maps layer version ARNs to LayerInfo structs by extracting
@@ -1106,6 +1156,7 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	}
 
 	if isAsync {
+		p.enqueueAsyncInvocation(ctx, cfg, name, qualifier, nr.AccountID, nr.Region, payload)
 		return &model.ProviderResponse{HTTPStatus: 202, Data: map[string]any{}}, nil
 	}
 
