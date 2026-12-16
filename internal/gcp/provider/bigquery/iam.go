@@ -81,7 +81,7 @@ func (p *Provider) SetTableIamPolicy(ctx context.Context, nr *model.NormalizedRe
 	if body == nil {
 		body = map[string]any{}
 	}
-	res := iamauth.PolicyResource("bigquery", "table", "projects/"+projectOf(nr)+"/datasets/"+datasetID+"/tables/"+tableID, projectOf(nr), iamauth.PolicyTypeBigQueryTbl, datasetID+"/"+tableID)
+	res := iamauth.PolicyResource("bigquery", "table", iamauth.ProjectScopedName(projectOf(nr), "datasets/"+datasetID+"/tables/"+tableID), projectOf(nr), iamauth.PolicyTypeBigQueryTbl, datasetID+"/"+tableID)
 	if err := iamauth.ValidatePolicyWrite(ctx, resources, nr, res, body); err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func (p *Provider) TestTableIamPermissions(ctx context.Context, nr *model.Normal
 		return nil, invalidArgument("datasetId and tableId are required")
 	}
 	perms := policy.TestPermissions(policy.Permissions(bodyMap(nr)))
-	res := iamauth.PolicyResource("bigquery", "table", "projects/"+projectOf(nr)+"/datasets/"+datasetID+"/tables/"+tableID, projectOf(nr), iamauth.PolicyTypeBigQueryTbl, datasetID+"/"+tableID)
+	res := iamauth.PolicyResource("bigquery", "table", iamauth.ProjectScopedName(projectOf(nr), "datasets/"+datasetID+"/tables/"+tableID), projectOf(nr), iamauth.PolicyTypeBigQueryTbl, datasetID+"/"+tableID)
 	perms = iamauth.FilterTestPermissionsFor(ctx, resources, nr, res, perms)
 	if _, err := p.store.GetTable(ctx, projectOf(nr), datasetID, tableID); err != nil {
 		if !errors.Is(err, bqstore.ErrNoSuchTable) {
