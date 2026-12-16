@@ -242,7 +242,7 @@ the non-Discovery `recordsPerRrset` field. The gate still fails on any high-seve
   schema supplied, embedded in the file, or autodetected; `tabledata.*` reads and writes the
   stored rows;
   `routines.*` and `rowAccessPolicies.*` are stored CRUD resources (memory and `--dsn`; a
-  routine body is never executed and a row access policy predicate is enforced only when opt-in IAM enforcement is enabled);
+  routine body is never executed and a row access policy predicate is stored, never enforced);
   table-level IAM (`tables.getIamPolicy`/`setIamPolicy`/`testIamPermissions`) is a stored
   policy over the shared `ResourceStore` with etag OCC and the AIP-149 version rules, while
   dataset-level IAM is the legacy dataset `access` ACL (real BigQuery publishes no

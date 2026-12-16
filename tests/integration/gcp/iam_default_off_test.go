@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -26,18 +25,18 @@ func TestGCPIAMDefaultOffCompatibility(t *testing.T) {
 	// default-off access.
 	hostile := `{"bindings":[{"role":"roles/storage.objectAdmin","members":["user:nobody@example.com"]}],"etag":"CAE="}`
 	resp, _ = do(t, "PUT", "/storage/v1/b/default-off-iam/iam", []byte(hostile), map[string]string{"Content-Type": "application/json"})
-	// Accept either a policy write success (the served method) or a not-found
-	// method path on older shards; the access check below is the contract.
-	if resp.StatusCode == http.StatusOK {
-		body := map[string]any{"name": "object.txt"}
-		raw, _ := json.Marshal(body)
-		resp, _ = do(t, "POST", "/upload/storage/v1/b/default-off-iam/o?uploadType=multipart&name=object.txt", raw, map[string]string{"Content-Type": "application/json"})
-		_ = resp
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	// Uploading and reading an object must remain allowed despite the policy
+	// naming only an unrelated principal.
+	resp, body := do(t, "POST", "/upload/storage/v1/b/default-off-iam/o?uploadType=media&name=object.txt", []byte("default-off"), map[string]string{"Content-Type": "text/plain"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	resp, body = do(t, "GET", "/storage/v1/b/default-off-iam/o/object.txt?alt=media", nil, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Equal(t, "default-off", string(body))
 	// Pub/Sub topic testIamPermissions echoes the requested permissions.
 	resp, _ = do(t, "PUT", "/v1/projects/jaiscloud-project/topics/default-off-topic", []byte(`{}`), map[string]string{"Content-Type": "application/json"})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	resp, body := do(t, "POST", "/v1/projects/jaiscloud-project/topics/default-off-topic:testIamPermissions",
+	resp, body = do(t, "POST", "/v1/projects/jaiscloud-project/topics/default-off-topic:testIamPermissions",
 		[]byte(`{"permissions":["pubsub.topics.publish","pubsub.topics.delete"]}`),
 		map[string]string{"Content-Type": "application/json"})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -60,5 +59,4 @@ func TestGCPIAMDefaultOffCompatibility(t *testing.T) {
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
 
-	_ = context.Background()
 }
