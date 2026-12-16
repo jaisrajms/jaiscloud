@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"jaiscloud/internal/model"
@@ -121,4 +122,85 @@ func TestSetWriteValidationGate(t *testing.T) {
 	if got.Version != 3 {
 		t.Fatalf("version = %d, want 3", got.Version)
 	}
+}
+
+func TestModelParsingAndValidationBranches(t *testing.T) {
+	// ParsePolicy round-trips a raw policy and rejects malformed shapes.
+	p, err := ParsePolicy(Policy{Version: 1, Etag: "e", Bindings: []any{
+		map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}},
+	}})
+	if err != nil || len(p.Bindings) != 1 {
+		t.Fatalf("ParsePolicy = %+v err=%v", p, err)
+	}
+	for _, bad := range []any{
+		"not-a-map",
+		map[string]any{"role": "", "members": []any{"allUsers"}},
+		map[string]any{"role": "roles/viewer", "members": "not-a-list"},
+		map[string]any{"role": "roles/viewer", "members": []any{1}},
+		map[string]any{"role": "roles/viewer", "members": []any{}},
+		map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}, "condition": "x"},
+		map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}, "condition": map[string]any{"title": 1}},
+		map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}, "condition": map[string]any{"expression": 1}},
+		map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}, "condition": map[string]any{"description": 1}},
+		map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}, "condition": map[string]any{"unknown": "x"}},
+	} {
+		if _, err := ParsePolicy(Policy{Bindings: []any{bad}}); err == nil {
+			t.Errorf("malformed binding %v accepted", bad)
+		}
+	}
+	// Members/roles error branches.
+	for _, role := range []string{"", " roles/viewer", "roles/", "roles/a b", "projects/p/roles", "bogus"} {
+		if err := ValidateRole(role); err == nil {
+			t.Errorf("invalid role %q accepted", role)
+		}
+	}
+	for _, member := range []string{"", " allUsers", "allUsers:x", "user:noat", "user:@x", "serviceAccount:x@", "group:a b", "domain:", "domain:a@b", "deleted:x", "principal:", "bogus:x"} {
+		if err := ValidateMember(member); err == nil {
+			t.Errorf("invalid member %q accepted", member)
+		}
+	}
+	// Body validation error branches.
+	for _, body := range []map[string]any{
+		{"bindings": []string{"x"}},
+		{"bindings": []any{map[string]any{"role": "", "members": []any{"allUsers"}}}},
+		{"version": "bad", "bindings": []any{}},
+	} {
+		if err := ValidatePolicyBody(body); err == nil {
+			t.Errorf("bad body %v accepted", body)
+		}
+	}
+	if err := ValidatePolicyBody(map[string]any{"policy": map[string]any{"bindings": []any{map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}}}}}); err != nil {
+		t.Errorf("valid wrapped body rejected: %v", err)
+	}
+	// Condition validation limits.
+	long := strings.Repeat("x", 600)
+	badDocs := []Document{
+		{Version: 3, Bindings: []Binding{{Role: "roles/viewer", Members: []string{"allUsers"}, Condition: &Condition{Title: long, Expression: "true"}}}},
+		{Version: 3, Bindings: []Binding{{Role: "roles/viewer", Members: []string{"allUsers"}, Condition: &Condition{Title: "t", Expression: "true", Description: long}}}},
+		{Version: 3, Bindings: []Binding{{Role: "roles/viewer", Members: []string{"allUsers"}, Condition: &Condition{Title: "t", Expression: strings.Repeat("x", 5000)}}}},
+		{Version: 1, Bindings: []Binding{{Role: "roles/viewer", Members: []string{"allUsers"}, Condition: &Condition{Title: "t", Expression: "true"}}}},
+	}
+	for _, d := range badDocs {
+		if err := ValidateDocument(d, ValidationOptions{}); err == nil {
+			t.Errorf("bad doc accepted: %+v", d)
+		}
+	}
+	if err := ValidateDocument(Document{Version: 1, Bindings: []Binding{{Role: "roles/custom.x", Members: []string{"user:a@b.com"}}}}, ValidationOptions{AllowedRoles: map[string]bool{"roles/custom.x": true}}); err != nil {
+		t.Fatalf("allowed role rejected: %v", err)
+	}
+	if err := ValidateDocument(Document{Version: 1, Bindings: []Binding{{Role: "roles/viewer", Members: []string{"allUsers"}}}}, ValidationOptions{AllowedRoles: map[string]bool{"roles/viewer": false}}); err == nil {
+		t.Fatal("disallowed role accepted")
+	}
+	// AllowedRoles + custom condition validator error.
+	if err := ValidateDocument(Document{Version: 3, Bindings: []Binding{{Role: "roles/viewer", Members: []string{"allUsers"}, Condition: &Condition{Title: "t", Expression: "true"}}}}, ValidationOptions{ValidateConditionExpression: func(string) error { return errors.New("bad expr") }}); err == nil {
+		t.Fatal("condition validator error accepted")
+	}
+	// Rendering helpers.
+	if m := ToMap(Policy{Version: 1}); len(m["bindings"].([]any)) != 0 {
+		t.Fatalf("ToMap nil bindings = %v", m)
+	}
+	if got := Permissions(map[string]any{"permissions": []any{"a", 1, "b"}}); len(got) != 2 {
+		t.Fatalf("Permissions = %v", got)
+	}
+	_ = IsPublicMember("allAuthenticatedUsers")
 }
