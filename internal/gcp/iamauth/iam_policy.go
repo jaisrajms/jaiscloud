@@ -2,6 +2,7 @@ package iamauth
 
 import (
 	"context"
+	"jaiscloud/internal/gcp/resource"
 	"strings"
 )
 
@@ -157,7 +158,7 @@ func parseIAMPolicyTarget(ctx context.Context, env *AdapterEnv, name string) (ia
 					}
 				case "logScopes":
 					if len(rest) >= 7 && rest[3] == "buckets" && rest[5] == "views" && len(rest) == 7 {
-						bucket := "projects/" + project + "/locations/" + loc + "/buckets/" + rest[4]
+						bucket := resource.ProjectPrefix + project + "/locations/" + loc + "/buckets/" + rest[4]
 						res := PolicyResource("logging", "view", name, project, PolicyTypeView, bucket+"/views/"+rest[6])
 						return iamPolicyTarget{service: "logging", permissionPrefix: "logging.views", resource: res}, true
 					}
