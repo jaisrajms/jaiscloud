@@ -10,8 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math"
-	"strconv"
-	"sync/atomic"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
@@ -37,15 +35,6 @@ func Etag(s string) string {
 func EtagFor(bindings []any) string {
 	b, _ := json.Marshal(bindings)
 	return Etag(string(b))
-}
-
-var etagSeq atomic.Uint64
-
-// freshEtagFor derives a distinct etag for every write even when the bindings
-// are unchanged, while still covering the policy content.
-func freshEtagFor(bindings []any) string {
-	b, _ := json.Marshal(bindings)
-	return Etag(string(b) + "#" + strconv.FormatUint(etagSeq.Add(1), 10))
 }
 
 // Load returns the stored policy for a resource, or an empty default policy.
@@ -97,7 +86,7 @@ func Set(ctx context.Context, s store.ResourceStore, account, resourceType, id s
 		}
 	}
 
-	pol := Policy{Version: version, Etag: freshEtagFor(bindings), Bindings: bindings}
+	pol := Policy{Version: version, Etag: EtagFor(bindings), Bindings: bindings}
 
 	_, err = s.UpsertAtomic(ctx, account, store.GlobalRegion, resourceType, id, func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
 		existing := Policy{Version: 1, Etag: DefaultEtag, Bindings: []any{}}
