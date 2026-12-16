@@ -348,3 +348,13 @@ func SplitResource(name string) []string {
 	}
 	return strings.Split(name, "/")
 }
+
+// ProjectScopedName builds a canonical project-scoped GCP resource name from a
+// relative path using the shared resource prefix (for IAM condition/resource
+// identity, not wire output).
+func ProjectScopedName(project, rest string) string {
+	if rest == "" {
+		return resource.ProjectPrefix + project
+	}
+	return resource.ProjectPrefix + project + "/" + strings.TrimPrefix(rest, "/")
+}
