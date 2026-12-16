@@ -13,6 +13,7 @@ import (
 func TestCredentialLifecycleAndLocations(t *testing.T) {
 	ctx := context.Background()
 	s := newServiceWithAccount(t)
+	s.SetIAMAuthEnabled(true)
 	// Disabled account rejected.
 	disabled, _ := json.Marshal(map[string]any{"email": testEmail, "disabled": true})
 	if err := s.resources.Upsert(ctx, testProject, store.GlobalRegion, store.ResourceEntry{Type: serviceaccount.AccountResourceType, ID: testEmail, Data: disabled}); err != nil {
