@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
+	expr "google.golang.org/genproto/googleapis/type/expr"
 	grpcutil "jaiscloud/internal/gcp/grpc"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/resourcemanager"
@@ -73,7 +74,11 @@ func policyFromProto(p *iampb.Policy) core.PolicyInput {
 		for _, m := range b.GetMembers() {
 			members = append(members, m)
 		}
-		in.Bindings = append(in.Bindings, map[string]any{"role": b.GetRole(), "members": members})
+		entry := map[string]any{"role": b.GetRole(), "members": members}
+		if c := b.GetCondition(); c != nil {
+			entry["condition"] = map[string]any{"title": c.GetTitle(), "expression": c.GetExpression(), "description": c.GetDescription()}
+		}
+		in.Bindings = append(in.Bindings, entry)
 	}
 	return in
 }
@@ -93,6 +98,13 @@ func policyToProto(p policy.Policy) *iampb.Policy {
 		binding.Role, _ = m["role"].(string)
 		for _, v := range toStrings(m["members"]) {
 			binding.Members = append(binding.Members, v)
+		}
+		if cm, ok := m["condition"].(map[string]any); ok && len(cm) > 0 {
+			c := &expr.Expr{}
+			c.Title, _ = cm["title"].(string)
+			c.Expression, _ = cm["expression"].(string)
+			c.Description, _ = cm["description"].(string)
+			binding.Condition = c
 		}
 		out.Bindings = append(out.Bindings, binding)
 	}

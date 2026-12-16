@@ -25,6 +25,7 @@ import (
 	resourcemanagerpb "cloud.google.com/go/resourcemanager/apiv3/resourcemanagerpb"
 
 	grpcutil "jaiscloud/internal/gcp/grpc"
+	"jaiscloud/internal/gcp/iamauth"
 	core "jaiscloud/internal/gcp/service/resourcemanager"
 
 	"jaiscloud/internal/model"
@@ -221,7 +222,18 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid resource name", 400))
 	}
-	pol, err := s.core.SetIamPolicy(ctx, project, policyFromProto(req.GetPolicy()))
+	in := policyFromProto(req.GetPolicy())
+	body := map[string]any{"bindings": in.Bindings}
+	if in.Etag != "" {
+		body["etag"] = in.Etag
+	}
+	if in.Version != 0 {
+		body["version"] = in.Version
+	}
+	if err := iamauth.ValidatePolicyWriteContext(ctx, s.core.Resources(), iamauth.ProjectResource("resourcemanager", project), body); err != nil {
+		return nil, mapError(err)
+	}
+	pol, err := s.core.SetIamPolicy(ctx, project, in)
 	if err != nil {
 		return nil, mapError(err)
 	}

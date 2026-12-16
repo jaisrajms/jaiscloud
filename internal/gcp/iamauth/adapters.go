@@ -24,5 +24,6 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newPubSubAdapter(),
 		newIAMAdapter(),
 		newIAMCredentialsAdapter(),
+		newResourceManagerAdapter(),
 	}
 }
