@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -47,7 +48,7 @@ func runParseResource(project, name string) (kind, full, location, id string, ok
 }
 
 func runServiceResource(project, location, id string) Resource {
-	full := "projects/" + project + "/locations/" + location + "/services/" + id
+	full := resource.ProjectPrefix + project + "/locations/" + location + "/services/" + id
 	return PolicyResource("run", "service", full, project, PolicyTypeService, location+"/"+id)
 }
 
@@ -223,7 +224,7 @@ func runWithGRPC(a *TableAdapter) {
 // ─── Cloud Scheduler ─────────────────────────────────────────────────────────
 
 func schedulerJobResource(project, location, job string) Resource {
-	full := "projects/" + project + "/locations/" + location + "/jobs/" + job
+	full := resource.ProjectPrefix + project + "/locations/" + location + "/jobs/" + job
 	return ScopedResource("scheduler", "job", full, project)
 }
 
@@ -334,7 +335,7 @@ func schedulerWithGRPC(a *TableAdapter) {
 // ─── Cloud Tasks ─────────────────────────────────────────────────────────────
 
 func tasksQueueResource(project, location, queue string) Resource {
-	full := "projects/" + project + "/locations/" + location + "/queues/" + queue
+	full := resource.ProjectPrefix + project + "/locations/" + location + "/queues/" + queue
 	res := PolicyResource("tasks", "queue", full, project, PolicyTypeQueue, location+"/"+queue)
 	res.Attributes["queue"] = queue
 	return res
