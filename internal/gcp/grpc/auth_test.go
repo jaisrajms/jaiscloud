@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func newAuthTest(t *testing.T, mode iamauth.Mode) (*iamauth.GRPCAuthorizer, *store.MemoryResourceStore) {
@@ -183,7 +184,7 @@ func (f *fakeStream) RecvMsg(m any) error {
 	// Support the concrete pubsub request type used in tests.
 	if dst, ok := m.(*pubsubpb.StreamingPullRequest); ok {
 		if src, ok := f.recvs[f.recvIx-1].(*pubsubpb.StreamingPullRequest); ok {
-			*dst = *src
+			proto.Merge(dst, src)
 			return nil
 		}
 	}
