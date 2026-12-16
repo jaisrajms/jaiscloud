@@ -116,7 +116,7 @@ func (p *Provider) GetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 
 func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	project, location, service := strParam(nr, "project"), strParam(nr, "location"), strParam(nr, "service")
-	resource := iamauth.PolicyResource("run", "service", "projects/"+project+"/locations/"+location+"/services/"+service, project, iamauth.PolicyTypeService, location+"/"+service)
+	resource := iamauth.PolicyResource("run", "service", iamauth.ProjectScopedName(project, "locations/"+location+"/services/"+service), project, iamauth.PolicyTypeService, location+"/"+service)
 	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func (p *Provider) TestIamPermissions(ctx context.Context, nr *model.NormalizedR
 	if err != nil {
 		return nil, err
 	}
-	resource := iamauth.PolicyResource("run", "service", "projects/"+project+"/locations/"+location+"/services/"+service, project, iamauth.PolicyTypeService, location+"/"+service)
+	resource := iamauth.PolicyResource("run", "service", iamauth.ProjectScopedName(project, "locations/"+location+"/services/"+service), project, iamauth.PolicyTypeService, location+"/"+service)
 	perms = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, perms)
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
