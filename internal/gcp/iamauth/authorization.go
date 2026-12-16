@@ -71,6 +71,11 @@ func (s *AuthorizationService) Authorize(ctx context.Context, principal Principa
 	if op.NoAuth {
 		return AuthorizeResult{Allowed: true}
 	}
+	if op.FilterPermissions {
+		// testIamPermissions is not policy-denied as a call; its requested
+		// permissions are filtered by the caller after the handler succeeds.
+		return AuthorizeResult{Allowed: true}
+	}
 	if resolution.Unmapped || op.KnownUnmapped {
 		reason := "unmapped"
 		detail := "operation is not mapped for GCP IAM authorization"

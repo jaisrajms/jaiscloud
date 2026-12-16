@@ -1105,6 +1105,10 @@ func startCmd() *cobra.Command {
 					Region: cfg.Region, Project: cfg.ProjectID,
 				}).ServerOptions()
 			}
+			if authMode.Active() && transports.GRPC() {
+				grpcAuthn := iamauth.NewGRPCAuthorizer(authService, iamRegistry, credentialVerifier, authMode, iamEnv)
+				grpcOpts = append(grpcOpts, grpcserver.AuthServerOptions(grpcAuthn)...)
+			}
 
 			// gRPC transport shares the SAME Firestore provider Service as the
 			// REST adapter, so both transports use one transaction read-set

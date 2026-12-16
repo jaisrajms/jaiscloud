@@ -44,7 +44,61 @@ type TableSpec struct {
 type TableAdapter struct {
 	service string
 	table   map[string]TableSpec
+	grpc    map[string]GRPCSpec
 	ops     []Operation
+}
+
+// GRPCSpec describes one gRPC method mapping in a service table.
+type GRPCSpec struct {
+	Operation Operation
+	// Resolve resolves the concrete permission checks from the protobuf request.
+	Resolve func(ctx context.Context, env *AdapterEnv, req any) ([]Check, error)
+}
+
+// WithGRPC installs gRPC method mappings (keyed by fully-qualified method name
+// such as "/google.pubsub.v1.Publisher/Publish").
+func (a *TableAdapter) WithGRPC(methods map[string]GRPCSpec) *TableAdapter {
+	a.grpc = methods
+	return a
+}
+
+// GRPCMethods returns the adapter's gRPC method table.
+func (a *TableAdapter) GRPCMethods() map[string]GRPCSpec {
+	if a == nil {
+		return nil
+	}
+	return a.grpc
+}
+
+// ResolveGRPC resolves one gRPC method request.
+func (a *TableAdapter) ResolveGRPC(ctx context.Context, env *AdapterEnv, fullMethod string, req any) (Resolution, error) {
+	spec, ok := a.grpc[fullMethod]
+	if !ok {
+		return Resolution{Operation: Operation{ID: fullMethod, Service: a.service, Action: fullMethod}, Unmapped: true}, nil
+	}
+	op := spec.Operation
+	if op.Service == "" {
+		op.Service = a.service
+	}
+	if op.Action == "" {
+		op.Action = fullMethod
+	}
+	if op.ID == "" {
+		op.ID = a.service + "." + fullMethod
+	}
+	res := Resolution{Operation: op}
+	if op.NoAuth || op.KnownUnmapped || op.FilterPermissions {
+		return res, nil
+	}
+	if spec.Resolve == nil {
+		return res, evalErr("gRPC operation has no check resolver", nil)
+	}
+	checks, err := spec.Resolve(ctx, env, req)
+	if err != nil {
+		return res, err
+	}
+	res.Checks = checks
+	return res, nil
 }
 
 // NewTableAdapter builds an adapter from explicit action -> spec entries. It
