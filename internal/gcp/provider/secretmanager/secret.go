@@ -1733,8 +1733,11 @@ func (p *Provider) TestIamPermissions(ctx context.Context, nr *model.NormalizedR
 	if err := p.rejectExpired(ctx, nr, id); err != nil {
 		return nil, err
 	}
-	if err := p.requireSecret(ctx, nr.AccountID, id); err != nil {
-		return nil, err
+	if _, err := p.secrets.GetSecret(ctx, nr.AccountID, id); err != nil {
+		if errors.Is(err, secretmanagerstore.ErrNoSuchSecret) {
+			return provider.OK(map[string]any{"permissions": []string{}}), nil
+		}
+		return nil, mapSecretErr(err)
 	}
 	body, _ := nr.Params["body"].(map[string]any)
 	perms := policy.TestPermissions(policy.Permissions(body))
