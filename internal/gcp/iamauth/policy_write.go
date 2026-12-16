@@ -1,0 +1,59 @@
+package iamauth
+
+import (
+	"context"
+
+	"jaiscloud/internal/gcp/policy"
+	"jaiscloud/internal/model"
+	"jaiscloud/internal/store"
+)
+
+// ValidatePolicyWrite validates a policy write body (when write validation is
+// enabled) and, when enforcement is active and the request carries an
+// authenticated principal, rejects self-escalation grants that would give the
+// caller permissions they do not already hold on the target resource.
+func ValidatePolicyWrite(ctx context.Context, resources store.ResourceStore, nr *model.NormalizedRequest, resource Resource, body map[string]any) error {
+	if !policy.WriteValidationEnabled() {
+		return nil
+	}
+	if err := policy.ValidatePolicyBody(body); err != nil {
+		return err
+	}
+	ac := AuthContextFromNormalized(nr)
+	if ac == nil || ac.Principal.Kind == PrincipalAnonymous {
+		return nil
+	}
+	// Only enforced callers can escalate; when enforcement is not active there
+	// is no evaluator/authority to compare against.
+	doc, err := policy.ParseBody(body)
+	if err != nil {
+		return err
+	}
+	evaluator := NewEvaluator(resources)
+	for _, b := range doc.Bindings {
+		escalating := false
+		for _, member := range b.Members {
+			if MatchMember(ac.Principal, member) || IsPublicMemberForEscalation(member) {
+				escalating = true
+				break
+			}
+		}
+		if !escalating {
+			continue
+		}
+		for _, permission := range evaluator.Catalog.PermissionsForRole(b.Role) {
+			allowed, err := evaluator.PolicyAllows(ctx, ac.Principal, permission, resource)
+			if err != nil || !allowed {
+				return model.NewProviderError("PermissionDenied",
+					"Permission denied: the caller cannot grant role '"+b.Role+"' on resource '"+resource.Name+"'",
+					403).WithStatus("PERMISSION_DENIED")
+			}
+		}
+	}
+	return nil
+}
+
+// IsPublicMemberForEscalation reports whether a member grants to all callers.
+func IsPublicMemberForEscalation(member string) bool {
+	return member == "allUsers" || member == "allAuthenticatedUsers"
+}

@@ -70,6 +70,9 @@ func (a *RESTServerAuthorizer) AuthorizeRequest(r *http.Request, body []byte, nr
 	if a.noAuth != nil && a.noAuth.Match(r.Method, r.URL.Path) {
 		return nil
 	}
+	if nr.Raw == nil {
+		nr.Raw = r
+	}
 	service := nr.Service
 	action := nr.Action
 	principal, cred, pe := ResolveRESTCredential(r.Context(), r, a.verifier, a.mode.ValidateCredentials)

@@ -177,13 +177,15 @@ func storageContribution() Contribution {
 		"storage.objects.create", "storage.objects.delete", "storage.objects.get",
 		"storage.objects.getIamPolicy", "storage.objects.list",
 		"storage.objects.setIamPolicy", "storage.objects.testIamPermissions",
-		"storage.objects.update",
+		"storage.objects.update", "storage.objects.restore",
+		"storage.hmacKeys.create", "storage.hmacKeys.delete",
+		"storage.hmacKeys.get", "storage.hmacKeys.list", "storage.hmacKeys.update",
 	}
 	objectsAll := []string{
 		"storage.objects.create", "storage.objects.delete", "storage.objects.get",
 		"storage.objects.getIamPolicy", "storage.objects.list",
 		"storage.objects.setIamPolicy", "storage.objects.testIamPermissions",
-		"storage.objects.update",
+		"storage.objects.update", "storage.objects.restore",
 	}
 	objectsWrite := []string{
 		"storage.objects.create", "storage.objects.delete", "storage.objects.get",
@@ -204,7 +206,9 @@ func storageContribution() Contribution {
 				"storage.objects.create", "storage.objects.delete", "storage.objects.get",
 				"storage.objects.getIamPolicy", "storage.objects.list",
 				"storage.objects.setIamPolicy", "storage.objects.testIamPermissions",
-				"storage.objects.update",
+				"storage.objects.update", "storage.objects.restore",
+				"storage.hmacKeys.create", "storage.hmacKeys.delete",
+				"storage.hmacKeys.get", "storage.hmacKeys.list", "storage.hmacKeys.update",
 			},
 			"roles/storage.objectAdmin":   objectsAll,
 			"roles/storage.objectCreator": {"storage.objects.create"},
@@ -213,7 +217,7 @@ func storageContribution() Contribution {
 			"roles/storage.legacyBucketOwner": {
 				"storage.buckets.get", "storage.buckets.list", "storage.buckets.update",
 				"storage.objects.create", "storage.objects.delete", "storage.objects.get",
-				"storage.objects.list", "storage.objects.update",
+				"storage.objects.list", "storage.objects.update", "storage.objects.restore",
 			},
 			"roles/storage.legacyBucketReader": {
 				"storage.buckets.get", "storage.buckets.list",
@@ -233,12 +237,15 @@ func storageContribution() Contribution {
 				"storage.notifications.create", "storage.notifications.delete",
 				"storage.notifications.get", "storage.notifications.list",
 				"storage.objects.create", "storage.objects.delete", "storage.objects.get",
-				"storage.objects.list", "storage.objects.update",
+				"storage.objects.list", "storage.objects.update", "storage.objects.restore",
+				"storage.hmacKeys.create", "storage.hmacKeys.delete",
+				"storage.hmacKeys.get", "storage.hmacKeys.list", "storage.hmacKeys.update",
 			},
 			RoleViewer: {
 				"storage.buckets.get", "storage.buckets.list", "storage.buckets.getStorageLayout",
 				"storage.notifications.get", "storage.notifications.list",
 				"storage.objects.get", "storage.objects.list",
+				"storage.hmacKeys.get", "storage.hmacKeys.list",
 			},
 		},
 	}

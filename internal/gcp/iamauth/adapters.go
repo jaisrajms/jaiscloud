@@ -17,5 +17,7 @@ func RegisterDefaultAdapters(reg *Registry, env *AdapterEnv) {
 
 func defaultAdapters(env *AdapterEnv) []Adapter {
 	_ = env
-	return nil
+	return []Adapter{
+		newStorageAdapter(),
+	}
 }

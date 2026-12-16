@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -33,6 +34,8 @@ import (
 	"jaiscloud/internal/gcp/downscope"
 	"jaiscloud/internal/gcp/eventing"
 	"jaiscloud/internal/gcp/gcperr"
+	"jaiscloud/internal/gcp/iamauth"
+	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/gcp/reference"
 	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/gcp/store/gcs"
@@ -5002,8 +5005,9 @@ func verbatimValueText(v any) string {
 // ─── IAM policy ───────────────────────────────────────────────────────────────
 
 type iamBinding struct {
-	Role    string   `json:"role"`
-	Members []string `json:"members"`
+	Role      string         `json:"role"`
+	Members   []string       `json:"members"`
+	Condition map[string]any `json:"condition,omitempty"`
 }
 
 type iamPolicy struct {
@@ -5138,16 +5142,22 @@ func (p *Provider) requireObject(ctx context.Context, nr *model.NormalizedReques
 func (p *Provider) setIamPolicy(ctx context.Context, nr *model.NormalizedRequest, rt, id, resourceID string) (*model.ProviderResponse, error) {
 	body, _ := nr.Params["body"].(map[string]any)
 
-	existing := defaultPolicy(id, nr.AccountID, resourceID)
-	if e, err := p.resources.Get(ctx, nr.AccountID, store.GlobalRegion, rt, id); err == nil {
-		json.Unmarshal(e.Data, &existing)
-	}
-	// Optimistic concurrency control: reject when the client supplies an etag
-	// that doesn't match the stored policy.
-	if reqEtag, _ := body["etag"].(string); reqEtag != "" && reqEtag != existing.Etag {
-		return nil, model.NewProviderError("Conflict", "etag mismatch: optimistic concurrency control failed", 409)
+	if policy.WriteValidationEnabled() {
+		var resource iamauth.Resource
+		if rt == rtBucketIAM {
+			resource = iamauth.GCSBucketResource(nr.AccountID, id)
+		} else if bucket, object, ok := strings.Cut(id, "/"); ok {
+			resource = iamauth.GCSObjectResource(nr.AccountID, bucket, object)
+		} else {
+			resource = iamauth.GCSBucketResource(nr.AccountID, id)
+		}
+		if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, resource, body); err != nil {
+			return nil, err
+		}
 	}
 
+	reqEtag, _ := body["etag"].(string)
+	validate := policy.WriteValidationEnabled()
 	pol := iamPolicy{Kind: "storage#policy", ResourceID: resourceID, Version: 1}
 	if v, ok := body["version"].(float64); ok {
 		pol.Version = int(v)
@@ -5164,13 +5174,37 @@ func (p *Provider) setIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 					}
 				}
 			}
+			if validate {
+				if cond, ok := bm["condition"].(map[string]any); ok && len(cond) > 0 {
+					ib.Condition = cond
+				}
+			}
 			pol.Bindings = append(pol.Bindings, ib)
 		}
 	}
-	pol.Etag = policyEtag(pol.Bindings)
-
-	data, _ := json.Marshal(pol)
-	_ = p.resources.Upsert(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rt, ID: id, Data: data})
+	if validate {
+		if doc, err := policy.ParseBody(body); err == nil {
+			pol.Version = doc.Version
+		}
+	}
+	// Optimistic concurrency control and write happen atomically so two
+	// concurrent sets with the same starting etag cannot both succeed.
+	_, err := p.resources.UpsertAtomic(ctx, nr.AccountID, store.GlobalRegion, rt, id,
+		func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
+			existing := defaultPolicy(id, nr.AccountID, resourceID)
+			if exists {
+				json.Unmarshal(current.Data, &existing)
+			}
+			if reqEtag != "" && reqEtag != existing.Etag {
+				return store.ResourceEntry{}, model.NewProviderError("Aborted", "etag mismatch: optimistic concurrency control failed", 409).WithStatus("ABORTED")
+			}
+			pol.Etag = policyEtag(pol)
+			data, _ := json.Marshal(pol)
+			return store.ResourceEntry{Type: rt, ID: id, Data: data}, nil
+		})
+	if err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{
 		"kind":       pol.Kind,
 		"resourceId": pol.ResourceID,
@@ -5180,19 +5214,20 @@ func (p *Provider) setIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 	}), nil
 }
 
-// policyEtag derives a stable etag from the policy bindings so the etag only
-// changes when the policy changes (matching GCS's optimistic concurrency
-// semantics).
-func policyEtag(bindings []iamBinding) string {
+var gcsPolicyEtagSeq atomic.Uint64
+
+// policyEtag derives a fresh etag covering the full policy content (role,
+// members, condition and version) plus a monotonic nonce, so repeated sets
+// produce a distinct etag even when the bindings are unchanged.
+func policyEtag(pol iamPolicy) string {
 	h := sha1.New()
-	for _, b := range bindings {
-		io.WriteString(h, b.Role)
-		io.WriteString(h, "\x00")
-		for _, m := range b.Members {
-			io.WriteString(h, m)
-			io.WriteString(h, "\x00")
-		}
+	io.WriteString(h, strconv.Itoa(pol.Version))
+	io.WriteString(h, "\x00")
+	if raw, err := json.Marshal(pol.Bindings); err == nil {
+		h.Write(raw)
 	}
+	io.WriteString(h, "\x00")
+	io.WriteString(h, strconv.FormatUint(gcsPolicyEtagSeq.Add(1), 10))
 	return base64.StdEncoding.EncodeToString(h.Sum(nil))
 }
 

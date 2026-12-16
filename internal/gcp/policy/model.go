@@ -346,27 +346,28 @@ func validateCondition(c *Condition, opts ValidationOptions) error {
 	return nil
 }
 
-// ValidatePolicyBody parses a policy body map (wrapped or unwrapped) and
-// validates it with the standard options plus the installed validation hook.
-func ValidatePolicyBody(body map[string]any) error {
+// ParseBody builds a typed Document from a policy body map (wrapped in
+// "policy" or unwrapped), resolving the stored version semantics.
+func ParseBody(body map[string]any) (Document, error) {
 	policyBody := body
 	if p, ok := body["policy"].(map[string]any); ok {
 		policyBody = p
 	}
 	rawBindings := []any{}
-	if bs, ok := policyBody["bindings"].([]any); ok {
+	if raw, present := policyBody["bindings"]; present && raw != nil {
+		bs, ok := raw.([]any)
+		if !ok {
+			return Document{}, invalidDoc("bindings must be a list of binding objects")
+		}
 		rawBindings = bs
-	} else if bs, ok := policyBody["bindings"].([]string); ok {
-		_ = bs
-		return invalidDoc("bindings must be a list of binding objects")
 	}
 	bindings, err := parseBindings(rawBindings)
 	if err != nil {
-		return err
+		return Document{}, err
 	}
 	version, _, err := parseVersion(policyBody["version"])
 	if err != nil {
-		return err
+		return Document{}, err
 	}
 	if version == 0 {
 		version = 1
@@ -374,7 +375,17 @@ func ValidatePolicyBody(body map[string]any) error {
 			version = 3
 		}
 	}
-	doc := Document{Version: version, Bindings: bindings}
+	etag, _ := policyBody["etag"].(string)
+	return Document{Version: version, Etag: etag, Bindings: bindings}, nil
+}
+
+// ValidatePolicyBody parses a policy body map (wrapped or unwrapped) and
+// validates it with the standard options plus the installed validation hook.
+func ValidatePolicyBody(body map[string]any) error {
+	doc, err := ParseBody(body)
+	if err != nil {
+		return err
+	}
 	if err := ValidateDocument(doc, ValidationOptions{}); err != nil {
 		return err
 	}
