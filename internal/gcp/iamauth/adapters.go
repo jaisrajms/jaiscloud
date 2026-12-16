@@ -21,5 +21,6 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newStorageAdapter(),
 		newKMSAdapter(),
 		newSecretManagerAdapter(),
+		newPubSubAdapter(),
 	}
 }

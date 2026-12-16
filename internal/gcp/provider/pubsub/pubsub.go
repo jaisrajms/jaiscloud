@@ -15,6 +15,7 @@ import (
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/crypto"
 	"jaiscloud/internal/gcp/eventing"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/gcp/pubsubfilter"
@@ -1282,6 +1283,10 @@ func (p *Provider) TopicSetIamPolicy(ctx context.Context, nr *model.NormalizedRe
 		return nil, err
 	}
 	body, _ := nr.Params["body"].(map[string]any)
+	res := iamauth.PolicyResource("pubsub", "topic", "projects/"+nr.AccountID+"/topics/"+t, nr.AccountID, iamauth.PolicyTypeTopic, t)
+	if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, res, body); err != nil {
+		return nil, err
+	}
 	pol, err := policy.Set(ctx, p.resources, nr.AccountID, rtTopicPolicy, t, body)
 	if err != nil {
 		return nil, err
@@ -1301,6 +1306,8 @@ func (p *Provider) TopicTestIamPermissions(ctx context.Context, nr *model.Normal
 	perms := []string{}
 	if p.topicExists(ctx, nr.AccountID, t) {
 		perms = policy.TestPermissions(policy.Permissions(body))
+		res := iamauth.PolicyResource("pubsub", "topic", "projects/"+nr.AccountID+"/topics/"+t, nr.AccountID, iamauth.PolicyTypeTopic, t)
+		perms = iamauth.FilterTestPermissionsNormalized(ctx, p.resources, nr, "pubsub", nr.Action, res, perms)
 	}
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
@@ -1334,6 +1341,10 @@ func (p *Provider) SubscriptionSetIamPolicy(ctx context.Context, nr *model.Norma
 		return nil, err
 	}
 	body, _ := nr.Params["body"].(map[string]any)
+	res := iamauth.PolicyResource("pubsub", "subscription", "projects/"+nr.AccountID+"/subscriptions/"+s, nr.AccountID, iamauth.PolicyTypeSubscription, s)
+	if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, res, body); err != nil {
+		return nil, err
+	}
 	pol, err := policy.Set(ctx, p.resources, nr.AccountID, rtSubscriptionPolicy, s, body)
 	if err != nil {
 		return nil, err
@@ -1352,6 +1363,8 @@ func (p *Provider) SubscriptionTestIamPermissions(ctx context.Context, nr *model
 	perms := []string{}
 	if p.subscriptionExists(ctx, nr.AccountID, s) {
 		perms = policy.TestPermissions(policy.Permissions(body))
+		res := iamauth.PolicyResource("pubsub", "subscription", "projects/"+nr.AccountID+"/subscriptions/"+s, nr.AccountID, iamauth.PolicyTypeSubscription, s)
+		perms = iamauth.FilterTestPermissionsNormalized(ctx, p.resources, nr, "pubsub", nr.Action, res, perms)
 	}
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
