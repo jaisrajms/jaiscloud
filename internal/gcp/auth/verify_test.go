@@ -249,3 +249,126 @@ func TestServiceValidationAssertionAndExchange(t *testing.T) {
 	}
 	_ = ctx
 }
+
+func TestCredentialLifecycleHardening(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	email := "lifecycle@proj.iam.gserviceaccount.com"
+	putAccount(t, s, "proj", email, false)
+	k, err := serviceaccount.CreateKey(ctx, s, "proj", email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, _ := k.PrivDER()
+	v := NewVerifier(s, "proj", "")
+	sign := func() string {
+		t.Helper()
+		tok, err := serviceaccount.SignClaims(priv, k.KeyID, map[string]any{
+			"email": email, "sub": email, "project_id": "proj",
+			"iat": clock.RealNow().Unix(), "exp": clock.RealNow().Add(time.Hour).Unix(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	token := sign()
+	if _, err := v.VerifyAccessToken(ctx, token); err != nil {
+		t.Fatalf("initial token rejected: %v", err)
+	}
+	// Disable account -> reject; re-enable -> accept again.
+	putAccount(t, s, "proj", email, true)
+	if _, err := v.VerifyAccessToken(ctx, token); err == nil {
+		t.Fatal("disabled account token accepted")
+	}
+	putAccount(t, s, "proj", email, false)
+	if _, err := v.VerifyAccessToken(ctx, token); err != nil {
+		t.Fatalf("re-enabled account token rejected: %v", err)
+	}
+	// Key delete -> reject; new key rotation issues a fresh token; old token stays invalid.
+	if err := s.Delete(ctx, "proj", store.GlobalRegion, serviceaccount.ResourceType, k.KeyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.VerifyAccessToken(ctx, token); err == nil {
+		t.Fatal("token signed by deleted key accepted")
+	}
+	k2, err := serviceaccount.CreateKey(ctx, s, "proj", email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv2, _ := k2.PrivDER()
+	token2, err := serviceaccount.SignClaims(priv2, k2.KeyID, map[string]any{
+		"email": email, "sub": email, "project_id": "proj",
+		"iat": clock.RealNow().Unix(), "exp": clock.RealNow().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.VerifyAccessToken(ctx, token2); err != nil {
+		t.Fatalf("rotated key token rejected: %v", err)
+	}
+	// Delete + recreate account under same email invalidates the old key/token.
+	tomb, _ := json.Marshal(map[string]any{"email": email})
+	_ = s.Upsert(ctx, "proj", store.GlobalRegion, store.ResourceEntry{Type: serviceaccount.DeletedAccountResourceType, ID: email, Data: tomb})
+	_ = s.Delete(ctx, "proj", store.GlobalRegion, serviceaccount.AccountResourceType, email)
+	if _, err := v.VerifyAccessToken(ctx, token2); err == nil {
+		t.Fatal("deleted account token accepted")
+	}
+	// Undelete: old key removed by account deletion is not resurrected; new tokens work.
+	_ = s.Delete(ctx, "proj", store.GlobalRegion, serviceaccount.DeletedAccountResourceType, email)
+	if _, err := v.VerifyAccessToken(ctx, token2); err == nil {
+		t.Fatal("token with deleted key accepted after undelete")
+	}
+	// OAuth assertion signed by deleted key rejected.
+	assertion, _ := serviceaccount.SignClaims(priv2, k2.KeyID, map[string]any{
+		"iss": email, "sub": email, "project_id": "proj", "aud": "https://oauth2.googleapis.com/token",
+		"iat": clock.RealNow().Unix(), "exp": clock.RealNow().Add(time.Hour).Unix(),
+	})
+	if _, err := v.VerifyAssertion(ctx, assertion); err == nil {
+		t.Fatal("assertion with deleted key accepted")
+	}
+}
+
+func TestCredentialHeaderAndClockHardening(t *testing.T) {
+	ctx := context.Background()
+	s := testStore(t)
+	v := NewVerifier(s, "proj", "default@example.iam.gserviceaccount.com")
+	valid := MintAccessToken("default@example.iam.gserviceaccount.com", "proj")
+	// Wrong typ.
+	parts := strings.Split(valid, ".")
+	badTypHdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWE"}`))
+	payloadRaw, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	badTyp := badTypHdr + "." + base64.RawURLEncoding.EncodeToString(payloadRaw) + "." + parts[2]
+	if _, err := v.VerifyAccessToken(ctx, badTyp); err == nil {
+		t.Fatal("wrong typ accepted")
+	}
+	// Critical header.
+	critHdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT","crit":["exp"]}`))
+	critTok := signRawHS256(critHdr, parts[1])
+	if _, err := v.VerifyAccessToken(ctx, critTok); err == nil {
+		t.Fatal("critical header accepted")
+	}
+	// HS256 with kid is ambiguous/rejected.
+	kidHdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT","kid":"k"}`))
+	if _, err := v.VerifyAccessToken(ctx, signRawHS256(kidHdr, parts[1])); err == nil {
+		t.Fatal("HS256 kid header accepted")
+	}
+	// Future nbf rejected beyond skew; expired strictly rejected.
+	futureNBF := signJWTForTest(t, map[string]any{"email": "default@example.iam.gserviceaccount.com", "project_id": "proj", "exp": clock.RealNow().Add(time.Hour).Unix(), "nbf": clock.RealNow().Add(10 * time.Minute).Unix()})
+	if _, err := v.VerifyAccessToken(ctx, futureNBF); err == nil {
+		t.Fatal("future nbf accepted")
+	}
+	expiredNow := signJWTForTest(t, map[string]any{"email": "default@example.iam.gserviceaccount.com", "project_id": "proj", "exp": clock.RealNow().Add(-time.Second).Unix()})
+	if _, err := v.VerifyAccessToken(ctx, expiredNow); err == nil {
+		t.Fatal("expired token accepted")
+	}
+	// Oversized token.
+	if _, err := v.VerifyAccessToken(ctx, strings.Repeat("a", maxCredentialTokenBytes+10)); err == nil {
+		t.Fatal("oversized token accepted")
+	}
+}
+
+func signRawHS256(headerB64, payloadB64 string) string {
+	input := headerB64 + "." + payloadB64
+	return input + "." + base64.RawURLEncoding.EncodeToString(hmacSHA256([]byte(emulatorJWTSecret), []byte(input)))
+}

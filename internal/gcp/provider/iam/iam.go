@@ -591,6 +591,16 @@ func (p *Provider) Delete(ctx context.Context, nr *model.NormalizedRequest) (*mo
 		}
 		return nil, err
 	}
+	// Real IAM removes every key with the service account; deleting the key
+	// records invalidates outstanding RS256 credentials and assertions.
+	if entries, lerr := p.resources.List(ctx, ref.Account, store.GlobalRegion, serviceaccount.ResourceType, ""); lerr == nil {
+		for _, e := range entries {
+			var k serviceaccount.Key
+			if json.Unmarshal(e.Data, &k) == nil && k.Email == ref.Email {
+				_ = p.resources.Delete(ctx, ref.Account, store.GlobalRegion, serviceaccount.ResourceType, k.KeyID)
+			}
+		}
+	}
 	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
 }
 

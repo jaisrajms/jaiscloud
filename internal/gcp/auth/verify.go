@@ -112,6 +112,19 @@ func NewVerifier(resources store.ResourceStore, defaultProject, defaultServiceAc
 	return &Verifier{Resources: resources, DefaultProject: defaultProject, DefaultServiceAccount: defaultServiceAccount}
 }
 
+func validateHeader(hdr joseHeader) error {
+	if strings.TrimSpace(hdr.Alg) == "" || strings.EqualFold(strings.TrimSpace(hdr.Alg), "none") {
+		return verr("unsupported", "unsigned credentials are not accepted")
+	}
+	if hdr.Typ != "" && !strings.EqualFold(hdr.Typ, "JWT") && !strings.EqualFold(hdr.Typ, "at+jwt") {
+		return verr("unsupported", "unsupported credential typ %q", hdr.Typ)
+	}
+	if hdr.Crit != nil {
+		return verr("unsupported", "credential uses an unsupported critical header")
+	}
+	return nil
+}
+
 func parseJWT(token string) (joseHeader, jwtClaims, string, string, error) {
 	if token == "" {
 		return joseHeader{}, jwtClaims{}, "", "", verr("missing", "bearer token is required")
@@ -204,9 +217,15 @@ func (v *Verifier) VerifyAccessToken(ctx context.Context, token string) (*Verifi
 	if err != nil {
 		return nil, err
 	}
+	if err := validateHeader(hdr); err != nil {
+		return nil, err
+	}
 	alg := strings.ToUpper(strings.TrimSpace(hdr.Alg))
 	switch alg {
 	case "HS256":
+		if hdr.Kid != "" {
+			return nil, verr("invalid", "HS256 credentials must not carry a kid header")
+		}
 		return v.verifyHS256(ctx, claims, signingInput, sigStr, token)
 	case "RS256":
 		return v.verifyRS256(ctx, hdr, claims, signingInput, sigStr, token)
@@ -457,6 +476,9 @@ func (v *Verifier) audienceAccepted(aud string) bool {
 func (v *Verifier) VerifyAssertion(ctx context.Context, assertion string) (*AssertionClaims, error) {
 	hdr, c, signingInput, sigStr, err := parseJWT(assertion)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateHeader(hdr); err != nil {
 		return nil, err
 	}
 	if strings.ToUpper(strings.TrimSpace(hdr.Alg)) != "RS256" {
