@@ -271,6 +271,7 @@ func (p *FunctionProvider) TagResource(ctx context.Context, nr *model.Normalized
 		}); err != nil {
 			return nil, err
 		}
+		p.syncVersionTags(ctx, nr.AccountID, nr.Region, target.name)
 		return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 	}
 	if err := p.ensureTagTargetExists(ctx, nr, target); err != nil {
@@ -300,6 +301,7 @@ func (p *FunctionProvider) UntagResource(ctx context.Context, nr *model.Normaliz
 		}); err != nil {
 			return nil, err
 		}
+		p.syncVersionTags(ctx, nr.AccountID, nr.Region, target.name)
 		return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 	}
 	if err := p.ensureTagTargetExists(ctx, nr, target); err != nil {
@@ -339,4 +341,29 @@ func (p *FunctionProvider) ListTags(ctx context.Context, nr *model.NormalizedReq
 		return nil, err
 	}
 	return provider.OK(map[string]any{"Tags": tags}), nil
+}
+
+// syncVersionTags makes function tags (which are function-scoped, not
+// version-scoped) visible on every published version record as well.
+func (p *FunctionProvider) syncVersionTags(ctx context.Context, account, region, name string) {
+	cfg, err := p.loadConfig(ctx, account, region, name)
+	if err != nil {
+		return
+	}
+	entries, err := p.resources.List(ctx, account, region, resTypeVersions, name+"#")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		var ve versionEntry
+		if json.Unmarshal(e.Data, &ve) != nil {
+			continue
+		}
+		ve.Tags = cfg.Tags
+		data, err := json.Marshal(ve)
+		if err != nil {
+			continue
+		}
+		_ = p.resources.Upsert(ctx, account, region, store.ResourceEntry{Type: resTypeVersions, ID: e.ID, Data: data})
+	}
 }

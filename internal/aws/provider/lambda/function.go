@@ -844,15 +844,32 @@ func (p *FunctionProvider) GetFunctionConfiguration(ctx context.Context, nr *mod
 	return provider.OK(wire), nil
 }
 
+func (p *FunctionProvider) deleteEntriesWithPrefix(ctx context.Context, account, region, resType, prefix string) {
+	entries, err := p.resources.List(ctx, account, region, resType, prefix)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		_ = p.resources.Delete(ctx, account, region, resType, e.ID)
+	}
+}
+
 func (p *FunctionProvider) DeleteFunction(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := extractFunctionName(strParam(nr.Params, "_function_name"))
-	cfg, cfgErr := p.loadConfig(ctx, nr.AccountID, nr.Region, name)
 	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeFunction, name); err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
-	if cfgErr == nil && cfg.BlobKey != "" {
-		_ = p.blobs.Delete(ctx, "lambda-code", cfg.BlobKey)
-	}
+	// Deleting a function also deletes its published versions, aliases and
+	// per-function settings, plus every package blob (latest and numbered).
+	p.deleteEntriesWithPrefix(ctx, nr.AccountID, nr.Region, resTypeVersions, name+"#")
+	p.deleteEntriesWithPrefix(ctx, nr.AccountID, nr.Region, resTypeAliases, name+"/")
+	p.deleteEntriesWithPrefix(ctx, nr.AccountID, nr.Region, resTypePolicies, name+":")
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypePolicies, name)
+	p.deleteEntriesWithPrefix(ctx, nr.AccountID, nr.Region, resTypeProvisioned, name+":")
+	p.deleteEntriesWithPrefix(ctx, nr.AccountID, nr.Region, resTypeEventInvoke, name+":")
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeURLs, name)
+	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeFuncCSC, name)
+	p.deleteFunctionCode(ctx, nr.AccountID, name)
 	p.executor.DeleteFunction(ctx, name)
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 }
@@ -928,6 +945,9 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
 		return nil, err
 	}
+	if p.executor != nil {
+		p.executor.DeleteFunction(ctx, name)
+	}
 	return provider.OK(cfgToWire(cfg)), nil
 }
 
@@ -956,6 +976,23 @@ func (p *FunctionProvider) UpdateFunctionCode(ctx context.Context, nr *model.Nor
 	}
 	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
 		return nil, err
+	}
+	if p.executor != nil {
+		p.executor.DeleteFunction(ctx, name)
+	}
+	publish := false
+	switch v := nr.Params["Publish"].(type) {
+	case bool:
+		publish = v
+	case string:
+		publish = strings.EqualFold(v, "true")
+	}
+	if publish {
+		return p.PublishVersion(ctx, &model.NormalizedRequest{
+			AccountID: nr.AccountID,
+			Region:    nr.Region,
+			Params:    map[string]any{"_function_name": name},
+		})
 	}
 	return provider.OK(cfgToWire(cfg)), nil
 }
@@ -1050,7 +1087,7 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 		return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
 	}
 
-	cfg, _, err := p.resolveConfig(ctx, nr.AccountID, nr.Region, name, qualifier)
+	cfg, resolvedVersion, err := p.resolveConfig(ctx, nr.AccountID, nr.Region, name, qualifier)
 	if err != nil {
 		return nil, provider.StoreNotFoundStatusError(err, "ResourceNotFoundException", "Function not found: "+name, 404)
 	}
@@ -1096,6 +1133,7 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 
 	req := lambdaexec.InvokeRequest{
 		FunctionName: cfg.FunctionName,
+		CodeVersion:  resolvedVersion,
 		Runtime:      cfg.Runtime,
 		Handler:      cfg.Handler,
 		MemoryMB:     cfg.MemorySize,
@@ -1147,11 +1185,11 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	if requestID == "" {
 		requestID = "00000000-0000-0000-0000-000000000000"
 	}
-	platformLines := buildPlatformLogs(requestID, cfg.MemorySize)
+	platformLines := buildPlatformLogs(requestID, cfg.MemorySize, resolvedVersion)
 	if p.logsAPI != nil {
 		logGroupName := "/aws/lambda/" + cfg.FunctionName
 		date := clock.RealNow().Format("2006/01/02")
-		logStreamName := fmt.Sprintf("%s/[$LATEST]%s", date, requestID)
+		logStreamName := fmt.Sprintf("%s/[%s]%s", date, resolvedVersion, requestID)
 		logCtx := servicecall.WithSourceScope(ctx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
 		_ = p.logsAPI.InternalCreateLogGroup(logCtx, logGroupName)
 		events := make([]logstream.Event, len(platformLines))
@@ -1162,7 +1200,7 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 		_ = p.logsAPI.InternalPutEvents(logCtx, logGroupName, logStreamName, events)
 	}
 
-	respData := map[string]any{"_payload": result.Payload}
+	respData := map[string]any{"_payload": result.Payload, "_executed_version": resolvedVersion}
 	if strings.EqualFold(logType, "Tail") {
 		tail := result.LogTail
 		if len(tail) == 0 {
@@ -1178,12 +1216,15 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 }
 
 // buildPlatformLogs returns Lambda-style START / END / REPORT lines for an invocation.
-func buildPlatformLogs(requestID string, memMB int) []string {
+func buildPlatformLogs(requestID string, memMB int, version string) []string {
 	if memMB <= 0 {
 		memMB = 128
 	}
+	if version == "" {
+		version = "$LATEST"
+	}
 	return []string{
-		fmt.Sprintf("START RequestId: %s Version: $LATEST", requestID),
+		fmt.Sprintf("START RequestId: %s Version: %s", requestID, version),
 		fmt.Sprintf("END RequestId: %s", requestID),
 		fmt.Sprintf("REPORT RequestId: %s\tDuration: 1.00 ms\tBilled Duration: 1 ms\tMemory Size: %d MB\tMax Memory Used: %d MB",
 			requestID, memMB, memMB),
@@ -1222,8 +1263,28 @@ func (p *FunctionProvider) PublishVersion(ctx context.Context, nr *model.Normali
 	}
 	cfg.VersionCounter++
 	versionStr := strconv.FormatInt(cfg.VersionCounter, 10)
+	versionCfg := cfg
+	// A published version owns an immutable copy of the package it was
+	// published with; later UpdateFunctionCode calls only replace $LATEST.
+	if cfg.BlobKey != "" || cfg.CodeSha256 != "" {
+		sourceKey := cfg.BlobKey
+		if sourceKey == "" {
+			sourceKey = blobKeyFor(nr.AccountID, name, "$LATEST")
+		}
+		zipBytes, loadErr := p.blobs.Get(ctx, "lambda-code", sourceKey)
+		if loadErr != nil {
+			return nil, fmt.Errorf("lambda: publish version %s: load code: %w", versionStr, loadErr)
+		}
+		codeSha, codeSize, blobKey, storeErr := p.storeCode(ctx, nr.AccountID, name, versionStr, zipBytes)
+		if storeErr != nil {
+			return nil, fmt.Errorf("lambda: publish version %s: store code: %w", versionStr, storeErr)
+		}
+		versionCfg.CodeSha256 = codeSha
+		versionCfg.CodeSize = codeSize
+		versionCfg.BlobKey = blobKey
+	}
 
-	ve := versionEntry{functionConfig: cfg, Version: versionStr}
+	ve := versionEntry{functionConfig: versionCfg, Version: versionStr}
 	data, _ := json.Marshal(ve)
 	if err := p.resources.Upsert(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: resTypeVersions, ID: versionKey(name, versionStr), Data: data}); err != nil {
 		return nil, fmt.Errorf("lambda: publish version: %w", err)
@@ -1233,7 +1294,7 @@ func (p *FunctionProvider) PublishVersion(ctx context.Context, nr *model.Normali
 		return nil, err
 	}
 
-	wire := cfgToWire(cfg)
+	wire := cfgToWire(versionCfg)
 	wire["Version"] = versionStr
 	return provider.OK(wire), nil
 }

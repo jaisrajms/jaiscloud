@@ -103,6 +103,7 @@ func NewDockerExecutor(cfg Config, profile Profile, plat *platform.PlatformConfi
 // then sends the profile's invocation request and returns the result (including
 // log tail when LogType="Tail").
 func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
+	key := warmKey(req)
 	c, err := e.getOrStart(ctx, req)
 	if err != nil {
 		return Result{}, fmt.Errorf("executor docker: start container: %w", err)
@@ -122,7 +123,7 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 	if err != nil {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
-			e.removeContainer(req.FunctionName)
+			e.removeContainer(key)
 			return Result{}, ctx.Err()
 		default:
 			return Result{}, fmt.Errorf("executor docker: invoke: %w", err)
@@ -135,12 +136,12 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 	}
 	payload, derr := e.profile.DecodeResponse(resp.StatusCode, body)
 	if derr != nil {
-		e.removeContainer(req.FunctionName)
+		e.removeContainer(key)
 		return Result{}, fmt.Errorf("executor docker: %w", derr)
 	}
 
 	e.mu.Lock()
-	if c, ok := e.containers[req.FunctionName]; ok {
+	if c, ok := e.containers[key]; ok {
 		c.lastUsed = clock.RealNow()
 	}
 	e.mu.Unlock()
@@ -150,7 +151,7 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 	// When LogType=Tail, fetch the last 50 log lines of container stdout+stderr.
 	if strings.EqualFold(req.LogType, "Tail") {
 		e.mu.Lock()
-		ctr, ok := e.containers[req.FunctionName]
+		ctr, ok := e.containers[key]
 		e.mu.Unlock()
 		if ok && ctr.id != "" {
 			logCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -190,8 +191,9 @@ func (e *DockerExecutor) Close() error {
 // ─── internal ─────────────────────────────────────────────────────────────────
 
 func (e *DockerExecutor) getOrStart(ctx context.Context, req Request) (*warmContainer, error) {
+	key := warmKey(req)
 	e.mu.Lock()
-	if c, ok := e.containers[req.FunctionName]; ok {
+	if c, ok := e.containers[key]; ok {
 		e.mu.Unlock()
 		return c, nil
 	}
@@ -200,7 +202,7 @@ func (e *DockerExecutor) getOrStart(ctx context.Context, req Request) (*warmCont
 	port := e.nextPort
 	e.nextPort++
 	sentinel := &warmContainer{hostPort: port}
-	e.containers[req.FunctionName] = sentinel
+	e.containers[key] = sentinel
 	e.mu.Unlock()
 
 	image := e.profile.ImageForRuntime(e.cfg, req)
@@ -208,8 +210,8 @@ func (e *DockerExecutor) getOrStart(ctx context.Context, req Request) (*warmCont
 	if err != nil {
 		// Remove the sentinel so the next caller can retry.
 		e.mu.Lock()
-		if e.containers[req.FunctionName] == sentinel {
-			delete(e.containers, req.FunctionName)
+		if e.containers[key] == sentinel {
+			delete(e.containers, key)
 		}
 		e.mu.Unlock()
 		return nil, err
@@ -217,7 +219,7 @@ func (e *DockerExecutor) getOrStart(ctx context.Context, req Request) (*warmCont
 
 	c := &warmContainer{id: id, name: name, hostPort: port, lastUsed: clock.RealNow(), codeDir: codeDir, optDir: optDir}
 	e.mu.Lock()
-	e.containers[req.FunctionName] = c
+	e.containers[key] = c
 	e.mu.Unlock()
 	return c, nil
 }
@@ -243,7 +245,7 @@ func (e *DockerExecutor) startContainer(ctx context.Context, req Request, image 
 
 	// Extract and mount function code when a code loader is available.
 	if e.codeLoader != nil && req.AccountID != "" && codeKey(req) != "" {
-		if zipBytes, loadErr := e.codeLoader.LoadCode(context.Background(), req.AccountID, codeKey(req), "$LATEST"); loadErr == nil && len(zipBytes) > 0 {
+		if zipBytes, loadErr := e.codeLoader.LoadCode(context.Background(), req.AccountID, codeKey(req), codeVersion(req)); loadErr == nil && len(zipBytes) > 0 {
 			if dir, mkErr := e.addr.TempDir("executor-code-*"); mkErr == nil {
 				if extErr := ExtractZip(zipBytes, dir); extErr == nil {
 					codeDir = dir
@@ -409,9 +411,20 @@ func (e *DockerExecutor) gcOnce() {
 	}
 }
 
-// DeleteFunction tears down the warm container for the named function.
+// DeleteFunction tears down the warm containers for the named function,
+// including any per-version environments.
 func (e *DockerExecutor) DeleteFunction(_ context.Context, name string) {
-	e.removeContainer(name)
+	e.mu.Lock()
+	var keys []string
+	for k := range e.containers {
+		if matchesWarmKey(k, name) {
+			keys = append(keys, k)
+		}
+	}
+	e.mu.Unlock()
+	for _, k := range keys {
+		e.removeContainer(k)
+	}
 }
 
 // Reset tears down all warm containers without stopping the GC goroutine.

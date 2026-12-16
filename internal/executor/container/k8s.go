@@ -115,6 +115,7 @@ func NewK8sExecutor(cfg Config, profile Profile, plat *platform.PlatformConfig, 
 // Invoke obtains a warm pod for the function (creating one if needed) and sends
 // the profile's invocation request.
 func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
+	key := warmKey(req)
 	pod, err := e.getOrCreate(ctx, req)
 	if err != nil {
 		return Result{}, fmt.Errorf("executor k8s: get/create pod: %w", err)
@@ -128,7 +129,7 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 			select {
 			case <-ctx.Done():
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					go e.removePod(context.Background(), req.FunctionName)
+					go e.removePod(context.Background(), key)
 				}
 				return Result{}, ctx.Err()
 			case <-time.After(backoff):
@@ -149,7 +150,7 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 		resp, err := e.invoke.Do(httpReq)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				go e.removePod(context.Background(), req.FunctionName)
+				go e.removePod(context.Background(), key)
 				return Result{}, ctx.Err()
 			}
 			slog.Warn("executor k8s: invoke attempt failed", "attempt", attempt+1, "err", err)
@@ -163,25 +164,36 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 		}
 		payload, derr := e.profile.DecodeResponse(resp.StatusCode, body)
 		if derr != nil {
-			e.removePod(ctx, req.FunctionName)
+			e.removePod(ctx, key)
 			return Result{}, fmt.Errorf("executor k8s: %w", derr)
 		}
 
 		e.mu.Lock()
-		if p, ok := e.pods[req.FunctionName]; ok {
+		if p, ok := e.pods[key]; ok {
 			p.lastUsed = clock.RealNow()
 		}
 		e.mu.Unlock()
 		return Result{Payload: payload}, nil
 	}
 
-	e.removePod(ctx, req.FunctionName)
+	e.removePod(ctx, key)
 	return Result{}, fmt.Errorf("executor k8s: all invoke attempts failed for %s", req.FunctionName)
 }
 
-// DeleteFunction tears down the warm pod for the named function.
+// DeleteFunction tears down the warm pods for the named function, including
+// any per-version environments.
 func (e *K8sExecutor) DeleteFunction(ctx context.Context, name string) {
-	e.removePod(ctx, name)
+	e.mu.Lock()
+	var keys []string
+	for k := range e.pods {
+		if matchesWarmKey(k, name) {
+			keys = append(keys, k)
+		}
+	}
+	e.mu.Unlock()
+	for _, k := range keys {
+		e.removePod(ctx, k)
+	}
 }
 
 // Reset destroys all warm pods (called on /_jaiscloud/reset).
@@ -218,9 +230,10 @@ func (e *K8sExecutor) Close() error {
 // ─── internal ────────────────────────────────────────────────────────────────
 
 func (e *K8sExecutor) getOrCreate(ctx context.Context, req Request) (*warmPod, error) {
+	key := warmKey(req)
 	for {
 		e.mu.Lock()
-		if p, ok := e.pods[req.FunctionName]; ok {
+		if p, ok := e.pods[key]; ok {
 			if p.endpoint != "" {
 				e.mu.Unlock()
 				return p, nil
@@ -235,21 +248,21 @@ func (e *K8sExecutor) getOrCreate(ctx context.Context, req Request) (*warmPod, e
 			continue
 		}
 		// Insert sentinel.
-		e.pods[req.FunctionName] = &warmPod{}
+		e.pods[key] = &warmPod{}
 		e.mu.Unlock()
 
 		pod, err := e.createPod(ctx, req)
 		if err != nil {
 			e.mu.Lock()
-			if e.pods[req.FunctionName] != nil && e.pods[req.FunctionName].endpoint == "" {
-				delete(e.pods, req.FunctionName)
+			if e.pods[key] != nil && e.pods[key].endpoint == "" {
+				delete(e.pods, key)
 			}
 			e.mu.Unlock()
 			return nil, err
 		}
 
 		e.mu.Lock()
-		e.pods[req.FunctionName] = pod
+		e.pods[key] = pod
 		e.mu.Unlock()
 		return pod, nil
 	}
@@ -275,7 +288,7 @@ func applyCodeMount(spec *k8stypes.PodSpec, cfg Config, req Request, loader Code
 	if loader == nil || cfg.CodeURL == "" || len(spec.Containers) == 0 || mountDir == "" {
 		return
 	}
-	codeURL := fmt.Sprintf("%s/lambda/code/%s/%s/$LATEST", cfg.CodeURL, req.AccountID, codeKey(req))
+	codeURL := fmt.Sprintf("%s/lambda/code/%s/%s/%s", cfg.CodeURL, req.AccountID, codeKey(req), codeVersion(req))
 	spec.Volumes = append(spec.Volumes, k8stypes.Volume{
 		Name:     "code",
 		EmptyDir: &k8stypes.EmptyDirVol{},

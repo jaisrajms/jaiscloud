@@ -1175,7 +1175,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	prevCleanup := cleanup
 	cleanup = func() { lambdaExec.Close(); prevCleanup() }
 
-	funcP := functionprovider.NewWithLimits(s.resources, lambdaExec, lambdaCfg)
+	funcP := functionprovider.NewWithBlobs(s.resources, lambdaExec, lambdaCfg, s.blobs)
 	queueP := queue.New(s.resources, s.messages, bus)
 	queueP.SetAllowBareQueueName(cfg.SQSAllowBareQueueName)
 	sqsSeam, lambdaSeam, snsSeam, ebSeam := seamSet.SQS(), seamSet.Lambda(), seamSet.SNS(), seamSet.EventBridge()

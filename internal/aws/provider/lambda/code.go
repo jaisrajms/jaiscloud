@@ -39,6 +39,22 @@ func (p *FunctionProvider) loadCode(ctx context.Context, account, funcName, vers
 	return data, nil
 }
 
+// deleteFunctionCode removes every package blob belonging to a function,
+// including published versions, so deleting the function leaves no code behind.
+func (p *FunctionProvider) deleteFunctionCode(ctx context.Context, account, funcName string) {
+	if p.blobs == nil {
+		return
+	}
+	prefix := fmt.Sprintf("lambda/%s/%s/", account, funcName)
+	keys, err := p.blobs.List(ctx, "lambda-code", prefix)
+	if err != nil {
+		return
+	}
+	for _, key := range keys {
+		_ = p.blobs.Delete(ctx, "lambda-code", key)
+	}
+}
+
 func (p *FunctionProvider) storeLayerCode(ctx context.Context, account, layerName string, version int64, zipBytes []byte) (string, int64, string, error) {
 	sum := sha256.Sum256(zipBytes)
 	sha256hex := hex.EncodeToString(sum[:])
