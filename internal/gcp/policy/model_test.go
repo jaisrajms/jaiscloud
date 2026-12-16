@@ -122,3 +122,23 @@ func TestSetWriteValidationGate(t *testing.T) {
 		t.Fatalf("version = %d, want 3", got.Version)
 	}
 }
+
+func TestSetWriteValidationRejectsUnsupportedCondition(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewMemoryResourceStore()
+	SetWriteValidation(true)
+	t.Cleanup(func() { SetWriteValidation(false); SetWriteValidationHook(nil) })
+	_, err := Set(ctx, s, "proj", "gcp_topic_policy", "t1", map[string]any{
+		"policy": map[string]any{"bindings": []any{map[string]any{
+			"role": "roles/viewer", "members": []any{"allUsers"},
+			"condition": map[string]any{"title": "bad", "expression": `resource.name.matches(".*")`},
+		}}},
+	})
+	var pe *model.ProviderError
+	if !errors.As(err, &pe) || pe.Code != "InvalidArgument" || pe.HTTPStatus != 400 {
+		t.Fatalf("unsupported condition error = %v, want InvalidArgument/400", err)
+	}
+	if pol := Load(ctx, s, "proj", "gcp_topic_policy", "t1"); len(pol.Bindings) != 0 {
+		t.Fatalf("invalid conditional policy stored: %+v", pol)
+	}
+}
