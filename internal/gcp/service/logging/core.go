@@ -39,6 +39,9 @@ type Service struct {
 	defaultProj string
 }
 
+// Resources exposes the shared resource store for transport-layer policy validation.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
+
 // Option configures the logging core.
 type Option func(*Service)
 
