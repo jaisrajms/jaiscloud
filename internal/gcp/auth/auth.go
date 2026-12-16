@@ -83,8 +83,9 @@ type GrantHandler func(w http.ResponseWriter, r *http.Request, form url.Values)
 // the server starts) and read by ServeToken; callers must not mutate it once
 // the service is serving.
 type Service struct {
-	cfg    Config
-	grants map[string]GrantHandler
+	cfg      Config
+	grants   map[string]GrantHandler
+	verifier *Verifier
 }
 
 // NewService returns a token service with the jwt-bearer, refresh-token and
@@ -95,6 +96,13 @@ func NewService(cfg Config) *Service {
 	s.RegisterGrantType(GrantTypeRefreshToken, s.serveRefreshToken)
 	s.RegisterGrantType(GrantTypeTokenExchange, s.serveTokenExchange)
 	return s
+}
+
+// SetVerifier installs the credential verifier used by the jwt-bearer and
+// token-exchange grants. Passing nil keeps the default structural permissive
+// behavior used when credential validation is disabled.
+func (s *Service) SetVerifier(v *Verifier) {
+	s.verifier = v
 }
 
 // RegisterGrantType installs (or replaces) the handler for a grant_type. Call
@@ -145,7 +153,25 @@ func (s *Service) ServeToken(w http.ResponseWriter, r *http.Request) {
 
 // serveJWTBearer implements the RFC 7523 service-account assertion grant.
 func (s *Service) serveJWTBearer(w http.ResponseWriter, r *http.Request, form url.Values) {
-	claims, err := parseAssertion(strings.TrimSpace(form.Get("assertion")))
+	assertionText := strings.TrimSpace(form.Get("assertion"))
+	if s.verifier != nil {
+		verified, err := s.verifier.VerifyAssertion(r.Context(), assertionText)
+		if err != nil {
+			writeOAuthError(w, "invalid_grant", err.Error())
+			return
+		}
+		sa := verified.Email
+		if sa == "" {
+			sa = s.cfg.ServiceAccount
+		}
+		project := verified.ProjectID
+		if project == "" {
+			project = s.cfg.ProjectID
+		}
+		s.writeToken(w, sa, project)
+		return
+	}
+	claims, err := parseAssertion(assertionText)
 	if err != nil {
 		writeOAuthError(w, "invalid_grant", err.Error())
 		return
@@ -225,12 +251,26 @@ func (s *Service) serveTokenExchange(w http.ResponseWriter, r *http.Request, for
 
 	// Carry the source credential's identity when it is one of the emulator's
 	// own JWTs; opaque source tokens fall back to the configured identity (real
-	// STS does not validate the source token, matching the emulator).
-	sa := identity.ServiceAccountFromToken(subjectToken)
+	// STS does not validate the source token, matching the emulator) unless
+	// credential validation is enabled, in which case the subject token must
+	// verify and its resolved identity is preserved.
+	sa := ""
+	project := ""
+	if s.verifier != nil {
+		verified, err := s.verifier.VerifyAccessToken(r.Context(), subjectToken)
+		if err != nil {
+			writeOAuthError(w, "invalid_grant", "invalid subject_token: "+err.Error())
+			return
+		}
+		sa = verified.Email
+		project = verified.ProjectID
+	} else {
+		sa = identity.ServiceAccountFromToken(subjectToken)
+		project = identity.ProjectFromToken(subjectToken)
+	}
 	if sa == "" {
 		sa = s.cfg.ServiceAccount
 	}
-	project := identity.ProjectFromToken(subjectToken)
 	if project == "" {
 		project = s.cfg.ProjectID
 	}

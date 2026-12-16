@@ -326,6 +326,13 @@ func startCmd() *cobra.Command {
 			}
 			defer stores.close()
 
+			// Opt-in GCP credential verifier shared by REST, gRPC and the OAuth
+			// token endpoint. Nil while both authentication modes are off.
+			var credentialVerifier *gcauth.Verifier
+			if cfg.GCPValidateCredentials || cfg.GCPIAMEnforcement {
+				credentialVerifier = gcauth.NewVerifier(stores.resources, cfg.ProjectID, cfg.GCPServiceAccount)
+			}
+
 			// KMS envelope encryption: when a master key (KEK) is configured,
 			// wrap the server DEK at rest (mirrors AWS key bootstrap.LoadOrCreateDEK).
 			if cfg.KMSMasterKey != "" {
@@ -1568,6 +1575,9 @@ func startCmd() *cobra.Command {
 					ProjectID:      cfg.ProjectID,
 					ServiceAccount: cfg.GCPServiceAccount,
 				})
+				if credentialVerifier != nil && cfg.GCPValidateCredentials {
+					tokenSvc.SetVerifier(credentialVerifier)
+				}
 				gatewayOpts = append(gatewayOpts, gateway.WithExtraRoutes(func(r chi.Router) {
 					tokenSvc.RegisterRoutes(r)
 				}))

@@ -21,6 +21,11 @@ import (
 // record is NOT_FOUND rather than a lazily created key.
 const AccountResourceType = "gcp_service_account"
 
+// DeletedAccountResourceType is the ResourceStore type of the tombstone a
+// deleted service account leaves behind for projects.serviceAccounts.undelete.
+// Credential validation treats a tombstoned identity as deleted.
+const DeletedAccountResourceType = "gcp_service_account_deleted"
+
 // Account is the minimal projection of a stored service-account record that the
 // signing surfaces need to resolve an identifier.
 type Account struct {

@@ -13,6 +13,22 @@ import (
 
 var routingProjectRE = regexp.MustCompile(`projects/([^/]+)`)
 
+// BearerTokenFromMetadata extracts an OAuth2 bearer token from the incoming
+// gRPC authorization metadata. The scheme is matched case-insensitively; a
+// missing or non-bearer value returns ("", false).
+func BearerTokenFromMetadata(ctx context.Context) (string, bool) {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return "", false
+	}
+	for _, v := range md.Get("authorization") {
+		if tok := identity.BearerToken(v); tok != "" {
+			return tok, true
+		}
+	}
+	return "", false
+}
+
 // ProjectFromMetadata resolves the project for an RPC from gRPC metadata:
 // x-goog-request-params routing metadata, then the bearer token's JWT
 // project_id claim, then the configured default. The request messages of the
