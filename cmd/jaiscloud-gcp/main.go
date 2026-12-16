@@ -43,6 +43,7 @@ import (
 	grpcstoragepb "jaiscloud/internal/gcp/grpc/storage/storagepb"
 	"jaiscloud/internal/gcp/grpcplugin"
 	hms "jaiscloud/internal/gcp/hms"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/lro"
 	"jaiscloud/internal/gcp/pluginchain"
 	"jaiscloud/internal/gcp/policy"
@@ -334,6 +335,19 @@ func startCmd() *cobra.Command {
 				credentialVerifier = gcauth.NewVerifier(stores.resources, cfg.ProjectID, cfg.GCPServiceAccount)
 			}
 			policy.SetWriteValidation(cfg.GCPValidateCredentials || cfg.GCPIAMEnforcement)
+			authMode := iamauth.Mode{
+				ValidateCredentials: cfg.GCPValidateCredentials,
+				Enforcement:         cfg.GCPIAMEnforcement,
+				SoftMode:            cfg.GCPIAMSoftMode,
+				SeedAdmin:           cfg.GCPIAMSeedAdmin,
+			}
+			iamRegistry := iamauth.NewRegistry()
+			var authService *iamauth.AuthorizationService
+			if cfg.GCPIAMEnforcement {
+				authService = iamauth.NewAuthorizationService(authMode, stores.resources, iamRegistry, slog.Default())
+			}
+			_ = authService
+			_ = iamRegistry
 
 			// KMS envelope encryption: when a master key (KEK) is configured,
 			// wrap the server DEK at rest (mirrors AWS key bootstrap.LoadOrCreateDEK).
@@ -1427,6 +1441,13 @@ func startCmd() *cobra.Command {
 				adminHandler.RegisterParker(runCore)
 				adminHandler.RegisterResumer(runCore)
 			}
+			if authService != nil && cfg.GCPIAMSeedAdmin {
+				seedProjects := append([]string{cfg.ProjectID}, cfg.ExtraAccounts...)
+				authService.ConfigureAdminSeed(seedProjects, cfg.GCPServiceAccount)
+				if err := authService.SeedAdmin(ctx, seedProjects, cfg.GCPServiceAccount); err != nil {
+					return fmt.Errorf("gcp iam seed admin: %w", err)
+				}
+			}
 			adminHandler.RegisterResetter(stores.blobs)
 			adminHandler.RegisterResetter(storageP)
 			adminHandler.RegisterResetter(storageGRPC)
@@ -1538,6 +1559,9 @@ func startCmd() *cobra.Command {
 			// the control endpoint itself.
 			cloudAdapter.SetThrottle(throttleInj)
 			adminHandler.RegisterResetter(throttleInj)
+			if authService != nil && cfg.GCPIAMSeedAdmin {
+				adminHandler.RegisterResetter(authService)
+			}
 			adminHandler.RegisterThrottle(throttleInj)
 
 			var certs certstore.CertStore
