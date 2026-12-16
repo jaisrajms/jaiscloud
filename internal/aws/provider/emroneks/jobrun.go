@@ -88,18 +88,19 @@ func (p *EMRContainersProvider) runJobRun(ctx context.Context, h handlerCtx,
 	}
 	driverEnv := sparkaws.DriverEnv(jobEmulator)
 	job := sparkhelpers.ClientModeJob{
-		JobID:              jrID,
-		Namespace:          ns,
-		Image:              p.sparkImage,
-		EntryPoint:         ep,
-		SparkSubmitArgs:    sparkArgs,
-		JarArgs:            jarArgs,
-		PlatformOverlay:    p.platformCfg,
-		IdentityMutator:    identityMutator,
-		ServiceAccountName: p.serviceAccountName,
-		ExtraDriverEnv:     driverEnv,
-		ExtraSparkConfs:    sparkaws.DriverSparkConfsFromEnv(jobEmulator, driverEnv),
-		Labels:             labels,
+		JobID:                   jrID,
+		Namespace:               ns,
+		Image:                   p.sparkImage,
+		EntryPoint:              ep,
+		SparkSubmitArgs:         sparkArgs,
+		JarArgs:                 jarArgs,
+		PlatformOverlay:         p.platformCfg,
+		IdentityMutator:         identityMutator,
+		ServiceAccountName:      p.serviceAccountName,
+		ExtraDriverEnv:          driverEnv,
+		ExtraSparkConfs:         sparkaws.DriverSparkConfsFromEnv(jobEmulator, driverEnv),
+		Labels:                  labels,
+		TTLSecondsAfterFinished: p.sparkJobTTL,
 	}
 
 	handle, err := sparkhelpers.SubmitClientMode(runCtx, p.k8sClient, job)

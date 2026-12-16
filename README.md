@@ -511,6 +511,7 @@ The most common flags — all have an equivalent `JAISCLOUD_*` env var. The name
 | `--log-level` | `JAISCLOUD_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `--metrics` | `JAISCLOUD_METRICS` | `false` | Expose Prometheus metrics at `/metrics` |
 | `--executor-mode` | `JAISCLOUD_EXECUTOR_MODE` | — | `mock` / `docker` / `k8s` for Lambda and EMR |
+| `--spark-job-ttl` | `JAISCLOUD_SPARK_JOB_TTL` | `1h` | Retention for finished Spark k8s Jobs and driver pods (`0` disables) |
 | `--fresh-start` | `JAISCLOUD_FRESH_START` | `false` | Skip loading `state.json` on startup |
 | `--deterministic` | `JAISCLOUD_DETERMINISTIC` | `false` | Seeded random source and a fixed starting time (with `--seed`, `--time`, `--time-mode frozen\|offset`) |
 | `--plugin` | `JAISCLOUD_PLUGINS` | — | Load a plugin (repeatable); see [docs/PLUGINS.md](docs/PLUGINS.md#configuration) |

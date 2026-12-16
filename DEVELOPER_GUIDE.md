@@ -139,6 +139,7 @@ Use this path if you are developing JaisCloud itself or need to iterate quickly 
   - [JAISCLOUD_EXECUTOR_MODE](#jaiscloud_executor_mode)
   - [JAISCLOUD_K8S_SA vs JAISCLOUD_K8S_SPARK_SA](#jaiscloud_k8s_sa-vs-jaiscloud_k8s_spark_sa)
   - [JAISCLOUD_K8S_NAMESPACE](#jaiscloud_k8s_namespace)
+  - [JAISCLOUD_SPARK_JOB_TTL](#jaiscloud_spark_job_ttl)
   - [Spark job lifecycle across restarts](#spark-job-lifecycle-across-restarts)
   - [JAISCLOUD_INSTANCE_ID](#jaiscloud_instance_id)
 - [AWS Emulator Wiring for Spark Driver Pods](#aws-emulator-wiring-for-spark-driver-pods)
@@ -1311,6 +1312,7 @@ JaisCloud will automatically inject the right S3 configuration (`fs.s3a.endpoint
 | `JAISCLOUD_K8S_TOKEN` | output of `kubectl create token` | Auth token to create Jobs |
 | `JAISCLOUD_K8S_CA_FILE` | path to CA cert, or unset | TLS verification for the API server (unset = use system roots) |
 | `JAISCLOUD_K8S_NAMESPACE` | `jaiscloud` | Namespace where Spark Jobs are created |
+| `JAISCLOUD_SPARK_JOB_TTL` | `1h` | Retention for finished Spark Jobs and their driver pods (`0` disables) |
 | `JAISCLOUD_K8S_SA` | `spark-driver` | Service account for the spark-submit Job pod |
 | `JAISCLOUD_K8S_SPARK_SA` | `spark-driver` | Service account for executor pods |
 | `JAISCLOUD_AWS_EMULATOR_ENDPOINT` | `http://jaiscloud.jaiscloud.svc:4566` | Inject S3 endpoint into driver pods (needed for `s3://` JAR URIs) |
@@ -1400,6 +1402,22 @@ The namespace must already exist and have the RBAC from `deploy/k8s/rbac-shared.
 
 ---
 
+### `JAISCLOUD_SPARK_JOB_TTL`
+
+**What it controls:** the Kubernetes `ttlSecondsAfterFinished` set on Spark driver `batch/v1 Jobs` created by EMR on EC2, EMR on EKS, and Dataproc in k8s executor mode. When a Job finishes, Kubernetes deletes it and its pod (and the executor-template ConfigMap via its owner reference) after this delay, so finished Jobs do not accumulate forever. The default keeps failed driver logs readable for a while.
+
+**Default:** `1h`
+
+**Disable:** set `0s` (or pass `--spark-job-ttl=0s` to `jaiscloud-aws`); the Job field is left unset.
+
+```bash
+JAISCLOUD_SPARK_JOB_TTL=2h ./jaiscloud-aws start
+```
+
+Job-run/step terminal state is persisted and driver logs are shipped right after the driver terminates, so the TTL does not affect API state; it only controls how long the Kubernetes Job and pod remain available for `kubectl logs`.
+
+---
+
 ### Spark job lifecycle across restarts
 
 Spark always runs in client deploy mode inside the submit pod, with executors created from an injected pod
@@ -1408,7 +1426,9 @@ is rewritten to that form (`internal/sparkhelpers/emr_yarn_translate.go`).
 
 On startup the emulator sweeps the Kubernetes Jobs it manages (label `app.kubernetes.io/managed-by=jaiscloud`,
 `internal/k8shelpers/cleanup_orphans.go`): finished Jobs report their final state to the step or job run and are
-deleted, and suspended Jobs are resumed. This behaviour is fixed; there are no environment variables to change it.
+deleted, and suspended Jobs are resumed. The sweep runs for the Dataproc service, EMR, and EMR on EKS (for their
+configured namespace). Finished Jobs are also reaped continuously by Kubernetes through
+`JAISCLOUD_SPARK_JOB_TTL` (default `1h`).
 
 > Earlier releases documented `JAISCLOUD_SPARK_K8S_CLUSTER_MODE`, `JAISCLOUD_SPARK_K8S_CLUSTER_SHUTDOWN`,
 > `JAISCLOUD_SPARK_K8S_CLUSTER_RESTART_POLICY` and `JAISCLOUD_SPARK_K8S_RECONCILE_TIMEOUT`. The current code does

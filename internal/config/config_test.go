@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"testing"
+	"time"
 
 	"jaiscloud/internal/config"
 	"jaiscloud/internal/model"
@@ -270,6 +271,42 @@ func TestConfig_GCPAuthFlagsFromEnv(t *testing.T) {
 	if !cfg.GCPValidateCredentials || !cfg.GCPIAMEnforcement || !cfg.GCPIAMSoftMode || !cfg.GCPIAMSeedAdmin {
 		t.Errorf("GCP auth flags not read from env: validate=%v enforcement=%v soft=%v seed=%v",
 			cfg.GCPValidateCredentials, cfg.GCPIAMEnforcement, cfg.GCPIAMSoftMode, cfg.GCPIAMSeedAdmin)
+	}
+}
+
+func TestConfig_SparkJobTTL(t *testing.T) {
+	t.Setenv("JAISCLOUD_SPARK_JOB_TTL", "")
+	cfg, err := config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if cfg.SparkJobTTL != time.Hour {
+		t.Errorf("default SparkJobTTL = %v, want 1h", cfg.SparkJobTTL)
+	}
+
+	t.Setenv("JAISCLOUD_SPARK_JOB_TTL", "15m")
+	cfg, err = config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if cfg.SparkJobTTL != 15*time.Minute {
+		t.Errorf("SparkJobTTL = %v, want 15m", cfg.SparkJobTTL)
+	}
+
+	t.Setenv("JAISCLOUD_SPARK_JOB_TTL", "0s")
+	cfg, err = config.Load(model.CloudAWS)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if cfg.SparkJobTTL != 0 {
+		t.Errorf("SparkJobTTL (disabled) = %v, want 0", cfg.SparkJobTTL)
+	}
+
+	for _, bad := range []string{"-1s", "500ms", "not-a-duration"} {
+		t.Setenv("JAISCLOUD_SPARK_JOB_TTL", bad)
+		if _, err := config.Load(model.CloudAWS); err == nil {
+			t.Errorf("Load() with spark_job_ttl=%q succeeded, want error", bad)
+		}
 	}
 }
 

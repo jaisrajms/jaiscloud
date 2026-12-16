@@ -53,8 +53,12 @@ func TestRunJob_SubmitClientModeWithFakeK8s(t *testing.T) {
 	// Wait until the spark-submit Job appears, then cancel the core context.
 	require.Eventually(t, func() bool {
 		jobs, err := k8s.BatchV1().Jobs("jaiscloud").List(context.Background(), metav1.ListOptions{})
-		return err == nil && len(jobs.Items) > 0
-	}, 5*time.Second, 10*time.Millisecond)
+		if err != nil || len(jobs.Items) == 0 {
+			return false
+		}
+		ttl := jobs.Items[0].Spec.TTLSecondsAfterFinished
+		return ttl != nil && *ttl == 3600
+	}, 5*time.Second, 10*time.Millisecond, "spark Job should get the default 1h TTL")
 
 	cancel()
 	select {
@@ -62,6 +66,22 @@ func TestRunJob_SubmitClientModeWithFakeK8s(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("runJob did not exit after cancel")
 	}
+}
+
+func TestService_SparkJobTTLDefaultsAndOverride(t *testing.T) {
+	ms := dpstore.NewMemoryStore()
+	rs := store.NewMemoryResourceStore()
+
+	s := NewService(ms, rs)
+	require.NotNil(t, s.sparkJobTTL)
+	require.EqualValues(t, 3600, *s.sparkJobTTL)
+
+	s = NewService(ms, rs, WithSparkJobTTL(5*time.Minute))
+	require.NotNil(t, s.sparkJobTTL)
+	require.EqualValues(t, 300, *s.sparkJobTTL)
+
+	s = NewService(ms, rs, WithSparkJobTTL(0))
+	require.Nil(t, s.sparkJobTTL)
 }
 
 // TestRunJobResyncsPlatformRefsBeforeSubmit proves the per-job re-sync: a job
