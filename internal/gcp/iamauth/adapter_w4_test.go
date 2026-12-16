@@ -156,3 +156,38 @@ func TestEventarcFunctionsResolution(t *testing.T) {
 		t.Fatalf("CallFunction = %+v err=%v", r, err)
 	}
 }
+
+func TestSweepResolution(t *testing.T) {
+	ctx := context.Background()
+	res := store.NewMemoryResourceStore()
+	env := &AdapterEnv{Resources: res, DefaultProject: "proj"}
+	reg := NewRegistry()
+	RegisterDefaultAdapters(reg, env)
+	cases := []struct {
+		service, action, perm string
+		params                map[string]any
+	}{
+		{"cloudbilling", "ProjectGetBillingInfo", "resourcemanager.projects.get", map[string]any{"project": "proj"}},
+		{"serviceusage", "ServicesEnable", "serviceusage.services.enable", map[string]any{"project": "proj"}},
+		{"compute", "InstancesInsert", "compute.instances.create", map[string]any{"project": "proj"}},
+		{"sqladmin", "InstancesInsert", "cloudsql.instances.create", map[string]any{"project": "proj"}},
+		{"redis", "CreateInstance", "redis.instances.create", map[string]any{"project": "proj"}},
+		{"firestore", "GetDocument", "datastore.entities.get", map[string]any{"project": "proj"}},
+		{"datastore", "Lookup", "datastore.entities.get", map[string]any{"project": "proj"}},
+		{"workflows", "GetWorkflow", "workflows.workflows.get", map[string]any{"project": "proj"}},
+		{"workflowexecutions", "CreateExecution", "workflows.executions.create", map[string]any{"project": "proj"}},
+		{"managedkafka", "CreateTopic", "managedkafka.topics.create", map[string]any{"project": "proj"}},
+		{"iceberg", "ListTables", "biglake.tables.list", map[string]any{"project": "proj"}},
+		{"dns", "ResourceRecordSetCreate", "dns.resourceRecordSets.create", map[string]any{"project": "proj", "managedZone": "z"}},
+	}
+	for _, tc := range cases {
+		a, ok := reg.Adapter(tc.service)
+		if !ok {
+			t.Fatalf("adapter %s missing", tc.service)
+		}
+		r, err := a.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: tc.service, Action: tc.action, Params: tc.params})
+		if err != nil || len(r.Checks) == 0 || r.Checks[0].Permission != tc.perm {
+			t.Fatalf("%s.%s = %+v err=%v, want %s", tc.service, tc.action, r, err, tc.perm)
+		}
+	}
+}

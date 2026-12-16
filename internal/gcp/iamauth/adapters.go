@@ -36,5 +36,17 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newCloudDNSAdapter(),
 		newEventarcAdapter(),
 		newFunctionsAdapter(),
+		newCloudBillingAdapter(),
+		newServiceUsageAdapter(),
+		newContainerAdapter(),
+		newComputeAdapter(),
+		newCloudSQLAdapter(),
+		newMemorystoreAdapter(),
+		newFirestoreAdapter(),
+		newDatastoreAdapter(),
+		newWorkflowsAdapter(),
+		newWorkflowExecutionsAdapter(),
+		newManagedKafkaAdapter(),
+		newIcebergAdapter(),
 	}
 }
