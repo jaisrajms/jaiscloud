@@ -403,7 +403,7 @@ func (p *Provider) ViewSetIamPolicy(ctx context.Context, nr *model.NormalizedReq
 		project = parts[1]
 	}
 	resource := iamauth.PolicyResource("logging", "view", name, project, iamauth.PolicyTypeView, name)
-	resource.Account = "projects/" + project
+	resource.Account = iamauth.ProjectScopedName(project, "")
 	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
 		return nil, err
 	}
@@ -428,7 +428,7 @@ func (p *Provider) ViewTestIamPermissions(ctx context.Context, nr *model.Normali
 			project = parts[1]
 		}
 		resource := iamauth.PolicyResource("logging", "view", name, project, iamauth.PolicyTypeView, name)
-		resource.Account = "projects/" + project
+		resource.Account = iamauth.ProjectScopedName(project, "")
 		granted = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, granted)
 	}
 	return provider.OK(map[string]any{"permissions": granted}), nil

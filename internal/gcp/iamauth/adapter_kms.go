@@ -7,6 +7,7 @@ import (
 	kmspb "cloud.google.com/go/kms/apiv1/kmspb"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -40,7 +41,7 @@ func parseKMSResource(name, defaultProject string) kmsResolved {
 			project = parts[1]
 		}
 	} else {
-		full = "projects/" + project + "/" + full
+		full = resource.ProjectPrefix + project + "/" + full
 	}
 	// Version-scoped names resolve to the owning crypto key.
 	if i := strings.Index(full, "/cryptoKeyVersions/"); i > 0 {

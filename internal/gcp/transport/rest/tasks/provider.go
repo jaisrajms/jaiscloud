@@ -169,7 +169,7 @@ func (p *Provider) GetQueueIamPolicy(ctx context.Context, nr *model.NormalizedRe
 
 func (p *Provider) SetQueueIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	project, location, queue := p.project(nr), strParam(nr, "location"), strParam(nr, "queue")
-	resource := iamauth.PolicyResource("tasks", "queue", "projects/"+project+"/locations/"+location+"/queues/"+queue, project, iamauth.PolicyTypeQueue, location+"/"+queue)
+	resource := iamauth.PolicyResource("tasks", "queue", iamauth.ProjectScopedName(project, "locations/"+location+"/queues/"+queue), project, iamauth.PolicyTypeQueue, location+"/"+queue)
 	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
 		return nil, err
 	}
@@ -187,7 +187,7 @@ func (p *Provider) TestQueueIamPermissions(ctx context.Context, nr *model.Normal
 	if err != nil {
 		return nil, err
 	}
-	resource := iamauth.PolicyResource("tasks", "queue", "projects/"+project+"/locations/"+location+"/queues/"+queue, project, iamauth.PolicyTypeQueue, location+"/"+queue)
+	resource := iamauth.PolicyResource("tasks", "queue", iamauth.ProjectScopedName(project, "locations/"+location+"/queues/"+queue), project, iamauth.PolicyTypeQueue, location+"/"+queue)
 	granted = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, granted)
 	return provider.OK(map[string]any{"permissions": granted}), nil
 }

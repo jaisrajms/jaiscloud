@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -59,9 +60,9 @@ func observabilityResourceName(service, project, typ string, nr *model.Normalize
 	}
 	full := name
 	if full == "" {
-		full = "projects/" + project
+		full = resource.ProjectPrefix + project
 	} else if !strings.HasPrefix(strings.TrimPrefix(full, "/"), "projects/") {
-		full = "projects/" + project + "/" + strings.TrimPrefix(full, "/")
+		full = resource.ProjectPrefix + project + "/" + strings.TrimPrefix(full, "/")
 	}
 	return ScopedResource(service, typ, full, project), nil
 }
@@ -76,13 +77,13 @@ func loggingRESTRes(viewIAM bool) func(context.Context, *AdapterEnv, *model.Norm
 		if viewIAM {
 			full := name
 			if full != "" && !strings.HasPrefix(strings.TrimPrefix(full, "/"), "projects/") {
-				full = "projects/" + project + "/" + strings.TrimPrefix(full, "/")
+				full = resource.ProjectPrefix + project + "/" + strings.TrimPrefix(full, "/")
 			}
 			if full == "" {
 				return Resource{}, evalErr("logging view name is required", nil)
 			}
 			res := PolicyResource("logging", "view", full, project, PolicyTypeView, full)
-			res.Account = "projects/" + project
+			res.Account = resource.ProjectPrefix + project
 			return res, nil
 		}
 		return observabilityResourceName("logging", project, "logging", nr)

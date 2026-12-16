@@ -356,7 +356,7 @@ func (p *Provider) TriggerGetIamPolicy(ctx context.Context, nr *model.Normalized
 func (p *Provider) TriggerSetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	project := p.project(nr)
 	location, id := strParam(nr, "location"), core.NameID(strParam(nr, "name"))
-	resource := iamauth.PolicyResource("eventarc", "trigger", "projects/"+project+"/locations/"+location+"/triggers/"+id, project, iamauth.PolicyTypeEventarcTrg, location+"/"+id)
+	resource := iamauth.PolicyResource("eventarc", "trigger", iamauth.ProjectScopedName(project, "locations/"+location+"/triggers/"+id), project, iamauth.PolicyTypeEventarcTrg, location+"/"+id)
 	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
 		return nil, err
 	}
@@ -374,7 +374,7 @@ func (p *Provider) TriggerTestIamPermissions(ctx context.Context, nr *model.Norm
 	if err != nil {
 		return nil, err
 	}
-	resource := iamauth.PolicyResource("eventarc", "trigger", "projects/"+project+"/locations/"+location+"/triggers/"+id, project, iamauth.PolicyTypeEventarcTrg, location+"/"+id)
+	resource := iamauth.PolicyResource("eventarc", "trigger", iamauth.ProjectScopedName(project, "locations/"+location+"/triggers/"+id), project, iamauth.PolicyTypeEventarcTrg, location+"/"+id)
 	perms = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, perms)
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
@@ -391,7 +391,7 @@ func (p *Provider) ChannelGetIamPolicy(ctx context.Context, nr *model.Normalized
 func (p *Provider) ChannelSetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	project := p.project(nr)
 	location, id := strParam(nr, "location"), core.NameID(strParam(nr, "name"))
-	resource := iamauth.PolicyResource("eventarc", "channel", "projects/"+project+"/locations/"+location+"/channels/"+id, project, iamauth.PolicyTypeEventarcCh, location+"/"+id)
+	resource := iamauth.PolicyResource("eventarc", "channel", iamauth.ProjectScopedName(project, "locations/"+location+"/channels/"+id), project, iamauth.PolicyTypeEventarcCh, location+"/"+id)
 	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
 		return nil, err
 	}
@@ -409,7 +409,7 @@ func (p *Provider) ChannelTestIamPermissions(ctx context.Context, nr *model.Norm
 	if err != nil {
 		return nil, err
 	}
-	resource := iamauth.PolicyResource("eventarc", "channel", "projects/"+project+"/locations/"+location+"/channels/"+id, project, iamauth.PolicyTypeEventarcCh, location+"/"+id)
+	resource := iamauth.PolicyResource("eventarc", "channel", iamauth.ProjectScopedName(project, "locations/"+location+"/channels/"+id), project, iamauth.PolicyTypeEventarcCh, location+"/"+id)
 	perms = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, perms)
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
