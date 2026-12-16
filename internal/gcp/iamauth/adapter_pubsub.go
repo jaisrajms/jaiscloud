@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	pubsubpb "cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -20,7 +21,7 @@ func parsePubSubResource(project, name, kind string) (Resource, bool) {
 		return Resource{}, false
 	}
 	if !strings.HasPrefix(full, "projects/") {
-		full = "projects/" + project + "/" + full
+		full = resource.ProjectPrefix + project + "/" + full
 	}
 	parts := strings.Split(full, "/")
 	if len(parts) != 4 || parts[0] != "projects" || parts[1] == "" {
