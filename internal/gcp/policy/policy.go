@@ -80,6 +80,11 @@ func Set(ctx context.Context, s store.ResourceStore, account, resourceType, id s
 	if err != nil {
 		return Policy{}, err
 	}
+	if WriteValidationEnabled() {
+		if err := ValidatePolicyBody(policyBody); err != nil {
+			return Policy{}, err
+		}
+	}
 
 	pol := Policy{Version: version, Etag: EtagFor(bindings), Bindings: bindings}
 
