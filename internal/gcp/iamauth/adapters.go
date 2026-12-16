@@ -28,5 +28,7 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newRunAdapter(),
 		newSchedulerAdapter(),
 		newTasksAdapter(),
+		newLoggingAdapter(),
+		newMonitoringAdapter(),
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/logging"
 	loggingstore "jaiscloud/internal/gcp/store/logging"
@@ -391,7 +392,22 @@ func (p *Provider) ViewGetIamPolicy(ctx context.Context, nr *model.NormalizedReq
 }
 
 func (p *Provider) ViewSetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	pol, err := p.core.ViewSetIamPolicy(ctx, strParam(nr, "name"), bodyOf(nr))
+	name := strParam(nr, "name")
+	bucket, _, perr := core.ParseViewName(name)
+	if perr != nil {
+		return nil, perr
+	}
+	parts := strings.Split(strings.TrimPrefix(bucket, "/"), "/")
+	project := ""
+	if len(parts) >= 2 && parts[0] == "projects" {
+		project = parts[1]
+	}
+	resource := iamauth.PolicyResource("logging", "view", name, project, iamauth.PolicyTypeView, name)
+	resource.Account = iamauth.ProjectScopedName(project, "")
+	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
+		return nil, err
+	}
+	pol, err := p.core.ViewSetIamPolicy(ctx, name, bodyOf(nr))
 	if err != nil {
 		return nil, err
 	}
@@ -399,9 +415,21 @@ func (p *Provider) ViewSetIamPolicy(ctx context.Context, nr *model.NormalizedReq
 }
 
 func (p *Provider) ViewTestIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	granted, err := p.core.ViewTestIamPermissions(ctx, strParam(nr, "name"), policy.Permissions(bodyOf(nr)))
+	name := strParam(nr, "name")
+	granted, err := p.core.ViewTestIamPermissions(ctx, name, policy.Permissions(bodyOf(nr)))
 	if err != nil {
 		return nil, err
+	}
+	bucket, _, perr := core.ParseViewName(name)
+	if perr == nil {
+		parts := strings.Split(strings.TrimPrefix(bucket, "/"), "/")
+		project := ""
+		if len(parts) >= 2 && parts[0] == "projects" {
+			project = parts[1]
+		}
+		resource := iamauth.PolicyResource("logging", "view", name, project, iamauth.PolicyTypeView, name)
+		resource.Account = iamauth.ProjectScopedName(project, "")
+		granted = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, granted)
 	}
 	return provider.OK(map[string]any{"permissions": granted}), nil
 }
