@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	secretmanagerpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -44,13 +45,13 @@ func parseSecretResource(name, defaultProject string) secretResolved {
 			project = parts[1]
 		}
 	} else {
-		full = "projects/" + project + "/" + full
+		full = resource.ProjectPrefix + project + "/" + full
 	}
 	// Strip version components: /versions/{v} (secret version resource)
 	if i := strings.Index(full, "/versions/"); i > 0 {
 		full = full[:i]
 	}
-	prefix := "projects/" + project + "/"
+	prefix := resource.ProjectPrefix + project + "/"
 	rel := strings.TrimPrefix(full, prefix)
 	var key string
 	switch {
