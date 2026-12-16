@@ -373,6 +373,7 @@ func startCmd() *cobra.Command {
 			// Cloud KMS: one transport-neutral core shared by the REST provider
 			// and the gRPC adapter, so the two transports cannot drift.
 			kmsCore := kmscore.NewService(stores.keys, stores.resources, cfg.ProjectID)
+			kmsCore.SetIAMEnforcement(cfg.GCPIAMEnforcement)
 			kmsP := restkms.New(kmsCore)
 			iamP := iamprovider.New(stores.resources)
 			// IAM Service Account Credentials (iamcredentials) shares its key

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	kmscore "jaiscloud/internal/gcp/service/kms"
 	kmsstore "jaiscloud/internal/gcp/store/kms"
@@ -1069,6 +1070,9 @@ func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 		return nil, err
 	}
 	body, _ := nr.Params["body"].(map[string]any)
+	if err := p.core.ValidateIamPolicyWrite(ctx, nr.AccountID, name, nr, body); err != nil {
+		return nil, err
+	}
 	pol, err := p.core.SetIamPolicy(ctx, nr.AccountID, name, body)
 	if err != nil {
 		return nil, err
@@ -1086,6 +1090,7 @@ func (p *Provider) TestIamPermissions(ctx context.Context, nr *model.NormalizedR
 	if err != nil {
 		return nil, err
 	}
+	perms = p.core.FilterIamPermissions(ctx, nr.AccountID, name, perms, iamauth.AuthContextFromNormalized(nr))
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
 

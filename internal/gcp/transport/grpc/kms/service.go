@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	grpcutil "jaiscloud/internal/gcp/grpc"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	kmscore "jaiscloud/internal/gcp/service/kms"
 	kmsstore "jaiscloud/internal/gcp/store/kms"
@@ -818,7 +819,13 @@ func (s *Service) GetIamPolicy(ctx context.Context, req *iampb.GetIamPolicyReque
 
 func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyRequest) (*iampb.Policy, error) {
 	project := grpcutil.ProjectFromMetadata(ctx, s.defaultProj)
-	pol, err := s.core.SetIamPolicy(ctx, project, req.GetResource(), protoPolicyToBody(req.GetPolicy()))
+	body := protoPolicyToBody(req.GetPolicy())
+	if res, ok := kmscore.IamResource(project, req.GetResource()); ok {
+		if err := iamauth.ValidatePolicyWriteContext(ctx, s.core.Resources(), res, body); err != nil {
+			return nil, mapError(err)
+		}
+	}
+	pol, err := s.core.SetIamPolicy(ctx, project, req.GetResource(), body)
 	if err != nil {
 		return nil, mapError(err)
 	}
