@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/gcp/resource"
@@ -789,6 +790,14 @@ func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 		return nil, err
 	}
 	body, _ := nr.Params["body"].(map[string]any)
+	res := iamauth.ServiceAccountResource(ref.Account, ref.Email)
+	if iamauth.AuthContextFromNormalized(nr) != nil {
+		if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, res, body); err != nil {
+			return nil, err
+		}
+	} else if err := iamauth.ValidatePolicyWriteContext(ctx, p.resources, res, body); err != nil {
+		return nil, err
+	}
 	pol, err := policy.Set(ctx, p.resources, ref.Account, rtServiceAccountPolicy, ref.Email, body)
 	if err != nil {
 		return nil, err
@@ -809,7 +818,10 @@ func (p *Provider) TestIamPermissions(ctx context.Context, nr *model.NormalizedR
 		return nil, err
 	}
 	body, _ := nr.Params["body"].(map[string]any)
-	return provider.OK(map[string]any{"permissions": policy.TestPermissions(policy.Permissions(body))}), nil
+	perms := policy.TestPermissions(policy.Permissions(body))
+	res := iamauth.ServiceAccountResource(ref.Account, ref.Email)
+	perms = iamauth.FilterTestPermissionsFor(ctx, p.resources, nr, res, perms)
+	return provider.OK(map[string]any{"permissions": perms}), nil
 }
 
 // requireAccount reports whether the addressed account exists. A synthesized

@@ -110,3 +110,30 @@ func FilterTestPermissionsNormalized(ctx context.Context, resources store.Resour
 	}
 	return NewEvaluator(resources).FilterPermissions(ctx, ac.Principal, resource, permissions)
 }
+
+// AuthContextForRequest returns the auth context attached to either the
+// normalized REST request or the incoming context (gRPC).
+func AuthContextForRequest(ctx context.Context, nr *model.NormalizedRequest) *AuthContext {
+	if nr != nil {
+		if ac := AuthContextFromNormalized(nr); ac != nil {
+			return ac
+		}
+	}
+	if ctx != nil {
+		if ac, ok := AuthContextFrom(ctx); ok {
+			return ac
+		}
+	}
+	return nil
+}
+
+// FilterTestPermissionsFor filters testIamPermissions for REST or gRPC
+// handlers, selecting the auth context from either carrier. With enforcement
+// off the input echoes unchanged.
+func FilterTestPermissionsFor(ctx context.Context, resources store.ResourceStore, nr *model.NormalizedRequest, resource Resource, permissions []string) []string {
+	ac := AuthContextForRequest(ctx, nr)
+	if ac == nil || !ac.Enforcement {
+		return permissions
+	}
+	return NewEvaluator(resources).FilterPermissions(ctx, ac.Principal, resource, permissions)
+}
