@@ -768,7 +768,32 @@ func (s *Service) GetIamPolicy(ctx context.Context, req *iampb.GetIamPolicyReque
 		return nil, mapError(err)
 	}
 	rt, id := iamPolicyKey(bucket, object)
-	return policyToProto(policy.Load(ctx, s.resources, s.projectForBucket(ctx, bucket), rt, id)), nil
+	project := s.projectForBucket(ctx, bucket)
+	e, err := s.resources.Get(ctx, project, store.GlobalRegion, rt, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return defaultGRPCStoragePolicy(project), nil
+		}
+		return nil, mapError(err)
+	}
+	var stored policy.Policy
+	if err := json.Unmarshal(e.Data, &stored); err != nil {
+		return nil, mapError(model.NewProviderError("Internal", "stored IAM policy is corrupt", 500))
+	}
+	return policyToProto(stored), nil
+}
+
+// defaultGRPCStoragePolicy matches the REST provider's untouched-policy
+// response (legacy project roles and CAE= etag) so both transports agree.
+func defaultGRPCStoragePolicy(project string) *iampb.Policy {
+	return &iampb.Policy{
+		Version: 1,
+		Etag:    []byte("CAE="),
+		Bindings: []*iampb.Binding{
+			{Role: "roles/storage.legacyBucketOwner", Members: []string{"projectEditor:" + project, "projectOwner:" + project}},
+			{Role: "roles/storage.legacyBucketReader", Members: []string{"projectViewer:" + project}},
+		},
+	}
 }
 
 func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyRequest) (*iampb.Policy, error) {
@@ -812,6 +837,10 @@ func (s *Service) TestIamPermissions(ctx context.Context, req *iampb.TestIamPerm
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid resource name", 400))
 	}
 	if err := s.requireIamResource(ctx, bucket, object); err != nil {
+		var pe *model.ProviderError
+		if errors.As(err, &pe) && pe.HTTPStatus == 404 {
+			return &iampb.TestIamPermissionsResponse{Permissions: []string{}}, nil
+		}
 		return nil, mapError(err)
 	}
 	return &iampb.TestIamPermissionsResponse{Permissions: policy.TestPermissions(req.GetPermissions())}, nil
@@ -833,7 +862,7 @@ func protoPolicyToBody(p *iampb.Policy) map[string]any {
 		entry := map[string]any{"role": b.GetRole(), "members": members}
 		if c := b.GetCondition(); c != nil {
 			entry["condition"] = map[string]any{
-				"title": c.GetTitle(), "expression": c.GetExpression(), "description": c.GetDescription(),
+				"title": c.GetTitle(), "expression": c.GetExpression(), "description": c.GetDescription(), "location": c.GetLocation(),
 			}
 		}
 		bindings = append(bindings, entry)
@@ -869,6 +898,7 @@ func policyToProto(p policy.Policy) *iampb.Policy {
 			c.Title, _ = cm["title"].(string)
 			c.Expression, _ = cm["expression"].(string)
 			c.Description, _ = cm["description"].(string)
+			c.Location, _ = cm["location"].(string)
 			binding.Condition = c
 		}
 		out.Bindings = append(out.Bindings, binding)
