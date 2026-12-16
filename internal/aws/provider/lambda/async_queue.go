@@ -111,7 +111,7 @@ func (q *AsyncQueue) processJob(ctx context.Context, job asyncInvokeJob) {
 	}
 
 	job.attempts++
-	q.logger.Warn("lambda: async invoke failed", "function", job.funcARN, "attempt", job.attempts, "err", err)
+	q.logFailure(ctx, "lambda: async invoke failed", job, err, true)
 
 	if job.attempts < job.maxAttempts {
 		// Re-enqueue with exponential backoff.
@@ -173,10 +173,26 @@ type asyncDLQRequestContext struct {
 	MaxRetryAttempts int    `json:"maxRetryAttempts"`
 }
 
+// logFailure records an async failure with the current function-store size when
+// the invoker can report it, so an empty or stale registry is visible in logs.
+func (q *AsyncQueue) logFailure(ctx context.Context, msg string, job asyncInvokeJob, err error, withAttempt bool) {
+	attrs := []any{"function", job.funcARN}
+	if withAttempt {
+		attrs = append(attrs, "attempt", job.attempts)
+	}
+	attrs = append(attrs, "err", err)
+	if sizer, ok := q.invoker.(interface {
+		functionRegistrySize(context.Context) int
+	}); ok {
+		attrs = append(attrs, "registry_size", sizer.functionRegistrySize(ctx))
+	}
+	q.logger.Warn(msg, attrs...)
+}
+
 func (q *AsyncQueue) sendDLQ(ctx context.Context, job asyncInvokeJob, invokeErr error) {
 	if job.dlqARN == "" || q.sqsSend == nil {
 		if invokeErr != nil {
-			q.logger.Warn("lambda: async invoke failed, no DLQ configured", "function", job.funcARN, "err", invokeErr)
+			q.logFailure(ctx, "lambda: async invoke failed, no DLQ configured", job, invokeErr, false)
 		}
 		return
 	}
