@@ -21,12 +21,15 @@ package iamcredentials
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/service/resourcemanager"
 	"jaiscloud/internal/gcp/serviceaccount"
+	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 )
 
@@ -89,6 +92,25 @@ type IDTokenOptions struct {
 	OrganizationNumberIncluded bool
 }
 
+// checkAccountActive rejects disabled and tombstoned service accounts before
+// minting or signing credentials.
+func (s *Service) checkAccountActive(ctx context.Context, account, email string) error {
+	if e, err := s.resources.Get(ctx, account, store.GlobalRegion, serviceaccount.AccountResourceType, email); err == nil {
+		var rec struct {
+			Disabled bool `json:"disabled"`
+		}
+		if json.Unmarshal(e.Data, &rec) == nil && rec.Disabled {
+			return model.NewProviderError("FailedPrecondition", "service account is disabled", 400).WithStatus("FAILED_PRECONDITION")
+		}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if _, err := s.resources.Get(ctx, account, store.GlobalRegion, serviceaccount.DeletedAccountResourceType, email); err == nil {
+		return model.NewProviderError("FailedPrecondition", "service account is deleted", 400).WithStatus("FAILED_PRECONDITION")
+	}
+	return nil
+}
+
 // key resolves the signing key for (account, email) after requiring the service
 // account to exist. account may be the "projects/-" wildcard; the project
 // embedded in the email is used then. delegates is the request's delegation
@@ -101,10 +123,20 @@ func (s *Service) key(ctx context.Context, account, email string, delegates []st
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkAccountActive(ctx, acc, canonical); err != nil {
+		return nil, err
+	}
 	if err := serviceaccount.ValidateDelegates(ctx, s.resources, canonical, delegates); err != nil {
 		return nil, err
 	}
-	return serviceaccount.EnsureKey(ctx, s.resources, acc, canonical)
+	k, err := serviceaccount.EnsureKey(ctx, s.resources, acc, canonical)
+	if err != nil {
+		return nil, err
+	}
+	if k.Disabled {
+		return nil, model.NewProviderError("FailedPrecondition", "service account signing key is disabled", 400).WithStatus("FAILED_PRECONDITION")
+	}
+	return k, nil
 }
 
 // GenerateAccessToken mints an OAuth2 access token for email. scopes must be

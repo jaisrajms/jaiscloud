@@ -1621,7 +1621,7 @@ func startCmd() *cobra.Command {
 					ProjectID:      cfg.ProjectID,
 					ServiceAccount: cfg.GCPServiceAccount,
 				})
-				if credentialVerifier != nil && cfg.GCPValidateCredentials {
+				if credentialVerifier != nil {
 					tokenSvc.SetVerifier(credentialVerifier)
 				}
 				gatewayOpts = append(gatewayOpts, gateway.WithExtraRoutes(func(r chi.Router) {

@@ -247,14 +247,13 @@ const delegatePrefix = "projects/-/serviceAccounts/" //gcplint:ignore resource-p
 // request against the service-account registry.
 //
 // The documented chain runs caller → delegates[0] → … → target, and the caller
-// and the target are explicitly not part of it. The emulator has no IAM
-// authorization plane — role bindings are stored but never enforced — so the
-// Token Creator grants between consecutive accounts cannot be checked; what is
-// checked is everything the wire contract states structurally: every entry is a
+// and the target are explicitly not part of it. This function validates the
+// wire contract's structural rules: every entry is a
 // "projects/-/serviceAccounts/{ACCOUNT_EMAIL_OR_UNIQUEID}" name, every delegate
 // is a service account that exists, no delegate repeats, and the chain never
 // names the account the credential is for. Real GCP publishes no maximum chain
-// length, so none is imposed.
+// length, so none is imposed. The IAM authorization layer additionally checks
+// the caller's Service Account Token Creator permission on each delegate.
 //
 // targetEmail is the account the credential is minted for.
 func ValidateDelegates(ctx context.Context, resources store.ResourceStore, targetEmail string, delegates []string) error {
