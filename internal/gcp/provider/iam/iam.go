@@ -591,6 +591,28 @@ func (p *Provider) Delete(ctx context.Context, nr *model.NormalizedRequest) (*mo
 		}
 		return nil, err
 	}
+	// Real IAM removes every key with the service account; deleting the key
+	// records invalidates outstanding RS256 credentials and assertions. This
+	// runs only when the opt-in IAM flags are enabled so all-flags-off behavior
+	// and store-read profile are unchanged.
+	if policy.WriteValidationEnabled() {
+		entries, lerr := p.resources.List(ctx, ref.Account, store.GlobalRegion, serviceaccount.ResourceType, "")
+		if lerr != nil {
+			return nil, lerr
+		}
+		for _, e := range entries {
+			var k serviceaccount.Key
+			if uerr := json.Unmarshal(e.Data, &k); uerr != nil {
+				return nil, uerr
+			}
+			if k.Email != ref.Email {
+				continue
+			}
+			if derr := p.resources.Delete(ctx, ref.Account, store.GlobalRegion, serviceaccount.ResourceType, k.KeyID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+				return nil, derr
+			}
+		}
+	}
 	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
 }
 
@@ -769,10 +791,21 @@ func (p *Provider) GetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 	// Honor options.requestedPolicyVersion: report at least the requested
 	// version (IAM supports versions 1 and 3; the emulator stores bindings
 	// without conditions, so 1 is authoritative but the version is surfaced).
-	if rpv, ok := nr.Params["options.requestedPolicyVersion"].(string); ok {
-		if v, err := strconv.Atoi(rpv); err == nil && v > pol.Version {
-			pol.Version = v
-		}
+	var requested int
+	switch rpv := nr.Params["options.requestedPolicyVersion"].(type) {
+	case string:
+		requested, _ = strconv.Atoi(rpv)
+	case int:
+		requested = rpv
+	case int32:
+		requested = int(rpv)
+	case int64:
+		requested = int(rpv)
+	case float64:
+		requested = int(rpv)
+	}
+	if requested > pol.Version {
+		pol.Version = requested
 	}
 	return provider.OK(policy.ToMap(pol)), nil
 }
