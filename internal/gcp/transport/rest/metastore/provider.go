@@ -3,6 +3,7 @@ package metastore
 import (
 	"context"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -321,7 +322,14 @@ func (p *Provider) getIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 }
 
 func (p *Provider) setIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	pol, err := p.core.SetIamPolicy(ctx, strParam(nr, "iamName"), bodyOf(nr))
+	name := strParam(nr, "iamName")
+	body := bodyOf(nr)
+	if res, ok := iamauth.ParseIAMPolicyResource(name); ok {
+		if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, res, body); err != nil {
+			return nil, err
+		}
+	}
+	pol, err := p.core.SetIamPolicy(ctx, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -329,9 +337,13 @@ func (p *Provider) setIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 }
 
 func (p *Provider) testIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	perms, err := p.core.TestIamPermissions(ctx, strParam(nr, "iamName"), policy.Permissions(bodyOf(nr)))
+	name := strParam(nr, "iamName")
+	perms, err := p.core.TestIamPermissions(ctx, name, policy.Permissions(bodyOf(nr)))
 	if err != nil {
 		return nil, err
+	}
+	if res, ok := iamauth.ParseIAMPolicyResource(name); ok {
+		perms = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, res, perms)
 	}
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }

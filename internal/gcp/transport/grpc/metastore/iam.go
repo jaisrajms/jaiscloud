@@ -4,8 +4,10 @@ import (
 	"context"
 
 	iampb "cloud.google.com/go/iam/apiv1/iampb"
+	"google.golang.org/genproto/googleapis/type/expr"
 
 	grpcutil "jaiscloud/internal/gcp/grpc"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/metastore"
 )
@@ -36,7 +38,13 @@ func (s *Service) GetIamPolicy(ctx context.Context, req *iampb.GetIamPolicyReque
 }
 
 func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyRequest) (*iampb.Policy, error) {
-	pol, err := s.core.SetIamPolicy(ctx, req.GetResource(), protoPolicyToBody(req.GetPolicy()))
+	body := protoPolicyToBody(req.GetPolicy())
+	if res, ok := iamauth.ParseIAMPolicyResource(req.GetResource()); ok {
+		if err := iamauth.ValidatePolicyWriteContext(ctx, s.core.Resources(), res, body); err != nil {
+			return nil, grpcutil.GRPCStatus(err)
+		}
+	}
+	pol, err := s.core.SetIamPolicy(ctx, req.GetResource(), body)
 	if err != nil {
 		return nil, grpcutil.GRPCStatus(err)
 	}
@@ -64,7 +72,11 @@ func protoPolicyToBody(p *iampb.Policy) map[string]any {
 		for _, m := range b.GetMembers() {
 			members = append(members, m)
 		}
-		bindings = append(bindings, map[string]any{"role": b.GetRole(), "members": members})
+		entry := map[string]any{"role": b.GetRole(), "members": members}
+		if c := b.GetCondition(); c != nil {
+			entry["condition"] = map[string]any{"title": c.GetTitle(), "expression": c.GetExpression(), "description": c.GetDescription(), "location": c.GetLocation()}
+		}
+		bindings = append(bindings, entry)
 	}
 	body["bindings"] = bindings
 	if et := p.GetEtag(); len(et) > 0 {
@@ -91,6 +103,14 @@ func policyToProto(p policy.Policy) *iampb.Policy {
 		binding.Role, _ = m["role"].(string)
 		for _, v := range toStrings(m["members"]) {
 			binding.Members = append(binding.Members, v)
+		}
+		if cm, ok := m["condition"].(map[string]any); ok && len(cm) > 0 {
+			c := &expr.Expr{}
+			c.Title, _ = cm["title"].(string)
+			c.Expression, _ = cm["expression"].(string)
+			c.Description, _ = cm["description"].(string)
+			c.Location, _ = cm["location"].(string)
+			binding.Condition = c
 		}
 		out.Bindings = append(out.Bindings, binding)
 	}

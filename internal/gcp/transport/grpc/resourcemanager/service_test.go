@@ -8,12 +8,14 @@ import (
 
 	iampb "cloud.google.com/go/iam/apiv1/iampb"
 	resourcemanagerpb "cloud.google.com/go/resourcemanager/apiv3/resourcemanagerpb"
+	"google.golang.org/genproto/googleapis/type/expr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/lro"
+	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/resourcemanager"
 	"jaiscloud/internal/store"
 )
@@ -395,4 +397,43 @@ func protoHasProject(resp *resourcemanagerpb.ListProjectsResponse, id string) bo
 		}
 	}
 	return false
+}
+
+func TestIamPolicyConditionAndValidationBranches(t *testing.T) {
+	ctx := context.Background()
+	s := newGRPCService()
+	resource := "projects/proj"
+	// Conditional version 3 round-trip exercises condition transcode paths.
+	got, err := s.GetIamPolicy(ctx, &iampb.GetIamPolicyRequest{Resource: resource})
+	if err != nil {
+		t.Fatalf("GetIamPolicy: %v", err)
+	}
+	cond := &expr.Expr{Title: "window", Expression: `request.time < timestamp("2030-01-01T00:00:00Z")`}
+	got, err = s.SetIamPolicy(ctx, &iampb.SetIamPolicyRequest{
+		Resource: resource,
+		Policy: &iampb.Policy{
+			Etag:    got.GetEtag(),
+			Version: 3,
+			Bindings: []*iampb.Binding{{
+				Role: "roles/viewer", Members: []string{"user:a@example.com"}, Condition: cond,
+			}},
+		},
+	})
+	if err != nil || len(got.GetBindings()) != 1 || got.GetBindings()[0].GetCondition() == nil {
+		t.Fatalf("conditional SetIamPolicy = %+v err=%v", got, err)
+	}
+	// With write validation enabled public members on project policies are rejected.
+	policy.SetWriteValidation(true)
+	t.Cleanup(func() { policy.SetWriteValidation(false); policy.SetWriteValidationHook(nil) })
+	_, err = s.SetIamPolicy(ctx, &iampb.SetIamPolicyRequest{
+		Resource: resource,
+		Policy:   &iampb.Policy{Etag: got.GetEtag(), Bindings: []*iampb.Binding{{Role: "roles/viewer", Members: []string{"allUsers"}}}},
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("public project binding err = %v, want InvalidArgument", err)
+	}
+	// Invalid public member from malformed resource name branch.
+	if _, err := s.GetIamPolicy(ctx, &iampb.GetIamPolicyRequest{Resource: "bad/name/x"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid resource err = %v, want InvalidArgument", err)
+	}
 }
