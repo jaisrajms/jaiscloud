@@ -929,3 +929,10 @@ func isNotFound(err error) bool {
 	var perr *model.ProviderError
 	return errors.As(err, &perr) && perr.HTTPStatus == 404
 }
+
+func TestResourcesAccessor(t *testing.T) {
+	s := newTestService()
+	if s.Resources() == nil {
+		t.Fatal("Resources() returned nil")
+	}
+}

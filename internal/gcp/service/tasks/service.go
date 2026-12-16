@@ -55,6 +55,9 @@ func NewService(s tasksstore.Store, resources store.ResourceStore) *Service {
 	return &Service{store: s, resources: resources}
 }
 
+// Resources exposes the shared resource store for transport-layer policy validation.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
+
 // SetEngine attaches the dispatch engine so RunTask shares its dispatcher and
 // retry state with the background worker. Optional: a nil engine disables
 // delivery (unit tests).

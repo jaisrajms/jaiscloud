@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -167,7 +168,12 @@ func (p *Provider) GetQueueIamPolicy(ctx context.Context, nr *model.NormalizedRe
 }
 
 func (p *Provider) SetQueueIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	pol, err := p.core.QueueSetIamPolicy(ctx, p.project(nr), strParam(nr, "location"), strParam(nr, "queue"), bodyOf(nr))
+	project, location, queue := p.project(nr), strParam(nr, "location"), strParam(nr, "queue")
+	resource := iamauth.PolicyResource("tasks", "queue", iamauth.ProjectScopedName(project, "locations/"+location+"/queues/"+queue), project, iamauth.PolicyTypeQueue, location+"/"+queue)
+	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
+		return nil, err
+	}
+	pol, err := p.core.QueueSetIamPolicy(ctx, project, location, queue, bodyOf(nr))
 	if err != nil {
 		return nil, err
 	}
@@ -175,11 +181,14 @@ func (p *Provider) SetQueueIamPolicy(ctx context.Context, nr *model.NormalizedRe
 }
 
 func (p *Provider) TestQueueIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	project, location, queue := p.project(nr), strParam(nr, "location"), strParam(nr, "queue")
 	perms := permissionList(bodyOf(nr))
-	granted, err := p.core.QueueTestIamPermissions(ctx, p.project(nr), strParam(nr, "location"), strParam(nr, "queue"), perms)
+	granted, err := p.core.QueueTestIamPermissions(ctx, project, location, queue, perms)
 	if err != nil {
 		return nil, err
 	}
+	resource := iamauth.PolicyResource("tasks", "queue", iamauth.ProjectScopedName(project, "locations/"+location+"/queues/"+queue), project, iamauth.PolicyTypeQueue, location+"/"+queue)
+	granted = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, granted)
 	return provider.OK(map[string]any{"permissions": granted}), nil
 }
 

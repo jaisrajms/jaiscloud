@@ -25,5 +25,8 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newIAMAdapter(),
 		newIAMCredentialsAdapter(),
 		newResourceManagerAdapter(),
+		newRunAdapter(),
+		newSchedulerAdapter(),
+		newTasksAdapter(),
 	}
 }
