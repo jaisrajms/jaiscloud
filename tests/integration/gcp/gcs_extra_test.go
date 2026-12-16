@@ -467,3 +467,38 @@ func TestGCSObjectHoldsAndGenerationDelete(t *testing.T) {
 	resp, _ = do(t, "DELETE", "/storage/v1/b/ver-bucket/o/v.txt?generation=999999", nil, nil)
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
+
+// TestGCSTestPermissionsREST exercises the bucket and object testPermissions
+// routes, including repeated and comma-separated query parameters and the
+// absent-resource empty-set response.
+func TestGCSTestPermissionsREST(t *testing.T) {
+	resetState(t)
+	createBucket(t, "tp-bucket")
+
+	resp, _ := do(t, "POST", "/upload/storage/v1/b/tp-bucket/o?uploadType=media&name=o.txt",
+		[]byte("x"), map[string]string{"Content-Type": "text/plain"})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, body := do(t, "GET",
+		"/storage/v1/b/tp-bucket/iam/testPermissions?permissions=storage.buckets.get&permissions=storage.objects.list,storage.buckets.delete",
+		nil, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	got := jsonMap(t, body)["permissions"].([]any)
+	require.Equal(t, []any{"storage.buckets.get", "storage.objects.list", "storage.buckets.delete"}, got)
+
+	resp, body = do(t, "GET",
+		"/storage/v1/b/tp-bucket/o/o.txt/iam/testPermissions?permissions=storage.objects.get,storage.objects.delete",
+		nil, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	got = jsonMap(t, body)["permissions"].([]any)
+	require.Equal(t, []any{"storage.objects.get", "storage.objects.delete"}, got)
+
+	// Missing bucket/object returns an empty permission set, matching gRPC.
+	resp, body = do(t, "GET", "/storage/v1/b/tp-missing/iam/testPermissions?permissions=storage.buckets.get", nil, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Empty(t, jsonMap(t, body)["permissions"])
+
+	resp, body = do(t, "GET", "/storage/v1/b/tp-bucket/o/missing.txt/iam/testPermissions?permissions=storage.objects.get", nil, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.Empty(t, jsonMap(t, body)["permissions"])
+}

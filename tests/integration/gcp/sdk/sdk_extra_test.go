@@ -141,6 +141,12 @@ func TestSDKBucketIAMPolicy(t *testing.T) {
 	pol, err = h.Policy(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []string{"allUsers"}, pol.Members("roles/storage.objectViewer"))
+
+	// testPermissions routes through the bucket IAM handle (repeated query
+	// parameters) and echoes the requested permissions with enforcement off.
+	perms, err := h.TestPermissions(ctx, []string{"storage.buckets.get", "storage.objects.list"})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"storage.buckets.get", "storage.objects.list"}, perms)
 }
 
 // TestSDKBucketACL verifies bucketAccessControls listing through the SDK.

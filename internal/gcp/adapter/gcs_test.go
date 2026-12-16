@@ -1145,3 +1145,53 @@ func TestGCSCodecResumableChunkStreams(t *testing.T) {
 		}
 	}
 }
+
+func TestGCSCodecTestPermissionsRoutes(t *testing.T) {
+	c := &GCSCodec{}
+	r := httptest.NewRequest("GET", "/storage/v1/b/bkt/iam/testPermissions?permissions=storage.buckets.get&permissions=storage.objects.list,storage.buckets.update", nil)
+	nr, err := c.Decode(r, nil)
+	if err != nil {
+		t.Fatalf("decode bucket testPermissions: %v", err)
+	}
+	if nr.Action != "BucketsTestIamPermissions" {
+		t.Fatalf("expected BucketsTestIamPermissions, got %q", nr.Action)
+	}
+	if b, _ := nr.Params["bucket"].(string); b != "bkt" {
+		t.Errorf("bucket = %q, want bkt", b)
+	}
+	perms, _ := nr.Params["permissions"].([]string)
+	want := []string{"storage.buckets.get", "storage.objects.list", "storage.buckets.update"}
+	if len(perms) != len(want) {
+		t.Fatalf("permissions = %v, want %v", perms, want)
+	}
+	for i := range want {
+		if perms[i] != want[i] {
+			t.Errorf("permissions[%d] = %q, want %q", i, perms[i], want[i])
+		}
+	}
+
+	r = httptest.NewRequest("GET", "/storage/v1/b/bkt/o/dir/obj.txt/iam/testPermissions?permissions=storage.objects.get,storage.objects.delete", nil)
+	nr, err = c.Decode(r, nil)
+	if err != nil {
+		t.Fatalf("decode object testPermissions: %v", err)
+	}
+	if nr.Action != "ObjectsTestIamPermissions" {
+		t.Fatalf("expected ObjectsTestIamPermissions, got %q", nr.Action)
+	}
+	if b, _ := nr.Params["bucket"].(string); b != "bkt" {
+		t.Errorf("bucket = %q, want bkt", b)
+	}
+	if o, _ := nr.Params["object"].(string); o != "dir/obj.txt" {
+		t.Errorf("object = %q, want dir/obj.txt", o)
+	}
+	perms, _ = nr.Params["permissions"].([]string)
+	if len(perms) != 2 || perms[0] != "storage.objects.get" || perms[1] != "storage.objects.delete" {
+		t.Errorf("object permissions = %v", perms)
+	}
+
+	// Non-GET on the testPermissions route is not a documented method.
+	r = httptest.NewRequest("POST", "/storage/v1/b/bkt/iam/testPermissions", nil)
+	if _, err := c.Decode(r, nil); err == nil {
+		t.Fatal("expected error for POST testPermissions")
+	}
+}

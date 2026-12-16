@@ -109,3 +109,31 @@ func TestStorageGRPCCABOrdering(t *testing.T) {
 		t.Fatal("downscoped bucket admin was not denied")
 	}
 }
+
+func TestStorageGRPCTestIamPermissionsParity(t *testing.T) {
+	ctx := context.Background()
+	env, _ := storageGRPCEnv(t)
+	reg := NewRegistry()
+	RegisterDefaultAdapters(reg, env)
+	adapter, _ := reg.Adapter("storage")
+	resolver := adapter.(GRPCResolver)
+
+	// Bucket and object IAM probes resolve the same resource shapes as REST.
+	bucket, err := resolver.ResolveGRPC(ctx, env, storagepb.Storage_TestIamPermissions_FullMethodName,
+		&iampb.TestIamPermissionsRequest{Resource: "projects/_/buckets/bkt"})
+	if err != nil || !bucket.Operation.FilterPermissions || len(bucket.Checks) != 1 || bucket.Checks[0].Resource.Type != "bucket" {
+		t.Fatalf("gRPC bucket testIamPermissions = %+v err=%v", bucket, err)
+	}
+	object, err := resolver.ResolveGRPC(ctx, env, storagepb.Storage_TestIamPermissions_FullMethodName,
+		&iampb.TestIamPermissionsRequest{Resource: "projects/_/buckets/bkt/objects/obj"})
+	if err != nil || !object.Operation.FilterPermissions || len(object.Checks) != 1 || object.Checks[0].Resource.Type != "object" {
+		t.Fatalf("gRPC object testIamPermissions = %+v err=%v", object, err)
+	}
+	// An absent bucket resolves (handler returns empty set) rather than failing
+	// closed before the handler runs.
+	missing, err := resolver.ResolveGRPC(ctx, env, storagepb.Storage_TestIamPermissions_FullMethodName,
+		&iampb.TestIamPermissionsRequest{Resource: "projects/_/buckets/ghost"})
+	if err != nil || !missing.Operation.FilterPermissions {
+		t.Fatalf("gRPC missing bucket testIamPermissions = %+v err=%v", missing, err)
+	}
+}

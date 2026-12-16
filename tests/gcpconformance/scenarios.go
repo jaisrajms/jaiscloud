@@ -129,6 +129,8 @@ func Scenarios(suffix string) []Scenario {
 			Save: map[string]string{"smBucketIamEtag": "etag"}},
 		Scenario{Service: "storage", Method: "PUT", Path: "/storage/v1/b/" + sdBucket + "/iam",
 			Body: `{"bindings":[{"role":"roles/storage.objectViewer","members":["allUsers"]}],"etag":"${smBucketIamEtag}","version":3}`},
+		// buckets.testIamPermissions (GET, repeated permissions query).
+		Scenario{Service: "storage", Method: "GET", Path: "/storage/v1/b/" + sdBucket + "/iam/testPermissions?permissions=storage.buckets.get&permissions=storage.objects.list"},
 		// Bucket ACLs (legacy access-control view).
 		Scenario{Service: "storage", Method: "GET", Path: "/storage/v1/b/" + sdBucket + "/acl"},
 		Scenario{Service: "storage", Method: "POST", Path: "/storage/v1/b/" + sdBucket + "/acl",
@@ -173,6 +175,8 @@ func Scenarios(suffix string) []Scenario {
 			Save: map[string]string{"smObjectIamEtag": "etag"}},
 		Scenario{Service: "storage", Method: "PUT", Path: "/storage/v1/b/" + sdBucket + "/o/o1.txt/iam",
 			Body: `{"bindings":[{"role":"roles/storage.objectViewer","members":["allUsers"]}],"etag":"${smObjectIamEtag}","version":3}`},
+		// objects.testIamPermissions (GET, comma-separated permissions query).
+		Scenario{Service: "storage", Method: "GET", Path: "/storage/v1/b/" + sdBucket + "/o/o1.txt/iam/testPermissions?permissions=storage.objects.get,storage.objects.list"},
 		// Notifications need a Pub/Sub topic; capture the assigned id for
 		// get/list/delete.
 		Scenario{Service: "pubsub", Method: "PUT", Path: "/v1/projects/" + p + "/topics/" + notifTopic,
