@@ -107,6 +107,10 @@ type Operation struct {
 	Permissions []string
 	// ResourceType is the type of the primary resource.
 	ResourceType string
+	// FilterPermissions marks a testIamPermissions operation: the call itself
+	// is not policy-denied, but its requested permissions are filtered per
+	// target resource before being returned.
+	FilterPermissions bool
 }
 
 // Resolution is the outcome of mapping a request to concrete checks.
