@@ -928,7 +928,8 @@ test-export-import: build build-gcp postgres-up ## Full export/import matrix: AW
 	JAISCLOUD_AWS_BINARY=$(CURDIR)/jaiscloud-aws \
 	JAISCLOUD_GCP_BINARY=$(CURDIR)/jaiscloud-gcp \
 	  go test -count=1 -timeout 10m -run "$(TEST_RUN)" ./tests/exportimport/
-	JAISCLOUD_DSN=$(JAISCLOUD_DSN) go test -count=1 ./internal/aws/key/...
+	JAISCLOUD_DSN=$(JAISCLOUD_DSN) go test -p 1 -count=1 \
+	  ./internal/aws/key/... ./internal/aws/parameter/... ./internal/aws/sts/... ./internal/aws/store/s3/...
 
 test-e2e-functions-docker: _check-docker-prereq build-gcp ## Cloud Functions source execution under Docker — tests/persistent_mode/gcp/functions/ (tag: functions_e2e)
 	@docker --context default pull $(LAMBDA_IMAGE) > /dev/null

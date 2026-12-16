@@ -1014,10 +1014,13 @@ jobs:
           JAISCLOUD_GCP_BINARY: ${{ github.workspace }}/jaiscloud-gcp
         run: go test -count=1 -v -timeout 600s ./tests/exportimport/
 
-      - name: Run AWS Postgres KMS snapshot test
+      - name: Run AWS Postgres persistence unit tests
         env:
           JAISCLOUD_DSN: postgres://jaiscloud:jaiscloud@localhost:5432/jaiscloud
-        run: go test -count=1 ./internal/aws/key/...
+        run: >
+          go test -p 1 -count=1
+          ./internal/aws/key/... ./internal/aws/parameter/...
+          ./internal/aws/sts/... ./internal/aws/store/s3/...
 
   # The opt-in async long-running-operation mode is a different code path from
   # the synchronous default (operations are persisted in flight and settled on

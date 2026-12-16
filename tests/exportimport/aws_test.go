@@ -3,6 +3,10 @@ package exportimport_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -519,6 +523,7 @@ func seedAWSS3(t *testing.T, s *server, sfx string) resourceCheck {
 	})
 	bucket := "rt-bucket-" + sfx
 	key := "dir/object-" + sfx + ".txt"
+	copiedKey := "dir/copied-" + sfx + ".txt"
 	const body = "s3-object-payload-" + "rt"
 	_, err := c.CreateBucket(ctx, &awss3.CreateBucketInput{
 		Bucket: aws.String(bucket),
@@ -536,6 +541,13 @@ func seedAWSS3(t *testing.T, s *server, sfx string) resourceCheck {
 		Body: strings.NewReader(body), ContentType: aws.String("text/plain"),
 		Metadata: map[string]string{"x-custom-meta": "meta-value"},
 		Tagging:  aws.String("env=rt&owner=exportimport"),
+	})
+	require.NoError(t, err)
+	// CopyObject from a versioned source bucket must produce a regular object
+	// that also survives export/import.
+	_, err = c.CopyObject(ctx, &awss3.CopyObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String(copiedKey),
+		CopySource: aws.String(bucket + "/" + key),
 	})
 	require.NoError(t, err)
 	return resourceCheck{
@@ -564,6 +576,12 @@ func seedAWSS3(t *testing.T, s *server, sfx string) resourceCheck {
 				got[aws.ToString(tg.Key)] = aws.ToString(tg.Value)
 			}
 			require.Equal(t, "exportimport", got["owner"])
+			copied, err := c.GetObject(ctx, &awss3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(copiedKey)})
+			require.NoError(t, err)
+			copiedData, err := io.ReadAll(copied.Body)
+			copied.Body.Close()
+			require.NoError(t, err)
+			require.Equal(t, body, string(copiedData))
 		},
 		gone: func(t *testing.T, s *server) {
 			c := awss3.NewFromConfig(awsCfg(t, s), func(o *awss3.Options) {
@@ -626,6 +644,34 @@ func seedAWSIAMSTS(t *testing.T, s *server, sfx string) resourceCheck {
 	})
 	require.NoError(t, err)
 	roleARN := "arn:aws:iam::000000000000:role/" + roleName
+
+	// Virtual MFA device state lives in the ResourceStore (IAM20); exercise
+	// its persistence through export/import in every backend.
+	userName := "rt-user-" + sfx
+	_, err = iam.CreateUser(ctx, &awsiam.CreateUserInput{UserName: aws.String(userName)})
+	require.NoError(t, err)
+	fixed := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	code, clockResp := s.doJSON("POST", "/_jaiscloud/clock", map[string]any{
+		"mode": "fixed", "time": fixed.Format(time.RFC3339Nano),
+	})
+	require.Equalf(t, http.StatusNoContent, code, "set fixed clock: %s", clockResp)
+	mfaOut, err := iam.CreateVirtualMFADevice(ctx, &awsiam.CreateVirtualMFADeviceInput{
+		VirtualMFADeviceName: aws.String("rt-mfa-" + sfx),
+		Tags:                 []awsiamtypes.Tag{{Key: aws.String("suite"), Value: aws.String("exportimport")}},
+	})
+	require.NoError(t, err)
+	mfaSerial := aws.ToString(mfaOut.VirtualMFADevice.SerialNumber)
+	mfaSecret := string(mfaOut.VirtualMFADevice.Base32StringSeed)
+	step := fixed.Unix() / 30
+	_, err = iam.EnableMFADevice(ctx, &awsiam.EnableMFADeviceInput{
+		UserName: aws.String(userName), SerialNumber: aws.String(mfaSerial),
+		AuthenticationCode1: aws.String(exportimportTOTP(t, mfaSecret, step-1)),
+		AuthenticationCode2: aws.String(exportimportTOTP(t, mfaSecret, step)),
+	})
+	require.NoError(t, err)
+	code, clockResp = s.doJSON("POST", "/_jaiscloud/clock", map[string]any{"mode": "real"})
+	require.Equalf(t, http.StatusNoContent, code, "restore real clock: %s", clockResp)
+
 	sts := awssts.NewFromConfig(cfg, func(o *awssts.Options) { o.BaseEndpoint = aws.String(s.base) })
 	assumed, err := sts.AssumeRole(ctx, &awssts.AssumeRoleInput{
 		RoleArn: aws.String(roleARN), RoleSessionName: aws.String("rt-session"),
@@ -641,6 +687,25 @@ func seedAWSIAMSTS(t *testing.T, s *server, sfx string) resourceCheck {
 			r, err := iam.GetRole(ctx, &awsiam.GetRoleInput{RoleName: aws.String(roleName)})
 			require.NoError(t, err)
 			require.Equal(t, "exportimport role", aws.ToString(r.Role.Description))
+			_, err = iam.GetUser(ctx, &awsiam.GetUserInput{UserName: aws.String(userName)})
+			require.NoError(t, err)
+			devices, err := iam.ListVirtualMFADevices(ctx, &awsiam.ListVirtualMFADevicesInput{
+				AssignmentStatus: awsiamtypes.AssignmentStatusTypeAssigned,
+			})
+			require.NoError(t, err)
+			found := false
+			for _, d := range devices.VirtualMFADevices {
+				if aws.ToString(d.SerialNumber) == mfaSerial {
+					require.NotNil(t, d.User)
+					require.Equal(t, userName, aws.ToString(d.User.UserName))
+					found = true
+				}
+			}
+			require.True(t, found, "assigned virtual MFA device must survive export/import")
+			tags, err := iam.ListMFADeviceTags(ctx, &awsiam.ListMFADeviceTagsInput{SerialNumber: aws.String(mfaSerial)})
+			require.NoError(t, err)
+			require.Len(t, tags.Tags, 1)
+			require.Equal(t, "exportimport", aws.ToString(tags.Tags[0].Value))
 			stsClient := awssts.NewFromConfig(cfg, func(o *awssts.Options) { o.BaseEndpoint = aws.String(s.base) })
 			caller, err := stsClient.GetCallerIdentity(ctx, &awssts.GetCallerIdentityInput{}, func(o *awssts.Options) {
 				o.Credentials = credentials.NewStaticCredentialsProvider(aws.ToString(creds.AccessKeyId), aws.ToString(creds.SecretAccessKey), aws.ToString(creds.SessionToken))
@@ -652,8 +717,32 @@ func seedAWSIAMSTS(t *testing.T, s *server, sfx string) resourceCheck {
 			iam := awsiam.NewFromConfig(awsCfg(t, s), func(o *awsiam.Options) { o.BaseEndpoint = aws.String(s.base) })
 			_, err := iam.GetRole(context.Background(), &awsiam.GetRoleInput{RoleName: aws.String(roleName)})
 			require.Error(t, err)
+			_, err = iam.GetUser(context.Background(), &awsiam.GetUserInput{UserName: aws.String(userName)})
+			require.Error(t, err)
+			devices, err := iam.ListVirtualMFADevices(context.Background(), &awsiam.ListVirtualMFADevicesInput{})
+			require.NoError(t, err)
+			for _, d := range devices.VirtualMFADevices {
+				require.NotEqual(t, mfaSerial, aws.ToString(d.SerialNumber))
+			}
 		},
 	}
+}
+
+func exportimportTOTP(t *testing.T, secret string, step int64) string {
+	t.Helper()
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.TrimRight(strings.ToUpper(secret), "="))
+	require.NoError(t, err)
+	var counter [8]byte
+	binary.BigEndian.PutUint64(counter[:], uint64(step))
+	mac := hmac.New(sha1.New, key)
+	mac.Write(counter[:])
+	sum := mac.Sum(nil)
+	offset := sum[len(sum)-1] & 0x0f
+	code := (uint32(sum[offset])&0x7f)<<24 |
+		(uint32(sum[offset+1])&0xff)<<16 |
+		(uint32(sum[offset+2])&0xff)<<8 |
+		(uint32(sum[offset+3]) & 0xff)
+	return fmt.Sprintf("%06d", code%1000000)
 }
 
 func seedAWSGlue(t *testing.T, s *server, sfx string) resourceCheck {
@@ -1114,6 +1203,9 @@ func seedAWSECR(t *testing.T, s *server, sfx string) resourceCheck {
 		RepositoryName: aws.String(name), ImageManifest: aws.String(manifest), ImageTag: aws.String("v1"),
 	})
 	require.NoError(t, err)
+	registryPolicy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"000000000000"},"Action":"ecr:GetRepositoryPolicy","Resource":"arn:aws:ecr:us-east-1:000000000000:repository/*"}]}`
+	_, err = c.PutRegistryPolicy(ctx, &awsecr.PutRegistryPolicyInput{PolicyText: aws.String(registryPolicy)})
+	require.NoError(t, err)
 	return resourceCheck{
 		name: "ecr",
 		verify: func(t *testing.T, s *server) {
@@ -1130,6 +1222,9 @@ func seedAWSECR(t *testing.T, s *server, sfx string) resourceCheck {
 				RepositoryName: aws.String(name), ImageIds: []ecrtypes.ImageIdentifier{{ImageTag: aws.String("v1")}},
 			})
 			require.NoError(t, err)
+			pol, err := c.GetRegistryPolicy(ctx, &awsecr.GetRegistryPolicyInput{})
+			require.NoError(t, err)
+			require.Equal(t, registryPolicy, aws.ToString(pol.PolicyText))
 		},
 		gone: func(t *testing.T, s *server) {
 			c := awsecr.NewFromConfig(awsCfg(t, s), func(o *awsecr.Options) { o.BaseEndpoint = aws.String(s.base) })
