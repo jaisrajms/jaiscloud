@@ -387,3 +387,21 @@ func kmsWithGRPC(a *TableAdapter) {
 }
 
 var _ = kmspb.KeyManagementService_GetRetiredResource_FullMethodName
+
+func protoStringSliceField(req any, field string) []string {
+	pm, ok := req.(proto.Message)
+	if !ok || pm == nil {
+		return nil
+	}
+	m := pm.ProtoReflect()
+	fd := protoFieldDescriptor(m.Descriptor(), field)
+	if fd == nil || !fd.IsList() || fd.Kind() != protoreflect.StringKind {
+		return nil
+	}
+	list := m.Get(fd).List()
+	out := make([]string, 0, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		out = append(out, list.Get(i).String())
+	}
+	return out
+}
