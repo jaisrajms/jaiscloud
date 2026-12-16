@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"jaiscloud/internal/gcp/iamcondition"
 	"jaiscloud/internal/model"
 )
 
@@ -335,10 +336,12 @@ func validateCondition(c *Condition, opts ValidationOptions) error {
 	if len(c.Description) > 512 {
 		return invalidDoc("description exceeds 512 characters")
 	}
-	if opts.ValidateConditionExpression != nil {
-		if err := opts.ValidateConditionExpression(c.Expression); err != nil {
-			return err
-		}
+	validate := opts.ValidateConditionExpression
+	if validate == nil {
+		validate = iamcondition.Validate
+	}
+	if err := validate(c.Expression); err != nil {
+		return err
 	}
 	return nil
 }
