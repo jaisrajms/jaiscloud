@@ -2,6 +2,7 @@ package iamauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -80,6 +81,54 @@ func gcsObjectRes(ctx context.Context, env *AdapterEnv, nr *model.NormalizedRequ
 	}
 	project, err := gcsBucketMeta(ctx, env, bucket)
 	if err != nil {
+		return Resource{}, err
+	}
+	return GCSObjectResource(project, bucket, object), nil
+}
+
+// gcsTestPermissionsBucketRes resolves the bucket resource for REST
+// testPermissions. A missing bucket is not an authorization failure: the
+// handler answers the empty set (matching gRPC), so resolution succeeds with a
+// stable placeholder resource and never leaks a fail-closed denial.
+func gcsTestPermissionsBucketRes(ctx context.Context, env *AdapterEnv, nr *model.NormalizedRequest) (Resource, error) {
+	bucket := StringParam(nr, "bucket")
+	if bucket == "" {
+		return Resource{}, evalErr("storage request has no bucket name", nil)
+	}
+	project, err := gcsBucketMeta(ctx, env, bucket)
+	if err != nil {
+		if errors.Is(err, gcsstore.ErrNoSuchBucket) {
+			project = ""
+			if env != nil {
+				project = env.DefaultProject
+			}
+			return GCSBucketResource(project, bucket), nil
+		}
+		return Resource{}, err
+	}
+	return GCSBucketResource(project, bucket), nil
+}
+
+// gcsTestPermissionsObjectRes resolves the object resource for REST
+// testPermissions with the same absent-resource behavior as the bucket one.
+func gcsTestPermissionsObjectRes(ctx context.Context, env *AdapterEnv, nr *model.NormalizedRequest) (Resource, error) {
+	bucket := StringParam(nr, "bucket")
+	if bucket == "" {
+		return Resource{}, evalErr("storage request has no bucket name", nil)
+	}
+	object := gcsObjectName(nr)
+	if object == "" {
+		return Resource{}, evalErr("storage object request has no object name", nil)
+	}
+	project, err := gcsBucketMeta(ctx, env, bucket)
+	if err != nil {
+		if errors.Is(err, gcsstore.ErrNoSuchBucket) {
+			project = ""
+			if env != nil {
+				project = env.DefaultProject
+			}
+			return GCSObjectResource(project, bucket, object), nil
+		}
 		return Resource{}, err
 	}
 	return GCSObjectResource(project, bucket, object), nil
@@ -289,12 +338,16 @@ func storageRESTOperations() map[string]TableSpec {
 		"BucketsGetStorageLayout":    bucketOp("BucketsGetStorageLayout", "storage.buckets.getStorageLayout", "bucket"),
 		"BucketsGetIamPolicy":        bucketOp("BucketsGetIamPolicy", "storage.buckets.getIamPolicy", "bucket"),
 		"BucketsSetIamPolicy":        bucketOp("BucketsSetIamPolicy", "storage.buckets.setIamPolicy", "bucket"),
-		"BucketACLList":              bucketOp("BucketACLList", "storage.buckets.getIamPolicy", "bucket"),
-		"BucketACLInsert":            bucketOp("BucketACLInsert", "storage.buckets.setIamPolicy", "bucket"),
-		"NotificationsInsert":        bucketOp("NotificationsInsert", "storage.notifications.create", "bucket"),
-		"NotificationsList":          bucketOp("NotificationsList", "storage.notifications.list", "bucket"),
-		"NotificationsGet":           bucketOp("NotificationsGet", "storage.notifications.get", "bucket"),
-		"NotificationsDelete":        bucketOp("NotificationsDelete", "storage.notifications.delete", "bucket"),
+		"BucketsTestIamPermissions": {
+			Operation: Operation{Permissions: []string{"storage.buckets.testIamPermissions"}, ResourceType: "bucket", FilterPermissions: true},
+			Resource:  gcsTestPermissionsBucketRes,
+		},
+		"BucketACLList":       bucketOp("BucketACLList", "storage.buckets.getIamPolicy", "bucket"),
+		"BucketACLInsert":     bucketOp("BucketACLInsert", "storage.buckets.setIamPolicy", "bucket"),
+		"NotificationsInsert": bucketOp("NotificationsInsert", "storage.notifications.create", "bucket"),
+		"NotificationsList":   bucketOp("NotificationsList", "storage.notifications.list", "bucket"),
+		"NotificationsGet":    bucketOp("NotificationsGet", "storage.notifications.get", "bucket"),
+		"NotificationsDelete": bucketOp("NotificationsDelete", "storage.notifications.delete", "bucket"),
 
 		"ObjectsList":                 bucketOp("ObjectsList", "storage.objects.list", "bucket"),
 		"ObjectsGet":                  objectOp("ObjectsGet", "storage.objects.get"),
@@ -308,8 +361,12 @@ func storageRESTOperations() map[string]TableSpec {
 		"ObjectsInsertResumable":      objectOp("ObjectsInsertResumable", "storage.objects.create"),
 		"ObjectsGetIamPolicy":         objectOp("ObjectsGetIamPolicy", "storage.objects.getIamPolicy"),
 		"ObjectsSetIamPolicy":         objectOp("ObjectsSetIamPolicy", "storage.objects.setIamPolicy"),
-		"ObjectACLList":               objectOp("ObjectACLList", "storage.objects.getIamPolicy"),
-		"ObjectACLInsert":             objectOp("ObjectACLInsert", "storage.objects.setIamPolicy"),
+		"ObjectsTestIamPermissions": {
+			Operation: Operation{Permissions: []string{"storage.objects.testIamPermissions"}, ResourceType: "object", FilterPermissions: true},
+			Resource:  gcsTestPermissionsObjectRes,
+		},
+		"ObjectACLList":   objectOp("ObjectACLList", "storage.objects.getIamPolicy"),
+		"ObjectACLInsert": objectOp("ObjectACLInsert", "storage.objects.setIamPolicy"),
 
 		"ObjectsCopy": {
 			Operation: Operation{Permissions: []string{"storage.objects.get", "storage.objects.create"}, ResourceType: "object"},
@@ -521,7 +578,17 @@ func storageGRPCIamResolution(ctx context.Context, env *AdapterEnv, verb, resour
 		prefix = "storage.objects"
 	}
 	if err != nil {
-		return Resolution{}, err
+		// testIamPermissions on an absent resource answers the empty set; keep
+		// resolution succeeding so the central decision point does not turn the
+		// probe into a fail-closed denial. The handler returns [] before any
+		// filtering is applied.
+		if verb == "testIamPermissions" && errors.Is(err, gcsstore.ErrNoSuchBucket) {
+			res = GCSBucketResource("", bucket)
+			err = nil
+		}
+		if err != nil {
+			return Resolution{}, err
+		}
 	}
 	op := Operation{
 		ID:           "storage." + verb + ":" + resource,
@@ -531,7 +598,11 @@ func storageGRPCIamResolution(ctx context.Context, env *AdapterEnv, verb, resour
 	}
 	if verb == "testIamPermissions" {
 		op.FilterPermissions = true
-		return Resolution{Operation: op, Checks: []Check{{Resource: res}}}, nil
+		checks := []Check{}
+		if res.Project != "" {
+			checks = []Check{{Resource: res}}
+		}
+		return Resolution{Operation: op, Checks: checks}, nil
 	}
 	perm := prefix + "." + verb
 	op.Permissions = []string{perm}

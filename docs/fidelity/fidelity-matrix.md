@@ -12,13 +12,13 @@ emulator registers a route for and how many the cells grade, so a service can ne
 read as complete while most of its published surface is missing. A method with no
 registered route is listed there as **not served**; it is never counted as `ga`.
 
-Cells: **1278**
+Cells: **1280**
 
 ## Rollup
 
 | state | count |
 | --- | --- |
-| ga | 1049 |
+| ga | 1051 |
 | limited | 163 |
 | preview | 14 |
 | unsupported | 52 |
@@ -27,7 +27,7 @@ Cells: **1278**
 
 | transport | ga | limited | preview | unsupported |
 | --- | --- | --- | --- | --- |
-| rest | 599 | 140 | 14 | 24 |
+| rest | 601 | 140 | 14 | 24 |
 | grpc | 450 | 23 | 0 | 28 |
 
 gRPC-only services (no REST transport): firestoreadmin, operations.
@@ -38,7 +38,7 @@ Cells backed by **real recorded evidence** (`verified`): a schema-validated tran
 
 | transport | verified | unverified |
 | --- | --- | --- |
-| rest | 715 | 62 |
+| rest | 717 | 62 |
 | grpc | 455 | 46 |
 
 ## Coverage
@@ -103,7 +103,7 @@ Cells backed by **real recorded evidence** (`verified`): a schema-validated tran
 | secretmanager | grpc | 17 | 17 | 17 | 0 | 0 | google.cloud.secretmanager.v1.SecretManagerService |
 | serviceusage | rest | 10 | 7 | 7 | 3 | 0 | serviceusage.v1 |
 | serviceusage | grpc | 6 | 6 | 6 | 0 | 0 | google.api.serviceusage.v1.ServiceUsage |
-| storage | rest | 87 | 44 | 36 | 43 | 8 | storage.v1 |
+| storage | rest | 87 | 44 | 38 | 43 | 6 | storage.v1 |
 | storage | grpc | 24 | 24 | 24 | 0 | 0 | google.storage.v2.Storage |
 | tasks | rest | 24 | 21 | 21 | 3 | 0 | cloudtasks.v2 |
 | tasks | grpc | 20 | 20 | 20 | 0 | 0 | google.cloud.tasks.v2.CloudTasks |
@@ -136,7 +136,7 @@ Cells backed by **real recorded evidence** (`verified`): a schema-validated tran
 - `monitoring` REST: 15 served method(s) have no graded cell; 14 of them are served only by a documented UNIMPLEMENTED stub (served/unsupported, never absent)
 - `operations` REST: no vendored Discovery document describes this service, so its published REST surface cannot be derived; the cells below are not a coverage claim
 - `pubsub` REST: 2 served method(s) have no graded cell (their routes are aggregated under one cell)
-- `storage` REST: 8 served method(s) have no graded cell (their routes are aggregated under one cell)
+- `storage` REST: 6 served method(s) have no graded cell (their routes are aggregated under one cell)
 
 ### Published methods with no registered route
 
@@ -1629,11 +1629,11 @@ _14 cell(s): ga=13 limited=1 preview=0 unsupported=0_
 
 ## storage
 
-_Coverage: REST **44 of 87** published methods served · 43 not served · 36 graded · 8 served-but-ungraded (`storage.v1` Discovery)_
+_Coverage: REST **44 of 87** published methods served · 43 not served · 38 graded · 6 served-but-ungraded (`storage.v1` Discovery)_
 
 _Coverage: GRPC **24 of 24** published methods served · 24 graded (`google.storage.v2.Storage` proto)_
 
-_63 cell(s): ga=63 limited=0 preview=0 unsupported=0_
+_65 cell(s): ga=65 limited=0 preview=0 unsupported=0_
 
 | operation | transport | state | verified | reason |
 | --- | --- | --- | --- | --- |
@@ -1667,6 +1667,7 @@ _63 cell(s): ga=63 limited=0 preview=0 unsupported=0_
 | Storage.BucketsList | rest | ga | yes | — |
 | Storage.BucketsLockRetentionPolicy | rest | ga | yes | — |
 | Storage.BucketsSetIamPolicy | rest | ga | yes | — |
+| Storage.BucketsTestIamPermissions | rest | ga | yes | — |
 | Storage.BucketsUpdate | rest | ga | yes | — |
 | Storage.NotificationsDelete | rest | ga | yes | — |
 | Storage.NotificationsGet | rest | ga | yes | — |
@@ -1689,6 +1690,7 @@ _63 cell(s): ga=63 limited=0 preview=0 unsupported=0_
 | Storage.ObjectsRestore | rest | ga | yes | — |
 | Storage.ObjectsRewrite | rest | ga | yes | — |
 | Storage.ObjectsSetIamPolicy | rest | ga | yes | — |
+| Storage.ObjectsTestIamPermissions | rest | ga | yes | — |
 | Storage.ObjectsUpdate | rest | ga | yes | — |
 | Storage.ProjectsHmacKeysCreate | rest | ga | yes | — |
 | Storage.ProjectsHmacKeysDelete | rest | ga | yes | — |

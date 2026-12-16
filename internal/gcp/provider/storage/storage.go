@@ -496,6 +496,7 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 		"Storage.BucketsDelete":               p.BucketsDelete,
 		"Storage.BucketsGetIamPolicy":         p.BucketsGetIamPolicy,
 		"Storage.BucketsSetIamPolicy":         p.BucketsSetIamPolicy,
+		"Storage.BucketsTestIamPermissions":   p.BucketsTestIamPermissions,
 		"Storage.BucketACLList":               p.BucketACLList,
 		"Storage.BucketACLInsert":             p.BucketACLInsert,
 		"Storage.ObjectsList":                 p.ObjectsList,
@@ -506,6 +507,7 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 		"Storage.ObjectsPatch":                p.ObjectsPatch,
 		"Storage.ObjectsGetIamPolicy":         p.ObjectsGetIamPolicy,
 		"Storage.ObjectsSetIamPolicy":         p.ObjectsSetIamPolicy,
+		"Storage.ObjectsTestIamPermissions":   p.ObjectsTestIamPermissions,
 		"Storage.ObjectsDelete":               p.ObjectsDelete,
 		"Storage.ObjectsRewrite":              p.ObjectsRewrite,
 		"Storage.ObjectsCopy":                 p.ObjectsCopy,
@@ -5122,6 +5124,103 @@ func (p *Provider) ObjectsSetIamPolicy(ctx context.Context, nr *model.Normalized
 		return nil, err
 	}
 	return p.setIamPolicy(ctx, nr, rtObjectIAM, id, nr.ResourceID("gcs-object-policy", bucket+"/objects/"+object))
+}
+
+// testPermissionsRequested extracts the permissions query list from the
+// normalized request. The decoder stores a []string; direct provider callers
+// may supply a string or []any, so all shapes are accepted.
+func testPermissionsRequested(nr *model.NormalizedRequest) []string {
+	raw, ok := nr.Params["permissions"]
+	if !ok || raw == nil {
+		return []string{}
+	}
+	switch v := raw.(type) {
+	case []string:
+		return append([]string{}, v...)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		out := []string{}
+		for _, part := range strings.Split(v, ",") {
+			if perm := strings.TrimSpace(part); perm != "" {
+				out = append(out, perm)
+			}
+		}
+		return out
+	default:
+		return []string{}
+	}
+}
+
+// TestIamPermissionsResponse renders the GCS JSON response envelope for a
+// testPermissions call. An empty permissions list is always serialized as [].
+func testIamPermissionsResponse(perms []string) *model.ProviderResponse {
+	if perms == nil {
+		perms = []string{}
+	}
+	return provider.OK(map[string]any{"permissions": perms})
+}
+
+// BucketsTestIamPermissions implements buckets.testIamPermissions (GET
+// /storage/v1/b/{bucket}/iam/testPermissions). The call echoes requested
+// permissions with enforcement off; with policy enforcement on it filters them
+// against the bucket policy and inherited project policy. A missing bucket is
+// the empty set (matching the gRPC Storage.TestIamPermissions contract).
+func (p *Provider) BucketsTestIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := requireBucketAdmin(nr); err != nil {
+		return nil, err
+	}
+	bucket, _ := nr.Params["bucket"].(string)
+	if bucket == "" {
+		return nil, model.NewProviderError("InvalidRequest", "missing bucket", 400)
+	}
+	if err := p.scopeToBucket(ctx, nr, bucket); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return testIamPermissionsResponse(nil), nil
+		}
+		return nil, err
+	}
+	perms := policy.TestPermissions(testPermissionsRequested(nr))
+	res := iamauth.GCSBucketResource(nr.AccountID, bucket)
+	perms = iamauth.FilterTestPermissionsFor(ctx, p.resources, nr, res, perms)
+	return testIamPermissionsResponse(perms), nil
+}
+
+// ObjectsTestIamPermissions implements objects.testIamPermissions (GET
+// /storage/v1/b/{bucket}/o/{object...}/iam/testPermissions) with the same
+// echo/filter/absent semantics as the bucket method.
+func (p *Provider) ObjectsTestIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := requireBucketAdmin(nr); err != nil {
+		return nil, err
+	}
+	bucket, _ := nr.Params["bucket"].(string)
+	object, _ := nr.Params["object"].(string)
+	if bucket == "" || object == "" {
+		return nil, model.NewProviderError("InvalidRequest", "missing bucket or object", 400)
+	}
+	if err := p.scopeToBucket(ctx, nr, bucket); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return testIamPermissionsResponse(nil), nil
+		}
+		return nil, err
+	}
+	if err := p.requireObject(ctx, nr, bucket+"/"+object); err != nil {
+		var pe *model.ProviderError
+		if errors.As(err, &pe) && pe.HTTPStatus == 404 {
+			return testIamPermissionsResponse(nil), nil
+		}
+		return nil, err
+	}
+	perms := policy.TestPermissions(testPermissionsRequested(nr))
+	res := iamauth.GCSObjectResource(nr.AccountID, bucket, object)
+	perms = iamauth.FilterTestPermissionsFor(ctx, p.resources, nr, res, perms)
+	return testIamPermissionsResponse(perms), nil
 }
 
 // requireObject returns a 404 ProviderError when the object's metadata is

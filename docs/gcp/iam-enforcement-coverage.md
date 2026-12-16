@@ -681,6 +681,7 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | storage | BucketsList | storage.buckets.list | project | mapped |
 | storage | BucketsLockRetentionPolicy | storage.buckets.lockRetentionPolicy | bucket | mapped |
 | storage | BucketsSetIamPolicy | storage.buckets.setIamPolicy | bucket | mapped |
+| storage | BucketsTestIamPermissions | storage.buckets.testIamPermissions | bucket | mapped |
 | storage | BucketsUpdate | storage.buckets.update | bucket | mapped |
 | storage | NotificationsDelete | storage.notifications.delete | bucket | mapped |
 | storage | NotificationsGet | storage.notifications.get | bucket | mapped |
@@ -703,6 +704,7 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | storage | ObjectsRestore | storage.objects.restore | object | mapped |
 | storage | ObjectsRewrite | storage.objects.get, storage.objects.create | object | mapped |
 | storage | ObjectsSetIamPolicy | storage.objects.setIamPolicy | object | mapped |
+| storage | ObjectsTestIamPermissions | storage.objects.testIamPermissions | object | mapped |
 | storage | ObjectsUpdate | storage.objects.update | object | mapped |
 | storage | ProjectsHmacKeysCreate | storage.hmacKeys.create | project | mapped |
 | storage | ProjectsHmacKeysDelete | storage.hmacKeys.delete | project | mapped |

@@ -151,3 +151,52 @@ func seedPolicyDoc(t *testing.T, res *store.MemoryResourceStore, account, typ, i
 		t.Fatal(err)
 	}
 }
+
+func TestStorageRESTTestPermissionsResolutionAndFiltering(t *testing.T) {
+	a, res, objects := storageTestEnv(t)
+	if err := objects.PutObjectMeta(context.Background(), "bkt", "obj", gcsstore.ObjectMeta{
+		Bucket: "bkt", Name: "obj", Generation: "1", Metageneration: "1", StorageClass: "STANDARD",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	adapter, ok := a.registry.Adapter("storage")
+	if !ok {
+		t.Fatal("storage adapter not registered")
+	}
+	resolver, ok := adapter.(RESTResolver)
+	if !ok {
+		t.Fatal("storage adapter does not implement RESTResolver")
+	}
+	env := &AdapterEnv{Resources: res, BucketMetadata: objects, DefaultProject: "proj"}
+
+	bucketRes, err := resolver.ResolveREST(context.Background(), env, &model.NormalizedRequest{
+		Service: "storage", Action: "BucketsTestIamPermissions", Params: map[string]any{"bucket": "bkt"},
+	})
+	if err != nil || !bucketRes.Operation.FilterPermissions || len(bucketRes.Checks) != 1 || bucketRes.Checks[0].Resource.Type != "bucket" {
+		t.Fatalf("bucket testPermissions resolution = %+v err=%v", bucketRes, err)
+	}
+	objRes, err := resolver.ResolveREST(context.Background(), env, &model.NormalizedRequest{
+		Service: "storage", Action: "ObjectsTestIamPermissions", Params: map[string]any{"bucket": "bkt", "object": "obj"},
+	})
+	if err != nil || !objRes.Operation.FilterPermissions || len(objRes.Checks) != 1 || objRes.Checks[0].Resource.Type != "object" {
+		t.Fatalf("object testPermissions resolution = %+v err=%v", objRes, err)
+	}
+	// Absent resource probes still resolve so the provider can answer [].
+	missing, err := resolver.ResolveREST(context.Background(), env, &model.NormalizedRequest{
+		Service: "storage", Action: "BucketsTestIamPermissions", Params: map[string]any{"bucket": "ghost"},
+	})
+	if err != nil || !missing.Operation.FilterPermissions {
+		t.Fatalf("missing bucket testPermissions resolution = %+v err=%v", missing, err)
+	}
+
+	// Enforcement filters requested permissions on the resolved resource and
+	// honors project inheritance, matching the gRPC TestIamPermissions path.
+	seedPolicyDoc(t, res, "proj", GCSPolicyTypeBucket, "bkt", []any{binding("roles/storage.legacyBucketReader", "serviceAccount:sa@proj.iam.gserviceaccount.com")})
+	svc := NewAuthorizationService(Mode{Enforcement: true}, res, NewRegistry(), nil)
+	principal := Principal{Kind: PrincipalServiceAccount, Email: "sa@proj.iam.gserviceaccount.com", Authenticated: true}
+	got := svc.TestIamPermissions(context.Background(), principal, "storage", "testIamPermissions", bucketRes.Checks[0].Resource,
+		[]string{"storage.buckets.get", "storage.buckets.delete", "storage.objects.list"})
+	if len(got) != 2 || got[0] != "storage.buckets.get" || got[1] != "storage.objects.list" {
+		t.Fatalf("filtered bucket permissions = %v, want get+list", got)
+	}
+}

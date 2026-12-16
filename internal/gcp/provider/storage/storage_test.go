@@ -16,6 +16,7 @@ import (
 	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/crypto"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/gcp/store/gcs"
 	kms "jaiscloud/internal/gcp/store/kms"
@@ -2965,5 +2966,127 @@ func TestObjectMediaLinkCarriesGeneration(t *testing.T) {
 	gen, _ := item["generation"].(string)
 	if link, _ := item["mediaLink"].(string); !strings.HasSuffix(link, "?generation="+gen+"&alt=media") {
 		t.Errorf("objects.list mediaLink = %q, want suffix ?generation=%s&alt=media", link, gen)
+	}
+}
+
+func TestBucketsTestIamPermissionsEchoAbsentAndFiltering(t *testing.T) {
+	ctx := context.Background()
+	p := newTestProvider()
+
+	insertBucket(t, p, map[string]any{"name": "bkt"})
+	want := []string{"storage.buckets.get", "storage.objects.list", "storage.buckets.delete"}
+
+	nr := bucketParams()
+	nr.Params["bucket"] = "bkt"
+	nr.Params["permissions"] = want
+	resp, err := p.BucketsTestIamPermissions(ctx, nr)
+	if err != nil {
+		t.Fatalf("BucketsTestIamPermissions: %v", err)
+	}
+	got, _ := resp.Data["permissions"].([]string)
+	if len(got) != len(want) {
+		t.Fatalf("default-off permissions = %v, want %v", got, want)
+	}
+
+	// Absent bucket is the empty set, not a 404.
+	nr = bucketParams()
+	nr.Params["bucket"] = "missing-bucket"
+	nr.Params["permissions"] = "storage.buckets.get,storage.buckets.list"
+	resp, err = p.BucketsTestIamPermissions(ctx, nr)
+	if err != nil {
+		t.Fatalf("absent bucket error: %v", err)
+	}
+	if got, _ := resp.Data["permissions"].([]string); len(got) != 0 {
+		t.Fatalf("absent bucket permissions = %v, want empty", got)
+	}
+
+	// Enforcement filters against the bucket/project hierarchy.
+	nr = bucketParams()
+	nr.Params["bucket"] = "bkt"
+	nr.Params["permissions"] = want
+	iamauth.SetAuthContextOnNormalized(nr, &iamauth.AuthContext{
+		Principal:   iamauth.Principal{Kind: iamauth.PrincipalServiceAccount, Email: "sa@proj.iam.gserviceaccount.com", Authenticated: true},
+		Enforcement: true,
+	})
+	seed := map[string]any{"bindings": []any{map[string]any{
+		"role": "roles/storage.legacyBucketReader", "members": []any{"serviceAccount:sa@proj.iam.gserviceaccount.com"},
+	}}, "etag": "e", "version": 1}
+	raw, _ := json.Marshal(seed)
+	if err := p.resources.Upsert(ctx, "proj", store.GlobalRegion, store.ResourceEntry{Type: iamauth.GCSPolicyTypeBucket, ID: "bkt", Data: raw}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = p.BucketsTestIamPermissions(ctx, nr)
+	if err != nil {
+		t.Fatalf("filtered bucket test permissions: %v", err)
+	}
+	got, _ = resp.Data["permissions"].([]string)
+	if len(got) != 2 || got[0] != "storage.buckets.get" || got[1] != "storage.objects.list" {
+		t.Fatalf("filtered bucket permissions = %v, want get+list", got)
+	}
+}
+
+func TestObjectsTestIamPermissionsEchoAbsentAndFiltering(t *testing.T) {
+	ctx := context.Background()
+	p := newTestProvider()
+	insertBucket(t, p, map[string]any{"name": "bkt"})
+	ins := bucketParams()
+	ins.Params["bucket"] = "bkt"
+	ins.Params["object"] = "a.txt"
+	ins.Params["body"] = map[string]any{"name": "a.txt"}
+	if _, err := p.ObjectsInsert(ctx, ins); err != nil {
+		t.Fatalf("ObjectsInsert: %v", err)
+	}
+	want := []string{"storage.objects.get", "storage.objects.delete"}
+
+	nr := bucketParams()
+	nr.Params["bucket"] = "bkt"
+	nr.Params["object"] = "a.txt"
+	nr.Params["permissions"] = want
+	resp, err := p.ObjectsTestIamPermissions(ctx, nr)
+	if err != nil {
+		t.Fatalf("ObjectsTestIamPermissions: %v", err)
+	}
+	if got, _ := resp.Data["permissions"].([]string); len(got) != len(want) {
+		t.Fatalf("default-off object permissions = %v, want %v", got, want)
+	}
+
+	// Missing object and missing bucket both answer the empty set.
+	for _, params := range []map[string]any{
+		{"bucket": "bkt", "object": "missing.txt", "permissions": "storage.objects.get"},
+		{"bucket": "missing-bucket", "object": "a.txt", "permissions": "storage.objects.get"},
+	} {
+		nr = bucketParams()
+		nr.Params = params
+		resp, err = p.ObjectsTestIamPermissions(ctx, nr)
+		if err != nil {
+			t.Fatalf("absent object error: %v", err)
+		}
+		if got, _ := resp.Data["permissions"].([]string); len(got) != 0 {
+			t.Fatalf("absent object permissions = %v, want empty", got)
+		}
+	}
+
+	// Enforcement filters against object/bucket/project hierarchy.
+	nr = bucketParams()
+	nr.Params["bucket"] = "bkt"
+	nr.Params["object"] = "a.txt"
+	nr.Params["permissions"] = want
+	iamauth.SetAuthContextOnNormalized(nr, &iamauth.AuthContext{
+		Principal:   iamauth.Principal{Kind: iamauth.PrincipalServiceAccount, Email: "sa@proj.iam.gserviceaccount.com", Authenticated: true},
+		Enforcement: true,
+	})
+	seed := map[string]any{"bindings": []any{map[string]any{
+		"role": "roles/storage.legacyObjectReader", "members": []any{"serviceAccount:sa@proj.iam.gserviceaccount.com"},
+	}}, "etag": "e", "version": 1}
+	raw, _ := json.Marshal(seed)
+	if err := p.resources.Upsert(ctx, "proj", store.GlobalRegion, store.ResourceEntry{Type: iamauth.GCSPolicyTypeObject, ID: "bkt/a.txt", Data: raw}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = p.ObjectsTestIamPermissions(ctx, nr)
+	if err != nil {
+		t.Fatalf("filtered object test permissions: %v", err)
+	}
+	if got, _ := resp.Data["permissions"].([]string); len(got) != 1 || got[0] != "storage.objects.get" {
+		t.Fatalf("filtered object permissions = %v, want get only", got)
 	}
 }

@@ -235,6 +235,14 @@ func (c *GCSCodec) decodeStorage(r *http.Request, body []byte, rest string) (*mo
 				nr.Action = "NotificationsGet"
 			}
 		}
+	case len(seg) == 4 && seg[0] == "b" && seg[2] == "iam" && seg[3] == "testPermissions":
+		// /b/{bucket}/iam/testPermissions — buckets.testIamPermissions (GET).
+		if r.Method != http.MethodGet {
+			return nil, model.NewProviderError("InvalidRequest", "unsupported storage path", 404)
+		}
+		nr.Params["bucket"] = seg[1]
+		nr.Params["permissions"] = permissionsFromQuery(r)
+		nr.Action = "BucketsTestIamPermissions"
 	case len(seg) >= 3 && seg[0] == "b" && seg[2] == "iam":
 		// /b/{bucket}/iam
 		nr.Params["bucket"] = seg[1]
@@ -275,6 +283,15 @@ func (c *GCSCodec) decodeStorage(r *http.Request, body []byte, rest string) (*mo
 		} else {
 			nr.Action = "ObjectACLList"
 		}
+	case len(seg) >= 6 && seg[0] == "b" && seg[2] == "o" && seg[len(seg)-2] == "iam" && seg[len(seg)-1] == "testPermissions":
+		// /b/{bucket}/o/{object...}/iam/testPermissions — objects.testIamPermissions (GET).
+		if r.Method != http.MethodGet {
+			return nil, model.NewProviderError("InvalidRequest", "unsupported storage path", 404)
+		}
+		nr.Params["bucket"] = seg[1]
+		nr.Params["object"] = strings.Join(seg[3:len(seg)-2], "/")
+		nr.Params["permissions"] = permissionsFromQuery(r)
+		nr.Action = "ObjectsTestIamPermissions"
 	case len(seg) >= 5 && seg[0] == "b" && seg[2] == "o" && seg[len(seg)-1] == "iam":
 		// /b/{bucket}/o/{object...}/iam — object-level IAM policy.
 		nr.Params["bucket"] = seg[1]
@@ -901,6 +918,22 @@ func queryToParams(r *http.Request, params map[string]any) {
 			params[k] = vs[0]
 		}
 	}
+}
+
+// permissionsFromQuery collects the GCS testIamPermissions query parameter.
+// The JSON API declares permissions as a repeated query parameter, and real
+// clients also send a single comma-separated value, so both forms are
+// accepted and normalized into one list preserving request order.
+func permissionsFromQuery(r *http.Request) []string {
+	out := []string{}
+	for _, raw := range r.URL.Query()["permissions"] {
+		for _, part := range strings.Split(raw, ",") {
+			if perm := strings.TrimSpace(part); perm != "" {
+				out = append(out, perm)
+			}
+		}
+	}
+	return out
 }
 
 // csekFromHeaders copies the customer-supplied encryption key headers into the
