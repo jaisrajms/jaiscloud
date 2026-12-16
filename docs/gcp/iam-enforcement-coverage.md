@@ -787,49 +787,14 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | container | /google.container.v1.ClusterManager/UpdateMaster | container.clusters.update | project | mapped |
 | container | /google.container.v1.ClusterManager/UpdateNodePool | container.nodePools.update | project | mapped |
 | dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/CreateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/CreateBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/CreateNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/CreateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/CreateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/GetAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/GetBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/GetNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/GetSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/GetSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/ListAutoscalingPolicies | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/ListBatches | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/ListSessionTemplates | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/ListSessions | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/ResizeNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/TerminateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/UpdateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/UpdateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/CreateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.BatchController/CreateBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/CreateNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/CreateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/CreateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/DeleteAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.BatchController/DeleteBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/DeleteSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/DeleteSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/GetAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.BatchController/GetBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/GetNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/GetSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/GetSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/ListAutoscalingPolicies | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.BatchController/ListBatches | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/ListSessionTemplates | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/ListSessions | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/ResizeNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/TerminateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/UpdateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.BatchController/UpdateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.ClusterController/CreateCluster | dataproc.clusters.create | project | mapped |
 | dataproc | /google.cloud.dataproc.v1.ClusterController/DeleteCluster | dataproc.clusters.delete | cluster | mapped |
 | dataproc | /google.cloud.dataproc.v1.ClusterController/DiagnoseCluster | dataproc.clusters.get | cluster | mapped |
@@ -845,71 +810,18 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | dataproc | /google.cloud.dataproc.v1.JobController/SubmitJob | dataproc.jobs.create | project | mapped |
 | dataproc | /google.cloud.dataproc.v1.JobController/SubmitJobAsOperation | dataproc.jobs.create | project | mapped |
 | dataproc | /google.cloud.dataproc.v1.JobController/UpdateJob | dataproc.jobs.update | job | mapped |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/CreateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/CreateBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.NodeGroupController/CreateNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/CreateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/CreateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/DeleteAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/DeleteBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/DeleteSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/DeleteSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/GetAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/GetBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.NodeGroupController/GetNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/GetSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/GetSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/ListAutoscalingPolicies | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/ListBatches | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/ListSessionTemplates | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/ListSessions | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.NodeGroupController/ResizeNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/TerminateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/UpdateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/UpdateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/CreateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/CreateBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/CreateNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/CreateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/CreateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/DeleteAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/DeleteBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/DeleteSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/DeleteSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/GetAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/GetBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/GetNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/GetSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/GetSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/ListAutoscalingPolicies | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/ListBatches | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/ListSessionTemplates | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/ListSessions | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/ResizeNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/TerminateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/UpdateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionController/UpdateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/CreateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/CreateBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/CreateNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/CreateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionTemplateController/CreateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/DeleteAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/DeleteBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/DeleteSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionTemplateController/DeleteSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/GetAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/GetBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/GetNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/GetSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionTemplateController/GetSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/ListAutoscalingPolicies | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/ListBatches | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionTemplateController/ListSessionTemplates | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/ListSessions | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/ResizeNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/TerminateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.SessionTemplateController/UpdateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionTemplateController/UpdateSessionTemplate | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.WorkflowTemplateService/CreateWorkflowTemplate | dataproc.workflowTemplates.create | project | mapped |
 | dataproc | /google.cloud.dataproc.v1.WorkflowTemplateService/DeleteWorkflowTemplate | dataproc.workflowTemplates.delete | workflowTemplate | mapped |
@@ -1375,212 +1287,124 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 
 ## Known-unmapped and out-of-scope operations
 
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/CreateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` iam./google.iam.admin.v1.IAM/UndeleteRole — custom role admin APIs are out of scope (GIM27)
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/ListSessions — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.EnrollmentSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetPipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/GetSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/GetSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/TerminateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.ListPipelines — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/CreateBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/CreateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/CreateBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.CreateChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/ListSessionTemplates — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/ListAutoscalingPolicies — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/GetSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/UpdateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.CreatePipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/CreateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.GoogleApiSourceTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/UpdateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateChannelConnection — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` eventarc.PipelineSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/GetAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.MessageBusSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.GetGoogleChannelConfig — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/GetSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` cloudbilling.BillingAccountsSubAccountsCreate — operation has no exact IAM permission modeled in the finite catalog
-- `rest` cloudbilling.OrganizationsBillingAccountsCreate — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` iam./google.iam.admin.v1.IAM/GetRole — custom role admin APIs are out of scope (GIM27)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/DeleteAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/TerminateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` cloudbilling.BillingAccountsGetIamPolicy — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListChannelConnections — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/ListSessionTemplates — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` cloudbilling.ServicesList — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/GetNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeletePipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/ListBatches — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/DeleteSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/GetAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/DeleteBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/UpdateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.GoogleApiSourceGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListGoogleApiSources — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` eventarc.ChannelConnectionGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/GetSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/UpdateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.ListEnrollments — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/CreateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` functions.CallFunction — Cloud Functions data-plane invocation is out of scope (GIM30)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
 - `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/CreateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/CreateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` iam./google.iam.admin.v1.IAM/QueryGrantableRoles — custom role admin APIs are out of scope (GIM27)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/ListBatches — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.PipelineTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` iam./google.iam.admin.v1.IAM/CreateRole — custom role admin APIs are out of scope (GIM27)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/DeleteSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.CreateEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/GetBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/ListSessions — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/GetSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
 - `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/ListAutoscalingPolicies — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/GetBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/CreateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` cloudbilling.BillingAccountTestIamPermissions — operation has no exact IAM permission modeled in the finite catalog
-- `rest` eventarc.GetGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.ListMessageBuss — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/ResizeNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/UpdateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/CreateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListMessageBuses — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/CreateNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/DeleteSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/CreateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/ListAutoscalingPolicies — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` cloudbilling.OrganizationsBillingAccountsMove — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/GetBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.DeletePipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` iam./google.iam.admin.v1.IAM/QueryAuditableServices — custom role admin APIs are out of scope (GIM27)
-- `rest` cloudbilling.BillingAccountsSetIamPolicy — operation has no exact IAM permission modeled in the finite catalog
-- `rest` eventarc.ChannelConnectionTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/DeleteBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/ResizeNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` cloudbilling.BillingAccountsSubAccountsList — operation has no exact IAM permission modeled in the finite catalog
-- `rest` functions.InvokeTrigger — Cloud Functions trigger invocation is out of scope (GIM30)
-- `rest` run.Invoke — Cloud Run data-plane invocation is out of scope (GIM30)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` eventarc.ListChannelConnections — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/CreateNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.UpdatePipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/CreateNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.ChannelConnectionSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteChannelConnection — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` cloudbilling.BillingAccountsMove — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/GetSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/GetSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/GetNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.DeleteMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.EnrollmentTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` cloudbilling.OrganizationsBillingAccountsList — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateGoogleChannelConfig — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` eventarc.GetChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.GoogleApiSourceSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/CreateBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` iam./google.iam.admin.v1.IAM/DeleteRole — custom role admin APIs are out of scope (GIM27)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/GetAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.GetPipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.EnrollmentGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/DeleteBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/GetNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/TerminateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetChannelConnection — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` eventarc.GetMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/GetAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/GetBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/GetAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListPipelines — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` eventarc.MessageBusGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.DeleteGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/GetNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/ListSessionTemplates — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.GetEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/GetNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` iam./google.iam.admin.v1.IAM/UpdateRole — custom role admin APIs are out of scope (GIM27)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/ListSessionTemplates — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/GetSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.DeleteChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.CreateMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.UpdateChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.DeleteEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.UpdateEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/CreateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/CreateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/DeleteSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.UpdateMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.UpdateGoogleChannelConfig — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/CreateNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/DeleteSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/ResizeNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/CreateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/ListSessions — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/DeleteAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/TerminateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdatePipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/UpdateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/GetBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/CreateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/CreateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreatePipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/ListBatches — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/ListBatches — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/ListAutoscalingPolicies — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
 - `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/UpdateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetGoogleChannelConfig — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` eventarc.UpdateGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/TerminateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/ResizeNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/CreateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/CreateBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/DeleteBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/GetBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
 - `grpc` dataproc./google.cloud.dataproc.v1.BatchController/ListBatches — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` compute.Unimplemented — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/CreateNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/ListSessions — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.ListGoogleApiSources — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/DeleteBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListEnrollments — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/UpdateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/CreateNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/GetNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/ResizeNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/CreateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
 - `grpc` dataproc./google.cloud.dataproc.v1.SessionController/DeleteSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/UpdateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/CreateBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` cloudbilling.ServicesSkusList — operation has no exact IAM permission modeled in the finite catalog
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `rest` dns.Unimplemented — Cloud DNS unimplemented action stub
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/ResizeNodeGroup — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.CreateGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/ListAutoscalingPolicies — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `rest` eventarc.ListMessageBusEnrollments — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `grpc` dataproc./google.cloud.dataproc.v1.BatchController/DeleteSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/GetSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` iam./google.iam.admin.v1.IAM/ListRoles — custom role admin APIs are out of scope (GIM27)
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/GetSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/ListSessions — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/TerminateSession — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/CreateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/DeleteSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/GetSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
 - `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/ListSessionTemplates — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/DeleteAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` iam./google.iam.admin.v1.IAM/QueryTestablePermissions — custom role admin APIs are out of scope (GIM27)
+- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/UpdateSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateChannelConnection — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreatePipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteChannelConnection — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeleteMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/DeletePipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetChannelConnection — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetGoogleChannelConfig — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetPipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListChannelConnections — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListEnrollments — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListGoogleApiSources — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListMessageBuses — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListPipelines — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateGoogleApiSource — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateGoogleChannelConfig — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdatePipeline — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` iam./google.iam.admin.v1.IAM/CreateRole — custom role admin APIs are out of scope (GIM27)
+- `grpc` iam./google.iam.admin.v1.IAM/DeleteRole — custom role admin APIs are out of scope (GIM27)
+- `grpc` iam./google.iam.admin.v1.IAM/GetRole — custom role admin APIs are out of scope (GIM27)
 - `grpc` iam./google.iam.admin.v1.IAM/LintPolicy — custom role admin APIs are out of scope (GIM27)
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionController/DeleteSessionTemplate — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
+- `grpc` iam./google.iam.admin.v1.IAM/ListRoles — custom role admin APIs are out of scope (GIM27)
+- `grpc` iam./google.iam.admin.v1.IAM/QueryAuditableServices — custom role admin APIs are out of scope (GIM27)
+- `grpc` iam./google.iam.admin.v1.IAM/QueryGrantableRoles — custom role admin APIs are out of scope (GIM27)
+- `grpc` iam./google.iam.admin.v1.IAM/QueryTestablePermissions — custom role admin APIs are out of scope (GIM27)
+- `grpc` iam./google.iam.admin.v1.IAM/UndeleteRole — custom role admin APIs are out of scope (GIM27)
+- `grpc` iam./google.iam.admin.v1.IAM/UpdateRole — custom role admin APIs are out of scope (GIM27)
+- `rest` cloudbilling.BillingAccountTestIamPermissions — operation has no exact IAM permission modeled in the finite catalog
 - `rest` cloudbilling.BillingAccountsCreate — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.BillingAccountsGetIamPolicy — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.BillingAccountsMove — operation has no exact IAM permission modeled in the finite catalog
 - `rest` cloudbilling.BillingAccountsPatch — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.BillingAccountsSetIamPolicy — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.BillingAccountsSubAccountsCreate — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.BillingAccountsSubAccountsList — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.OrganizationsBillingAccountsCreate — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.OrganizationsBillingAccountsList — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.OrganizationsBillingAccountsMove — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.ServicesList — operation has no exact IAM permission modeled in the finite catalog
+- `rest` cloudbilling.ServicesSkusList — operation has no exact IAM permission modeled in the finite catalog
+- `rest` compute.Unimplemented — operation has no exact IAM permission modeled in the finite catalog
+- `rest` dataproc.Serverless — Dataproc Serverless batch/session control plane is not implemented in the emulator
+- `rest` dns.Unimplemented — Cloud DNS unimplemented action stub
+- `rest` eventarc.ChannelConnectionGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ChannelConnectionSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ChannelConnectionTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.CreateChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.CreateEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.CreateGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.CreateMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.CreatePipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.DeleteChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.DeleteEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.DeleteGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.DeleteMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.DeletePipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.EnrollmentGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.EnrollmentSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.EnrollmentTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GetChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GetEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GetGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GetGoogleChannelConfig — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GetMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GetPipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GoogleApiSourceGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GoogleApiSourceSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.GoogleApiSourceTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ListChannelConnections — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ListEnrollments — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ListGoogleApiSources — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ListMessageBusEnrollments — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ListMessageBuss — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ListPipelines — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.MessageBusGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.MessageBusSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `rest` eventarc.MessageBusTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `rest` eventarc.PipelineGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.PipelineSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.PipelineTestIamPermissions — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.UpdateChannelConnection — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.UpdateEnrollment — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.UpdateGoogleApiSource — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.UpdateGoogleChannelConfig — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.UpdateMessageBus — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.UpdatePipeline — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` functions.CallFunction — Cloud Functions data-plane invocation is out of scope (GIM30)
+- `rest` functions.InvokeTrigger — Cloud Functions trigger invocation is out of scope (GIM30)
+- `rest` run.Invoke — Cloud Run data-plane invocation is out of scope (GIM30)
 - `rest` sqladmin.Unimplemented — operation has no exact IAM permission modeled in the finite catalog
-- `rest` dataproc.Serverless — Dataproc Serverless batch/session control plane is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/DeleteAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/CreateMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/CreateBatch — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.SessionTemplateController/UpdateAutoscalingPolicy — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.AutoscalingPolicyService/ListAutoscalingPolicies — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` dataproc./google.cloud.dataproc.v1.NodeGroupController/ListSessions — Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator
-- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/GetMessageBus — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator

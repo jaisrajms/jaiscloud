@@ -162,10 +162,23 @@ func check(root string) (*result, error) {
 		lines = append(lines, opRow(entry.Service, entry.Action, op))
 	}
 	lines = append(lines, "", "## Known-unmapped and out-of-scope operations", "")
+	var known []iamauth.RegisteredOperation
 	for _, entry := range reg.AllOperations() {
 		if entry.Operation.KnownUnmapped {
-			lines = append(lines, fmt.Sprintf("- `%s` %s.%s — %s", entry.Transport, entry.Service, entry.Action, entry.Operation.Reason))
+			known = append(known, entry)
 		}
+	}
+	sort.Slice(known, func(i, j int) bool {
+		if known[i].Transport != known[j].Transport {
+			return known[i].Transport < known[j].Transport
+		}
+		if known[i].Service != known[j].Service {
+			return known[i].Service < known[j].Service
+		}
+		return known[i].Action < known[j].Action
+	})
+	for _, entry := range known {
+		lines = append(lines, fmt.Sprintf("- `%s` %s.%s — %s", entry.Transport, entry.Service, entry.Action, entry.Operation.Reason))
 	}
 	res.lines = lines
 	return res, nil
