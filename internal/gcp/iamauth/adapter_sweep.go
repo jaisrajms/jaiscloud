@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -76,10 +77,10 @@ func simpleRESTOperations(service string, table map[string]opEntry) map[string]T
 					name = ResourceNameOf(nr)
 				}
 				if name != "" && !strings.HasPrefix(strings.TrimPrefix(name, "/"), "projects/") {
-					name = "projects/" + project + "/" + strings.TrimPrefix(name, "/")
+					name = resource.ProjectPrefix + project + "/" + strings.TrimPrefix(name, "/")
 				}
 				if name == "" {
-					name = "projects/" + project
+					name = resource.ProjectPrefix + project
 				}
 				return ScopedResource(service, e.kind, name, project), nil
 			},
