@@ -126,10 +126,13 @@ func (r *Registry) ResolveGRPC(ctx context.Context, env *AdapterEnv, fullMethod 
 		op.ID = op.Service + "." + fullMethod
 	}
 	res := Resolution{Operation: op}
-	if op.NoAuth || op.KnownUnmapped || op.FilterPermissions {
+	if op.NoAuth || op.KnownUnmapped {
 		return res, nil
 	}
 	if entry.spec.Resolve == nil {
+		if op.FilterPermissions {
+			return res, nil
+		}
 		return res, evalErr("gRPC operation has no check resolver", nil)
 	}
 	checks, err := entry.spec.Resolve(ctx, env, req)

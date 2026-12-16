@@ -87,10 +87,13 @@ func (a *TableAdapter) ResolveGRPC(ctx context.Context, env *AdapterEnv, fullMet
 		op.ID = a.service + "." + fullMethod
 	}
 	res := Resolution{Operation: op}
-	if op.NoAuth || op.KnownUnmapped || op.FilterPermissions {
+	if op.NoAuth || op.KnownUnmapped {
 		return res, nil
 	}
 	if spec.Resolve == nil {
+		if op.FilterPermissions {
+			return res, nil
+		}
 		return res, evalErr("gRPC operation has no check resolver", nil)
 	}
 	checks, err := spec.Resolve(ctx, env, req)
