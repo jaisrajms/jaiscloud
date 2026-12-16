@@ -290,7 +290,7 @@ func (s *Service) authorizeCryptoKey(ctx context.Context, project, location, kr,
 func IamResource(project, name string) (iamauth.Resource, bool) {
 	full := name
 	if !strings.HasPrefix(full, "projects/") {
-		full = "projects/" + project + "/" + strings.TrimPrefix(full, "/")
+		full = iamauth.ProjectScopedName(project, full)
 	}
 	// Version-scoped names map onto their parent crypto key.
 	if i := strings.Index(full, "/cryptoKeyVersions/"); i > 0 {

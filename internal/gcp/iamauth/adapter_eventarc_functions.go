@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -29,10 +30,10 @@ func eventarcRes(project, kind, location, id string) Resource {
 		pt = PolicyTypeEventarcCh
 	}
 	if kind == "provider" {
-		full := "projects/" + project + "/locations/" + location + "/providers/" + id
+		full := resource.ProjectPrefix + project + "/locations/" + location + "/providers/" + id
 		return ScopedResource("eventarc", "provider", full, project)
 	}
-	full := "projects/" + project + "/locations/" + location + "/" + collection + "/" + id
+	full := resource.ProjectPrefix + project + "/locations/" + location + "/" + collection + "/" + id
 	return PolicyResource("eventarc", kind, full, project, pt, location+"/"+id)
 }
 
@@ -209,7 +210,7 @@ func eventarcWithGRPC(a *TableAdapter) {
 // ─── Cloud Functions ─────────────────────────────────────────────────────────
 
 func functionsRes(project, location, id string) Resource {
-	full := "projects/" + project + "/locations/" + location + "/functions/" + id
+	full := resource.ProjectPrefix + project + "/locations/" + location + "/functions/" + id
 	res := PolicyResource("functions", "function", full, project, PolicyTypeFunction, location+"/"+id)
 	res.Attributes["location"] = location
 	return res

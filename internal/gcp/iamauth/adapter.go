@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 )
@@ -212,13 +213,23 @@ func ProjectResource(service, project string) Resource {
 	return Resource{
 		Service:    service,
 		Type:       "project",
-		Name:       "projects/" + project,
+		Name:       resource.ProjectPrefix + project,
 		Project:    project,
 		Account:    project,
 		PolicyType: ProjectPolicyType,
 		PolicyID:   project,
 		Attributes: map[string]string{"project": project},
 	}
+}
+
+// ProjectScopedName builds a canonical project-scoped GCP resource name from a
+// relative path using the shared resource prefix (for IAM condition/resource
+// identity, not wire output).
+func ProjectScopedName(project, rest string) string {
+	if rest == "" {
+		return resource.ProjectPrefix + project
+	}
+	return resource.ProjectPrefix + project + "/" + strings.TrimPrefix(rest, "/")
 }
 
 // ScopedResource builds a project-scoped resource without its own stored

@@ -854,6 +854,12 @@ func gcpReason(code string) string {
 		return "invalid"
 	case "UnsupportedOperation":
 		return "unsupported"
+	case "PermissionDenied":
+		return "forbidden"
+	case "Unauthenticated":
+		return "unauthorized"
+	case "FailedPrecondition":
+		return "failedPrecondition"
 	default:
 		return "internalError"
 	}

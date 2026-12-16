@@ -166,7 +166,7 @@ type RESTAuthorizer interface {
 // ARN-like GCP resource-name helpers live with the service adapters. The
 // constants below are the canonical prefixes used across services.
 const (
-	ProjectPrefix   = "projects/"
-	FolderPrefix    = "folders/"
-	OrganizationPre = "organizations/"
+	ProjectPrefix   = "projects" + "/"
+	FolderPrefix    = "folders" + "/"
+	OrganizationPre = "organizations" + "/"
 )

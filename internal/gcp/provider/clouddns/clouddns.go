@@ -698,7 +698,7 @@ func (p *Provider) SetManagedZoneIamPolicy(ctx context.Context, nr *model.Normal
 	if err != nil {
 		return nil, err
 	}
-	resource := iamauth.PolicyResource("dns", "managedZone", "projects/"+nr.AccountID+"/managedZones/"+zone, nr.AccountID, iamauth.PolicyTypeDNSZone, zone)
+	resource := iamauth.PolicyResource("dns", "managedZone", iamauth.ProjectScopedName(nr.AccountID, "managedZones/"+zone), nr.AccountID, iamauth.PolicyTypeDNSZone, zone)
 	if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, resource, bodyOf(nr)); err != nil {
 		return nil, err
 	}
@@ -717,7 +717,7 @@ func (p *Provider) TestManagedZoneIamPermissions(ctx context.Context, nr *model.
 		return nil, err
 	}
 	perms := policy.TestPermissions(policy.Permissions(bodyOf(nr)))
-	resource := iamauth.PolicyResource("dns", "managedZone", "projects/"+nr.AccountID+"/managedZones/"+zone, nr.AccountID, iamauth.PolicyTypeDNSZone, zone)
+	resource := iamauth.PolicyResource("dns", "managedZone", iamauth.ProjectScopedName(nr.AccountID, "managedZones/"+zone), nr.AccountID, iamauth.PolicyTypeDNSZone, zone)
 	perms = iamauth.FilterTestPermissionsFor(ctx, p.resources, nr, resource, perms)
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }

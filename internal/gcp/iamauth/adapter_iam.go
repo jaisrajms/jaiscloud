@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/gcp/serviceaccount"
 	"jaiscloud/internal/model"
 )
@@ -26,9 +27,9 @@ func ServiceAccountResource(account, email string) Resource {
 			project = "-"
 		}
 	}
-	full := "projects/" + account + "/serviceAccounts/" + email
+	full := resource.ProjectPrefix + account + "/serviceAccounts/" + email
 	if account == "" {
-		full = "projects/-/serviceAccounts/" + email
+		full = resource.ProjectPrefix + "-/serviceAccounts/" + email
 	}
 	res := PolicyResource("iam", "serviceAccount", full, project,
 		PolicyTypeServiceAcct, email)
