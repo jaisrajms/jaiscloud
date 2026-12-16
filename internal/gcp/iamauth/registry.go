@@ -145,6 +145,22 @@ func (r *Registry) ResolveGRPC(ctx context.Context, env *AdapterEnv, fullMethod 
 	return res, nil
 }
 
+// GRPCStreamFollowUpTargetsResource reports whether a follow-up request message
+// on a streaming method resolves a new target resource. Unknown methods and
+// specs without a predicate default to true (fail-closed re-resolution).
+func (r *Registry) GRPCStreamFollowUpTargetsResource(fullMethod string, req any) bool {
+	if r == nil {
+		return true
+	}
+	r.mu.RLock()
+	entry, ok := r.grpc[fullMethod]
+	r.mu.RUnlock()
+	if !ok || entry.spec.StreamFollowUpTargetsResource == nil {
+		return true
+	}
+	return entry.spec.StreamFollowUpTargetsResource(req)
+}
+
 // RegisterOperation adds or replaces one operation mapping.
 func (r *Registry) RegisterOperation(key OperationKey, op Operation) {
 	if r == nil {

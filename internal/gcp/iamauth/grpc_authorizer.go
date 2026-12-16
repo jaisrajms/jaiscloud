@@ -83,17 +83,7 @@ func (a *GRPCAuthorizer) AuthorizeUnary(ctx context.Context, fullMethod string, 
 	if a.Service == nil {
 		return ctx, Resolution{}, PermissionDeniedError("", "*")
 	}
-	var (
-		resolution Resolution
-		err        error
-	)
-	if strings.HasPrefix(fullMethod, "/google.iam.v1.IAMPolicy/") {
-		resolution, err = a.resolveIAMPolicy(ctx, fullMethod, iamPolicyResourceFromRequest(req))
-	} else if a.Registry != nil {
-		resolution, err = a.Registry.ResolveGRPC(ctx, a.Env, fullMethod, req)
-	} else {
-		resolution = Resolution{Operation: Operation{ID: fullMethod, Action: fullMethod}, Unmapped: true}
-	}
+	resolution, err := a.resolve(ctx, fullMethod, req)
 	if err != nil {
 		res := a.Service.FailClosed(ctx, principal, grpcServiceOf(fullMethod), fullMethodAction(fullMethod), "grpc", err.Error())
 		return ctx, resolution, res.Error
@@ -111,6 +101,69 @@ func (a *GRPCAuthorizer) AuthorizeUnary(ctx context.Context, fullMethod string, 
 		return ctx, resolution, PermissionDeniedError("", "*")
 	}
 	return ctx, resolution, nil
+}
+
+func (a *GRPCAuthorizer) resolve(ctx context.Context, fullMethod string, req any) (Resolution, error) {
+	if strings.HasPrefix(fullMethod, "/google.iam.v1.IAMPolicy/") {
+		return a.resolveIAMPolicy(ctx, fullMethod, iamPolicyResourceFromRequest(req))
+	}
+	if a.Registry != nil {
+		return a.Registry.ResolveGRPC(ctx, a.Env, fullMethod, req)
+	}
+	return Resolution{Operation: Operation{ID: fullMethod, Action: fullMethod}, Unmapped: true}, nil
+}
+
+// StreamFollowUpTargetsResource reports whether a later request message on a
+// streaming RPC needs its resource re-resolved and authorized. A stream whose
+// follow-up carries no target (for example a storage write data chunk) reuses
+// the previous resolution.
+func (a *GRPCAuthorizer) StreamFollowUpTargetsResource(fullMethod string, req any) bool {
+	if a == nil || a.Registry == nil {
+		return true
+	}
+	return a.Registry.GRPCStreamFollowUpTargetsResource(fullMethod, req)
+}
+
+// AuthorizeStreamMessage re-resolves and authorizes a later request message on
+// an already-authenticated stream using the stream's established principal.
+// It returns the new resolution, whether the decision was a soft-mode policy
+// denial, and a provider error on hard denial/fail-closed resolution.
+func (a *GRPCAuthorizer) AuthorizeStreamMessage(ctx context.Context, fullMethod string, req any) (Resolution, bool, *model.ProviderError) {
+	if a == nil || !a.Mode.Active() || !a.Mode.Enforcement {
+		return Resolution{}, false, nil
+	}
+	if IsGRPCNoAuthMethod(fullMethod) {
+		return Resolution{Operation: Operation{ID: fullMethod, Action: fullMethod, NoAuth: true}}, false, nil
+	}
+	principal := PrincipalFrom(ctx)
+	if a.Service == nil {
+		return Resolution{}, false, PermissionDeniedError("", "*")
+	}
+	resolution, err := a.resolve(ctx, fullMethod, req)
+	if err != nil {
+		res := a.Service.FailClosed(ctx, principal, grpcServiceOf(fullMethod), fullMethodAction(fullMethod), "grpc", err.Error())
+		return resolution, false, res.Error
+	}
+	result := a.Service.Authorize(ctx, principal, resolution, "grpc")
+	if result.SoftDenied {
+		if ac, ok := AuthContextFrom(ctx); ok && ac != nil {
+			ac.PolicyDenied = true
+		}
+		return resolution, true, nil
+	}
+	if !result.Allowed {
+		if ac, ok := AuthContextFrom(ctx); ok && ac != nil {
+			ac.PolicyDenied = true
+		}
+		if result.Error != nil {
+			return resolution, false, result.Error
+		}
+		return resolution, false, PermissionDeniedError("", "*")
+	}
+	if ac, ok := AuthContextFrom(ctx); ok && ac != nil {
+		ac.PolicyDenied = false
+	}
+	return resolution, false, nil
 }
 
 func grpcServiceOf(fullMethod string) string {
