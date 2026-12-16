@@ -77,11 +77,16 @@ func TestLogsResourcePolicies(t *testing.T) {
 	p := New()
 	doc := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"logs.amazonaws.com"},"Action":"logs:PutLogEvents","Resource":"arn:aws:logs:us-east-1:000000000000:log-group:/app/*"}]}`
 
-	callLogs(t, p, "PutResourcePolicy", map[string]any{
+	put := callLogs(t, p, "PutResourcePolicy", map[string]any{
 		"policyName":     "logs-delivery",
 		"policyDocument": doc,
 		"policyScope":    "ACCOUNT",
 	})
+	resourcePolicy, ok := put["resourcePolicy"].(map[string]any)
+	require.True(t, ok, "PutResourcePolicy response missing resourcePolicy: %#v", put)
+	assert.Equal(t, "logs-delivery", resourcePolicy["policyName"])
+	assert.Equal(t, doc, resourcePolicy["policyDocument"])
+	assert.Greater(t, resourcePolicy["lastUpdatedTime"].(int64), int64(0))
 	policies := callLogs(t, p, "DescribeResourcePolicies", map[string]any{})
 	list := policies["resourcePolicies"].([]any)
 	require.Len(t, list, 1)
