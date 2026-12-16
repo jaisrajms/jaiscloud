@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -134,6 +135,47 @@ func (k *Key) PublicKeyData() (string, bool) {
 		return "", false
 	}
 	return base64.StdEncoding.EncodeToString([]byte(pemStr)), true
+}
+
+// PublicKey parses the key's public half as an RSA public key. Generated keys
+// derive it from the stored private key; uploaded keys parse the stored public
+// PKIX DER. A malformed record returns an error.
+func (k *Key) PublicKey() (*rsa.PublicKey, error) {
+	if k == nil {
+		return nil, errors.New("nil service account key")
+	}
+	if k.PrivateDER == "" {
+		der, err := base64.StdEncoding.DecodeString(k.PublicDER)
+		if err != nil || len(der) == 0 {
+			return nil, errors.New("service account key has no public key material")
+		}
+		pub, err := x509.ParsePKIXPublicKey(der)
+		if err != nil {
+			return nil, err
+		}
+		rsaPub, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return nil, errors.New("service account public key is not RSA")
+		}
+		return rsaPub, nil
+	}
+	privDER, err := k.PrivDER()
+	if err != nil {
+		return nil, err
+	}
+	priv, err := x509.ParsePKCS8PrivateKey(privDER)
+	if err != nil {
+		return nil, err
+	}
+	signer, ok := priv.(crypto.Signer)
+	if !ok {
+		return nil, errors.New("service account private key cannot sign")
+	}
+	rsaPub, ok := signer.Public().(*rsa.PublicKey)
+	if !ok {
+		return nil, errors.New("service account public key is not RSA")
+	}
+	return rsaPub, nil
 }
 
 // GenerateKeyID returns a fresh random key id (hex).
