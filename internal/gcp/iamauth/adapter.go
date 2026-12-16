@@ -297,6 +297,7 @@ type normalizedAuthPayload struct {
 	Validated    bool      `json:"validated"`
 	TokenSource  string    `json:"tokenSource,omitempty"`
 	PolicyDenied bool      `json:"policyDenied,omitempty"`
+	Enforcement  bool      `json:"enforcement,omitempty"`
 }
 
 // SetAuthContextOnNormalized attaches the resolved authentication context to a
@@ -309,6 +310,7 @@ func SetAuthContextOnNormalized(nr *model.NormalizedRequest, ac *AuthContext) {
 		Principal:    ac.Principal,
 		Validated:    ac.Credential != nil && ac.Credential.Validated,
 		PolicyDenied: ac.PolicyDenied,
+		Enforcement:  ac.Enforcement,
 	})
 	if err != nil {
 		return
@@ -334,6 +336,7 @@ func AuthContextFromNormalized(nr *model.NormalizedRequest) *AuthContext {
 		Principal:    payload.Principal,
 		Credential:   &Credential{Validated: payload.Validated, Principal: payload.Principal},
 		PolicyDenied: payload.PolicyDenied,
+		Enforcement:  payload.Enforcement,
 	}
 }
 

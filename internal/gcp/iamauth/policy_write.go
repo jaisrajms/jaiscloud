@@ -20,7 +20,7 @@ func ValidatePolicyWrite(ctx context.Context, resources store.ResourceStore, nr 
 		return err
 	}
 	ac := AuthContextFromNormalized(nr)
-	if ac == nil || ac.Principal.Kind == PrincipalAnonymous {
+	if ac == nil || ac.Principal.Kind == PrincipalAnonymous || !ac.Enforcement {
 		return nil
 	}
 	// Only enforced callers can escalate; when enforcement is not active there
@@ -69,7 +69,7 @@ func ValidatePolicyWriteContext(ctx context.Context, resources store.ResourceSto
 		return err
 	}
 	ac, ok := AuthContextFrom(ctx)
-	if !ok || ac == nil || ac.Principal.Kind == PrincipalAnonymous {
+	if !ok || ac == nil || ac.Principal.Kind == PrincipalAnonymous || !ac.Enforcement {
 		return nil
 	}
 	doc, err := policy.ParseBody(body)
@@ -98,4 +98,15 @@ func ValidatePolicyWriteContext(ctx context.Context, resources store.ResourceSto
 		}
 	}
 	return nil
+}
+
+// FilterTestPermissionsNormalized filters testIamPermissions results for REST
+// handlers when enforcement is active. With flags off (or enforcement off) it
+// returns the input unchanged, preserving the default echo.
+func FilterTestPermissionsNormalized(ctx context.Context, resources store.ResourceStore, nr *model.NormalizedRequest, service, action string, resource Resource, permissions []string) []string {
+	ac := AuthContextFromNormalized(nr)
+	if ac == nil || !ac.Enforcement {
+		return permissions
+	}
+	return NewEvaluator(resources).FilterPermissions(ctx, ac.Principal, resource, permissions)
 }

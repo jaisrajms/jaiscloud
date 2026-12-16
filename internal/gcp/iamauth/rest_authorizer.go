@@ -82,7 +82,7 @@ func (a *RESTServerAuthorizer) AuthorizeRequest(r *http.Request, body []byte, nr
 		}
 		return pe
 	}
-	ac := &AuthContext{Principal: principal, Credential: cred}
+	ac := &AuthContext{Principal: principal, Credential: cred, Enforcement: a.mode.Enforcement}
 	SetAuthContextOnNormalized(nr, ac)
 	// Also attach to the live request context for providers/hooks that derive
 	// it from nr.Raw.

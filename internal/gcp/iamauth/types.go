@@ -128,6 +128,9 @@ type AuthContext struct {
 	// PolicyDenied is set by the central decision point when an operation was
 	// denied in soft mode so later hooks do not duplicate the log/metric.
 	PolicyDenied bool
+	// Enforcement records whether policy evaluation is enabled for this
+	// request (so testIamPermissions filtering only runs in enforcement mode).
+	Enforcement bool
 }
 
 type authContextKey struct{}

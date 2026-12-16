@@ -19,5 +19,7 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 	_ = env
 	return []Adapter{
 		newStorageAdapter(),
+		newKMSAdapter(),
+		newSecretManagerAdapter(),
 	}
 }

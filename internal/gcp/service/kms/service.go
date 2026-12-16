@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/gcp/resource"
 	kmsstore "jaiscloud/internal/gcp/store/kms"
@@ -49,6 +50,7 @@ type Service struct {
 	keys           kmsstore.Store
 	resources      store.ResourceStore
 	defaultProject string
+	iamEnforcement bool
 }
 
 // NewService returns a KMS core backed by the shared stores. defaultProject is
@@ -59,6 +61,15 @@ func NewService(keys kmsstore.Store, resources store.ResourceStore, defaultProje
 
 // DefaultProject returns the configured default project.
 func (s *Service) DefaultProject() string { return s.defaultProject }
+
+// SetIAMEnforcement switches crypto-operation authorization from the legacy
+// default-permissive key-policy shortcut to the central evaluator. Default-off
+// behavior is unchanged.
+func (s *Service) SetIAMEnforcement(enabled bool) { s.iamEnforcement = enabled }
+
+// Resources exposes the underlying resource store for policy validation by
+// transport adapters.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
 
 // ─── Resource names ───────────────────────────────────────────────────────────
 
@@ -255,8 +266,74 @@ func (s *Service) PrimaryVersion(ctx context.Context, project string, k kmsstore
 // authorizeCryptoKey enforces a crypto key's IAM policy for one permission. It
 // is default-permissive: a key with no policy allows every operation.
 func (s *Service) authorizeCryptoKey(ctx context.Context, project, location, kr, key, permission string) error {
+	if s.iamEnforcement {
+		resource := iamauth.PolicyResource("kms", "cryptoKey",
+			CryptoKeyName(project, location, kr, key), project,
+			iamauth.PolicyTypeCryptoKey, location+"/"+kr+"/"+key)
+		if ac, ok := iamauth.AuthContextFrom(ctx); ok && ac != nil && ac.Enforcement {
+			allowed, err := iamauth.NewEvaluator(s.resources).PolicyAllows(ctx, ac.Principal, permission, resource)
+			if err != nil || !allowed {
+				return iamauth.PermissionDeniedError(permission, resource.Name)
+			}
+			return nil
+		}
+		// Wire enforcement is performed by the REST/gRPC authorizers before the
+		// handler; internal service calls use the trusted service-principal path.
+		return nil
+	}
 	return policy.AuthorizeKMS(ctx, s.resources, project, rtCryptoKeyPolicy,
 		location+"/"+kr+"/"+key, permission, CryptoKeyName(project, location, kr, key))
+}
+
+// IamResource builds the central IAM resource descriptor for a KMS key ring,
+// crypto key, import job or project scope.
+func IamResource(project, name string) (iamauth.Resource, bool) {
+	full := name
+	if !strings.HasPrefix(full, "projects/") {
+		full = resource.ProjectPrefix + project + "/" + strings.TrimPrefix(full, "/")
+	}
+	// Version-scoped names map onto their parent crypto key.
+	if i := strings.Index(full, "/cryptoKeyVersions/"); i > 0 {
+		full = full[:i]
+	}
+	if p, loc, kr, key, ok := SplitCryptoKeyName(full); ok {
+		if p != "" {
+			project = p
+		}
+		return iamauth.PolicyResource("kms", "cryptoKey", full, project, iamauth.PolicyTypeCryptoKey, loc+"/"+kr+"/"+key), true
+	}
+	if loc, kr, job, ok := importJobRel(full); ok {
+		return iamauth.PolicyResource("kms", "importJob", full, project, iamauth.PolicyTypeImportJob, loc+"/"+kr+"/"+job), true
+	}
+	if p, loc, kr, ok := SplitKeyRingName(full); ok {
+		if p != "" {
+			project = p
+		}
+		return iamauth.PolicyResource("kms", "keyRing", full, project, iamauth.PolicyTypeKeyRing, loc+"/"+kr), true
+	}
+	return iamauth.Resource{}, false
+}
+
+// ValidateIamPolicyWrite validates and escalation-checks a KMS REST policy
+// write before storing it.
+func (s *Service) ValidateIamPolicyWrite(ctx context.Context, project, name string, nr *model.NormalizedRequest, body map[string]any) error {
+	if res, ok := IamResource(project, name); ok {
+		return iamauth.ValidatePolicyWrite(ctx, s.resources, nr, res, body)
+	}
+	return nil
+}
+
+// FilterIamPermissions filters a testIamPermissions result for REST when
+// enforcement is on; default-off echoes unchanged.
+func (s *Service) FilterIamPermissions(ctx context.Context, project, name string, perms []string, ac *iamauth.AuthContext) []string {
+	if ac == nil || !ac.Enforcement {
+		return perms
+	}
+	res, ok := IamResource(project, name)
+	if !ok {
+		return nil
+	}
+	return iamauth.NewEvaluator(s.resources).FilterPermissions(ctx, ac.Principal, res, perms)
 }
 
 // ─── IAM ──────────────────────────────────────────────────────────────────────
@@ -381,6 +458,10 @@ func (s *Service) TestIamPermissions(ctx context.Context, project, name string, 
 		return nil, invalidArgument("invalid resource name")
 	}
 	if err := s.IamResourceExists(ctx, project, name); err != nil {
+		var pe *model.ProviderError
+		if errors.As(err, &pe) && pe.HTTPStatus == 404 {
+			return []string{}, nil
+		}
 		return nil, err
 	}
 	return policy.TestPermissions(permissions), nil

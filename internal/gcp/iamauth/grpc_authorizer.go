@@ -75,7 +75,7 @@ func (a *GRPCAuthorizer) AuthorizeUnary(ctx context.Context, fullMethod string, 
 		}
 		return ctx, Resolution{}, pe
 	}
-	ac := &AuthContext{Principal: principal, Credential: cred}
+	ac := &AuthContext{Principal: principal, Credential: cred, Enforcement: a.Mode.Enforcement}
 	ctx = WithAuthContext(ctx, ac)
 	if !a.Mode.Enforcement {
 		return ctx, Resolution{}, nil

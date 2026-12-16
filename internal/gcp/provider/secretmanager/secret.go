@@ -15,6 +15,7 @@ import (
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/crypto"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/gcp/resource"
@@ -1711,6 +1712,11 @@ func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 		return nil, err
 	}
 	body, _ := nr.Params["body"].(map[string]any)
+	if res, ok := iamauth.SecretResource(nr.AccountID, name); ok {
+		if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, res, body); err != nil {
+			return nil, err
+		}
+	}
 	pol, err := policy.Set(ctx, p.resources, nr.AccountID, rtSecretPolicy, id, body)
 	if err != nil {
 		return nil, err
@@ -1727,11 +1733,18 @@ func (p *Provider) TestIamPermissions(ctx context.Context, nr *model.NormalizedR
 	if err := p.rejectExpired(ctx, nr, id); err != nil {
 		return nil, err
 	}
-	if err := p.requireSecret(ctx, nr.AccountID, id); err != nil {
-		return nil, err
+	if _, err := p.secrets.GetSecret(ctx, nr.AccountID, id); err != nil {
+		if errors.Is(err, secretmanagerstore.ErrNoSuchSecret) {
+			return provider.OK(map[string]any{"permissions": []string{}}), nil
+		}
+		return nil, mapSecretErr(err)
 	}
 	body, _ := nr.Params["body"].(map[string]any)
-	return provider.OK(map[string]any{"permissions": policy.TestPermissions(policy.Permissions(body))}), nil
+	perms := policy.TestPermissions(policy.Permissions(body))
+	if res, ok := iamauth.SecretResource(nr.AccountID, name); ok {
+		perms = iamauth.FilterTestPermissionsNormalized(ctx, p.resources, nr, "secretmanager", nr.Action, res, perms)
+	}
+	return provider.OK(map[string]any{"permissions": perms}), nil
 }
 
 func mapSecretErr(err error) error {
