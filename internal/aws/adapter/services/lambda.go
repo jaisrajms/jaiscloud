@@ -349,7 +349,11 @@ func (c *LambdaCodec) Encode(nr *model.NormalizedRequest, resp *model.ProviderRe
 	h := http.Header{}
 
 	if nr.Action == "InvokeFunction" {
-		h.Set("X-Amz-Executed-Version", "$LATEST")
+		executedVersion := "$LATEST"
+		if v, ok := resp.Data["_executed_version"].(string); ok && v != "" {
+			executedVersion = v
+		}
+		h.Set("X-Amz-Executed-Version", executedVersion)
 		if ferr, ok := resp.Data["_function_error"].(string); ok && ferr != "" {
 			h.Set("X-Amz-Function-Error", ferr)
 		}

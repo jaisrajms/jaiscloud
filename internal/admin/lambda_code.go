@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -26,6 +27,16 @@ func (h *Handler) SetLambdaCodeFetcher(f LambdaCodeFetcher) {
 	h.lambdaCode = f
 }
 
+// unescapePathParam decodes a chi URL parameter. chi extracts route parameters
+// from the escaped path, so a percent-encoded qualifier such as "%24LATEST"
+// arrives still encoded; the handler must decode it before using it as a key.
+func unescapePathParam(v string) string {
+	if u, err := url.PathUnescape(v); err == nil {
+		return u
+	}
+	return v
+}
+
 // LambdaCodeHandler handles GET /_jaiscloud/lambda/code/{account}/{function}/{qualifier}
 func (h *Handler) LambdaCodeHandler(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
@@ -37,9 +48,9 @@ func (h *Handler) LambdaCodeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	account := chi.URLParam(r, "account")
-	function := chi.URLParam(r, "function")
-	qualifier := chi.URLParam(r, "qualifier")
+	account := unescapePathParam(chi.URLParam(r, "account"))
+	function := unescapePathParam(chi.URLParam(r, "function"))
+	qualifier := unescapePathParam(chi.URLParam(r, "qualifier"))
 	if qualifier == "" {
 		qualifier = "$LATEST"
 	}
@@ -67,9 +78,9 @@ func (h *Handler) LambdaLayerHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	account := chi.URLParam(r, "account")
-	layer := chi.URLParam(r, "layer")
-	versionStr := chi.URLParam(r, "version")
+	account := unescapePathParam(chi.URLParam(r, "account"))
+	layer := unescapePathParam(chi.URLParam(r, "layer"))
+	versionStr := unescapePathParam(chi.URLParam(r, "version"))
 
 	var version int64
 	if _, err := fmt.Sscanf(versionStr, "%d", &version); err != nil {

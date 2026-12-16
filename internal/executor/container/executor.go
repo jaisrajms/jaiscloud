@@ -11,6 +11,7 @@ package container
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"jaiscloud/internal/logstream"
@@ -47,6 +48,10 @@ type Request struct {
 	// so the loader can resolve the right archive. Empty falls back to
 	// FunctionName.
 	CodeKey string
+	// CodeVersion is the function version whose package should be mounted
+	// (e.g. AWS Lambda "$LATEST", "1", or the resolved version behind an alias).
+	// Empty means "$LATEST".
+	CodeVersion string
 
 	// SignatureType is the per-function invocation signature a profile may map
 	// onto the workload (e.g. GCP "http" / "cloudevent"). Empty means the
@@ -81,6 +86,29 @@ func codeKey(req Request) string {
 		return req.CodeKey
 	}
 	return req.FunctionName
+}
+
+// codeVersion returns the package version to mount, defaulting to "$LATEST".
+func codeVersion(req Request) string {
+	if req.CodeVersion != "" {
+		return req.CodeVersion
+	}
+	return "$LATEST"
+}
+
+// warmKey identifies a warm execution environment. Distinct published versions
+// of the same function must not share a container/pod, because each mounts a
+// different package. "$LATEST" keeps the historical key (FunctionName).
+func warmKey(req Request) string {
+	v := codeVersion(req)
+	if req.CodeVersion == "" || v == "$LATEST" {
+		return req.FunctionName
+	}
+	return req.FunctionName + "@" + v
+}
+
+func matchesWarmKey(key, functionName string) bool {
+	return key == functionName || strings.HasPrefix(key, functionName+"@")
 }
 
 // Result holds the function response payload and optional log tail.
