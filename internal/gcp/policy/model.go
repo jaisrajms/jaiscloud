@@ -14,6 +14,7 @@ type Condition struct {
 	Title       string `json:"title,omitempty"`
 	Expression  string `json:"expression,omitempty"`
 	Description string `json:"description,omitempty"`
+	Location    string `json:"location,omitempty"`
 }
 
 // Binding is the typed form of one IAM policy binding.
@@ -165,9 +166,16 @@ func parseCondition(m map[string]any, bindingIndex int) (*Condition, error) {
 		}
 		c.Description = s
 	}
+	if v, ok := m["location"]; ok && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, invalidDoc("bindings[%d].condition.location must be a string", bindingIndex)
+		}
+		c.Location = s
+	}
 	for k := range m {
 		switch k {
-		case "title", "expression", "description":
+		case "title", "expression", "description", "location":
 		default:
 			return nil, invalidDoc("bindings[%d].condition has unsupported field %q", bindingIndex, k)
 		}

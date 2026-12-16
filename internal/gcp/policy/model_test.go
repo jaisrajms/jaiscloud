@@ -172,6 +172,20 @@ func TestModelParsingAndValidationBranches(t *testing.T) {
 	if err := ValidatePolicyBody(map[string]any{"policy": map[string]any{"bindings": []any{map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}}}}}); err != nil {
 		t.Errorf("valid wrapped body rejected: %v", err)
 	}
+	// google.type.Expr.location is a valid condition field.
+	locBody := map[string]any{"version": 3, "bindings": []any{map[string]any{
+		"role": "roles/viewer", "members": []any{"user:a@example.com"},
+		"condition": map[string]any{"title": "t", "expression": "true", "location": "us-central1"},
+	}}}
+	if err := ValidatePolicyBody(locBody); err != nil {
+		t.Errorf("condition location rejected: %v", err)
+	}
+	if _, err := ParsePolicy(Policy{Bindings: []any{map[string]any{
+		"role": "roles/viewer", "members": []any{"user:a@example.com"},
+		"condition": map[string]any{"title": "t", "expression": "true", "location": 12},
+	}}}); err == nil {
+		t.Error("non-string condition location accepted")
+	}
 	// Condition validation limits.
 	long := strings.Repeat("x", 600)
 	badDocs := []Document{
