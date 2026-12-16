@@ -45,6 +45,7 @@ import (
 	hms "jaiscloud/internal/gcp/hms"
 	"jaiscloud/internal/gcp/lro"
 	"jaiscloud/internal/gcp/pluginchain"
+	"jaiscloud/internal/gcp/policy"
 	bigqueryprovider "jaiscloud/internal/gcp/provider/bigquery"
 	clouddnsprovider "jaiscloud/internal/gcp/provider/clouddns"
 	cloudsqlprovider "jaiscloud/internal/gcp/provider/cloudsql"
@@ -332,6 +333,7 @@ func startCmd() *cobra.Command {
 			if cfg.GCPValidateCredentials || cfg.GCPIAMEnforcement {
 				credentialVerifier = gcauth.NewVerifier(stores.resources, cfg.ProjectID, cfg.GCPServiceAccount)
 			}
+			policy.SetWriteValidation(cfg.GCPValidateCredentials || cfg.GCPIAMEnforcement)
 
 			// KMS envelope encryption: when a master key (KEK) is configured,
 			// wrap the server DEK at rest (mirrors AWS key bootstrap.LoadOrCreateDEK).
