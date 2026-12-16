@@ -198,26 +198,68 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | dns | ResourceRecordSetPatch | dns.resourceRecordSets.update | zone | mapped |
 | dns | Unimplemented | - | - | known-unmapped: Cloud DNS unimplemented action stub |
 | eventarc | CancelOperation | eventarc.operations.cancel | project | mapped |
+| eventarc | ChannelConnectionGetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | ChannelConnectionSetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | ChannelConnectionTestIamPermissions | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | ChannelGetIamPolicy | eventarc.channels.getIamPolicy | channel | mapped |
 | eventarc | ChannelSetIamPolicy | eventarc.channels.setIamPolicy | channel | mapped |
 | eventarc | ChannelTestIamPermissions | eventarc.channels.testIamPermissions | channel | mapped |
 | eventarc | CreateChannel | eventarc.channels.create | project | mapped |
+| eventarc | CreateChannelConnection | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | CreateEnrollment | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | CreateGoogleApiSource | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | CreateMessageBus | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | CreatePipeline | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | CreateTrigger | eventarc.triggers.create | project | mapped |
 | eventarc | DeleteChannel | eventarc.channels.delete | channel | mapped |
+| eventarc | DeleteChannelConnection | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | DeleteEnrollment | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | DeleteGoogleApiSource | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | DeleteMessageBus | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | DeleteOperation | eventarc.operations.delete | project | mapped |
+| eventarc | DeletePipeline | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | DeleteTrigger | eventarc.triggers.delete | trigger | mapped |
+| eventarc | EnrollmentGetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | EnrollmentSetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | EnrollmentTestIamPermissions | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | GetChannel | eventarc.channels.get | channel | mapped |
+| eventarc | GetChannelConnection | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | GetEnrollment | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | GetGoogleApiSource | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | GetGoogleChannelConfig | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | GetMessageBus | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | GetOperation | eventarc.operations.get | project | mapped |
+| eventarc | GetPipeline | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | GetProvider | eventarc.providers.get | project | mapped |
 | eventarc | GetTrigger | eventarc.triggers.get | trigger | mapped |
+| eventarc | GoogleApiSourceGetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | GoogleApiSourceSetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | GoogleApiSourceTestIamPermissions | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | ListChannelConnections | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | ListChannels | eventarc.channels.list | project | mapped |
+| eventarc | ListEnrollments | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | ListGoogleApiSources | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | ListMessageBusEnrollments | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | ListMessageBuses | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | ListOperations | eventarc.operations.list | project | mapped |
+| eventarc | ListPipelines | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | ListProviders | eventarc.providers.list | project | mapped |
 | eventarc | ListTriggers | eventarc.triggers.list | project | mapped |
+| eventarc | MessageBusGetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | MessageBusSetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | MessageBusTestIamPermissions | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | PipelineGetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | PipelineSetIamPolicy | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | PipelineTestIamPermissions | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | TriggerGetIamPolicy | eventarc.triggers.getIamPolicy | trigger | mapped |
 | eventarc | TriggerSetIamPolicy | eventarc.triggers.setIamPolicy | trigger | mapped |
 | eventarc | TriggerTestIamPermissions | eventarc.triggers.testIamPermissions | trigger | mapped |
 | eventarc | UpdateChannel | eventarc.channels.update | channel | mapped |
+| eventarc | UpdateEnrollment | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | UpdateGoogleApiSource | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | UpdateGoogleChannelConfig | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | UpdateMessageBus | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
+| eventarc | UpdatePipeline | - | - | known-unmapped: advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped) |
 | eventarc | UpdateTrigger | eventarc.triggers.update | trigger | mapped |
 | firestore | BatchGet | datastore.entities.get | document | mapped |
 | firestore | BatchWrite | datastore.entities.create | project | mapped |
@@ -788,11 +830,6 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | container | /google.container.v1.ClusterManager/UpdateCluster | container.clusters.update | project | mapped |
 | container | /google.container.v1.ClusterManager/UpdateMaster | container.clusters.update | project | mapped |
 | container | /google.container.v1.ClusterManager/UpdateNodePool | container.nodePools.update | project | mapped |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/CreateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/DeleteAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/GetAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/ListAutoscalingPolicies | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.AutoscalingPolicyService/UpdateAutoscalingPolicy | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.BatchController/CreateBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.BatchController/DeleteBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.BatchController/GetBatch | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
@@ -812,9 +849,6 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | dataproc | /google.cloud.dataproc.v1.JobController/SubmitJob | dataproc.jobs.create | project | mapped |
 | dataproc | /google.cloud.dataproc.v1.JobController/SubmitJobAsOperation | dataproc.jobs.create | project | mapped |
 | dataproc | /google.cloud.dataproc.v1.JobController/UpdateJob | dataproc.jobs.update | job | mapped |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/CreateNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/GetNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
-| dataproc | /google.cloud.dataproc.v1.NodeGroupController/ResizeNodeGroup | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/CreateSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/DeleteSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
 | dataproc | /google.cloud.dataproc.v1.SessionController/GetSession | - | - | known-unmapped: Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator |
@@ -867,6 +901,7 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | eventarc | /google.cloud.eventarc.v1.Eventarc/ListChannels | eventarc.channels.list | project | mapped |
 | eventarc | /google.cloud.eventarc.v1.Eventarc/ListEnrollments | - | - | known-unmapped: advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator |
 | eventarc | /google.cloud.eventarc.v1.Eventarc/ListGoogleApiSources | - | - | known-unmapped: advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator |
+| eventarc | /google.cloud.eventarc.v1.Eventarc/ListMessageBusEnrollments | - | - | known-unmapped: advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator |
 | eventarc | /google.cloud.eventarc.v1.Eventarc/ListMessageBuses | - | - | known-unmapped: advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator |
 | eventarc | /google.cloud.eventarc.v1.Eventarc/ListPipelines | - | - | known-unmapped: advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator |
 | eventarc | /google.cloud.eventarc.v1.Eventarc/ListProviders | eventarc.providers.list | project | mapped |
@@ -977,6 +1012,9 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | iam | /google.iam.admin.v1.IAM/UpdateRole | - | - | known-unmapped: custom role admin APIs are out of scope (GIM27) |
 | iam | /google.iam.admin.v1.IAM/UpdateServiceAccount | iam.serviceAccounts.update | serviceAccount | mapped |
 | iam | /google.iam.admin.v1.IAM/UploadServiceAccountKey | iam.serviceAccountKeys.upload | serviceAccount | mapped |
+| iam | /google.iam.v1.IAMPolicy/GetIamPolicy | resource-scoped | resource | mapped |
+| iam | /google.iam.v1.IAMPolicy/SetIamPolicy | resource-scoped | resource | mapped |
+| iam | /google.iam.v1.IAMPolicy/TestIamPermissions | resource-scoped | resource | mapped |
 | iamcredentials | /google.iam.credentials.v1.IAMCredentials/GenerateAccessToken | iam.serviceAccounts.getAccessToken | serviceAccount | mapped |
 | iamcredentials | /google.iam.credentials.v1.IAMCredentials/GenerateIdToken | iam.serviceAccounts.getOpenIdToken | serviceAccount | mapped |
 | iamcredentials | /google.iam.credentials.v1.IAMCredentials/SignBlob | iam.serviceAccounts.signBlob | serviceAccount | mapped |
@@ -1108,12 +1146,6 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | monitoring | /google.monitoring.v3.AlertPolicyService/GetAlertPolicy | monitoring.alertPolicies.get | monitoring | mapped |
 | monitoring | /google.monitoring.v3.AlertPolicyService/ListAlertPolicies | monitoring.alertPolicies.list | monitoring | mapped |
 | monitoring | /google.monitoring.v3.AlertPolicyService/UpdateAlertPolicy | monitoring.alertPolicies.update | monitoring | mapped |
-| monitoring | /google.monitoring.v3.GroupService/CreateGroup | monitoring.alertPolicies.create | monitoring | mapped |
-| monitoring | /google.monitoring.v3.GroupService/DeleteGroup | monitoring.alertPolicies.delete | monitoring | mapped |
-| monitoring | /google.monitoring.v3.GroupService/GetGroup | monitoring.alertPolicies.get | monitoring | mapped |
-| monitoring | /google.monitoring.v3.GroupService/ListGroupMembers | monitoring.alertPolicies.get | monitoring | mapped |
-| monitoring | /google.monitoring.v3.GroupService/ListGroups | monitoring.alertPolicies.list | monitoring | mapped |
-| monitoring | /google.monitoring.v3.GroupService/UpdateGroup | monitoring.alertPolicies.update | monitoring | mapped |
 | monitoring | /google.monitoring.v3.MetricService/CreateMetricDescriptor | monitoring.metricDescriptors.create | monitoring | mapped |
 | monitoring | /google.monitoring.v3.MetricService/CreateServiceTimeSeries | monitoring.timeSeries.create | monitoring | mapped |
 | monitoring | /google.monitoring.v3.MetricService/CreateTimeSeries | monitoring.timeSeries.create | monitoring | mapped |
@@ -1133,7 +1165,6 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | monitoring | /google.monitoring.v3.NotificationChannelService/SendNotificationChannelVerificationCode | monitoring.notificationChannels.update | monitoring | mapped |
 | monitoring | /google.monitoring.v3.NotificationChannelService/UpdateNotificationChannel | monitoring.notificationChannels.update | monitoring | mapped |
 | monitoring | /google.monitoring.v3.NotificationChannelService/VerifyNotificationChannel | monitoring.notificationChannels.update | monitoring | mapped |
-| monitoring | /google.monitoring.v3.QueryService/QueryTimeSeries | monitoring.timeSeries.list | monitoring | mapped |
 | monitoring | /google.monitoring.v3.ServiceMonitoringService/CreateService | monitoring.services.create | monitoring | mapped |
 | monitoring | /google.monitoring.v3.ServiceMonitoringService/CreateServiceLevelObjective | monitoring.slos.create | monitoring | mapped |
 | monitoring | /google.monitoring.v3.ServiceMonitoringService/DeleteService | monitoring.services.delete | monitoring | mapped |
@@ -1144,16 +1175,17 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 | monitoring | /google.monitoring.v3.ServiceMonitoringService/ListServices | monitoring.services.list | monitoring | mapped |
 | monitoring | /google.monitoring.v3.ServiceMonitoringService/UpdateService | monitoring.services.update | monitoring | mapped |
 | monitoring | /google.monitoring.v3.ServiceMonitoringService/UpdateServiceLevelObjective | monitoring.slos.update | monitoring | mapped |
-| monitoring | /google.monitoring.v3.SnoozeService/CreateSnooze | monitoring.alertPolicies.create | monitoring | mapped |
-| monitoring | /google.monitoring.v3.SnoozeService/GetSnooze | monitoring.alertPolicies.get | monitoring | mapped |
-| monitoring | /google.monitoring.v3.SnoozeService/ListSnoozes | monitoring.alertPolicies.list | monitoring | mapped |
-| monitoring | /google.monitoring.v3.SnoozeService/UpdateSnooze | monitoring.alertPolicies.update | monitoring | mapped |
 | monitoring | /google.monitoring.v3.UptimeCheckService/CreateUptimeCheckConfig | monitoring.uptimeCheckConfigs.create | monitoring | mapped |
 | monitoring | /google.monitoring.v3.UptimeCheckService/DeleteUptimeCheckConfig | monitoring.uptimeCheckConfigs.delete | monitoring | mapped |
 | monitoring | /google.monitoring.v3.UptimeCheckService/GetUptimeCheckConfig | monitoring.uptimeCheckConfigs.get | monitoring | mapped |
 | monitoring | /google.monitoring.v3.UptimeCheckService/ListUptimeCheckConfigs | monitoring.uptimeCheckConfigs.list | monitoring | mapped |
 | monitoring | /google.monitoring.v3.UptimeCheckService/ListUptimeCheckIps | monitoring.uptimeCheckIps.list | monitoring | mapped |
 | monitoring | /google.monitoring.v3.UptimeCheckService/UpdateUptimeCheckConfig | monitoring.uptimeCheckConfigs.update | monitoring | mapped |
+| operations | /google.longrunning.Operations/CancelOperation | - | - | no-auth |
+| operations | /google.longrunning.Operations/DeleteOperation | - | - | no-auth |
+| operations | /google.longrunning.Operations/GetOperation | - | - | no-auth |
+| operations | /google.longrunning.Operations/ListOperations | - | - | no-auth |
+| operations | /google.longrunning.Operations/WaitOperation | - | - | no-auth |
 | pubsub | /google.pubsub.v1.Publisher/CreateTopic | pubsub.topics.create | project | mapped |
 | pubsub | /google.pubsub.v1.Publisher/DeleteTopic | pubsub.topics.delete | topic | mapped |
 | pubsub | /google.pubsub.v1.Publisher/DetachSubscription | pubsub.topics.detachSubscription | subscription | mapped |
@@ -1330,6 +1362,7 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 - `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListChannelConnections — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
 - `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListEnrollments — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
 - `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListGoogleApiSources — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
+- `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListMessageBusEnrollments — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
 - `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListMessageBuses — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
 - `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/ListPipelines — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
 - `grpc` eventarc./google.cloud.eventarc.v1.Eventarc/UpdateEnrollment — advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator
@@ -1392,7 +1425,7 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 - `rest` eventarc.ListEnrollments — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `rest` eventarc.ListGoogleApiSources — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `rest` eventarc.ListMessageBusEnrollments — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
-- `rest` eventarc.ListMessageBuss — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
+- `rest` eventarc.ListMessageBuses — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `rest` eventarc.ListPipelines — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `rest` eventarc.MessageBusGetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
 - `rest` eventarc.MessageBusSetIamPolicy — advanced Eventarc surface policy mapping is not modelled (triggers/channels/providers/operations are mapped)
