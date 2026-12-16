@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 )
@@ -209,7 +210,7 @@ func ProjectResource(service, project string) Resource {
 	return Resource{
 		Service:    service,
 		Type:       "project",
-		Name:       "projects/" + project,
+		Name:       resource.ProjectPrefix + project,
 		Project:    project,
 		Account:    project,
 		PolicyType: ProjectPolicyType,
