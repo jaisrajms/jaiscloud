@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	gcauth "jaiscloud/internal/gcp/auth"
 	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
@@ -142,4 +145,46 @@ func TestSeedAdmin(t *testing.T) {
 	if err != nil || len(doc.Bindings) != 1 || doc.Bindings[0].Role != "roles/owner" {
 		t.Fatalf("reset re-seed = %+v err=%v", doc, err)
 	}
+}
+
+func TestAuthorizeInternalDelivery(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewMemoryResourceStore()
+	putPolicy(t, s, "proj", GCSPolicyTypeBucket, "bkt", []any{binding("roles/storage.objectCreator", "serviceAccount:svc@proj.iam.gserviceaccount.com")})
+	// default-off is a no-op
+	off := NewAuthorizationService(Mode{}, s, NewRegistry(), slog.New(slog.NewTextHandler(discard{}, nil)))
+	if pe := off.AuthorizeInternalDelivery(ctx, InternalDeliveryRequest{ServicePrincipal: "svc@proj.iam.gserviceaccount.com", Project: "proj", Service: "storage", Action: "ObjectsInsert",
+		Checks: []Check{{Permission: "storage.objects.create", Resource: GCSObjectResource("proj", "bkt", "o")}}}); pe != nil {
+		t.Fatalf("default-off internal delivery denied: %+v", pe)
+	}
+	on := NewAuthorizationService(Mode{Enforcement: true}, s, NewRegistry(), slog.New(slog.NewTextHandler(discard{}, nil)))
+	if pe := on.AuthorizeInternalDelivery(ctx, InternalDeliveryRequest{ServicePrincipal: "svc@proj.iam.gserviceaccount.com", Project: "proj", Service: "storage", Action: "ObjectsInsert",
+		Checks: []Check{{Permission: "storage.objects.create", Resource: GCSObjectResource("proj", "bkt", "o")}}}); pe != nil {
+		t.Fatalf("allowed internal delivery denied: %+v", pe)
+	}
+	if pe := on.AuthorizeInternalDelivery(ctx, InternalDeliveryRequest{ServicePrincipal: "svc@proj.iam.gserviceaccount.com", Project: "proj", Service: "storage", Action: "ObjectsDelete",
+		Checks: []Check{{Permission: "storage.objects.delete", Resource: GCSObjectResource("proj", "bkt", "o")}}}); pe == nil || pe.Status != "PERMISSION_DENIED" {
+		t.Fatalf("denied internal delivery = %+v", pe)
+	}
+	if pe := on.AuthorizeInternalDelivery(ctx, InternalDeliveryRequest{Project: "proj", Service: "storage", Action: "X", Checks: []Check{{Permission: "storage.objects.create", Resource: GCSBucketResource("proj", "bkt")}}}); pe == nil {
+		t.Fatal("missing internal service principal accepted")
+	}
+	// A wire request cannot smuggle a service principal through a header.
+	req := httptest.NewRequest("GET", "/storage/v1/b/bkt/o/o", nil)
+	req.Header.Set("X-Jaiscloud-Service-Principal", "svc@proj.iam.gserviceaccount.com")
+	req.Header.Set("X-Jaiscloud-Internal-Origin", "true")
+	nr := &model.NormalizedRequest{Service: "storage", Action: "ObjectsDelete", Params: map[string]any{"bucket": "bkt", "object": "o"}}
+	if pe := attachRESTAuthorizer(t, s, on).AuthorizeRequest(req, nil, nr); pe == nil || pe.Status != "PERMISSION_DENIED" {
+		t.Fatalf("forged internal headers = %+v, want PermissionDenied", pe)
+	}
+	_ = http.MethodGet
+}
+
+func attachRESTAuthorizer(t *testing.T, res store.ResourceStore, svc *AuthorizationService) *RESTServerAuthorizer {
+	t.Helper()
+	reg := NewRegistry()
+	reg.Register(newStorageAdapter())
+	v := gcauth.NewVerifier(res, "proj", "sa@proj.iam.gserviceaccount.com")
+	_ = v
+	return NewRESTServerAuthorizer(RESTOptions{Service: svc, Registry: reg, Mode: svc.Mode, Env: &AdapterEnv{Resources: res, BucketMetadata: nil, DefaultProject: "proj"}})
 }
