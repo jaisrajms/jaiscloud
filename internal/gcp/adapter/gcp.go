@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"jaiscloud/internal/adapter"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/identity"
 	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/gcp/throttle"
@@ -59,6 +60,9 @@ type GCPAdapter struct {
 	// A plugin sees an upload's bytes only when they were buffered, so
 	// IsStreamingUpload keeps a covered upload action buffered. Nil = no plugins.
 	pluginCovers func(key string) bool
+	// restAuthorizer is the optional opt-in GCP credential/profile authorizer.
+	// Nil keeps the default unauthenticated wire behavior byte-identical.
+	restAuthorizer iamauth.RESTAuthorizer
 }
 
 // New returns a GCPAdapter with the default codec set and a blank default
@@ -82,6 +86,32 @@ func NewAdapter(serviceAccount string) *GCPAdapter {
 		functionTrigger: restfunctions.NewTriggerCodec(),
 		runInvocation:   restrun.NewInvocationCodec(),
 	}
+}
+
+// SetRESTAuthorizer installs the optional opt-in GCP authentication and IAM
+// authorization pipeline on the adapter. Passing nil removes it, restoring the
+// default no-op behavior.
+func (a *GCPAdapter) SetRESTAuthorizer(authz iamauth.RESTAuthorizer) {
+	a.restAuthorizer = authz
+}
+
+// AuthorizeRequest implements gateway.RequestAuthorizer. It is an explicit no-op
+// unless a GCP authorizer is configured through SetRESTAuthorizer.
+func (a *GCPAdapter) AuthorizeRequest(r *http.Request, body []byte, nr *model.NormalizedRequest) *model.ProviderError {
+	if a == nil || a.restAuthorizer == nil {
+		return nil
+	}
+	return a.restAuthorizer.AuthorizeRequest(r, body, nr)
+}
+
+// DecorateAuthorizationError implements gateway.RequestAuthorizer, delegating
+// to the configured authorizer when present and passing the encoded response
+// through unchanged otherwise.
+func (a *GCPAdapter) DecorateAuthorizationError(nr *model.NormalizedRequest, perr *model.ProviderError, status int, headers http.Header, body []byte) (int, http.Header, []byte) {
+	if a == nil || a.restAuthorizer == nil {
+		return status, headers, body
+	}
+	return a.restAuthorizer.DecorateAuthorizationError(nr, perr, status, headers, body)
 }
 
 // SetContainerClusterProbe installs the GKE existence probe used to resolve the

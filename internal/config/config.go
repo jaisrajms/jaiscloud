@@ -103,6 +103,13 @@ type Config struct {
 	// GCPTransportOverrides refines GCPTransports per service, e.g.
 	// "storage=grpc,pubsub=rest,memorystore=none".
 	GCPTransportOverrides string
+	// GCP request authentication and IAM policy enforcement (opt-in; all false
+	// by default so unauthenticated and dummy-credential workflows keep wire
+	// parity). GCPIAMSoftMode requires GCPIAMEnforcement.
+	GCPValidateCredentials bool
+	GCPIAMEnforcement      bool
+	GCPIAMSoftMode         bool
+	GCPIAMSeedAdmin        bool
 
 	// OIDCIssuers maps OIDC issuer URLs to their JWKS endpoint URLs.
 	// Used by AssumeRoleWithWebIdentity to verify JWT signatures.
@@ -240,6 +247,10 @@ func Load(cloud model.Cloud) (*Config, error) {
 		viper.SetDefault("gcp_metadata_enabled", false)
 		viper.SetDefault("transports", "rest,grpc")
 		viper.SetDefault("transport_overrides", "")
+		viper.SetDefault("gcp_validate_credentials", false)
+		viper.SetDefault("gcp_iam_enforcement", false)
+		viper.SetDefault("gcp_iam_soft_mode", false)
+		viper.SetDefault("gcp_iam_seed_admin", false)
 	}
 
 	viper.SetEnvPrefix("JAISCLOUD")
@@ -347,6 +358,10 @@ func Load(cloud model.Cloud) (*Config, error) {
 		cfg.GCPMetadataEnabled = viper.GetBool("gcp_metadata_enabled")
 		cfg.GCPTransports = viper.GetString("transports")
 		cfg.GCPTransportOverrides = viper.GetString("transport_overrides")
+		cfg.GCPValidateCredentials = viper.GetBool("gcp_validate_credentials")
+		cfg.GCPIAMEnforcement = viper.GetBool("gcp_iam_enforcement")
+		cfg.GCPIAMSoftMode = viper.GetBool("gcp_iam_soft_mode")
+		cfg.GCPIAMSeedAdmin = viper.GetBool("gcp_iam_seed_admin")
 	}
 
 	if cfg.Ephemeral && cfg.DSN != "" {
@@ -354,6 +369,9 @@ func Load(cloud model.Cloud) (*Config, error) {
 	}
 	if cfg.AWSIAMSoftMode && !cfg.AWSIAMEnforcement {
 		return nil, fmt.Errorf("aws_iam_soft_mode requires aws_iam_enforcement")
+	}
+	if cfg.GCPIAMSoftMode && !cfg.GCPIAMEnforcement {
+		return nil, fmt.Errorf("gcp_iam_soft_mode requires gcp_iam_enforcement")
 	}
 
 	// Parse base time for deterministic mode

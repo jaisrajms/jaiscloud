@@ -8,7 +8,11 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/spf13/viper"
+
+	"jaiscloud/internal/config"
 	"jaiscloud/internal/executor/container"
+	"jaiscloud/internal/model"
 	"jaiscloud/internal/platform"
 )
 
@@ -237,4 +241,57 @@ func clearPlatformEnv(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("JAISCLOUD_PLATFORM_TLS_ENABLED", "false")
+}
+
+func TestGCPAuthStatusBanner(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  *config.Config
+		want string
+	}{
+		{"default off", &config.Config{}, "GCP auth: credential validation disabled; IAM policy enforcement disabled; admin seed disabled"},
+		{"validation only", &config.Config{GCPValidateCredentials: true}, "GCP auth: credential validation enabled; IAM policy enforcement disabled; admin seed disabled"},
+		{"enforcement without validation", &config.Config{GCPIAMEnforcement: true}, "GCP auth: credential validation disabled; IAM policy enforcement enabled; admin seed disabled; warning: IAM enforcement without credential validation does not verify caller credentials"},
+		{"soft mode with seed", &config.Config{GCPValidateCredentials: true, GCPIAMEnforcement: true, GCPIAMSoftMode: true, GCPIAMSeedAdmin: true}, "GCP auth: credential validation enabled; IAM policy enforcement enabled (soft mode); admin seed enabled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := gcpAuthStatusBanner(tc.cfg); got != tc.want {
+				t.Fatalf("gcpAuthStatusBanner() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGCPAuthFlagsRegistered(t *testing.T) {
+	cmd := startCmd()
+	for _, name := range []string{"gcp-validate-credentials", "gcp-iam-enforcement", "gcp-iam-soft-mode", "gcp-iam-seed-admin"} {
+		f := cmd.Flags().Lookup(name)
+		if f == nil {
+			t.Errorf("flag --%s not registered", name)
+			continue
+		}
+		if f.DefValue != "false" {
+			t.Errorf("flag --%s default = %q, want false", name, f.DefValue)
+		}
+	}
+}
+
+func TestGCPAuthFlagOverridesEnv(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	t.Setenv("JAISCLOUD_GCP_IAM_ENFORCEMENT", "false")
+	t.Setenv("JAISCLOUD_GCP_VALIDATE_CREDENTIALS", "true")
+	cmd := startCmd()
+	if err := cmd.Flags().Parse([]string{"--gcp-iam-enforcement=true", "--gcp-validate-credentials=false"}); err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
+	bindFlags(cmd)
+	cfg, err := config.Load(model.CloudGCP)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if !cfg.GCPIAMEnforcement || cfg.GCPValidateCredentials {
+		t.Fatalf("flags did not override env: enforcement=%v validate=%v", cfg.GCPIAMEnforcement, cfg.GCPValidateCredentials)
+	}
 }
