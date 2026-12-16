@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/model"
 )
 
@@ -35,7 +36,7 @@ func dataprocResource(project, region, kind, id string) Resource {
 		"cluster": PolicyTypeDataprocClst, "job": PolicyTypeDataprocJob,
 		"workflowTemplate": PolicyTypeDataprocWF,
 	}[kind]
-	full := "projects/" + project + "/regions/" + region + "/" + collection + "/" + id
+	full := resource.ProjectPrefix + project + "/regions/" + region + "/" + collection + "/" + id
 	res := PolicyResource("dataproc", kind, full, project, pt, region+"/"+id)
 	res.Attributes["region"] = region
 	return res
@@ -86,7 +87,7 @@ func dataprocRESTRes(kind string, action string) func(context.Context, *AdapterE
 			}
 		}
 		if region != "" {
-			return ScopedResource("dataproc", kind, "projects/"+project+"/regions/"+region, project), nil
+			return ScopedResource("dataproc", kind, ProjectScopedName(project, "regions/"+region), project), nil
 		}
 		return ProjectResource("dataproc", project), nil
 	}
@@ -231,19 +232,19 @@ func dataprocWithGRPC(a *TableAdapter) {
 func metastoreRes(project, location, level, service, database, table, backup, federation string) Resource {
 	switch level {
 	case "service":
-		full := "projects/" + project + "/locations/" + location + "/services/" + service
+		full := resource.ProjectPrefix + project + "/locations/" + location + "/services/" + service
 		return PolicyResource("metastore", "service", full, project, PolicyTypeMetastoreSvc, location+"/"+service)
 	case "backup":
-		full := "projects/" + project + "/locations/" + location + "/services/" + service + "/backups/" + backup
+		full := resource.ProjectPrefix + project + "/locations/" + location + "/services/" + service + "/backups/" + backup
 		return PolicyResource("metastore", "backup", full, project, PolicyTypeMetastoreBkp, location+"/"+service+"/backups/"+backup)
 	case "database":
-		full := "projects/" + project + "/locations/" + location + "/services/" + service + "/databases/" + database
+		full := resource.ProjectPrefix + project + "/locations/" + location + "/services/" + service + "/databases/" + database
 		return PolicyResource("metastore", "database", full, project, PolicyTypeMetastoreDB, location+"/"+service+"/databases/"+database)
 	case "table":
-		full := "projects/" + project + "/locations/" + location + "/services/" + service + "/databases/" + database + "/tables/" + table
+		full := resource.ProjectPrefix + project + "/locations/" + location + "/services/" + service + "/databases/" + database + "/tables/" + table
 		return PolicyResource("metastore", "table", full, project, PolicyTypeMetastoreTbl, location+"/"+service+"/databases/"+database+"/tables/"+table)
 	case "federation":
-		full := "projects/" + project + "/locations/" + location + "/federations/" + federation
+		full := resource.ProjectPrefix + project + "/locations/" + location + "/federations/" + federation
 		return PolicyResource("metastore", "federation", full, project, PolicyTypeMetastoreFed, location+"/"+federation)
 	}
 	return ProjectResource("metastore", project)
@@ -491,7 +492,7 @@ func metastoreWithGRPC(a *TableAdapter) {
 // ─── BigQuery tables ─────────────────────────────────────────────────────────
 
 func bigqueryTableRes(project, dataset, table string) Resource {
-	full := "projects/" + project + "/datasets/" + dataset + "/tables/" + table
+	full := resource.ProjectPrefix + project + "/datasets/" + dataset + "/tables/" + table
 	res := PolicyResource("bigquery", "table", full, project, PolicyTypeBigQueryTbl, dataset+"/"+table)
 	res.Attributes["dataset"] = dataset
 	res.Attributes["table"] = table
@@ -507,11 +508,11 @@ func bigqueryRESTRes(kind, action string) func(context.Context, *AdapterEnv, *mo
 			return ProjectResource("bigquery", project), nil
 		}
 		if kind == "dataset" {
-			full := "projects/" + project + "/datasets/" + dataset
+			full := resource.ProjectPrefix + project + "/datasets/" + dataset
 			return ScopedResource("bigquery", "dataset", full, project), nil
 		}
 		if dataset == "" || table == "" {
-			return ScopedResource("bigquery", "table", "projects/"+project, project), nil
+			return ScopedResource("bigquery", "table", ProjectScopedName(project, ""), project), nil
 		}
 		return bigqueryTableRes(project, dataset, table), nil
 	}
@@ -578,7 +579,7 @@ func bigqueryRESTOperations() map[string]TableSpec {
 // ─── Cloud DNS ───────────────────────────────────────────────────────────────
 
 func cloudDNSZoneRes(project, zone string) Resource {
-	full := "projects/" + project + "/managedZones/" + zone
+	full := resource.ProjectPrefix + project + "/managedZones/" + zone
 	res := PolicyResource("dns", "managedZone", full, project, PolicyTypeDNSZone, zone)
 	res.Attributes["managedZone"] = zone
 	return res
