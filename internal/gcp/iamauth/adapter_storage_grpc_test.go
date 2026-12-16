@@ -137,3 +137,43 @@ func TestStorageGRPCTestIamPermissionsParity(t *testing.T) {
 		t.Fatalf("gRPC missing bucket testIamPermissions = %+v err=%v", missing, err)
 	}
 }
+
+func TestStorageGRPCStreamFollowUpTargetPredicate(t *testing.T) {
+	env, _ := storageGRPCEnv(t)
+	reg := NewRegistry()
+	RegisterDefaultAdapters(reg, env)
+	adapter, _ := reg.Adapter("storage")
+	table, ok := adapter.(interface{ GRPCMethods() map[string]GRPCSpec })
+	if !ok {
+		t.Fatal("storage adapter exposes no gRPC method table")
+	}
+	for _, method := range []string{
+		storagepb.Storage_WriteObject_FullMethodName,
+		storagepb.Storage_BidiWriteObject_FullMethodName,
+		storagepb.Storage_BidiReadObject_FullMethodName,
+	} {
+		spec, ok := table.GRPCMethods()[method]
+		if !ok || spec.StreamFollowUpTargetsResource == nil {
+			t.Fatalf("%s has no StreamFollowUpTargetsResource predicate", method)
+		}
+	}
+	writeSpec := table.GRPCMethods()[storagepb.Storage_BidiWriteObject_FullMethodName]
+	first := &storagepb.BidiWriteObjectRequest{FirstMessage: &storagepb.BidiWriteObjectRequest_UploadId{UploadId: "u1"}}
+	if !writeSpec.StreamFollowUpTargetsResource(first) {
+		t.Error("BidiWriteObject target message must resolve")
+	}
+	chunk := &storagepb.BidiWriteObjectRequest{WriteOffset: 10}
+	if writeSpec.StreamFollowUpTargetsResource(chunk) {
+		t.Error("BidiWriteObject data-only message must reuse prior resolution")
+	}
+	readSpec := table.GRPCMethods()[storagepb.Storage_BidiReadObject_FullMethodName]
+	if !readSpec.StreamFollowUpTargetsResource(&storagepb.BidiReadObjectRequest{ReadObjectSpec: &storagepb.BidiReadObjectSpec{Bucket: "bkt", Object: "o"}}) {
+		t.Error("BidiReadObject spec must resolve")
+	}
+	if readSpec.StreamFollowUpTargetsResource(&storagepb.BidiReadObjectRequest{}) {
+		t.Error("BidiReadObject range-only message must reuse prior resolution")
+	}
+	if !reg.GRPCStreamFollowUpTargetsResource(storagepb.Storage_BidiWriteObject_FullMethodName, first) {
+		t.Error("registry predicate did not resolve target message")
+	}
+}

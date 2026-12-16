@@ -609,6 +609,22 @@ func storageGRPCIamResolution(ctx context.Context, env *AdapterEnv, verb, resour
 	return Resolution{Operation: op, Checks: []Check{{Permission: perm, Resource: res}}}, nil
 }
 
+// storageStreamFollowUpTargetsResource reports whether a follow-up message on
+// a storage stream names a resource target. Data/range-only chunks reuse the
+// stream's previously authorized target; a repeated or changed spec/upload id
+// re-resolves the new target.
+func storageStreamFollowUpTargetsResource(req any) bool {
+	switch r := req.(type) {
+	case *storagepb.WriteObjectRequest:
+		return r.GetFirstMessage() != nil
+	case *storagepb.BidiWriteObjectRequest:
+		return r.GetFirstMessage() != nil
+	case *storagepb.BidiReadObjectRequest:
+		return r.GetReadObjectSpec() != nil
+	}
+	return true
+}
+
 func storageWithGRPC(a *TableAdapter) *TableAdapter {
 	bucket := func(perm string, cabOp downscope.Op) func(context.Context, *AdapterEnv, any) ([]Check, error) {
 		return func(ctx context.Context, env *AdapterEnv, req any) ([]Check, error) {
@@ -686,7 +702,8 @@ func storageWithGRPC(a *TableAdapter) *TableAdapter {
 			Resolve:   object("storage.objects.get", downscope.ReadObject),
 		},
 		storagepb.Storage_BidiReadObject_FullMethodName: {
-			Operation: Operation{Permissions: []string{"storage.objects.get"}, ResourceType: "object"},
+			Operation:                     Operation{Permissions: []string{"storage.objects.get"}, ResourceType: "object"},
+			StreamFollowUpTargetsResource: storageStreamFollowUpTargetsResource,
 			Resolve: func(ctx context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				r := req.(*storagepb.BidiReadObjectRequest)
 				spec := r.GetReadObjectSpec()
@@ -816,7 +833,8 @@ func storageWithGRPC(a *TableAdapter) *TableAdapter {
 			},
 		},
 		storagepb.Storage_WriteObject_FullMethodName: {
-			Operation: Operation{Permissions: []string{"storage.objects.create"}, ResourceType: "object"},
+			Operation:                     Operation{Permissions: []string{"storage.objects.create"}, ResourceType: "object"},
+			StreamFollowUpTargetsResource: storageStreamFollowUpTargetsResource,
 			Resolve: func(ctx context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				r := req.(*storagepb.WriteObjectRequest)
 				b, o := storageGRPCWriteFields(r.GetUploadId(), r.GetWriteObjectSpec().GetResource())
@@ -828,7 +846,8 @@ func storageWithGRPC(a *TableAdapter) *TableAdapter {
 			},
 		},
 		storagepb.Storage_BidiWriteObject_FullMethodName: {
-			Operation: Operation{Permissions: []string{"storage.objects.create"}, ResourceType: "object"},
+			Operation:                     Operation{Permissions: []string{"storage.objects.create"}, ResourceType: "object"},
+			StreamFollowUpTargetsResource: storageStreamFollowUpTargetsResource,
 			Resolve: func(ctx context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				r := req.(*storagepb.BidiWriteObjectRequest)
 				b, o := storageGRPCBidiWriteFields(r.GetUploadId(), r.GetWriteObjectSpec().GetResource())

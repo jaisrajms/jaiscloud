@@ -53,6 +53,13 @@ type GRPCSpec struct {
 	Operation Operation
 	// Resolve resolves the concrete permission checks from the protobuf request.
 	Resolve func(ctx context.Context, env *AdapterEnv, req any) ([]Check, error)
+	// StreamFollowUpTargetsResource reports whether a later request message on a
+	// streaming RPC carries a resource target that must be re-resolved and
+	// re-authorized. When nil (the default), every follow-up message is treated
+	// as targeting a resource and is resolved again; when it returns false the
+	// stream reuses the resolution from the previous message (for example data
+	// or range-only chunks on a storage stream).
+	StreamFollowUpTargetsResource func(req any) bool
 }
 
 // WithGRPC installs gRPC method mappings (keyed by fully-qualified method name

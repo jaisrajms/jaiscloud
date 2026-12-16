@@ -1,9 +1,12 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
+	"strings"
 	"testing"
 
 	gcauth "jaiscloud/internal/gcp/auth"
@@ -23,25 +26,41 @@ import (
 
 func newAuthTest(t *testing.T, mode iamauth.Mode) (*iamauth.GRPCAuthorizer, *store.MemoryResourceStore) {
 	t.Helper()
+	return newAuthTestWithLogger(t, mode, nil)
+}
+
+func newAuthTestWithLogger(t *testing.T, mode iamauth.Mode, logger *slog.Logger) (*iamauth.GRPCAuthorizer, *store.MemoryResourceStore) {
+	t.Helper()
 	res := store.NewMemoryResourceStore()
 	reg := iamauth.NewRegistry()
+	resolveTopic := func(_ context.Context, _ *iamauth.AdapterEnv, req any) ([]iamauth.Check, error) {
+		r, _ := req.(*pubsubpb.PublishRequest)
+		topic := r.GetTopic()
+		if topic == "" {
+			return nil, &iamauth.EvalError{Reason: "topic is required"}
+		}
+		// topic is projects/{p}/topics/{t}
+		var project, id string
+		parts := splitName(topic)
+		if len(parts) == 4 {
+			project, id = parts[1], parts[3]
+		}
+		rr := iamauth.PolicyResource("pubsub", "topic", topic, project, iamauth.PolicyTypeTopic, id)
+		return []iamauth.Check{{Permission: "pubsub.topics.publish", Resource: rr}}, nil
+	}
 	adapter := iamauth.NewTableAdapter("pubsub", nil).WithGRPC(map[string]iamauth.GRPCSpec{
 		"/google.pubsub.v1.Publisher/Publish": {
 			Operation: iamauth.Operation{Service: "pubsub", Permissions: []string{"pubsub.topics.publish"}, ResourceType: "topic"},
-			Resolve: func(_ context.Context, _ *iamauth.AdapterEnv, req any) ([]iamauth.Check, error) {
-				r, _ := req.(*pubsubpb.PublishRequest)
-				topic := r.GetTopic()
-				// topic is projects/{p}/topics/{t}
-				var project, id string
-				if len(topic) > 0 {
-					parts := splitName(topic)
-					if len(parts) == 4 {
-						project, id = parts[1], parts[3]
-					}
-				}
-				rr := iamauth.PolicyResource("pubsub", "topic", topic, project, iamauth.PolicyTypeTopic, id)
-				return []iamauth.Check{{Permission: "pubsub.topics.publish", Resource: rr}}, nil
-			},
+			Resolve:   resolveTopic,
+		},
+		"/example.v1.Bidi/Exchange": {
+			Operation: iamauth.Operation{Service: "pubsub", Permissions: []string{"pubsub.topics.publish"}, ResourceType: "topic"},
+			Resolve:   resolveTopic,
+		},
+		"/example.v1.Bidi/FollowUp": {
+			Operation:                     iamauth.Operation{Service: "pubsub", Permissions: []string{"pubsub.topics.publish"}, ResourceType: "topic"},
+			Resolve:                       resolveTopic,
+			StreamFollowUpTargetsResource: func(req any) bool { return req.(*pubsubpb.PublishRequest).GetTopic() != "" },
 		},
 		"/google.pubsub.v1.Subscriber/StreamingPull": {
 			Operation: iamauth.Operation{Service: "pubsub", Permissions: []string{"pubsub.subscriptions.consume"}, ResourceType: "subscription"},
@@ -59,7 +78,7 @@ func newAuthTest(t *testing.T, mode iamauth.Mode) (*iamauth.GRPCAuthorizer, *sto
 		},
 	})
 	reg.Register(adapter)
-	svc := iamauth.NewAuthorizationService(mode, res, reg, nil)
+	svc := iamauth.NewAuthorizationService(mode, res, reg, logger)
 	v := gcauth.NewVerifier(res, "proj", "sa@proj.iam.gserviceaccount.com")
 	return iamauth.NewGRPCAuthorizer(svc, reg, v, mode, &iamauth.AdapterEnv{Resources: res, DefaultProject: "proj"}), res
 }
@@ -181,9 +200,14 @@ func (f *fakeStream) RecvMsg(m any) error {
 		return io.EOF
 	}
 	f.recvIx++
-	// Support the concrete pubsub request type used in tests.
-	if dst, ok := m.(*pubsubpb.StreamingPullRequest); ok {
+	switch dst := m.(type) {
+	case *pubsubpb.StreamingPullRequest:
 		if src, ok := f.recvs[f.recvIx-1].(*pubsubpb.StreamingPullRequest); ok {
+			proto.Merge(dst, src)
+			return nil
+		}
+	case *pubsubpb.PublishRequest:
+		if src, ok := f.recvs[f.recvIx-1].(*pubsubpb.PublishRequest); ok {
 			proto.Merge(dst, src)
 			return nil
 		}
@@ -257,5 +281,159 @@ func TestGRPCAuthStreamingPull(t *testing.T) {
 	})
 	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("unauthorized stream code = %v, want PermissionDenied", status.Code(err))
+	}
+}
+
+func TestGRPCAuthStreamPerMessageAuthorization(t *testing.T) {
+	mode := iamauth.Mode{ValidateCredentials: true, Enforcement: true}
+	auth, res := newAuthTest(t, mode)
+	seedPolicy(t, res, iamauth.PolicyTypeTopic, "allowed", []any{map[string]any{
+		"role": "roles/pubsub.publisher", "members": []any{"serviceAccount:sa@proj.iam.gserviceaccount.com"},
+	}})
+	seedPolicy(t, res, iamauth.PolicyTypeTopic, "allowed2", []any{map[string]any{
+		"role": "roles/pubsub.publisher", "members": []any{"serviceAccount:sa@proj.iam.gserviceaccount.com"},
+	}})
+	token := gcauth.MintAccessToken("sa@proj.iam.gserviceaccount.com", "proj")
+	interceptor := authStreamInterceptor(auth)
+	info := &grpc.StreamServerInfo{FullMethod: "/example.v1.Bidi/Exchange", IsServerStream: true, IsClientStream: true}
+
+	// A later request targeting a different, authorized resource succeeds.
+	fs := &fakeStream{ctx: authedCtx(token), recvs: []any{
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/allowed"},
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/allowed2"},
+	}}
+	err := interceptor(nil, fs, info, func(_ any, ss grpc.ServerStream) error {
+		first := &pubsubpb.PublishRequest{}
+		if err := ss.RecvMsg(first); err != nil {
+			return err
+		}
+		if err := ss.SendMsg(&pubsubpb.PublishResponse{}); err != nil {
+			return err
+		}
+		second := &pubsubpb.PublishRequest{}
+		if err := ss.RecvMsg(second); err != nil {
+			return err
+		}
+		return ss.SendMsg(&pubsubpb.PublishResponse{})
+	})
+	if err != nil {
+		t.Fatalf("multi-message authorized stream failed: %v", err)
+	}
+	if len(fs.sends) != 2 {
+		t.Fatalf("sent %d responses, want 2", len(fs.sends))
+	}
+
+	// A later request targeting a resource the policy denies is rejected.
+	fs2 := &fakeStream{ctx: authedCtx(token), recvs: []any{
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/allowed"},
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/denied"},
+	}}
+	err = interceptor(nil, fs2, info, func(_ any, ss grpc.ServerStream) error {
+		first := &pubsubpb.PublishRequest{}
+		if err := ss.RecvMsg(first); err != nil {
+			return err
+		}
+		if err := ss.SendMsg(&pubsubpb.PublishResponse{}); err != nil {
+			return err
+		}
+		second := &pubsubpb.PublishRequest{}
+		if err := ss.RecvMsg(second); err != nil {
+			if sendErr := ss.SendMsg(&pubsubpb.PublishResponse{}); status.Code(sendErr) != codes.PermissionDenied {
+				t.Fatalf("send after denial code = %v, want PermissionDenied", status.Code(sendErr))
+			}
+			return err
+		}
+		t.Fatal("second denied request unexpectedly authorized")
+		return nil
+	})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("second-message denial code = %v, want PermissionDenied", status.Code(err))
+	}
+}
+
+func TestGRPCAuthStreamFollowUpWithoutTargetReusesResolution(t *testing.T) {
+	mode := iamauth.Mode{ValidateCredentials: true, Enforcement: true}
+	auth, res := newAuthTest(t, mode)
+	seedPolicy(t, res, iamauth.PolicyTypeTopic, "allowed", []any{map[string]any{
+		"role": "roles/pubsub.publisher", "members": []any{"serviceAccount:sa@proj.iam.gserviceaccount.com"},
+	}})
+	token := gcauth.MintAccessToken("sa@proj.iam.gserviceaccount.com", "proj")
+	interceptor := authStreamInterceptor(auth)
+	info := &grpc.StreamServerInfo{FullMethod: "/example.v1.Bidi/FollowUp", IsServerStream: true, IsClientStream: true}
+	fs := &fakeStream{ctx: authedCtx(token), recvs: []any{
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/allowed"},
+		&pubsubpb.PublishRequest{},
+	}}
+	err := interceptor(nil, fs, info, func(_ any, ss grpc.ServerStream) error {
+		first := &pubsubpb.PublishRequest{}
+		if err := ss.RecvMsg(first); err != nil {
+			return err
+		}
+		second := &pubsubpb.PublishRequest{}
+		if err := ss.RecvMsg(second); err != nil {
+			return err
+		}
+		return ss.SendMsg(&pubsubpb.PublishResponse{})
+	})
+	if err != nil {
+		t.Fatalf("follow-up without target should reuse prior authorization: %v", err)
+	}
+}
+
+func TestGRPCAuthStreamDefaultOffPassThrough(t *testing.T) {
+	auth, _ := newAuthTest(t, iamauth.Mode{})
+	interceptor := authStreamInterceptor(auth)
+	info := &grpc.StreamServerInfo{FullMethod: "/example.v1.Bidi/Exchange", IsServerStream: true, IsClientStream: true}
+	fs := &fakeStream{ctx: context.Background(), recvs: []any{
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/one"},
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/two"},
+	}}
+	err := interceptor(nil, fs, info, func(_ any, ss grpc.ServerStream) error {
+		for i := 0; i < 2; i++ {
+			req := &pubsubpb.PublishRequest{}
+			if err := ss.RecvMsg(req); err != nil {
+				return err
+			}
+			if err := ss.SendMsg(&pubsubpb.PublishResponse{}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("default-off stream denied: %v", err)
+	}
+	if len(fs.sends) != 2 {
+		t.Fatalf("sent %d responses, want 2", len(fs.sends))
+	}
+}
+
+func TestGRPCAuthStreamSoftDenialDoesNotDuplicateLogs(t *testing.T) {
+	mode := iamauth.Mode{ValidateCredentials: true, Enforcement: true, SoftMode: true}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	auth, _ := newAuthTestWithLogger(t, mode, logger)
+	token := gcauth.MintAccessToken("sa@proj.iam.gserviceaccount.com", "proj")
+	interceptor := authStreamInterceptor(auth)
+	info := &grpc.StreamServerInfo{FullMethod: "/example.v1.Bidi/Exchange", IsServerStream: true, IsClientStream: true}
+	fs := &fakeStream{ctx: authedCtx(token), recvs: []any{
+		&pubsubpb.PublishRequest{Topic: "projects/proj/topics/denied"},
+	}}
+	err := interceptor(nil, fs, info, func(_ any, ss grpc.ServerStream) error {
+		req := &pubsubpb.PublishRequest{}
+		if err := ss.RecvMsg(req); err != nil {
+			return err
+		}
+		// Two responses on the same soft-denied message must not log twice.
+		if err := ss.SendMsg(&pubsubpb.PublishResponse{}); err != nil {
+			return err
+		}
+		return ss.SendMsg(&pubsubpb.PublishResponse{})
+	})
+	if err != nil {
+		t.Fatalf("soft-mode stream failed: %v", err)
+	}
+	if n := strings.Count(logs.String(), "gcp iam policy denial allowed in soft mode"); n != 1 {
+		t.Fatalf("soft denial logged %d times, want 1: %s", n, logs.String())
 	}
 }

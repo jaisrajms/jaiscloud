@@ -122,17 +122,22 @@ func authStreamInterceptor(auth *iamauth.GRPCAuthorizer) grpc.StreamServerInterc
 
 // authServerStream authorizes the first request message read from a streaming
 // RPC, rejects conflicting StreamingPull subscription fields on later
-// messages, and re-evaluates the stream's checks on every response delivery.
+// messages, re-resolves and authorizes later messages on other streams when
+// they target a resource, and re-evaluates the stream's checks on response
+// delivery. State is guarded by mu because gRPC handlers may receive and send
+// concurrently.
 type authServerStream struct {
 	grpc.ServerStream
 	auth       *iamauth.GRPCAuthorizer
 	fullMethod string
 
-	mu         sync.Mutex
-	ctx        context.Context
-	authorized bool
-	principal  iamauth.Principal
-	resolution iamauth.Resolution
+	mu           sync.Mutex
+	ctx          context.Context
+	authorized   bool
+	principal    iamauth.Principal
+	resolution   iamauth.Resolution
+	policyDenied bool
+	terminalErr  error
 }
 
 func (s *authServerStream) Context() context.Context {
@@ -146,17 +151,40 @@ func (s *authServerStream) Context() context.Context {
 }
 
 func (s *authServerStream) RecvMsg(m any) error {
+	s.mu.Lock()
+	terminal := s.terminalErr
+	s.mu.Unlock()
+	if terminal != nil {
+		return terminal
+	}
 	if err := s.ServerStream.RecvMsg(m); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.auth == nil || !s.auth.Mode.Active() {
+		return nil
+	}
 	if s.authorized {
-		// A later StreamingPull request must not carry a conflicting or
-		// repeated subscription field.
-		if isStreamingPullMethod(s.fullMethod) && protoStringField(m, "subscription") != "" {
-			return status.Error(codes.InvalidArgument, "subscription may only be set on the first StreamingPull request")
+		if isStreamingPullMethod(s.fullMethod) {
+			// A later StreamingPull request must not carry a conflicting or
+			// repeated subscription field; the subscription itself is immutable
+			// for the stream, so the first-message resolution stays in force.
+			if protoStringField(m, "subscription") != "" {
+				return status.Error(codes.InvalidArgument, "subscription may only be set on the first StreamingPull request")
+			}
+			return nil
 		}
+		if !s.auth.Mode.Enforcement || !s.auth.StreamFollowUpTargetsResource(s.fullMethod, m) {
+			return nil
+		}
+		resolution, softDenied, pe := s.auth.AuthorizeStreamMessage(s.ctx, s.fullMethod, m)
+		if pe != nil {
+			s.terminalErr = GRPCStatus(pe)
+			return s.terminalErr
+		}
+		s.resolution = resolution
+		s.policyDenied = softDenied
 		return nil
 	}
 	ctx, resolution, pe := s.auth.AuthorizeUnary(s.ServerStream.Context(), s.fullMethod, m)
@@ -166,17 +194,28 @@ func (s *authServerStream) RecvMsg(m any) error {
 	s.ctx = ctx
 	s.principal = iamauth.PrincipalFrom(ctx)
 	s.resolution = resolution
+	if ac, ok := iamauth.AuthContextFrom(ctx); ok && ac != nil {
+		s.policyDenied = ac.PolicyDenied
+	}
 	s.authorized = true
 	return nil
 }
 
 func (s *authServerStream) SendMsg(m any) error {
+	if s.auth == nil || !s.auth.Mode.Active() {
+		return s.ServerStream.SendMsg(m)
+	}
 	s.mu.Lock()
 	authorized := s.authorized
 	ctx := s.ctx
 	principal := s.principal
 	resolution := s.resolution
+	policyDenied := s.policyDenied
+	terminalErr := s.terminalErr
 	s.mu.Unlock()
+	if terminalErr != nil {
+		return terminalErr
+	}
 	if !authorized {
 		// Never send a response on an unauthorized/empty stream.
 		return status.Error(codes.Unauthenticated, "stream was not authenticated")
@@ -185,12 +224,22 @@ func (s *authServerStream) SendMsg(m any) error {
 		ctx = s.ServerStream.Context()
 	}
 	if s.auth.Service != nil && s.auth.Mode.Enforcement && !resolution.Operation.NoAuth && !resolution.Operation.FilterPermissions {
-		result := s.auth.Service.Authorize(ctx, principal, resolution, "grpc")
-		if !result.Allowed {
-			if result.Error != nil {
-				return GRPCStatus(result.Error)
+		if !policyDenied {
+			result := s.auth.Service.Authorize(ctx, principal, resolution, "grpc")
+			if result.SoftDenied {
+				s.mu.Lock()
+				s.policyDenied = true
+				s.mu.Unlock()
+			} else if !result.Allowed {
+				err := status.Error(codes.PermissionDenied, "permission denied")
+				if result.Error != nil {
+					err = GRPCStatus(result.Error)
+				}
+				s.mu.Lock()
+				s.terminalErr = err
+				s.mu.Unlock()
+				return err
 			}
-			return status.Error(codes.PermissionDenied, "permission denied")
 		}
 	}
 	return s.ServerStream.SendMsg(m)
