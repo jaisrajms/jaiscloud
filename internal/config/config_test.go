@@ -233,3 +233,64 @@ func TestConfig_AWSIAMSeedDeployerFlag(t *testing.T) {
 		t.Error("GCP load must not set AWS deployer seed flag")
 	}
 }
+
+func TestConfig_GCPAuthFlagsDefaultFalse(t *testing.T) {
+	for _, k := range []string{
+		"JAISCLOUD_GCP_VALIDATE_CREDENTIALS",
+		"JAISCLOUD_GCP_IAM_ENFORCEMENT",
+		"JAISCLOUD_GCP_IAM_SOFT_MODE",
+		"JAISCLOUD_GCP_IAM_SEED_ADMIN",
+	} {
+		t.Setenv(k, "")
+	}
+	cfg, err := config.Load(model.CloudGCP)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if cfg.GCPValidateCredentials || cfg.GCPIAMEnforcement || cfg.GCPIAMSoftMode || cfg.GCPIAMSeedAdmin {
+		t.Errorf("GCP auth flags must default false: validate=%v enforcement=%v soft=%v seed=%v",
+			cfg.GCPValidateCredentials, cfg.GCPIAMEnforcement, cfg.GCPIAMSoftMode, cfg.GCPIAMSeedAdmin)
+	}
+	if aws, err := config.Load(model.CloudAWS); err != nil {
+		t.Fatalf("Load(aws): %v", err)
+	} else if aws.GCPValidateCredentials || aws.GCPIAMEnforcement || aws.GCPIAMSoftMode || aws.GCPIAMSeedAdmin {
+		t.Errorf("AWS load must not set GCP auth flags: %+v", aws)
+	}
+}
+
+func TestConfig_GCPAuthFlagsFromEnv(t *testing.T) {
+	t.Setenv("JAISCLOUD_GCP_VALIDATE_CREDENTIALS", "true")
+	t.Setenv("JAISCLOUD_GCP_IAM_ENFORCEMENT", "true")
+	t.Setenv("JAISCLOUD_GCP_IAM_SOFT_MODE", "true")
+	t.Setenv("JAISCLOUD_GCP_IAM_SEED_ADMIN", "true")
+	cfg, err := config.Load(model.CloudGCP)
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if !cfg.GCPValidateCredentials || !cfg.GCPIAMEnforcement || !cfg.GCPIAMSoftMode || !cfg.GCPIAMSeedAdmin {
+		t.Errorf("GCP auth flags not read from env: validate=%v enforcement=%v soft=%v seed=%v",
+			cfg.GCPValidateCredentials, cfg.GCPIAMEnforcement, cfg.GCPIAMSoftMode, cfg.GCPIAMSeedAdmin)
+	}
+}
+
+func TestConfig_GCPAuthSoftModeRequiresEnforcement(t *testing.T) {
+	for _, k := range []string{
+		"JAISCLOUD_GCP_VALIDATE_CREDENTIALS",
+		"JAISCLOUD_GCP_IAM_ENFORCEMENT",
+		"JAISCLOUD_GCP_IAM_SOFT_MODE",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("JAISCLOUD_GCP_IAM_SOFT_MODE", "true")
+	if _, err := config.Load(model.CloudGCP); err == nil {
+		t.Fatal("expected error when gcp_iam_soft_mode is set without gcp_iam_enforcement")
+	}
+	t.Setenv("JAISCLOUD_GCP_IAM_ENFORCEMENT", "true")
+	cfg, err := config.Load(model.CloudGCP)
+	if err != nil {
+		t.Fatalf("Load() with enforcement+soft mode: %v", err)
+	}
+	if !cfg.GCPIAMEnforcement || !cfg.GCPIAMSoftMode {
+		t.Errorf("flags not set: enforcement=%v soft=%v", cfg.GCPIAMEnforcement, cfg.GCPIAMSoftMode)
+	}
+}

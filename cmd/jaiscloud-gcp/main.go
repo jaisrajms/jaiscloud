@@ -253,6 +253,7 @@ func startCmd() *cobra.Command {
 			// region from most REST paths).
 			cfg.AccountID = cfg.ProjectID
 			cfg.Region = "global"
+			slog.Info(gcpAuthStatusBanner(cfg))
 			// config.Load defaults the port to 4566 (the AWS default); GCP listens
 			// on 8080 unless the user overrides via --port or JAISCLOUD_PORT.
 			if !cmd.Flags().Changed("port") && os.Getenv("JAISCLOUD_PORT") == "" {
@@ -1851,6 +1852,14 @@ func startCmd() *cobra.Command {
 	cmd.Flags().String("time-mode", "offset", "Time mode: frozen or offset")
 	cmd.Flags().String("blob-dir", "", "Directory for GCS blob bytes (persistent mode only)")
 	cmd.Flags().Bool("gcp-metadata", false, "Enable the GCP metadata-server emulator")
+	cmd.Flags().Bool("gcp-validate-credentials", false, `Verify GCP bearer credentials and reject invalid or disabled ones (authentication only).
+	Env var: JAISCLOUD_GCP_VALIDATE_CREDENTIALS`)
+	cmd.Flags().Bool("gcp-iam-enforcement", false, `Evaluate GCP IAM allow policies and deny unauthorized requests.
+	Env var: JAISCLOUD_GCP_IAM_ENFORCEMENT`)
+	cmd.Flags().Bool("gcp-iam-soft-mode", false, `Log GCP IAM policy denials without denying requests (requires --gcp-iam-enforcement).
+	Env var: JAISCLOUD_GCP_IAM_SOFT_MODE`)
+	cmd.Flags().Bool("gcp-iam-seed-admin", false, `Seed roles/owner for the default service account on configured projects without overwriting existing policies.
+	Env var: JAISCLOUD_GCP_IAM_SEED_ADMIN`)
 	cmd.Flags().String("kms-master-key", "", "32-byte hex KEK for KMS envelope encryption")
 	cmd.Flags().Int("grpc-port", 8081, "gRPC (h2c) listen port")
 	cmd.Flags().Int("hms-port", 9083, "Hive Metastore (Thrift) base port: serves the legacy shared catalog; each Dataproc Metastore Service gets its own catalog on the next free port above it")
@@ -1876,6 +1885,33 @@ func startCmd() *cobra.Command {
 	return cmd
 }
 
+// gcpAuthStatusBanner formats the effective GCP authentication and
+// authorization configuration so operators can confirm the opt-in flags were
+// parsed and see when enforcement runs without credential validation.
+func gcpAuthStatusBanner(cfg *config.Config) string {
+	validation := "disabled"
+	if cfg.GCPValidateCredentials {
+		validation = "enabled"
+	}
+	enforcement := "disabled"
+	if cfg.GCPIAMEnforcement {
+		enforcement = "enabled"
+		if cfg.GCPIAMSoftMode {
+			enforcement = "enabled (soft mode)"
+		}
+	}
+	seed := "disabled"
+	if cfg.GCPIAMSeedAdmin {
+		seed = "enabled"
+	}
+	banner := fmt.Sprintf("GCP auth: credential validation %s; IAM policy enforcement %s; admin seed %s",
+		validation, enforcement, seed)
+	if cfg.GCPIAMEnforcement && !cfg.GCPValidateCredentials {
+		banner += "; warning: IAM enforcement without credential validation does not verify caller credentials"
+	}
+	return banner
+}
+
 func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("port", cmd.Flags().Lookup("port"))
 	viper.BindPFlag("https_port", cmd.Flags().Lookup("https-port"))
@@ -1897,6 +1933,10 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("time_mode", cmd.Flags().Lookup("time-mode"))
 	viper.BindPFlag("blob_dir", cmd.Flags().Lookup("blob-dir"))
 	viper.BindPFlag("gcp_metadata_enabled", cmd.Flags().Lookup("gcp-metadata"))
+	viper.BindPFlag("gcp_validate_credentials", cmd.Flags().Lookup("gcp-validate-credentials"))
+	viper.BindPFlag("gcp_iam_enforcement", cmd.Flags().Lookup("gcp-iam-enforcement"))
+	viper.BindPFlag("gcp_iam_soft_mode", cmd.Flags().Lookup("gcp-iam-soft-mode"))
+	viper.BindPFlag("gcp_iam_seed_admin", cmd.Flags().Lookup("gcp-iam-seed-admin"))
 	viper.BindPFlag("kms_master_key", cmd.Flags().Lookup("kms-master-key"))
 	viper.BindPFlag("transports", cmd.Flags().Lookup("transports"))
 	viper.BindPFlag("transport_overrides", cmd.Flags().Lookup("transport-overrides"))
