@@ -342,12 +342,16 @@ func startCmd() *cobra.Command {
 				SeedAdmin:           cfg.GCPIAMSeedAdmin,
 			}
 			iamRegistry := iamauth.NewRegistry()
+			iamEnv := &iamauth.AdapterEnv{
+				Resources:      stores.resources,
+				BucketMetadata: stores.objects,
+				DefaultProject: cfg.ProjectID,
+			}
+			iamauth.RegisterDefaultAdapters(iamRegistry, iamEnv)
 			var authService *iamauth.AuthorizationService
-			if cfg.GCPIAMEnforcement {
+			if authMode.Active() {
 				authService = iamauth.NewAuthorizationService(authMode, stores.resources, iamRegistry, slog.Default())
 			}
-			_ = authService
-			_ = iamRegistry
 
 			// KMS envelope encryption: when a master key (KEK) is configured,
 			// wrap the server DEK at rest (mirrors AWS key bootstrap.LoadOrCreateDEK).
@@ -381,6 +385,17 @@ func startCmd() *cobra.Command {
 			// through it (internal/gcp/seams), so a plugin that overrides a key is
 			// used by them too. It is filled in below, before anything dispatches.
 			cloudAdapter := gcpadapter.NewAdapter(cfg.GCPServiceAccount)
+			if authMode.Active() {
+				cloudAdapter.SetRESTAuthorizer(iamauth.NewRESTServerAuthorizer(iamauth.RESTOptions{
+					Service:               authService,
+					Registry:              iamRegistry,
+					Verifier:              credentialVerifier,
+					Mode:                  authMode,
+					Env:                   iamEnv,
+					DefaultProject:        cfg.ProjectID,
+					DefaultServiceAccount: cfg.GCPServiceAccount,
+				}))
+			}
 			reg := provider.NewRegistry()
 			// Every provider, enabled or not: a service switched off keeps serving the services that use it.
 			allProviders := provider.NewRegistry()
