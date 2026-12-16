@@ -53,6 +53,8 @@ packages:
     min_percent: 96.15
   - package: internal/gcp/iamauth
     min_percent: 0
+  - package: internal/gcp/iamauth/data
+    min_percent: 0
   - package: internal/gcp/identity
     min_percent: 83.64
   - package: internal/gcp/lro
