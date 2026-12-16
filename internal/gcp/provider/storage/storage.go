@@ -33,6 +33,8 @@ import (
 	"jaiscloud/internal/gcp/downscope"
 	"jaiscloud/internal/gcp/eventing"
 	"jaiscloud/internal/gcp/gcperr"
+	"jaiscloud/internal/gcp/iamauth"
+	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/gcp/reference"
 	"jaiscloud/internal/gcp/resource"
 	"jaiscloud/internal/gcp/store/gcs"
@@ -5002,8 +5004,9 @@ func verbatimValueText(v any) string {
 // ─── IAM policy ───────────────────────────────────────────────────────────────
 
 type iamBinding struct {
-	Role    string   `json:"role"`
-	Members []string `json:"members"`
+	Role      string         `json:"role"`
+	Members   []string       `json:"members"`
+	Condition map[string]any `json:"condition,omitempty"`
 }
 
 type iamPolicy struct {
@@ -5138,6 +5141,20 @@ func (p *Provider) requireObject(ctx context.Context, nr *model.NormalizedReques
 func (p *Provider) setIamPolicy(ctx context.Context, nr *model.NormalizedRequest, rt, id, resourceID string) (*model.ProviderResponse, error) {
 	body, _ := nr.Params["body"].(map[string]any)
 
+	if policy.WriteValidationEnabled() {
+		var resource iamauth.Resource
+		if rt == rtBucketIAM {
+			resource = iamauth.GCSBucketResource(nr.AccountID, id)
+		} else if bucket, object, ok := strings.Cut(id, "/"); ok {
+			resource = iamauth.GCSObjectResource(nr.AccountID, bucket, object)
+		} else {
+			resource = iamauth.GCSBucketResource(nr.AccountID, id)
+		}
+		if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, resource, body); err != nil {
+			return nil, err
+		}
+	}
+
 	existing := defaultPolicy(id, nr.AccountID, resourceID)
 	if e, err := p.resources.Get(ctx, nr.AccountID, store.GlobalRegion, rt, id); err == nil {
 		json.Unmarshal(e.Data, &existing)
@@ -5164,7 +5181,28 @@ func (p *Provider) setIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 					}
 				}
 			}
+			if cond, ok := bm["condition"].(map[string]any); ok && len(cond) > 0 {
+				ib.Condition = cond
+			}
 			pol.Bindings = append(pol.Bindings, ib)
+		}
+	}
+	if policy.WriteValidationEnabled() {
+		if doc, err := policy.ParseBody(body); err == nil {
+			pol.Version = doc.Version
+		}
+	} else if pol.Version == 1 {
+		hasCond := false
+		for _, b := range pol.Bindings {
+			if b.Condition != nil {
+				hasCond = true
+				break
+			}
+		}
+		if hasCond {
+			if _, present := body["version"]; !present {
+				pol.Version = 3
+			}
 		}
 	}
 	pol.Etag = policyEtag(pol.Bindings)
