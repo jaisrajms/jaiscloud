@@ -3,6 +3,8 @@ package iamauth
 import (
 	"context"
 	"fmt"
+
+	"jaiscloud/internal/gcp/resource"
 )
 
 // GCS policy resource types, matching the storage provider's stored keys.
@@ -49,7 +51,7 @@ func GCSBucketResource(project, bucket string) Resource {
 	return Resource{
 		Service:    "storage",
 		Type:       "bucket",
-		Name:       "projects/_/buckets/" + bucket,
+		Name:       resource.ProjectPrefix + "_/buckets/" + bucket,
 		Project:    project,
 		Account:    project,
 		PolicyType: GCSPolicyTypeBucket,
@@ -65,7 +67,7 @@ func GCSObjectResource(project, bucket, object string) Resource {
 	return Resource{
 		Service:    "storage",
 		Type:       "object",
-		Name:       "projects/_/buckets/" + bucket + "/objects/" + object,
+		Name:       resource.ProjectPrefix + "_/buckets/" + bucket + "/objects/" + object,
 		Project:    project,
 		Account:    project,
 		PolicyType: GCSPolicyTypeObject,
