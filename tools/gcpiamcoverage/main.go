@@ -89,12 +89,28 @@ func servedRESTActions(root string) (map[string]map[string]bool, error) {
 		})
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	// Union the AST scan with the routes actually returned by every provider's
+	// Routes() method so dynamically generated tables (Eventarc advanced
+	// resources) are discovered too.
+	for svc, actions := range servedRESTActionsFromProviders() {
+		if out[svc] == nil {
+			out[svc] = map[string]bool{}
+		}
+		for action := range actions {
+			out[svc][action] = true
+		}
+	}
+	return out, nil
 }
 
 type result struct {
-	problems []string
-	lines    []string
+	problems     []string
+	lines        []string
+	restServices int
+	grpcOps      int
 }
 
 func check(root string) (*result, error) {
@@ -110,6 +126,11 @@ func check(root string) (*result, error) {
 	if err != nil {
 		return nil, err
 	}
+	servedGRPC := servedGRPCMethods()
+	return buildCoverage(reg, served, servedGRPC, res), nil
+}
+
+func buildCoverage(reg *iamauth.Registry, served map[string]map[string]bool, servedGRPC []servedGRPCMethod, res *result) *result {
 	var services []string
 	for svc := range served {
 		services = append(services, svc)
@@ -145,21 +166,33 @@ func check(root string) (*result, error) {
 		}
 	}
 	lines = append(lines, "", "## gRPC operations", "", "| Service | Method | Permissions | Resource type | Status |", "|---|---|---|---|---|")
-	var grpcOps []iamauth.RegisteredOperation
-	for _, entry := range reg.AllOperations() {
-		if entry.Transport == "grpc" {
-			grpcOps = append(grpcOps, entry)
+	res.grpcOps = len(servedGRPC)
+	for _, m := range servedGRPC {
+		if iamauth.IsGRPCNoAuthMethod(m.FullMethod) {
+			op := iamauth.Operation{ID: m.Service + "." + m.FullMethod, Service: m.Service, Action: m.FullMethod, NoAuth: true}
+			lines = append(lines, opRow(m.Service, m.FullMethod, op))
+			continue
 		}
-	}
-	sort.Slice(grpcOps, func(i, j int) bool {
-		if grpcOps[i].Service != grpcOps[j].Service {
-			return grpcOps[i].Service < grpcOps[j].Service
+		if strings.HasPrefix(m.FullMethod, "/google.iam.v1.IAMPolicy/") {
+			// The shared google.iam.v1.IAMPolicy router resolves the target
+			// service and resource from the request resource name at runtime.
+			op := iamauth.Operation{
+				ID:           "iam." + m.FullMethod,
+				Service:      "iam",
+				Action:       m.FullMethod,
+				Permissions:  []string{"resource-scoped"},
+				ResourceType: "resource",
+			}
+			lines = append(lines, opRow("iam", m.FullMethod, op))
+			continue
 		}
-		return grpcOps[i].Action < grpcOps[j].Action
-	})
-	for _, entry := range grpcOps {
-		op := entry.Operation
-		lines = append(lines, opRow(entry.Service, entry.Action, op))
+		op, ok := reg.Lookup("grpc", m.Service, m.FullMethod)
+		if !ok {
+			res.problems = append(res.problems, fmt.Sprintf("unmapped served gRPC method %s", m.FullMethod))
+			lines = append(lines, fmt.Sprintf("| %s | %s | - | - | MISSING |", m.Service, m.FullMethod))
+			continue
+		}
+		lines = append(lines, opRow(m.Service, m.FullMethod, op))
 	}
 	lines = append(lines, "", "## Known-unmapped and out-of-scope operations", "")
 	var known []iamauth.RegisteredOperation
@@ -180,8 +213,9 @@ func check(root string) (*result, error) {
 	for _, entry := range known {
 		lines = append(lines, fmt.Sprintf("- `%s` %s.%s — %s", entry.Transport, entry.Service, entry.Action, entry.Operation.Reason))
 	}
+	res.restServices = len(services)
 	res.lines = lines
-	return res, nil
+	return res
 }
 
 func opRow(service, action string, op iamauth.Operation) string {
@@ -236,5 +270,5 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Printf("wrote %s (%d REST services, %d gRPC operations)\n", docPath, len(res.lines), len(res.problems))
+	fmt.Printf("wrote %s (%d REST services, %d gRPC operations)\n", docPath, res.restServices, res.grpcOps)
 }

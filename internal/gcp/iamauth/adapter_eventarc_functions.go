@@ -117,14 +117,14 @@ func eventarcRESTOperations() map[string]TableSpec {
 		}
 		out[action] = TableSpec{Operation: op, Resource: eventarcRESTRes(spec.kind, action)}
 	}
-	for _, proto := range []string{"MessageBus", "Enrollment", "Pipeline", "GoogleApiSource", "ChannelConnection"} {
-		listAction := "List" + proto + "s"
-		if proto == "GoogleApiSource" {
-			listAction = "ListGoogleApiSources"
-		}
-		if proto == "ChannelConnection" {
-			listAction = "ListChannelConnections"
-		}
+	for _, family := range []struct{ proto, listAction string }{
+		{"MessageBus", "ListMessageBuses"},
+		{"Enrollment", "ListEnrollments"},
+		{"Pipeline", "ListPipelines"},
+		{"GoogleApiSource", "ListGoogleApiSources"},
+		{"ChannelConnection", "ListChannelConnections"},
+	} {
+		proto, listAction := family.proto, family.listAction
 		for _, action := range []string{
 			"Create" + proto, "Get" + proto, listAction, "Update" + proto, "Delete" + proto,
 			proto + "GetIamPolicy", proto + "SetIamPolicy", proto + "TestIamPermissions",
@@ -201,6 +201,7 @@ func eventarcWithGRPC(a *TableAdapter) {
 		"/google.cloud.eventarc.v1.Eventarc/CreateChannelConnection", "/google.cloud.eventarc.v1.Eventarc/GetChannelConnection",
 		"/google.cloud.eventarc.v1.Eventarc/ListChannelConnections", "/google.cloud.eventarc.v1.Eventarc/DeleteChannelConnection",
 		"/google.cloud.eventarc.v1.Eventarc/GetGoogleChannelConfig", "/google.cloud.eventarc.v1.Eventarc/UpdateGoogleChannelConfig",
+		"/google.cloud.eventarc.v1.Eventarc/ListMessageBusEnrollments",
 	} {
 		methods[method] = GRPCSpec{Operation: Operation{Service: "eventarc", KnownUnmapped: true, Reason: "advanced Eventarc message bus/pipeline/enrollment surface is not implemented in the emulator"}}
 	}

@@ -191,3 +191,19 @@ func TestSweepResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestEventarcAdvancedListSurfaceMapped(t *testing.T) {
+	ctx := context.Background()
+	env := &AdapterEnv{DefaultProject: "proj"}
+	reg := NewRegistry()
+	RegisterDefaultAdapters(reg, env)
+	ev, _ := reg.Adapter("eventarc")
+	r, err := ev.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "eventarc", Action: "ListMessageBuses", Params: map[string]any{"project": "proj"}})
+	if err != nil || !r.Operation.KnownUnmapped {
+		t.Fatalf("ListMessageBuses REST resolution = %+v err=%v", r, err)
+	}
+	r, err = ev.(GRPCResolver).ResolveGRPC(ctx, env, "/google.cloud.eventarc.v1.Eventarc/ListMessageBusEnrollments", &struct{}{})
+	if err != nil || !r.Operation.KnownUnmapped {
+		t.Fatalf("ListMessageBusEnrollments gRPC resolution = %+v err=%v", r, err)
+	}
+}
