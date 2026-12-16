@@ -130,6 +130,10 @@ type Config struct {
 	K8sSparkSA       string
 	SparkEMRImage    string
 	SparkEMREKSImage string
+	// SparkJobTTL is how long finished Spark k8s Jobs (and their driver pods)
+	// are retained before Kubernetes garbage-collects them. Zero disables the
+	// TTL. Set via --spark-job-ttl / JAISCLOUD_SPARK_JOB_TTL (default 1h).
+	SparkJobTTL time.Duration
 	// K8sSparkSubmitPath overrides the spark-submit binary path inside the
 	// Spark driver image (default "spark-submit"; the official apache/spark
 	// image keeps it at /opt/spark/bin/spark-submit, off PATH).
@@ -219,6 +223,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 	viper.SetDefault("k8s_spark_sa", "")
 	viper.SetDefault("k8s_spark_submit_path", "")
 	viper.SetDefault("k8s_spark_sql_path", "")
+	viper.SetDefault("spark_job_ttl", "1h")
 
 	// ── Cloud-specific defaults ─────────────────────────────────────────────
 	// Only the active cloud's keys are registered; the other cloud's
@@ -283,6 +288,22 @@ func Load(cloud model.Cloud) (*Config, error) {
 		return nil, fmt.Errorf("invalid https_port %d: must be 0 (disabled) or a positive port", httpsPort)
 	}
 
+	// Spark Job TTL: 0 disables; positive values must be at least 1s.
+	sparkJobTTL := time.Hour
+	if s := viper.GetString("spark_job_ttl"); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid spark_job_ttl %q: %w", s, err)
+		}
+		if d < 0 {
+			return nil, fmt.Errorf("invalid spark_job_ttl %q: must be 0 (disabled) or positive", s)
+		}
+		if d > 0 && d < time.Second {
+			return nil, fmt.Errorf("invalid spark_job_ttl %q: must be at least 1s or 0 to disable", s)
+		}
+		sparkJobTTL = d
+	}
+
 	cfg := &Config{
 		Cloud:               cloud,
 		Port:                viper.GetInt("port"),
@@ -315,6 +336,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		K8sSparkSA:          viper.GetString("k8s_spark_sa"),
 		K8sSparkSubmitPath:  viper.GetString("k8s_spark_submit_path"),
 		K8sSparkSqlPath:     viper.GetString("k8s_spark_sql_path"),
+		SparkJobTTL:         sparkJobTTL,
 	}
 
 	// KMS envelope-encryption master key is supported by both clouds.

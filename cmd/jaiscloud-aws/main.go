@@ -582,6 +582,8 @@ func startCmd() *cobra.Command {
 	Env var: JAISCLOUD_SPARK_EMR_IMAGE`)
 	cmd.Flags().String("spark-emreks-image", "", `Container image for EMR on EKS spark-submit pods (overrides k8s-spark-image).
 	Env var: JAISCLOUD_SPARK_EMREKS_IMAGE`)
+	cmd.Flags().Duration("spark-job-ttl", time.Hour, `Retention for finished Spark k8s Jobs and their driver pods (0 disables).
+	Env var: JAISCLOUD_SPARK_JOB_TTL`)
 	cmd.Flags().String("s3-virtual-host-bases", "", `Comma-separated host suffixes treated as S3 virtual-hosted bases.
 	Env var: JAISCLOUD_S3_VIRTUAL_HOST_BASES`)
 	cmd.Flags().Bool("sqs-allow-bare-queue-name", false, `Accept a bare queue name where AWS requires a queue URL.
@@ -798,6 +800,7 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("k8s_spark_sa", cmd.Flags().Lookup("k8s-spark-sa"))
 	viper.BindPFlag("spark_emr_image", cmd.Flags().Lookup("spark-emr-image"))
 	viper.BindPFlag("spark_emreks_image", cmd.Flags().Lookup("spark-emreks-image"))
+	viper.BindPFlag("spark_job_ttl", cmd.Flags().Lookup("spark-job-ttl"))
 	viper.BindPFlag("s3_virtual_host_bases", cmd.Flags().Lookup("s3-virtual-host-bases"))
 	viper.BindPFlag("sqs_allow_bare_queue_name", cmd.Flags().Lookup("sqs-allow-bare-queue-name"))
 	viper.BindPFlag("aws_validate_signatures", cmd.Flags().Lookup("aws-validate-signatures"))
@@ -1073,6 +1076,8 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 
 	emrOpts = append(emrOpts, emrprovider.WithInstanceID(instanceID))
 	emrcOpts = append(emrcOpts, emrcontainersprovider.WithInstanceID(instanceID))
+	emrOpts = append(emrOpts, emrprovider.WithSparkJobTTL(cfg.SparkJobTTL))
+	emrcOpts = append(emrcOpts, emrcontainersprovider.WithSparkJobTTL(cfg.SparkJobTTL))
 
 	if cfg.K8sSparkSA != "" {
 		emrOpts = append(emrOpts, emrprovider.WithServiceAccountName(cfg.K8sSparkSA))

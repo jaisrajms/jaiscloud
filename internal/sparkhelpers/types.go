@@ -2,12 +2,35 @@ package sparkhelpers
 
 import (
 	"io"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"jaiscloud/internal/k8shelpers"
 	"jaiscloud/internal/platform"
 )
+
+// DefaultJobTTL is the default retention for finished Spark k8s Jobs. It keeps
+// driver pods and their logs readable for a while after a failure while letting
+// Kubernetes garbage-collect completed Jobs.
+const DefaultJobTTL = time.Hour
+
+// JobTTLSeconds converts a retention duration to the Kubernetes
+// ttlSecondsAfterFinished value. A non-positive duration disables the TTL
+// (returns nil). Positive durations are rounded up to whole seconds and capped
+// at the int32 maximum.
+func JobTTLSeconds(d time.Duration) *int32 {
+	if d <= 0 {
+		return nil
+	}
+	secs := int64((d + time.Second - 1) / time.Second)
+	const maxTTL = int64(1<<31 - 1)
+	if secs > maxTTL {
+		secs = maxTTL
+	}
+	v := int32(secs)
+	return &v
+}
 
 // EntryPoint is a sealed interface for Spark job entry points.
 type EntryPoint interface{ isEntryPoint() }

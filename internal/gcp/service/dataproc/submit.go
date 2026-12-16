@@ -178,20 +178,21 @@ func (s *Service) runJobWithCtx(ctx context.Context, project, region string, j d
 	sparkConfs = append(sparkConfs, phsConfs...)
 
 	clientJob := sparkhelpers.ClientModeJob{
-		JobID:              jobID,
-		Namespace:          ns,
-		Image:              s.sparkImage,
-		EntryPoint:         ep,
-		SparkSubmitPath:    s.sparkSubmitPath,
-		SparkSqlPath:       s.sparkSqlPath,
-		SparkSubmitArgs:    sparkArgs,
-		JarArgs:            jarArgs,
-		PlatformOverlay:    s.platformCfg,
-		IdentityMutator:    identityMutator,
-		ServiceAccountName: s.serviceAccountName,
-		ExtraDriverEnv:     driverEnv,
-		ExtraSparkConfs:    sparkConfs,
-		Labels:             labels,
+		JobID:                   jobID,
+		Namespace:               ns,
+		Image:                   s.sparkImage,
+		EntryPoint:              ep,
+		SparkSubmitPath:         s.sparkSubmitPath,
+		SparkSqlPath:            s.sparkSqlPath,
+		SparkSubmitArgs:         sparkArgs,
+		JarArgs:                 jarArgs,
+		PlatformOverlay:         s.platformCfg,
+		IdentityMutator:         identityMutator,
+		ServiceAccountName:      s.serviceAccountName,
+		ExtraDriverEnv:          driverEnv,
+		ExtraSparkConfs:         sparkConfs,
+		Labels:                  labels,
+		TTLSecondsAfterFinished: s.sparkJobTTL,
 	}
 
 	policy := restartPolicyFor(j.Scheduling)

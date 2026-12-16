@@ -37,7 +37,10 @@ type EMRContainersProvider struct {
 	namespace   string
 	// sparkImage is the container image for spark-submit driver pods.
 	// Defaults to "spark-emr-eks-7.9.0:devbox"; override via WithSparkImage or JAISCLOUD_SPARK_EMREKS_IMAGE.
-	sparkImage         string
+	sparkImage string
+	// sparkJobTTL is the Kubernetes ttlSecondsAfterFinished for driver Jobs.
+	// Defaults to 1h; nil disables the TTL.
+	sparkJobTTL        *int32
 	awsEmulator        *sparkaws.AWSEmulatorConfig
 	instanceID         string
 	serviceAccountName string
@@ -80,6 +83,12 @@ func WithSparkImage(image string) Option {
 	return func(p *EMRContainersProvider) { p.sparkImage = image }
 }
 
+// WithSparkJobTTL sets how long finished Spark driver Jobs are retained before
+// Kubernetes garbage-collects them. Zero disables the TTL.
+func WithSparkJobTTL(d time.Duration) Option {
+	return func(p *EMRContainersProvider) { p.sparkJobTTL = sparkhelpers.JobTTLSeconds(d) }
+}
+
 // WithAWSEmulator wires AWS emulator endpoint config into Spark driver pods.
 func WithAWSEmulator(cfg *sparkaws.AWSEmulatorConfig) Option {
 	return func(p *EMRContainersProvider) { p.awsEmulator = cfg }
@@ -105,6 +114,7 @@ func New(resources store.ResourceStore, bus *events.EventBus, opts ...Option) *E
 		ctx:           ctx,
 		cancel:        cancel,
 		sparkImage:    "spark-emr-eks-7.9.0:devbox",
+		sparkJobTTL:   sparkhelpers.JobTTLSeconds(sparkhelpers.DefaultJobTTL),
 		cancels:       make(map[string]context.CancelFunc),
 		cancelClaimed: make(map[string]bool),
 	}
@@ -125,6 +135,13 @@ func New(resources store.ResourceStore, bus *events.EventBus, opts ...Option) *E
 			slog.Warn("emroneks: failed to start ownership patcher", "err", err)
 		} else {
 			p.patcherStop = stop
+		}
+		if err := k8shelpers.CleanupOrphans(p.ctx, p.k8sClient, k8shelpers.CleanupConfig{
+			Namespace:       ns,
+			InstanceID:      p.instanceID,
+			OrphanSelectors: []string{"spark-role in (driver,executor)"},
+		}); err != nil {
+			slog.Warn("emroneks: CleanupOrphans failed", "err", err)
 		}
 	}
 	return p

@@ -36,6 +36,7 @@ import (
 	"jaiscloud/internal/k8shelpers"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/platform"
+	"jaiscloud/internal/sparkhelpers"
 	"jaiscloud/internal/store"
 )
 
@@ -52,6 +53,9 @@ type Service struct {
 	platformCfg *platform.PlatformConfig
 	namespace   string
 	sparkImage  string
+	// sparkJobTTL is the Kubernetes ttlSecondsAfterFinished for driver Jobs.
+	// Defaults to 1h; nil disables the TTL.
+	sparkJobTTL *int32
 	gcpEmulator *sparkgcp.GCPEmulatorConfig
 
 	// executor is the driver-submission backend. nil means mock mode: no driver
@@ -174,6 +178,12 @@ func WithSparkImage(image string) Option {
 	return func(s *Service) { s.sparkImage = image }
 }
 
+// WithSparkJobTTL sets how long finished Spark driver Jobs are retained before
+// Kubernetes garbage-collects them. Zero disables the TTL.
+func WithSparkJobTTL(d time.Duration) Option {
+	return func(s *Service) { s.sparkJobTTL = sparkhelpers.JobTTLSeconds(d) }
+}
+
 // WithSparkSubmitPath overrides the spark-submit binary path inside the driver
 // image (default "spark-submit"; the apache/spark image keeps it at
 // /opt/spark/bin/spark-submit, off PATH).
@@ -257,6 +267,7 @@ func NewService(s dpstore.Store, resources store.ResourceStore, opts ...Option) 
 		ctx:          ctx,
 		cancel:       cancel,
 		sparkImage:   "spark-dataproc:devbox",
+		sparkJobTTL:  sparkhelpers.JobTTLSeconds(sparkhelpers.DefaultJobTTL),
 		cancels:      make(map[string]context.CancelFunc),
 		nsPatchers:   make(map[string]func()),
 		operationTTL: defaultOperationTTL,

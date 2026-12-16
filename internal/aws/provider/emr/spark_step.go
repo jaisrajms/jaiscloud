@@ -107,17 +107,18 @@ func (p *EMRProvider) runSparkSubmitStep(ctx context.Context, h handlerCtx, clus
 	}
 	driverEnv := sparkaws.DriverEnv(stepEmulator)
 	job := sparkhelpers.ClientModeJob{
-		JobID:              stepID,
-		Namespace:          ns,
-		Image:              p.sparkImage,
-		EntryPoint:         ep,
-		SparkSubmitArgs:    sparkArgs,
-		JarArgs:            userArgs,
-		PlatformOverlay:    p.platformCfg,
-		ServiceAccountName: p.serviceAccountName,
-		ExtraDriverEnv:     driverEnv,
-		ExtraSparkConfs:    sparkaws.DriverSparkConfsFromEnv(stepEmulator, driverEnv),
-		Labels:             labels,
+		JobID:                   stepID,
+		Namespace:               ns,
+		Image:                   p.sparkImage,
+		EntryPoint:              ep,
+		SparkSubmitArgs:         sparkArgs,
+		JarArgs:                 userArgs,
+		PlatformOverlay:         p.platformCfg,
+		ServiceAccountName:      p.serviceAccountName,
+		ExtraDriverEnv:          driverEnv,
+		ExtraSparkConfs:         sparkaws.DriverSparkConfsFromEnv(stepEmulator, driverEnv),
+		Labels:                  labels,
+		TTLSecondsAfterFinished: p.sparkJobTTL,
 	}
 
 	handle, err := sparkhelpers.SubmitClientMode(ctx, p.k8sClient, job)
