@@ -2,6 +2,8 @@ package iamauth
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -209,4 +211,86 @@ func (r *Registry) RegisterNoAuthSurface(s NoAuthSurface) {
 		return
 	}
 	r.noAuth.Register(s)
+}
+
+// RegisteredOperation is one operation mapping with its transport key.
+type RegisteredOperation struct {
+	Transport string
+	Service   string
+	Action    string
+	Operation Operation
+}
+
+// AllOperations returns every registered REST and gRPC operation mapping.
+func (r *Registry) AllOperations() []RegisteredOperation {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]RegisteredOperation, 0, len(r.ops)+len(r.grpc))
+	for k, op := range r.ops {
+		out = append(out, RegisteredOperation{Transport: k.Transport, Service: k.Service, Action: k.Action, Operation: op})
+	}
+	for method, entry := range r.grpc {
+		op := entry.spec.Operation
+		if op.Service == "" {
+			op.Service = entry.adapter.Service()
+		}
+		if op.Action == "" {
+			op.Action = method
+		}
+		if op.ID == "" {
+			op.ID = op.Service + "." + method
+		}
+		// Avoid duplicates already represented in r.ops.
+		if _, ok := r.ops[OperationKey{Transport: "grpc", Service: op.Service, Action: method}]; ok {
+			continue
+		}
+		out = append(out, RegisteredOperation{Transport: "grpc", Service: op.Service, Action: method, Operation: op})
+	}
+	return out
+}
+
+// Validate verifies every registered operation against the finite role catalog:
+// no wildcard permissions, no duplicate conflicting mappings for the same
+// service/action/permission, and known-unmapped entries carry reasons.
+func (r *Registry) Validate(catalog *RoleCatalog) error {
+	seen := map[string]string{}
+	for _, entry := range r.AllOperations() {
+		if err := ValidateOperation(catalog, entry.Operation); err != nil {
+			return fmt.Errorf("%s %s.%s: %w", entry.Transport, entry.Service, entry.Action, err)
+		}
+		if entry.Operation.NoAuth || entry.Operation.KnownUnmapped {
+			continue
+		}
+		key := entry.Service + "." + entry.Action
+		sig := strings.Join(entry.Operation.Permissions, ",")
+		if prev, ok := seen[key]; ok && prev != sig {
+			return fmt.Errorf("conflicting IAM mapping for %s: %q vs %q", key, prev, sig)
+		}
+		seen[key] = sig
+	}
+	return nil
+}
+
+// Lookup returns the first registered operation for a REST service/action or
+// gRPC method.
+func (r *Registry) Lookup(transport, service, action string) (Operation, bool) {
+	if r == nil {
+		return Operation{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if transport == "grpc" {
+		if entry, ok := r.grpc[action]; ok {
+			op := entry.spec.Operation
+			if op.Service == "" {
+				op.Service = entry.adapter.Service()
+			}
+			return op, true
+		}
+	}
+	op, ok := r.ops[OperationKey{Transport: transport, Service: service, Action: action}]
+	return op, ok
 }

@@ -204,7 +204,7 @@ func runWithGRPC(a *TableAdapter) {
 	} {
 		v := verb
 		methods[method] = GRPCSpec{
-			Operation: Operation{Service: "run", FilterPermissions: v == "testIamPermissions"},
+			Operation: Operation{Service: "run", Permissions: []string{"run.services." + v}, ResourceType: "service", FilterPermissions: v == "testIamPermissions"},
 			Resolve: func(_ context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				res, err := runGRPCService(iamPolicyResourceFromRequest(req), env)
 				if err != nil {
@@ -472,7 +472,7 @@ func tasksWithGRPC(a *TableAdapter) {
 	} {
 		v := verb
 		methods[method] = GRPCSpec{
-			Operation: Operation{Service: "tasks", FilterPermissions: v == "testIamPermissions"},
+			Operation: Operation{Service: "tasks", Permissions: []string{"cloudtasks.queues." + v}, ResourceType: "queue", FilterPermissions: v == "testIamPermissions"},
 			Resolve: func(_ context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				res, err := tasksGRPCQueue(iamPolicyResourceFromRequest(req), env)
 				if err != nil {
