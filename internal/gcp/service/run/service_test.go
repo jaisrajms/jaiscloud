@@ -930,7 +930,6 @@ func isNotFound(err error) bool {
 	return errors.As(err, &perr) && perr.HTTPStatus == 404
 }
 
-
 func TestResourcesAccessor(t *testing.T) {
 	s := newTestService()
 	if s.Resources() == nil {
