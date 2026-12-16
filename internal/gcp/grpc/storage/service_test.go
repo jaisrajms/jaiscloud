@@ -1041,13 +1041,17 @@ func TestStorageObjectIAMRoundTrip(t *testing.T) {
 	if len(got.GetBindings()) != 1 || got.GetBindings()[0].GetRole() != "roles/storage.objectAdmin" {
 		t.Fatalf("object IAM bindings = %v, want objectAdmin", got.GetBindings())
 	}
-	// The bucket policy is stored under a separate id and stays empty.
+	// The bucket policy is stored under a separate id and keeps the default
+	// legacy project bindings (matching the REST transport), not the object's.
 	bucketPol, err := client.GetIamPolicy(ctx, &iampb.GetIamPolicyRequest{Resource: testBucket})
 	if err != nil {
 		t.Fatalf("GetIamPolicy(bucket): %v", err)
 	}
-	if len(bucketPol.GetBindings()) != 0 {
+	if len(bucketPol.GetBindings()) != 2 || bucketPol.GetBindings()[0].GetRole() != "roles/storage.legacyBucketOwner" {
 		t.Fatalf("bucket IAM unexpectedly shares object bindings: %v", bucketPol.GetBindings())
+	}
+	if got := string(bucketPol.GetEtag()); got != "CAE=" {
+		t.Fatalf("bucket default etag = %q, want CAE=", got)
 	}
 }
 
@@ -1068,10 +1072,11 @@ func TestStorageIAMNotFound(t *testing.T) {
 	}); status.Code(err) != codes.NotFound {
 		t.Fatalf("SetIamPolicy missing object: code = %v, want NotFound (err=%v)", status.Code(err), err)
 	}
-	if _, err := client.TestIamPermissions(ctx, &iampb.TestIamPermissionsRequest{
-		Resource: "projects/_/buckets/missing-bucket",
-	}); status.Code(err) != codes.NotFound {
-		t.Fatalf("TestIamPermissions missing bucket: code = %v, want NotFound (err=%v)", status.Code(err), err)
+	if got, err := client.TestIamPermissions(ctx, &iampb.TestIamPermissionsRequest{
+		Resource:    "projects/_/buckets/missing-bucket",
+		Permissions: []string{"storage.buckets.get"},
+	}); err != nil || len(got.GetPermissions()) != 0 {
+		t.Fatalf("TestIamPermissions missing bucket = %v err=%v, want empty set", got.GetPermissions(), err)
 	}
 }
 
