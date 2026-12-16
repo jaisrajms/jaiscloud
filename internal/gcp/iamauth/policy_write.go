@@ -57,3 +57,45 @@ func ValidatePolicyWrite(ctx context.Context, resources store.ResourceStore, nr 
 func IsPublicMemberForEscalation(member string) bool {
 	return member == "allUsers" || member == "allAuthenticatedUsers"
 }
+
+// ValidatePolicyWriteContext is the context-principal variant used by gRPC
+// handlers (which receive the auth context on ctx rather than on a
+// NormalizedRequest).
+func ValidatePolicyWriteContext(ctx context.Context, resources store.ResourceStore, resource Resource, body map[string]any) error {
+	if !policy.WriteValidationEnabled() {
+		return nil
+	}
+	if err := policy.ValidatePolicyBody(body); err != nil {
+		return err
+	}
+	ac, ok := AuthContextFrom(ctx)
+	if !ok || ac == nil || ac.Principal.Kind == PrincipalAnonymous {
+		return nil
+	}
+	doc, err := policy.ParseBody(body)
+	if err != nil {
+		return err
+	}
+	evaluator := NewEvaluator(resources)
+	for _, b := range doc.Bindings {
+		escalating := false
+		for _, member := range b.Members {
+			if MatchMember(ac.Principal, member) || IsPublicMemberForEscalation(member) {
+				escalating = true
+				break
+			}
+		}
+		if !escalating {
+			continue
+		}
+		for _, permission := range evaluator.Catalog.PermissionsForRole(b.Role) {
+			allowed, err := evaluator.PolicyAllows(ctx, ac.Principal, permission, resource)
+			if err != nil || !allowed {
+				return model.NewProviderError("PermissionDenied",
+					"Permission denied: the caller cannot grant role '"+b.Role+"' on resource '"+resource.Name+"'",
+					403).WithStatus("PERMISSION_DENIED")
+			}
+		}
+	}
+	return nil
+}

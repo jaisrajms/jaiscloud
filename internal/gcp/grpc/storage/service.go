@@ -33,6 +33,7 @@ import (
 	"jaiscloud/internal/gcp/downscope"
 	grpcutil "jaiscloud/internal/gcp/grpc"
 	storagepb "jaiscloud/internal/gcp/grpc/storage/storagepb"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	storageprovider "jaiscloud/internal/gcp/provider/storage"
@@ -41,6 +42,7 @@ import (
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 
+	expr "google.golang.org/genproto/googleapis/type/expr"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
@@ -782,7 +784,18 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 		return nil, mapError(err)
 	}
 	rt, id := iamPolicyKey(bucket, object)
-	pol, err := policy.Set(ctx, s.resources, s.projectForBucket(ctx, bucket), rt, id, protoPolicyToBody(req.GetPolicy()))
+	project := s.projectForBucket(ctx, bucket)
+	body := protoPolicyToBody(req.GetPolicy())
+	var resource iamauth.Resource
+	if object == "" {
+		resource = iamauth.GCSBucketResource(project, bucket)
+	} else {
+		resource = iamauth.GCSObjectResource(project, bucket, object)
+	}
+	if err := iamauth.ValidatePolicyWriteContext(ctx, s.resources, resource, body); err != nil {
+		return nil, mapError(err)
+	}
+	pol, err := policy.Set(ctx, s.resources, project, rt, id, body)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -817,7 +830,13 @@ func protoPolicyToBody(p *iampb.Policy) map[string]any {
 		for _, m := range b.GetMembers() {
 			members = append(members, m)
 		}
-		bindings = append(bindings, map[string]any{"role": b.GetRole(), "members": members})
+		entry := map[string]any{"role": b.GetRole(), "members": members}
+		if c := b.GetCondition(); c != nil {
+			entry["condition"] = map[string]any{
+				"title": c.GetTitle(), "expression": c.GetExpression(), "description": c.GetDescription(),
+			}
+		}
+		bindings = append(bindings, entry)
 	}
 	body["bindings"] = bindings
 	if et := p.GetEtag(); len(et) > 0 {
@@ -844,6 +863,13 @@ func policyToProto(p policy.Policy) *iampb.Policy {
 		binding.Role, _ = m["role"].(string)
 		for _, v := range toStrings(m["members"]) {
 			binding.Members = append(binding.Members, v)
+		}
+		if cm, ok := m["condition"].(map[string]any); ok && len(cm) > 0 {
+			c := &expr.Expr{}
+			c.Title, _ = cm["title"].(string)
+			c.Expression, _ = cm["expression"].(string)
+			c.Description, _ = cm["description"].(string)
+			binding.Condition = c
 		}
 		out.Bindings = append(out.Bindings, binding)
 	}
