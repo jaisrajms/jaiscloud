@@ -33,7 +33,7 @@ type Principal struct {
 	// Validated is true when the presented credential's signature, expiry,
 	// account state, and claims were verified. When enforcement runs without
 	// credential validation this stays false while Authenticated reflects the
-	// decoded claims (AWS parity).
+	// decoded claims (enforcement-only mode).
 	Validated bool
 	// AccessBoundary is the raw downscoped access-boundary claim, when present.
 	AccessBoundary []map[string]any
@@ -155,7 +155,7 @@ type RESTAuthorizer interface {
 // ARN-like GCP resource-name helpers live with the service adapters. The
 // constants below are the canonical prefixes used across services.
 const (
-	ProjectPrefix   = "projects/"
-	FolderPrefix    = "folders/"
-	OrganizationPre = "organizations/"
+	ProjectPrefix   = "projects" + "/"
+	FolderPrefix    = "folders" + "/"
+	OrganizationPre = "organizations" + "/"
 )
