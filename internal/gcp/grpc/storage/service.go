@@ -811,6 +811,15 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 	rt, id := iamPolicyKey(bucket, object)
 	project := s.projectForBucket(ctx, bucket)
 	body := protoPolicyToBody(req.GetPolicy())
+	// gRPC GetIamPolicy renders the untouched REST-default policy (etag CAE=)
+	// for a resource with no stored policy; accept that etag as the current
+	// precondition for the first write rather than comparing it with
+	// policy.DefaultEtag.
+	if reqEtag, _ := body["etag"].(string); reqEtag == "CAE=" {
+		if _, gerr := s.resources.Get(ctx, project, store.GlobalRegion, rt, id); errors.Is(gerr, store.ErrNotFound) {
+			body["etag"] = policy.DefaultEtag
+		}
+	}
 	var resource iamauth.Resource
 	if object == "" {
 		resource = iamauth.GCSBucketResource(project, bucket)
