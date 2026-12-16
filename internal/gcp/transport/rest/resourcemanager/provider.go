@@ -3,6 +3,7 @@ package resourcemanager
 import (
 	"context"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/resourcemanager"
@@ -208,13 +209,20 @@ func (p *Provider) GetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 // SetIamPolicy stores the project policy. The v1 request wraps the policy in a
 // "policy" field (SetIamPolicyRequest); a bare policy body is also accepted.
 func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	body := bodyOf(nr)
+	rawBody := bodyOf(nr)
+	body := rawBody
 	if nested, ok := body["policy"].(map[string]any); ok {
 		body = nested
 	}
+	project := p.project(nr)
+	if res, _ := resourceManagerProjectResource(project); res.Name != "" {
+		if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, res, rawBody); err != nil {
+			return nil, err
+		}
+	}
 	bindings, _ := body["bindings"].([]any)
 	etag, _ := body["etag"].(string)
-	pol, err := p.core.SetIamPolicy(ctx, p.project(nr), core.PolicyInput{
+	pol, err := p.core.SetIamPolicy(ctx, project, core.PolicyInput{
 		Bindings: bindings,
 		Etag:     etag,
 		Version:  intOf(body["version"]),
@@ -227,9 +235,17 @@ func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 
 // TestIamPermissions echoes the requested permissions.
 func (p *Provider) TestIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	perms, err := p.core.TestIamPermissions(ctx, p.project(nr), policy.Permissions(bodyOf(nr)))
+	project := p.project(nr)
+	perms, err := p.core.TestIamPermissions(ctx, project, policy.Permissions(bodyOf(nr)))
 	if err != nil {
 		return nil, err
 	}
+	if res, _ := resourceManagerProjectResource(project); res.Name != "" {
+		perms = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, res, perms)
+	}
 	return provider.OK(map[string]any{"permissions": perms}), nil
+}
+
+func resourceManagerProjectResource(project string) (iamauth.Resource, error) {
+	return iamauth.ProjectResource("resourcemanager", project), nil
 }

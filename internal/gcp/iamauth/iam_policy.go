@@ -54,6 +54,10 @@ func parseIAMPolicyTarget(ctx context.Context, env *AdapterEnv, name string) (ia
 	if len(parts) < 2 {
 		return iamPolicyTarget{}, false
 	}
+	if parts[0] == "projects" && len(parts) == 2 && parts[1] != "" {
+		res := ProjectResource("resourcemanager", parts[1])
+		return iamPolicyTarget{service: "resourcemanager", permissionPrefix: "resourcemanager.projects", resource: res}, true
+	}
 	// projects/{p}/...
 	if parts[0] == "projects" && len(parts) >= 3 {
 		project := parts[1]

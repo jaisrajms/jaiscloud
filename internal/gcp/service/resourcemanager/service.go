@@ -219,6 +219,15 @@ func (s *Service) SetIamPolicy(ctx context.Context, project string, in PolicyInp
 	if in.Version != 0 {
 		body["version"] = in.Version
 	}
+	if policy.WriteValidationEnabled() {
+		doc, err := policy.ParseBody(body)
+		if err != nil {
+			return policy.Policy{}, err
+		}
+		if err := policy.ValidateDocument(doc, policy.ValidationOptions{DisallowPublicMembers: true}); err != nil {
+			return policy.Policy{}, err
+		}
+	}
 	return policy.Set(ctx, s.resources, project, rtProjectPolicy, project, body)
 }
 
@@ -230,6 +239,10 @@ func (s *Service) TestIamPermissions(_ context.Context, project string, permissi
 	}
 	return policy.TestPermissions(permissions), nil
 }
+
+// Resources exposes the shared resource store for transport-layer policy
+// validation.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
 
 // invalidArgument builds the canonical InvalidArgument provider error both
 // transports map onto their wire status.
