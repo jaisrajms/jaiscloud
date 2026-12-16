@@ -458,6 +458,10 @@ func (s *Service) TestIamPermissions(ctx context.Context, project, name string, 
 		return nil, invalidArgument("invalid resource name")
 	}
 	if err := s.IamResourceExists(ctx, project, name); err != nil {
+		var pe *model.ProviderError
+		if errors.As(err, &pe) && pe.HTTPStatus == 404 {
+			return []string{}, nil
+		}
 		return nil, err
 	}
 	return policy.TestPermissions(permissions), nil

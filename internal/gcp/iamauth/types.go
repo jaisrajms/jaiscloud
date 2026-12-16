@@ -33,7 +33,7 @@ type Principal struct {
 	// Validated is true when the presented credential's signature, expiry,
 	// account state, and claims were verified. When enforcement runs without
 	// credential validation this stays false while Authenticated reflects the
-	// decoded claims (AWS parity).
+	// decoded claims (enforcement-only mode).
 	Validated bool
 	// AccessBoundary is the raw downscoped access-boundary claim, when present.
 	AccessBoundary []map[string]any

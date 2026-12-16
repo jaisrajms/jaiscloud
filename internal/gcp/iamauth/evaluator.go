@@ -247,11 +247,13 @@ func (e *Evaluator) PolicyAllows(ctx context.Context, principal Principal, permi
 }
 
 func (e *Evaluator) documentAllows(_ context.Context, doc policy.Document, principal Principal, permission string, resource Resource) (bool, error) {
+	service := firstNonEmpty(resource.Service, resource.Attributes["service"])
+	resourceType := firstNonEmpty(resource.Type, resource.Attributes["type"])
 	env := iamcondition.Env{
 		Now: e.now(),
 		Resource: iamcondition.Resource{
-			Service:    firstNonEmpty(resource.Service, resource.Attributes["service"]),
-			Type:       firstNonEmpty(resource.Type, resource.Attributes["type"]),
+			Service:    conditionResourceService(service),
+			Type:       conditionResourceType(service, resourceType),
 			Name:       firstNonEmpty(resource.Name, resource.Attributes["name"]),
 			Attributes: resource.Attributes,
 		},
@@ -280,6 +282,30 @@ func (e *Evaluator) documentAllows(_ context.Context, doc policy.Document, princ
 		return true, nil
 	}
 	return false, nil
+}
+
+// conditionResourceService maps a short adapter service name (for example
+// "storage") to the IAM Conditions resource.service value
+// ("storage.googleapis.com").
+func conditionResourceService(service string) string {
+	if service == "" || strings.Contains(service, ".googleapis.com") {
+		return service
+	}
+	if strings.Contains(service, ".") {
+		return service
+	}
+	return service + ".googleapis.com"
+}
+
+// conditionResourceType maps a short adapter resource type (for example
+// "bucket" for "storage") to the IAM Conditions resource.type value
+// ("storage.googleapis.com/Bucket").
+func conditionResourceType(service, typ string) string {
+	if typ == "" || strings.Contains(typ, "/") {
+		return typ
+	}
+	canonical := strings.ToUpper(typ[:1]) + typ[1:]
+	return conditionResourceService(service) + "/" + canonical
 }
 
 func firstNonEmpty(values ...string) string {

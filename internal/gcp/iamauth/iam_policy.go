@@ -241,3 +241,14 @@ func projectFromServiceAccountEmail(email string) string {
 	}
 	return ""
 }
+
+// ParseIAMPolicyResource resolves a canonical IAM resource name to the
+// Resource descriptor used for policy write validation and permission
+// filtering of resource-local IAM verbs.
+func ParseIAMPolicyResource(resource string) (Resource, bool) {
+	target, ok := parseIAMPolicyTarget(context.Background(), &AdapterEnv{}, resource)
+	if !ok {
+		return Resource{}, false
+	}
+	return target.resource, true
+}
