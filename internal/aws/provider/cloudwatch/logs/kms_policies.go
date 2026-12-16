@@ -151,7 +151,7 @@ func (p *Provider) PutResourcePolicy(_ context.Context, nr *model.NormalizedRequ
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
 	key := logsPolicyMapKey(account, region, name)
-	p.store.resourcePolicies[key] = &ResourcePolicy{
+	stored := &ResourcePolicy{
 		PolicyName:      name,
 		PolicyDocument:  doc,
 		LastUpdatedTime: clock.Now().UnixMilli(),
@@ -160,7 +160,23 @@ func (p *Provider) PutResourcePolicy(_ context.Context, nr *model.NormalizedRequ
 		Region:          region,
 		ResourceArn:     resourceARN,
 	}
-	return provider.OK(map[string]any{}), nil
+	p.store.resourcePolicies[key] = stored
+	return provider.OK(map[string]any{"resourcePolicy": resourcePolicyData(stored)}), nil
+}
+
+func resourcePolicyData(policy *ResourcePolicy) map[string]any {
+	item := map[string]any{
+		"policyName":      policy.PolicyName,
+		"policyDocument":  policy.PolicyDocument,
+		"lastUpdatedTime": policy.LastUpdatedTime,
+	}
+	if policy.PolicyScope != "" {
+		item["policyScope"] = policy.PolicyScope
+	}
+	if policy.ResourceArn != "" {
+		item["resourceArn"] = policy.ResourceArn
+	}
+	return item
 }
 
 // DescribeResourcePolicies lists resource policies, optionally narrowed to one
@@ -210,19 +226,7 @@ func (p *Provider) DescribeResourcePolicies(_ context.Context, nr *model.Normali
 
 	out := make([]any, 0, len(names))
 	for _, policyName := range names {
-		policy := policyByKey[policyName]
-		item := map[string]any{
-			"policyName":      policy.PolicyName,
-			"policyDocument":  policy.PolicyDocument,
-			"lastUpdatedTime": policy.LastUpdatedTime,
-		}
-		if policy.PolicyScope != "" {
-			item["policyScope"] = policy.PolicyScope
-		}
-		if policy.ResourceArn != "" {
-			item["resourceArn"] = policy.ResourceArn
-		}
-		out = append(out, item)
+		out = append(out, resourcePolicyData(policyByKey[policyName]))
 	}
 	result := map[string]any{"resourcePolicies": out}
 	if next != "" {
