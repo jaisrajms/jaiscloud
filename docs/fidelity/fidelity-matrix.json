@@ -17532,7 +17532,7 @@
       "evidence": [
         "discovery=storage.buckets.testIamPermissions",
         "postgres=yes",
-        "verified=true (rest, 1 transcript entries)"
+        "verified=true (rest, 2 transcript entries)"
       ]
     },
     {
@@ -17844,7 +17844,7 @@
       "evidence": [
         "discovery=storage.objects.testIamPermissions",
         "postgres=yes",
-        "verified=true (rest, 1 transcript entries)"
+        "verified=true (rest, 2 transcript entries)"
       ]
     },
     {
