@@ -710,3 +710,6 @@ func maskJSONRootIn(path string, blocks map[string]string) (root string, ok bool
 	}
 	return camel, true
 }
+
+// Resources returns the shared ResourceStore backing resource IAM policies.
+func (s *Service) Resources() store.ResourceStore { return s.resources }

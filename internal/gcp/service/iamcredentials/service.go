@@ -45,8 +45,16 @@ const (
 
 // Service is the IAM Credentials core.
 type Service struct {
-	resources store.ResourceStore
+	resources   store.ResourceStore
+	authEnabled bool
 }
+
+// SetIAMAuthEnabled enables credential-lifecycle enforcement (rejecting
+// disabled/deleted accounts and disabled signing keys) when GCP credential
+// validation or IAM enforcement is configured. With all opt-in IAM flags off
+// the historical permissive lifecycle behavior and store-read profile remain
+// unchanged.
+func (s *Service) SetIAMAuthEnabled(enabled bool) { s.authEnabled = enabled }
 
 // New returns an IAM Credentials core over the given resource store.
 func New(resources store.ResourceStore) *Service {
@@ -95,6 +103,9 @@ type IDTokenOptions struct {
 // checkAccountActive rejects disabled and tombstoned service accounts before
 // minting or signing credentials.
 func (s *Service) checkAccountActive(ctx context.Context, account, email string) error {
+	if !s.authEnabled {
+		return nil
+	}
 	if e, err := s.resources.Get(ctx, account, store.GlobalRegion, serviceaccount.AccountResourceType, email); err == nil {
 		var rec struct {
 			Disabled bool `json:"disabled"`
@@ -133,7 +144,7 @@ func (s *Service) key(ctx context.Context, account, email string, delegates []st
 	if err != nil {
 		return nil, err
 	}
-	if k.Disabled {
+	if s.authEnabled && k.Disabled {
 		return nil, model.NewProviderError("FailedPrecondition", "service account signing key is disabled", 400).WithStatus("FAILED_PRECONDITION")
 	}
 	return k, nil

@@ -246,6 +246,9 @@ func WithJobAttemptFailureHook(fn func(project, region, jobID string) bool) Opti
 }
 
 // NewService returns a Dataproc core backed by the given store.
+// Resources returns the shared ResourceStore backing resource IAM policies.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
+
 func NewService(s dpstore.Store, resources store.ResourceStore, opts ...Option) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	svc := &Service{

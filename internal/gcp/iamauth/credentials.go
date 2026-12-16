@@ -59,7 +59,7 @@ func PrincipalFromVerified(cred *gcauth.VerifiedCredential, source string) Princ
 // ResolveRESTCredential resolves the REST request principal. When validation is
 // enabled an invalid presented credential returns an UNAUTHENTICATED error;
 // absence resolves to the anonymous principal. When validation is off the
-// claims are decoded without verification (AWS-equivalent enforcement-only
+// claims are decoded without verification (enforcement-only
 // behavior), and no token resolves to anonymous.
 func ResolveRESTCredential(ctx context.Context, r *http.Request, verifier *gcauth.Verifier, validate bool) (Principal, *Credential, *model.ProviderError) {
 	var token string
