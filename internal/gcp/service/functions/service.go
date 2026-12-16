@@ -250,6 +250,9 @@ func NewService(fs functionsstore.Store, resources store.ResourceStore, opts ...
 // Start launches the event-delivery workers. The Cloud Functions binary calls
 // it once, alongside the other background workers; before it is called dispatch
 // runs inline (useful for tests).
+// Resources exposes the shared resource store for transport-layer policy validation.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
+
 func (s *Service) Start(ctx context.Context) {
 	if s.deliveries != nil {
 		s.deliveries.Start(ctx)

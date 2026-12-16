@@ -128,3 +128,31 @@ func TestDataControlResolution(t *testing.T) {
 		t.Fatalf("dns rrset resolution = %+v err=%v", r, err)
 	}
 }
+
+func TestEventarcFunctionsResolution(t *testing.T) {
+	ctx := context.Background()
+	res := store.NewMemoryResourceStore()
+	env := &AdapterEnv{Resources: res, DefaultProject: "proj"}
+	reg := NewRegistry()
+	RegisterDefaultAdapters(reg, env)
+	ea, _ := reg.Adapter("eventarc")
+	r, err := ea.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "eventarc", Action: "TriggerSetIamPolicy", Params: map[string]any{
+		"project": "proj", "location": "us-central1", "name": "triggers/t1",
+	}})
+	if err != nil || len(r.Checks) != 1 || r.Checks[0].Permission != "eventarc.triggers.setIamPolicy" ||
+		r.Checks[0].Resource.PolicyType != PolicyTypeEventarcTrg || r.Checks[0].Resource.PolicyID != "us-central1/t1" {
+		t.Fatalf("Eventarc TriggerSetIamPolicy = %+v err=%v", r, err)
+	}
+	fn, _ := reg.Adapter("functions")
+	r, err = fn.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "functions", Action: "FunctionSetIamPolicy", Params: map[string]any{
+		"project": "proj", "name": "locations/us-central1/functions/f1",
+	}})
+	if err != nil || len(r.Checks) != 1 || r.Checks[0].Permission != "cloudfunctions.functions.setIamPolicy" ||
+		r.Checks[0].Resource.PolicyType != PolicyTypeFunction || r.Checks[0].Resource.PolicyID != "us-central1/f1" {
+		t.Fatalf("FunctionSetIamPolicy = %+v err=%v", r, err)
+	}
+	r, err = fn.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "functions", Action: "CallFunction", Params: map[string]any{"project": "proj"}})
+	if err != nil || !r.Operation.KnownUnmapped {
+		t.Fatalf("CallFunction = %+v err=%v", r, err)
+	}
+}

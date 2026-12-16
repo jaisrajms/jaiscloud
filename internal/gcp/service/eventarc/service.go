@@ -102,6 +102,9 @@ func NewService(s eventarcstore.Store, resources store.ResourceStore, workflows 
 
 // SetFunctionExister wires the Cloud Functions existence check used to validate
 // a destination.cloudFunction. A nil exister (the default) skips the check.
+// Resources exposes the shared resource store for transport-layer policy validation.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
+
 func (s *Service) SetFunctionExister(f FunctionExister) { s.functions = f }
 
 // SetServiceAccountExister wires the IAM service-account existence check used
