@@ -230,3 +230,32 @@ func TestFilterPermissions(t *testing.T) {
 		t.Fatalf("FilterPermissions = %v", got)
 	}
 }
+
+func TestConditionResourceAttributesUseCanonicalValues(t *testing.T) {
+	ctx := context.Background()
+	s := store.NewMemoryResourceStore()
+	putPolicy(t, s, "proj", GCSPolicyTypeBucket, "bkt", []any{
+		condBinding("roles/storage.objectViewer",
+			`resource.service == "storage.googleapis.com" && resource.type == "storage.googleapis.com/Bucket" && resource.name.endsWith("/buckets/bkt")`,
+			"serviceAccount:sa@proj.iam.gserviceaccount.com"),
+		condBinding("roles/storage.objectViewer",
+			`resource.service == "storage" || resource.type == "bucket"`,
+			"serviceAccount:other@proj.iam.gserviceaccount.com"),
+	})
+	ev := NewEvaluator(s)
+	principal := Principal{Kind: PrincipalServiceAccount, Email: "sa@proj.iam.gserviceaccount.com", Project: "proj", Authenticated: true}
+	resource := GCSBucketResource("proj", "bkt")
+	allowed, err := ev.PolicyAllows(ctx, principal, "storage.objects.get", resource)
+	if err != nil || !allowed {
+		t.Fatalf("canonical condition not honored: allowed=%v err=%v", allowed, err)
+	}
+	// The short adapter aliases are not IAM Conditions values and must not match.
+	other := Principal{Kind: PrincipalServiceAccount, Email: "other@proj.iam.gserviceaccount.com", Project: "proj", Authenticated: true}
+	allowed, err = ev.PolicyAllows(ctx, other, "storage.objects.get", resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed {
+		t.Fatal("short alias condition matched")
+	}
+}

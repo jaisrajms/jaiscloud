@@ -21,6 +21,7 @@ import (
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 
+	"google.golang.org/genproto/googleapis/type/expr"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -2289,5 +2290,73 @@ func TestTopicUpdateCrossTransport(t *testing.T) {
 	}
 	if transforms, _ := gotREST.Data["messageTransforms"].([]any); len(transforms) != 1 {
 		t.Errorf("REST transforms = %v, want one entry", gotREST.Data["messageTransforms"])
+	}
+}
+
+func TestIamPolicySubscriptionAndBranches(t *testing.T) {
+	pub, subc, iam, _, cleanup := pubsubTestService(t)
+	defer cleanup()
+	ctx := context.Background()
+	const topic = "projects/test/topics/iam-branches"
+	const sub = "projects/test/subscriptions/iam-branches-sub"
+	if _, err := pub.CreateTopic(ctx, &pubsubpb.Topic{Name: topic}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := subc.CreateSubscription(ctx, &pubsubpb.Subscription{Name: sub, Topic: topic}); err != nil {
+		t.Fatal(err)
+	}
+	// Subscription policy set/get/round trip.
+	if _, err := iam.SetIamPolicy(ctx, &iampb.SetIamPolicyRequest{
+		Resource: sub,
+		Policy:   &iampb.Policy{Bindings: []*iampb.Binding{{Role: "roles/pubsub.subscriber", Members: []string{"user:sub@example.com"}}}},
+	}); err != nil {
+		t.Fatalf("SetIamPolicy sub: %v", err)
+	}
+	pol, err := iam.GetIamPolicy(ctx, &iampb.GetIamPolicyRequest{Resource: sub})
+	if err != nil || len(pol.GetBindings()) != 1 || pol.GetBindings()[0].GetRole() != "roles/pubsub.subscriber" {
+		t.Fatalf("GetIamPolicy sub = %+v err=%v", pol, err)
+	}
+	// Missing subscription and huge getIamPolicy.
+	if _, err := iam.GetIamPolicy(ctx, &iampb.GetIamPolicyRequest{Resource: "projects/test/subscriptions/nope"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("missing sub err = %v", err)
+	}
+	reqOpts := int32(1)
+	_ = reqOpts
+	// Invalid resource and missing topic errors.
+	if _, err := iam.GetIamPolicy(ctx, &iampb.GetIamPolicyRequest{Resource: "bad/name"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid resource err = %v", err)
+	}
+	if _, err := iam.SetIamPolicy(ctx, &iampb.SetIamPolicyRequest{Resource: "bad/name"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid set resource err = %v", err)
+	}
+	if _, err := iam.TestIamPermissions(ctx, &iampb.TestIamPermissionsRequest{Resource: "bad/name", Permissions: []string{"pubsub.topics.get"}}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid test resource err = %v", err)
+	}
+	if _, err := iam.SetIamPolicy(ctx, &iampb.SetIamPolicyRequest{Resource: "projects/test/topics/nope", Policy: &iampb.Policy{}}); status.Code(err) != codes.NotFound {
+		t.Fatalf("missing topic set err = %v", err)
+	}
+	if _, err := iam.SetIamPolicy(ctx, &iampb.SetIamPolicyRequest{Resource: "projects/test/subscriptions/nope", Policy: &iampb.Policy{}}); status.Code(err) != codes.NotFound {
+		t.Fatalf("missing sub set err = %v", err)
+	}
+	if got, err := iam.TestIamPermissions(ctx, &iampb.TestIamPermissionsRequest{Resource: "projects/test/subscriptions/nope", Permissions: []string{"pubsub.subscriptions.get"}}); err != nil || len(got.GetPermissions()) != 0 {
+		t.Fatalf("missing sub test = %+v err=%v", got, err)
+	}
+	// Conditional policy gets transcoded and read back.
+	_, err = iam.SetIamPolicy(ctx, &iampb.SetIamPolicyRequest{
+		Resource: topic,
+		Policy: &iampb.Policy{
+			Version: 3,
+			Bindings: []*iampb.Binding{{
+				Role: "roles/pubsub.publisher", Members: []string{"user:c@example.com"},
+				Condition: &expr.Expr{Title: "t", Expression: `request.time < timestamp("2030-01-01T00:00:00Z")`},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("conditional set: %v", err)
+	}
+	pol, err = iam.GetIamPolicy(ctx, &iampb.GetIamPolicyRequest{Resource: topic})
+	if err != nil || len(pol.GetBindings()) != 1 || pol.GetBindings()[0].GetCondition() == nil {
+		t.Fatalf("conditional get = %+v err=%v", pol, err)
 	}
 }
