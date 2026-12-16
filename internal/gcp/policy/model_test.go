@@ -239,7 +239,7 @@ func TestSetWriteValidationRejectsUnsupportedCondition(t *testing.T) {
 	}
 }
 
-func TestModelParsingAndValidationBranches(t *testing.T) {
+func TestModelParseBodyBranches(t *testing.T) {
 	// ParsePolicy round-trips a raw policy and rejects malformed shapes.
 	p, err := ParsePolicy(Policy{Version: 1, Etag: "e", Bindings: []any{
 		map[string]any{"role": "roles/viewer", "members": []any{"allUsers"}},
