@@ -215,12 +215,15 @@ func dataprocWithGRPC(a *TableAdapter) {
 	add("/google.cloud.dataproc.v1.WorkflowTemplateService/DeleteWorkflowTemplate", "dataproc.workflowTemplates.delete", "workflowTemplate")
 	add("/google.cloud.dataproc.v1.WorkflowTemplateService/InstantiateWorkflowTemplate", "dataproc.workflowTemplates.instantiate", "workflowTemplate")
 	add("/google.cloud.dataproc.v1.WorkflowTemplateService/InstantiateInlineWorkflowTemplate", "dataproc.workflowTemplates.instantiate", "project")
-	for _, prefix := range []string{
-		"/google.cloud.dataproc.v1.BatchController/", "/google.cloud.dataproc.v1.SessionController/",
-		"/google.cloud.dataproc.v1.SessionTemplateController/", "/google.cloud.dataproc.v1.AutoscalingPolicyService/",
-		"/google.cloud.dataproc.v1.NodeGroupController/",
-	} {
-		for _, op := range []string{"CreateBatch", "DeleteBatch", "GetBatch", "ListBatches", "CreateSession", "DeleteSession", "GetSession", "ListSessions", "TerminateSession", "CreateSessionTemplate", "DeleteSessionTemplate", "GetSessionTemplate", "ListSessionTemplates", "UpdateSessionTemplate", "CreateAutoscalingPolicy", "DeleteAutoscalingPolicy", "GetAutoscalingPolicy", "ListAutoscalingPolicies", "UpdateAutoscalingPolicy", "CreateNodeGroup", "GetNodeGroup", "ResizeNodeGroup"} {
+	dataprocUnimplemented := map[string][]string{
+		"/google.cloud.dataproc.v1.BatchController/":           {"CreateBatch", "DeleteBatch", "GetBatch", "ListBatches"},
+		"/google.cloud.dataproc.v1.SessionController/":         {"CreateSession", "DeleteSession", "GetSession", "ListSessions", "TerminateSession"},
+		"/google.cloud.dataproc.v1.SessionTemplateController/": {"CreateSessionTemplate", "DeleteSessionTemplate", "GetSessionTemplate", "ListSessionTemplates", "UpdateSessionTemplate"},
+		"/google.cloud.dataproc.v1.AutoscalingPolicyService/":  {"CreateAutoscalingPolicy", "DeleteAutoscalingPolicy", "GetAutoscalingPolicy", "ListAutoscalingPolicies", "UpdateAutoscalingPolicy"},
+		"/google.cloud.dataproc.v1.NodeGroupController/":       {"CreateNodeGroup", "GetNodeGroup", "ResizeNodeGroup"},
+	}
+	for prefix, ops := range dataprocUnimplemented {
+		for _, op := range ops {
 			methods[prefix+op] = GRPCSpec{Operation: Operation{Service: "dataproc", KnownUnmapped: true, Reason: "Dataproc Serverless/autoscaling/node-group surface is not implemented in the emulator"}}
 		}
 	}

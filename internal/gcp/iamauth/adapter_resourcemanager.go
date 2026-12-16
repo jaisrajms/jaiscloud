@@ -136,7 +136,7 @@ func resourceManagerWithGRPC(a *TableAdapter) {
 	} {
 		v := verb
 		methods[method] = GRPCSpec{
-			Operation: Operation{Service: "resourcemanager", FilterPermissions: v == "testIamPermissions"},
+			Operation: Operation{Service: "resourcemanager", Permissions: []string{"resourcemanager.projects." + v}, ResourceType: "project", FilterPermissions: v == "testIamPermissions"},
 			Resolve: func(_ context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				resourceName := iamPolicyResourceFromRequest(req)
 				project := resourceManagerProjectName(resourceName)

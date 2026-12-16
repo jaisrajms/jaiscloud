@@ -536,6 +536,13 @@ test-gcp-tools: ## Unit tests for the dev tools (gcpstatus, paginationcheck, vul
 test-release: ## Release artifact smoke tests for jaiscloud-gcp (needs a goreleaser snapshot in dist/)
 	go test -count=1 -tags release ./tests/release/...
 
+gcp-iam-coverage: ## Regenerate GCP IAM operation/resource/permission coverage matrix
+	go run ./tools/gcpiamcoverage
+
+gcp-iam-coverage-check: ## Fail if any served GCP operation lacks IAM mapping or coverage doc is stale
+	go test -count=1 ./tools/gcpiamcoverage/
+	go run ./tools/gcpiamcoverage -check
+
 test-gcp-coverage: ## GCP statement-coverage measurement + per-package ratchet (internal/gcp/...)
 	@mkdir -p bin
 	go test -count=1 -covermode=set -coverprofile=bin/gcp-coverage.out ./internal/gcp/...
@@ -2444,6 +2451,7 @@ gcp-ci-preflight: ## Mirror CI's offline GCP gates before pushing (unit+race, li
 	$(MAKE) --no-print-directory check-gcp-field-coverage
 	$(MAKE) --no-print-directory check-gcp-terraform-coverage
 	$(MAKE) --no-print-directory check-gcp-fidelity-matrix
+	$(MAKE) --no-print-directory gcp-iam-coverage-check
 
 # Block until a PR's checks settle; on a red check, print the failing jobs and
 # their `--log-failed` tail (minus the runner's cache-restore tar noise) so the

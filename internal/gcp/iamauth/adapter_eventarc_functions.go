@@ -373,7 +373,7 @@ func functionsWithGRPC(a *TableAdapter) {
 	} {
 		v := verb
 		methods[method] = GRPCSpec{
-			Operation: Operation{Service: "functions", FilterPermissions: v == "testIamPermissions"},
+			Operation: Operation{Service: "functions", Permissions: []string{"cloudfunctions.functions." + v}, ResourceType: "function", FilterPermissions: v == "testIamPermissions"},
 			Resolve: func(_ context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				res, err := functionsGRPCRes(env, req, "function")
 				if err != nil {

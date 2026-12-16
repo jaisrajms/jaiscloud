@@ -214,7 +214,7 @@ func iamWithGRPC(a *TableAdapter) {
 	} {
 		v := verb
 		methods[method] = GRPCSpec{
-			Operation: Operation{Service: "iam", FilterPermissions: v == "testIamPermissions"},
+			Operation: Operation{Service: "iam", Permissions: []string{"iam.serviceAccounts." + v}, ResourceType: "serviceAccount", FilterPermissions: v == "testIamPermissions"},
 			Resolve: func(_ context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				res, err := iamGRPCServiceAccount(req, env)
 				if err != nil {

@@ -144,6 +144,9 @@ func ValidateOperation(catalog *RoleCatalog, op Operation) error {
 		return nil
 	}
 	if len(op.Permissions) == 0 {
+		if op.FilterPermissions {
+			return nil
+		}
 		return fmt.Errorf("iamauth: mapped operation %s declares no permissions", op.ID)
 	}
 	seen := map[string]bool{}

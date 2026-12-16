@@ -224,7 +224,7 @@ func secretWithGRPC(a *TableAdapter) {
 	} {
 		v := verb
 		methods[method] = GRPCSpec{
-			Operation: Operation{Service: "secretmanager", FilterPermissions: v == "testIamPermissions"},
+			Operation: Operation{Service: "secretmanager", Permissions: []string{"secretmanager.secrets." + v}, ResourceType: "secret", FilterPermissions: v == "testIamPermissions"},
 			Resolve: func(_ context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				resource := iamPolicyResourceFromRequest(req)
 				r, err := secretGRPCResolveName(resource, env)

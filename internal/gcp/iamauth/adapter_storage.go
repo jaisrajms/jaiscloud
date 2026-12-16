@@ -798,8 +798,9 @@ func storageWithGRPC(a *TableAdapter) *TableAdapter {
 		storagepb.Storage_TestIamPermissions_FullMethodName: "testIamPermissions",
 	} {
 		v := verb
+		perms := []string{"storage.buckets." + v, "storage.objects." + v}
 		methods[method] = GRPCSpec{
-			Operation: Operation{FilterPermissions: v == "testIamPermissions"},
+			Operation: Operation{Service: "storage", Permissions: perms, ResourceType: "bucket_or_object", FilterPermissions: v == "testIamPermissions"},
 			Resolve: func(ctx context.Context, env *AdapterEnv, req any) ([]Check, error) {
 				resource := iamPolicyResourceFromRequest(req)
 				res, err := storageGRPCIamResolution(ctx, env, v, resource)
