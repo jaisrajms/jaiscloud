@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strings"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/functions"
 	functionsstore "jaiscloud/internal/gcp/store/functions"
@@ -379,7 +380,12 @@ func (p *Provider) FunctionSetIamPolicy(ctx context.Context, nr *model.Normalize
 	if err != nil {
 		return nil, err
 	}
-	pol, err := p.core.SetIamPolicy(ctx, p.project(nr), location, id, bodyOf(nr))
+	project := p.project(nr)
+	resource := iamauth.PolicyResource("functions", "function", iamauth.ProjectScopedName(project, "locations/"+location+"/functions/"+id), project, iamauth.PolicyTypeFunction, location+"/"+id)
+	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
+		return nil, err
+	}
+	pol, err := p.core.SetIamPolicy(ctx, project, location, id, bodyOf(nr))
 	if err != nil {
 		return nil, err
 	}
@@ -391,10 +397,13 @@ func (p *Provider) FunctionTestIamPermissions(ctx context.Context, nr *model.Nor
 	if err != nil {
 		return nil, err
 	}
-	perms, err := p.core.TestIamPermissions(ctx, p.project(nr), location, id, policy.Permissions(bodyOf(nr)))
+	project := p.project(nr)
+	perms, err := p.core.TestIamPermissions(ctx, project, location, id, policy.Permissions(bodyOf(nr)))
 	if err != nil {
 		return nil, err
 	}
+	resource := iamauth.PolicyResource("functions", "function", iamauth.ProjectScopedName(project, "locations/"+location+"/functions/"+id), project, iamauth.PolicyTypeFunction, location+"/"+id)
+	perms = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, perms)
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
 

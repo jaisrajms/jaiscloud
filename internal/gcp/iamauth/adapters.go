@@ -34,5 +34,7 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newMetastoreAdapter(),
 		newBigQueryAdapter(),
 		newCloudDNSAdapter(),
+		newEventarcAdapter(),
+		newFunctionsAdapter(),
 	}
 }
