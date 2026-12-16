@@ -346,10 +346,12 @@ func ParseBody(body map[string]any) (Document, error) {
 		policyBody = p
 	}
 	rawBindings := []any{}
-	if bs, ok := policyBody["bindings"].([]any); ok {
+	if raw, present := policyBody["bindings"]; present && raw != nil {
+		bs, ok := raw.([]any)
+		if !ok {
+			return Document{}, invalidDoc("bindings must be a list of binding objects")
+		}
 		rawBindings = bs
-	} else if _, ok := policyBody["bindings"].([]string); ok {
-		return Document{}, invalidDoc("bindings must be a list of binding objects")
 	}
 	bindings, err := parseBindings(rawBindings)
 	if err != nil {
