@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/run"
@@ -114,7 +115,12 @@ func (p *Provider) GetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 }
 
 func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	pol, err := p.core.ServiceSetIamPolicy(ctx, strParam(nr, "project"), strParam(nr, "location"), strParam(nr, "service"), bodyOf(nr))
+	project, location, service := strParam(nr, "project"), strParam(nr, "location"), strParam(nr, "service")
+	resource := iamauth.PolicyResource("run", "service", "projects/"+project+"/locations/"+location+"/services/"+service, project, iamauth.PolicyTypeService, location+"/"+service)
+	if err := iamauth.ValidatePolicyWrite(ctx, p.core.Resources(), nr, resource, bodyOf(nr)); err != nil {
+		return nil, err
+	}
+	pol, err := p.core.ServiceSetIamPolicy(ctx, project, location, service, bodyOf(nr))
 	if err != nil {
 		return nil, err
 	}
@@ -122,11 +128,13 @@ func (p *Provider) SetIamPolicy(ctx context.Context, nr *model.NormalizedRequest
 }
 
 func (p *Provider) TestIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	perms, err := p.core.ServiceTestIamPermissions(ctx, strParam(nr, "project"), strParam(nr, "location"),
-		strParam(nr, "service"), policy.Permissions(bodyOf(nr)))
+	project, location, service := strParam(nr, "project"), strParam(nr, "location"), strParam(nr, "service")
+	perms, err := p.core.ServiceTestIamPermissions(ctx, project, location, service, policy.Permissions(bodyOf(nr)))
 	if err != nil {
 		return nil, err
 	}
+	resource := iamauth.PolicyResource("run", "service", "projects/"+project+"/locations/"+location+"/services/"+service, project, iamauth.PolicyTypeService, location+"/"+service)
+	perms = iamauth.FilterTestPermissionsFor(ctx, p.core.Resources(), nr, resource, perms)
 	return provider.OK(map[string]any{"permissions": perms}), nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	grpcutil "jaiscloud/internal/gcp/grpc"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/tasks"
@@ -179,6 +180,10 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 	body, err := policyBody(req.GetPolicy())
 	if err != nil {
 		return nil, mapError(invalid("invalid policy"))
+	}
+	res := iamauth.PolicyResource("tasks", "queue", req.GetResource(), s.projectFor(ctx, project), iamauth.PolicyTypeQueue, location+"/"+name)
+	if err := iamauth.ValidatePolicyWriteContext(ctx, s.core.Resources(), res, body); err != nil {
+		return nil, mapError(err)
 	}
 	pol, err := s.core.QueueSetIamPolicy(ctx, s.projectFor(ctx, project), location, name, body)
 	if err != nil {

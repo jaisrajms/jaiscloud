@@ -70,6 +70,9 @@ type Service struct {
 	tracker *lro.Tracker
 }
 
+// Resources exposes the shared resource store for transport-layer policy validation.
+func (s *Service) Resources() store.ResourceStore { return s.resources }
+
 // Option customises a Service.
 type Option func(*Service)
 
