@@ -75,6 +75,10 @@ type Resource struct {
 	// Attributes carries condition attributes supplied by a service adapter
 	// (for example resource.name).
 	Attributes map[string]string
+	// Parents lists intermediate resource policies inherited by this resource
+	// (for example an object inherits its bucket policy before the project
+	// policy). Policies are evaluated additively in order: own, parents, project.
+	Parents []Resource
 }
 
 // Check is one required permission on one resource.
