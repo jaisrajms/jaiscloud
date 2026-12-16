@@ -30,5 +30,9 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newTasksAdapter(),
 		newLoggingAdapter(),
 		newMonitoringAdapter(),
+		newDataprocAdapter(),
+		newMetastoreAdapter(),
+		newBigQueryAdapter(),
+		newCloudDNSAdapter(),
 	}
 }

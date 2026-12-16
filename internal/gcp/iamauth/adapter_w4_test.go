@@ -84,3 +84,47 @@ func TestLoggingMonitoringResolution(t *testing.T) {
 		t.Fatalf("gRPC ListLogs resolution = %+v err=%v", r, err)
 	}
 }
+
+func TestDataControlResolution(t *testing.T) {
+	ctx := context.Background()
+	res := store.NewMemoryResourceStore()
+	env := &AdapterEnv{Resources: res, DefaultProject: "proj"}
+	reg := NewRegistry()
+	RegisterDefaultAdapters(reg, env)
+	dp, _ := reg.Adapter("dataproc")
+	r, err := dp.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "dataproc", Action: "ClusterGetIamPolicy", Params: map[string]any{
+		"project": "proj", "region": "us-central1", "iamName": "projects/proj/regions/us-central1/clusters/c1",
+	}})
+	if err != nil || len(r.Checks) != 1 || r.Checks[0].Permission != "dataproc.clusters.getIamPolicy" ||
+		r.Checks[0].Resource.PolicyType != PolicyTypeDataprocClst || r.Checks[0].Resource.PolicyID != "us-central1/c1" {
+		t.Fatalf("dataproc IAM resolution = %+v err=%v", r, err)
+	}
+	mainR, err := dp.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "dataproc", Action: "Serverless", Params: map[string]any{"project": "proj"}})
+	if err != nil || !mainR.Operation.KnownUnmapped {
+		t.Fatalf("dataproc Serverless = %+v err=%v", mainR, err)
+	}
+	ms, _ := reg.Adapter("metastore")
+	r, err = ms.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "metastore", Action: "TableGetIamPolicy", Params: map[string]any{
+		"project": "proj", "iamName": "projects/proj/locations/us-central1/services/s/databases/d/tables/t",
+	}})
+	if err != nil || len(r.Checks) != 1 || r.Checks[0].Permission != "metastore.tables.getIamPolicy" ||
+		r.Checks[0].Resource.PolicyType != PolicyTypeMetastoreTbl {
+		t.Fatalf("metastore table IAM resolution = %+v err=%v", r, err)
+	}
+	bq, _ := reg.Adapter("bigquery")
+	r, err = bq.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "bigquery", Action: "SetTableIamPolicy", Params: map[string]any{
+		"project": "proj", "datasetId": "d", "tableId": "t",
+	}})
+	if err != nil || len(r.Checks) != 1 || r.Checks[0].Permission != "bigquery.tables.setIamPolicy" ||
+		r.Checks[0].Resource.PolicyType != PolicyTypeBigQueryTbl || r.Checks[0].Resource.PolicyID != "d/t" {
+		t.Fatalf("bigquery table IAM resolution = %+v err=%v", r, err)
+	}
+	dnsA, _ := reg.Adapter("dns")
+	r, err = dnsA.(RESTResolver).ResolveREST(ctx, env, &model.NormalizedRequest{Service: "dns", Action: "ResourceRecordSetCreate", Params: map[string]any{
+		"project": "proj", "managedZone": "z1",
+	}})
+	if err != nil || len(r.Checks) != 1 || r.Checks[0].Permission != "dns.resourceRecordSets.create" ||
+		r.Checks[0].Resource.PolicyType != PolicyTypeDNSZone || r.Checks[0].Resource.PolicyID != "z1" {
+		t.Fatalf("dns rrset resolution = %+v err=%v", r, err)
+	}
+}

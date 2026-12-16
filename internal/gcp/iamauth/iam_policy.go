@@ -103,6 +103,29 @@ func parseIAMPolicyTarget(ctx context.Context, env *AdapterEnv, name string) (ia
 		case "locations":
 			if len(rest) >= 3 && rest[1] != "" {
 				loc := rest[1]
+				if rest[2] == "services" && len(rest) >= 4 {
+					svc := rest[3]
+					if len(rest) == 4 {
+						res := PolicyResource("metastore", "service", name, project, PolicyTypeMetastoreSvc, loc+"/"+svc)
+						return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.services", resource: res}, true
+					}
+					if len(rest) == 6 && rest[4] == "databases" {
+						res := PolicyResource("metastore", "database", name, project, PolicyTypeMetastoreDB, loc+"/"+svc+"/databases/"+rest[5])
+						return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.databases", resource: res}, true
+					}
+					if len(rest) == 8 && rest[4] == "databases" && rest[6] == "tables" {
+						res := PolicyResource("metastore", "table", name, project, PolicyTypeMetastoreTbl, loc+"/"+svc+"/databases/"+rest[5]+"/tables/"+rest[7])
+						return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.tables", resource: res}, true
+					}
+					if len(rest) == 6 && rest[4] == "backups" {
+						res := PolicyResource("metastore", "backup", name, project, PolicyTypeMetastoreBkp, loc+"/"+svc+"/backups/"+rest[5])
+						return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.services.backups", resource: res}, true
+					}
+				}
+				if rest[2] == "federations" && len(rest) == 4 {
+					res := PolicyResource("metastore", "federation", name, project, PolicyTypeMetastoreFed, loc+"/"+rest[3])
+					return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.federations", resource: res}, true
+				}
 				switch rest[2] {
 				case "keyRings":
 					if len(rest) == 4 {
@@ -133,22 +156,6 @@ func parseIAMPolicyTarget(ctx context.Context, env *AdapterEnv, name string) (ia
 						res := PolicyResource("eventarc", "channel", name, project, PolicyTypeEventarcCh, loc+"/"+rest[3])
 						return iamPolicyTarget{service: "eventarc", permissionPrefix: "eventarc.channels", resource: res}, true
 					}
-				case "services":
-					if len(rest) == 4 {
-						res := PolicyResource("metastore", "service", name, project, PolicyTypeMetastoreSvc, loc+"/"+rest[3])
-						return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.services", resource: res}, true
-					}
-					if len(rest) >= 5 && rest[3] == "databases" {
-						// Metastore database/table levels.
-						if len(rest) == 5 {
-							res := PolicyResource("metastore", "database", name, project, PolicyTypeMetastoreDB, loc+"/"+rest[2]+"/databases/"+rest[4])
-							return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.databases", resource: res}, true
-						}
-						if len(rest) == 7 && rest[5] == "tables" {
-							res := PolicyResource("metastore", "table", name, project, PolicyTypeMetastoreTbl, loc+"/"+rest[2]+"/databases/"+rest[4]+"/tables/"+rest[6])
-							return iamPolicyTarget{service: "metastore", permissionPrefix: "metastore.tables", resource: res}, true
-						}
-					}
 				case "queues":
 					if len(rest) == 4 {
 						res := PolicyResource("tasks", "queue", name, project, PolicyTypeQueue, loc+"/"+rest[3])
@@ -172,6 +179,21 @@ func parseIAMPolicyTarget(ctx context.Context, env *AdapterEnv, name string) (ia
 		if len(parts) == 2 || (len(parts) == 3 && rest[0] == "") {
 			res := ProjectResource("resourcemanager", project)
 			return iamPolicyTarget{service: "resourcemanager", permissionPrefix: "resourcemanager.projects", resource: res}, true
+		}
+	}
+	// Dataproc regional IAM resources: projects/{p}/regions/{r}/{clusters|jobs|workflowTemplates}/{id}.
+	if parts[0] == "projects" && len(parts) == 6 && parts[2] == "regions" && parts[3] != "" {
+		project, region, collection, id := parts[1], parts[3], parts[4], parts[5]
+		switch collection {
+		case "clusters":
+			res := PolicyResource("dataproc", "cluster", name, project, PolicyTypeDataprocClst, region+"/"+id)
+			return iamPolicyTarget{service: "dataproc", permissionPrefix: "dataproc.clusters", resource: res}, true
+		case "jobs":
+			res := PolicyResource("dataproc", "job", name, project, PolicyTypeDataprocJob, region+"/"+id)
+			return iamPolicyTarget{service: "dataproc", permissionPrefix: "dataproc.jobs", resource: res}, true
+		case "workflowTemplates":
+			res := PolicyResource("dataproc", "workflowTemplate", name, project, PolicyTypeDataprocWF, region+"/"+id)
+			return iamPolicyTarget{service: "dataproc", permissionPrefix: "dataproc.workflowTemplates", resource: res}, true
 		}
 	}
 	// Metastore federation/backup paths without locations alias handled above for

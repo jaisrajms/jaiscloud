@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	bqstore "jaiscloud/internal/gcp/store/bigquery"
 	"jaiscloud/internal/model"
@@ -80,6 +81,10 @@ func (p *Provider) SetTableIamPolicy(ctx context.Context, nr *model.NormalizedRe
 	if body == nil {
 		body = map[string]any{}
 	}
+	res := iamauth.PolicyResource("bigquery", "table", "projects/"+projectOf(nr)+"/datasets/"+datasetID+"/tables/"+tableID, projectOf(nr), iamauth.PolicyTypeBigQueryTbl, datasetID+"/"+tableID)
+	if err := iamauth.ValidatePolicyWrite(ctx, resources, nr, res, body); err != nil {
+		return nil, err
+	}
 	pol, err := policy.Set(ctx, resources, projectOf(nr), TablePolicyType, tablePolicyKey(datasetID, tableID), body)
 	if err != nil {
 		return nil, err
@@ -92,7 +97,8 @@ func (p *Provider) SetTableIamPolicy(ctx context.Context, nr *model.NormalizedRe
 // documents that an absent resource returns an empty set rather than NOT_FOUND,
 // so a missing table is not an error here (unlike get/set).
 func (p *Provider) TestTableIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	if _, err := p.policyStore(); err != nil {
+	resources, err := p.policyStore()
+	if err != nil {
 		return nil, err
 	}
 	datasetID := strParam(nr, "datasetId")
@@ -101,6 +107,8 @@ func (p *Provider) TestTableIamPermissions(ctx context.Context, nr *model.Normal
 		return nil, invalidArgument("datasetId and tableId are required")
 	}
 	perms := policy.TestPermissions(policy.Permissions(bodyMap(nr)))
+	res := iamauth.PolicyResource("bigquery", "table", "projects/"+projectOf(nr)+"/datasets/"+datasetID+"/tables/"+tableID, projectOf(nr), iamauth.PolicyTypeBigQueryTbl, datasetID+"/"+tableID)
+	perms = iamauth.FilterTestPermissionsFor(ctx, resources, nr, res, perms)
 	if _, err := p.store.GetTable(ctx, projectOf(nr), datasetID, tableID); err != nil {
 		if !errors.Is(err, bqstore.ErrNoSuchTable) {
 			return nil, mapErr(err)
