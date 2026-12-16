@@ -32,6 +32,7 @@ import (
 
 	grpcutil "jaiscloud/internal/gcp/grpc"
 	grpcoperations "jaiscloud/internal/gcp/grpc/operations"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/policy"
 	core "jaiscloud/internal/gcp/service/functions"
 )
@@ -223,7 +224,13 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 		return nil, mapError(err)
 	}
 	project = resolveProject(ctx, project, s.defaultProj)
-	pol, err := s.core.SetIamPolicy(ctx, project, location, id, protojsonToMap(req.GetPolicy()))
+	body := protojsonToMap(req.GetPolicy())
+	if res, ok := iamauth.ParseIAMPolicyResource(req.GetResource()); ok {
+		if err := iamauth.ValidatePolicyWriteContext(ctx, s.core.Resources(), res, body); err != nil {
+			return nil, mapError(err)
+		}
+	}
+	pol, err := s.core.SetIamPolicy(ctx, project, location, id, body)
 	if err != nil {
 		return nil, mapError(err)
 	}

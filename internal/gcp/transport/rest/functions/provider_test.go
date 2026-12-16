@@ -12,6 +12,7 @@ import (
 
 	"jaiscloud/internal/blobfs"
 	lambdaexec "jaiscloud/internal/executor/awslambda"
+	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/gcp/resource"
 	core "jaiscloud/internal/gcp/service/functions"
 	functionsstore "jaiscloud/internal/gcp/store/functions"
@@ -1665,5 +1666,52 @@ func TestListOperationsAcrossLocations(t *testing.T) {
 	}
 	if got := names(other); len(got) != 0 {
 		t.Fatalf("other project list = %v, want no operations", got)
+	}
+}
+
+func TestIamPolicyWriteValidationAndProbe(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, store.NewMemoryResourceStore(), nil)
+	nrCreate := newNR(map[string]any{
+		"location":   "us-central1",
+		"functionId": "probe",
+		"body":       map[string]any{"runtime": "nodejs20", "entryPoint": "handler"},
+	})
+	if _, err := p.CreateFunction(ctx, nrCreate); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// Set invalid policy body role rejected with validation enabled.
+	policy.SetWriteValidation(true)
+	t.Cleanup(func() { policy.SetWriteValidation(false); policy.SetWriteValidationHook(nil) })
+	badSet := newNR(map[string]any{
+		"location": "us-central1",
+		"name":     "locations/us-central1/functions/probe",
+		"body": map[string]any{
+			"bindings": []any{map[string]any{"role": "not-a-role", "members": []any{"allUsers"}}},
+		},
+	})
+	if _, err := p.FunctionSetIamPolicy(ctx, badSet); err == nil {
+		t.Fatal("invalid role policy accepted")
+	}
+	// TestIamPermissions echoes permissions.
+	probe := newNR(map[string]any{
+		"location": "us-central1",
+		"name":     "locations/us-central1/functions/probe",
+		"body":     map[string]any{"permissions": []any{"cloudfunctions.functions.invoke"}},
+	})
+	resp, err := p.FunctionTestIamPermissions(ctx, probe)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if perms, _ := resp.Data["permissions"].([]string); len(perms) != 1 {
+		t.Fatalf("probe permissions = %v", resp.Data["permissions"])
+	}
+	// Invalid name branch.
+	bad := newNR(map[string]any{"location": "us-central1", "name": "not-a-function"})
+	if _, err := p.FunctionSetIamPolicy(ctx, bad); err == nil {
+		t.Fatal("invalid name set accepted")
+	}
+	if _, err := p.FunctionTestIamPermissions(ctx, bad); err == nil {
+		t.Fatal("invalid name probe accepted")
 	}
 }
