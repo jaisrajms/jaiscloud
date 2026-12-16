@@ -213,3 +213,22 @@ func ServicePrincipal(email, project string) Principal {
 		TokenSource:   "internal",
 	}
 }
+
+// FailClosed produces a hard fail-closed authorization denial for resolver or
+// metadata errors. Soft mode does not soften fail-closed errors.
+func (s *AuthorizationService) FailClosed(ctx context.Context, principal Principal, service, action, source, detail string) AuthorizeResult {
+	d := &Denial{
+		Principal: principal, Service: service, Action: action, Source: source,
+		Reason: "failClosed", Detail: detail,
+	}
+	s.recordDenial(d, Operation{Service: service, Action: action}, false)
+	msg := "GCP IAM authorization failed closed"
+	if detail != "" {
+		msg += ": " + detail
+	}
+	return AuthorizeResult{
+		Allowed: false,
+		Denial:  d,
+		Error:   model.NewProviderError("PermissionDenied", msg, 403).WithStatus("PERMISSION_DENIED"),
+	}
+}
