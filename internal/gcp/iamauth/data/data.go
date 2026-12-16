@@ -969,7 +969,7 @@ func metastoreContribution() Contribution {
 
 func bigqueryContribution() Contribution {
 	all := []string{
-		"bigquery.datasets.get", "bigquery.datasets.create", "bigquery.datasets.update",
+		"bigquery.datasets.get", "bigquery.datasets.list", "bigquery.datasets.create", "bigquery.datasets.update",
 		"bigquery.datasets.delete", "bigquery.datasets.getIamPolicy",
 		"bigquery.datasets.setIamPolicy",
 		"bigquery.tables.get", "bigquery.tables.list", "bigquery.tables.create",
@@ -981,7 +981,7 @@ func bigqueryContribution() Contribution {
 		"bigquery.routines.update", "bigquery.routines.delete",
 	}
 	view := []string{
-		"bigquery.datasets.get", "bigquery.tables.get", "bigquery.tables.list",
+		"bigquery.datasets.get", "bigquery.datasets.list", "bigquery.tables.get", "bigquery.tables.list",
 		"bigquery.tables.getData", "bigquery.jobs.get", "bigquery.jobs.list",
 		"bigquery.routines.get", "bigquery.routines.list",
 	}
@@ -1026,6 +1026,8 @@ func dnsContribution() Contribution {
 		"dns.resourceRecordSets.create", "dns.resourceRecordSets.delete",
 		"dns.resourceRecordSets.get", "dns.resourceRecordSets.list",
 		"dns.resourceRecordSets.update",
+		"dns.changes.create", "dns.changes.get", "dns.changes.list",
+		"dns.operations.get", "dns.operations.list",
 	}
 	return Contribution{
 		Service:     "dns",
@@ -1035,6 +1037,7 @@ func dnsContribution() Contribution {
 			"roles/dns.viewer": {
 				"dns.managedZones.get", "dns.managedZones.list",
 				"dns.resourceRecordSets.get", "dns.resourceRecordSets.list",
+				"dns.changes.get", "dns.changes.list", "dns.operations.get", "dns.operations.list",
 			},
 			"roles/dns.editor": all,
 		},
@@ -1044,6 +1047,7 @@ func dnsContribution() Contribution {
 			RoleViewer: {
 				"dns.managedZones.get", "dns.managedZones.list",
 				"dns.resourceRecordSets.get", "dns.resourceRecordSets.list",
+				"dns.changes.get", "dns.changes.list", "dns.operations.get", "dns.operations.list",
 			},
 		},
 	}

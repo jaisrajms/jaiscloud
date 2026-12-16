@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/gcp/iamauth"
 	"jaiscloud/internal/gcp/paging"
 	"jaiscloud/internal/gcp/policy"
 	"jaiscloud/internal/model"
@@ -697,6 +698,10 @@ func (p *Provider) SetManagedZoneIamPolicy(ctx context.Context, nr *model.Normal
 	if err != nil {
 		return nil, err
 	}
+	resource := iamauth.PolicyResource("dns", "managedZone", iamauth.ProjectScopedName(nr.AccountID, "managedZones/"+zone), nr.AccountID, iamauth.PolicyTypeDNSZone, zone)
+	if err := iamauth.ValidatePolicyWrite(ctx, p.resources, nr, resource, bodyOf(nr)); err != nil {
+		return nil, err
+	}
 	pol, err := policy.Set(ctx, p.resources, nr.AccountID, rtManagedZonePolicy, zone, bodyOf(nr))
 	if err != nil {
 		return nil, err
@@ -707,10 +712,14 @@ func (p *Provider) SetManagedZoneIamPolicy(ctx context.Context, nr *model.Normal
 // TestManagedZoneIamPermissions reports the requested permissions the caller
 // holds. The emulator does not enforce IAM, so every permission is granted.
 func (p *Provider) TestManagedZoneIamPermissions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	if _, err := p.iamZone(ctx, nr); err != nil {
+	zone, err := p.iamZone(ctx, nr)
+	if err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"permissions": policy.TestPermissions(policy.Permissions(bodyOf(nr)))}), nil
+	perms := policy.TestPermissions(policy.Permissions(bodyOf(nr)))
+	resource := iamauth.PolicyResource("dns", "managedZone", iamauth.ProjectScopedName(nr.AccountID, "managedZones/"+zone), nr.AccountID, iamauth.PolicyTypeDNSZone, zone)
+	perms = iamauth.FilterTestPermissionsFor(ctx, p.resources, nr, resource, perms)
+	return provider.OK(map[string]any{"permissions": perms}), nil
 }
 
 // ─── ResourceRecordSet operations ─────────────────────────────────────────────
