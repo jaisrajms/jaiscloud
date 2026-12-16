@@ -49,6 +49,12 @@ type Service struct {
 	authEnabled bool
 }
 
+// Reset satisfies the admin resetter contract. The service holds no
+// per-resource state of its own (accounts and keys live in the shared
+// ResourceStore) and authEnabled is immutable server configuration, so Reset
+// leaves configuration intact.
+func (s *Service) Reset(context.Context) {}
+
 // SetIAMAuthEnabled enables credential-lifecycle enforcement (rejecting
 // disabled/deleted accounts and disabled signing keys) when GCP credential
 // validation or IAM enforcement is configured. With all opt-in IAM flags off
