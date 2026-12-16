@@ -3,6 +3,7 @@ package iamauth
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"jaiscloud/internal/gateway/middleware"
 	"jaiscloud/internal/model"
@@ -236,4 +237,49 @@ func (s *AuthorizationService) FailClosed(ctx context.Context, principal Princip
 		Denial:  d,
 		Error:   model.NewProviderError("PermissionDenied", msg, 403).WithStatus("PERMISSION_DENIED"),
 	}
+}
+
+// InternalDeliveryRequest describes an in-process/background delivery that must
+// be authorized as a trusted emulator service principal.
+type InternalDeliveryRequest struct {
+	ServicePrincipal string
+	Project          string
+	Service          string
+	Action           string
+	Checks           []Check
+}
+
+// AuthorizeInternalDelivery authorizes an internal/background service call
+// through the central decision point. It is a no-op when enforcement is off
+// (default-off parity). The principal is always constructed here as a trusted
+// service agent; wire requests can never supply or forge this principal.
+func (s *AuthorizationService) AuthorizeInternalDelivery(ctx context.Context, req InternalDeliveryRequest) *model.ProviderError {
+	if s == nil || !s.Mode.Enforcement {
+		return nil
+	}
+	if strings.TrimSpace(req.ServicePrincipal) == "" {
+		pe := model.NewProviderError("PermissionDenied", "internal service principal is required", 403).WithStatus("PERMISSION_DENIED")
+		s.recordDenial(&Denial{Service: req.Service, Action: req.Action, Source: "internal", Reason: "failClosed", Detail: "internal service principal is required"}, Operation{Service: req.Service, Action: req.Action}, false)
+		return pe
+	}
+	if len(req.Checks) == 0 {
+		pe := model.NewProviderError("PermissionDenied", "internal delivery has no permission checks", 403).WithStatus("PERMISSION_DENIED")
+		s.recordDenial(&Denial{Principal: ServicePrincipal(req.ServicePrincipal, req.Project), Service: req.Service, Action: req.Action, Source: "internal", Reason: "failClosed", Detail: "internal delivery has no permission checks"}, Operation{Service: req.Service, Action: req.Action}, false)
+		return pe
+	}
+	op := Operation{
+		ID:           req.Service + "." + req.Action + ":internal",
+		Service:      req.Service,
+		Action:       req.Action,
+		ResourceType: "internal",
+	}
+	for _, c := range req.Checks {
+		op.Permissions = append(op.Permissions, c.Permission)
+	}
+	principal := ServicePrincipal(req.ServicePrincipal, req.Project)
+	res := s.Authorize(ctx, principal, Resolution{Operation: op, Checks: req.Checks}, "internal")
+	if !res.Allowed && res.Error != nil {
+		return res.Error
+	}
+	return nil
 }
