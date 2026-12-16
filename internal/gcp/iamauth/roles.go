@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"jaiscloud/internal/gcp/iamauth/data"
 )
@@ -48,13 +49,22 @@ func (c *RoleCatalog) add(role string, perms []string) {
 	}
 }
 
-// DefaultRoleCatalog builds the catalog from the embedded service data.
+var (
+	defaultCatalogOnce sync.Once
+	defaultCatalog     *RoleCatalog
+)
+
+// DefaultRoleCatalog returns the process-wide validated catalog built from the
+// embedded service data. The catalog is immutable after construction.
 func DefaultRoleCatalog() *RoleCatalog {
-	c, err := NewRoleCatalog(data.All())
-	if err != nil {
-		panic(fmt.Sprintf("iamauth: invalid embedded role catalog: %v", err))
-	}
-	return c
+	defaultCatalogOnce.Do(func() {
+		c, err := NewRoleCatalog(data.All())
+		if err != nil {
+			panic(fmt.Sprintf("iamauth: invalid embedded role catalog: %v", err))
+		}
+		defaultCatalog = c
+	})
+	return defaultCatalog
 }
 
 // HasRole reports whether role is a known predefined or basic role. Unknown and
