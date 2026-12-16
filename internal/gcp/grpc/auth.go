@@ -2,11 +2,9 @@ package grpc
 
 import (
 	"context"
-	"errors"
-	"io"
+	"sync"
 
 	"jaiscloud/internal/gcp/iamauth"
-	"jaiscloud/internal/model"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -129,16 +127,20 @@ type authServerStream struct {
 	grpc.ServerStream
 	auth       *iamauth.GRPCAuthorizer
 	fullMethod string
+
+	mu         sync.Mutex
 	ctx        context.Context
 	authorized bool
 	principal  iamauth.Principal
 	resolution iamauth.Resolution
-	recvCount  int
 }
 
 func (s *authServerStream) Context() context.Context {
-	if s.ctx != nil {
-		return s.ctx
+	s.mu.Lock()
+	ctx := s.ctx
+	s.mu.Unlock()
+	if ctx != nil {
+		return ctx
 	}
 	return s.ServerStream.Context()
 }
@@ -147,7 +149,8 @@ func (s *authServerStream) RecvMsg(m any) error {
 	if err := s.ServerStream.RecvMsg(m); err != nil {
 		return err
 	}
-	s.recvCount++
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.authorized {
 		// A later StreamingPull request must not carry a conflicting or
 		// repeated subscription field.
@@ -168,12 +171,21 @@ func (s *authServerStream) RecvMsg(m any) error {
 }
 
 func (s *authServerStream) SendMsg(m any) error {
-	if !s.authorized {
+	s.mu.Lock()
+	authorized := s.authorized
+	ctx := s.ctx
+	principal := s.principal
+	resolution := s.resolution
+	s.mu.Unlock()
+	if !authorized {
 		// Never send a response on an unauthorized/empty stream.
 		return status.Error(codes.Unauthenticated, "stream was not authenticated")
 	}
-	if s.auth.Service != nil && s.auth.Mode.Enforcement && !s.resolution.Operation.NoAuth && !s.resolution.Operation.FilterPermissions {
-		result := s.auth.Service.Authorize(s.Context(), s.principal, s.resolution, "grpc")
+	if ctx == nil {
+		ctx = s.ServerStream.Context()
+	}
+	if s.auth.Service != nil && s.auth.Mode.Enforcement && !resolution.Operation.NoAuth && !resolution.Operation.FilterPermissions {
+		result := s.auth.Service.Authorize(ctx, principal, resolution, "grpc")
 		if !result.Allowed {
 			if result.Error != nil {
 				return GRPCStatus(result.Error)
@@ -186,17 +198,4 @@ func (s *authServerStream) SendMsg(m any) error {
 
 func isStreamingPullMethod(fullMethod string) bool {
 	return fullMethod == "/google.pubsub.v1.Subscriber/StreamingPull"
-}
-
-// AsGRPCStatus converts a provider error to a gRPC status using the shared
-// error mapping (exported helper used by the auth interceptor and tests).
-func AsGRPCStatus(pe *model.ProviderError) error {
-	if pe == nil {
-		return nil
-	}
-	var err error = pe
-	if errors.Is(err, io.EOF) {
-		return status.Error(codes.Unknown, pe.Message)
-	}
-	return GRPCStatus(err)
 }
