@@ -2274,7 +2274,7 @@ func protoPolicyToBody(p *iampb.Policy) map[string]any {
 		entry := map[string]any{"role": b.GetRole(), "members": members}
 		if c := b.GetCondition(); c != nil {
 			entry["condition"] = map[string]any{
-				"title": c.GetTitle(), "expression": c.GetExpression(), "description": c.GetDescription(),
+				"title": c.GetTitle(), "expression": c.GetExpression(), "description": c.GetDescription(), "location": c.GetLocation(),
 			}
 		}
 		bindings = append(bindings, entry)
@@ -2309,6 +2309,7 @@ func policyToProto(p policy.Policy) *iampb.Policy {
 			c.Title, _ = cm["title"].(string)
 			c.Expression, _ = cm["expression"].(string)
 			c.Description, _ = cm["description"].(string)
+			c.Location, _ = cm["location"].(string)
 			binding.Condition = c
 		}
 		out.Bindings = append(out.Bindings, binding)
