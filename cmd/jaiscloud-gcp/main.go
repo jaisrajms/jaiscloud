@@ -1446,6 +1446,7 @@ func startCmd() *cobra.Command {
 			adminHandler.RegisterTasksTicker(tasksEngine)
 			adminHandler.RegisterMonitoringTicker(monitoringEval)
 			adminHandler.RegisterResetter(stores.resources)
+			adminHandler.RegisterResetter(iamCredentialsCore)
 			adminHandler.RegisterResetter(containerCore)
 			adminHandler.RegisterResetter(runCore)
 			// Lifecycle hooks (POST /_jaiscloud/park|resume): the emulator
