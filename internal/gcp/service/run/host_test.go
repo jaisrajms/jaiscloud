@@ -11,13 +11,13 @@ func TestInvocationHostConfig(t *testing.T) {
 	old := DefaultInvocationHost()
 	defer ConfigureInvocationHost(old)
 
-	ConfigureInvocationHost(HostConfig{Scheme: "http", Suffix: "run.floci-gcp", Port: "4588"})
+	ConfigureInvocationHost(HostConfig{Scheme: "http", Suffix: "run.example", Port: "4588"})
 
-	want := "http://svc-" + projectToken("proj") + ".us-central1.run.floci-gcp:4588"
+	want := "http://svc-" + projectToken("proj") + ".us-central1.run.example:4588"
 	if got := InvocationURL("proj", "us-central1", "svc"); got != want {
 		t.Errorf("InvocationURL = %q, want %q", got, want)
 	}
-	if !IsInvocationHost("svc-abcdef012345.us-central1.run.floci-gcp:4588") {
+	if !IsInvocationHost("svc-abcdef012345.us-central1.run.example:4588") {
 		t.Error("configured host not detected")
 	}
 	if IsInvocationHost("svc-abcdef012345.us-central1.run.app") {

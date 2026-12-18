@@ -3,6 +3,13 @@
 # Ignore docs directory used for design/notes
 plan_docs/
 
+# Local planning/review docs kept on disk, never committed
+docs/gcp/review-briefs/
+docs/gcp/review-checklist.md
+docs/gcp/fidelity-reconciliation.md
+docs/gcp/bigquery-sql-engine.md
+docs/gcp/alloydb-review-summary.pdf
+
 # Ignore built binary not folder
 jaiscloud-aws
 !jaiscloud-aws/
@@ -110,7 +117,7 @@ __pycache__/
 .astra/
 .astraignore
 
-# Optional interop harness (localgcp/floci scratch tooling). Kept on disk,
+# Optional interop harness (scratch tooling). Kept on disk,
 # never committed — see AGENTS.md and the header of run-gcp-compat.sh.
 tools/compat/
 

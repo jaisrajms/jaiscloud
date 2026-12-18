@@ -113,7 +113,7 @@ type NormalizedRequest struct {
 	SourceAccount string
 
 	// ServicePrincipal identifies the AWS service making a cross-resource call
-	// (e.g. "sns.amazonaws.com"). Mirrors LocalStack's request_metadata propagation.
+	// (e.g. "sns.amazonaws.com"). Carries the originating request metadata.
 	ServicePrincipal string
 
 	// ResourceID constructs a cloud-specific resource identifier from an abstract

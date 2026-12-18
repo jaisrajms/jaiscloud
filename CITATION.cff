@@ -22,7 +22,6 @@ license: Apache-2.0
 keywords:
   - aws emulator
   - gcp emulator
-  - localstack alternative
   - aws mock
   - cloud emulator
   - aws testing

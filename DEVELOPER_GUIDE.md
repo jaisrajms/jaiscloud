@@ -2769,7 +2769,7 @@ These are documented once, in the user guides; this section points at them.
 
 - **Clock** — `GET` / `POST /_jaiscloud/clock` (`fixed`, `offset`, `real`), or start with
   `--deterministic --time <RFC3339> --time-mode frozen|offset --seed <n>`. Code: `internal/clock`,
-  `internal/admin/admin.go`. Provider code must take business time from `clock.Now()` (see `CLAUDE.md`).
+  `internal/admin/admin.go`. Provider code must take business time from `clock.Now()` (see `AGENTS.md`).
 - **Synchronous ticks** — `ttl-sweep`, `eb-tick`, `cw-evaluate`, `firehose/flush` (AWS) and `scheduler-tick`,
   `tasks-tick`, `monitoring-tick` (GCP) run one pass of a background engine. Code: `internal/admin/*_tick.go`,
   `ttl_sweep.go`, `cw_evaluate.go`. See [README.md](README.md#time-control-and-deterministic-tests).

@@ -3301,7 +3301,7 @@ func (p *Provider) ObjectsRewrite(ctx context.Context, nr *model.NormalizedReque
 
 // ObjectsCopy implements objects.copyTo: same copy as rewrite but returning the
 // destination storage#object directly (the GCS JSON API objects.copy action,
-// used by the Python SDK's Blob.copy_blob and the localgcp copy test).
+// used by the Python SDK's Blob.copy_blob and copy tests).
 func (p *Provider) ObjectsCopy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	final, err := p.copyObject(ctx, nr)
 	if err != nil {

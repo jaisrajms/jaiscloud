@@ -43,8 +43,8 @@ no longer matches the code.
    can state "before" and "after".
 2. The four §4 session blocks, verbatim.
 3. `make gcp-status-check Q="kms updatePrimaryCryptoKeyVersion restore" SERVICE=kms`
-   (exit 0 expected) and `docs/gcp/review-checklist.md`.
-4. Load the `gcp-phase-workflow` skill and follow `AGENTS.md` / `CLAUDE.md`.
+   (exit 0 expected).
+4. Load the `gcp-phase-workflow` skill and follow `AGENTS.md`.
 
 ## Workstreams and file ownership
 
@@ -118,7 +118,7 @@ PID (`ss -tlnp | grep ':8080'`), never `pkill -f`. Real GCP wins every
 disagreement: never add an emulator-only field, verb spelling or leniency to
 make a harness pass — record it as TEST-NON-COMPLIANT and say so in the PR.
 
-## Review (two lenses, per `docs/gcp/review-checklist.md`)
+## Review (two lenses)
 
 Dispatch two **read-only** review subagents in parallel — one as GCP architect
 (wire parity: documented path and verb, error code/reason/status, REST and gRPC

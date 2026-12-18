@@ -1011,7 +1011,7 @@ func isoPOST(t *testing.T, path, body string) []byte {
 }
 
 // isoEventually polls get until it returns want. The deadline uses the repo
-// clock helper (clock.RealNow — infrastructure wall time, per CLAUDE.md) rather
+// clock helper (clock.RealNow — infrastructure wall time, per AGENTS.md) rather
 // than time.Now, and is deliberately generous because LRO-backed services can
 // settle slowly under CI load.
 func isoEventually(t *testing.T, get func() int, want int, what string) {

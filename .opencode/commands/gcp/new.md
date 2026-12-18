@@ -52,8 +52,7 @@ Say so when a branch was created, because the series' PRs target it instead of
   do not implement an unscheduled item. Then **load the `gcp-phase-workflow` skill**
   (use the skill tool with id `gcp-phase-workflow`; if it is not registered, read
   `~/.config/opencode/skills/gcp-phase-workflow/SKILL.md` and
-  `parity-fix-workflow.md` beside it) and follow it, together with `AGENTS.md` /
-  `CLAUDE.md` (transport-neutral core owns logic, `gcperr` errors, REST + gRPC
+  `parity-fix-workflow.md` beside it) and follow it, together with `AGENTS.md` (transport-neutral core owns logic, `gcperr` errors, REST + gRPC
   parity, serialized shared hotspots, never import `internal/aws`).
 - Close out — the session is **not** finished when the PR is opened, only when its
   CI is green:

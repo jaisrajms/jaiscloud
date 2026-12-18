@@ -72,7 +72,7 @@ func AvailabilityZones(region string) []string {
 //   - If parsed is empty, return fallback (cfg.Region) or DefaultRegion.
 //   - Otherwise coerce to DefaultRegion ("us-east-1").
 //
-// This mirrors LocalStack's RegionRewriterStrategy.apply behaviour (§5.4.1).
+// This follows the region rewriter behaviour (§5.4.1).
 func NormaliseRegion(parsed, fallback string) string {
 	if parsed == "" {
 		if fallback != "" {

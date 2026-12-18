@@ -236,7 +236,7 @@ the non-Discovery `recordsPerRrset` field. The gate still fails on any high-seve
   `jobs.query`/`jobs.insert` (query
   configuration) evaluate a documented Standard SQL subset — `SELECT` plus DDL/DML — on an
   in-process pure-Go SQLite engine in both memory and `--dsn` modes
-  (`docs/gcp/bigquery-sql-engine.md`); `jobs.insert` also runs `configuration.load` jobs from
+  (documented BigQuery SQL subset); `jobs.insert` also runs `configuration.load` jobs from
   one or more `gs://` NDJSON/CSV/Parquet/Avro sources (a single-`*` wildcard URI is expanded)
   or an uploaded file (multipart/resumable media session, `load_table_from_file`), with the
   schema supplied, embedded in the file, or autodetected; `tabledata.*` reads and writes the
@@ -662,9 +662,7 @@ the non-Discovery `recordsPerRrset` field. The gate still fails on any high-seve
   runs each revision as a container on the local Docker daemon with a published loopback port. Both share the
   routing/proxy code, and neither changes the wire contract. The execution
   paths are verified end to end by `tests/persistent_mode/gcp/cloudrun/`
-  (`make test-e2e-cloudrun-k8s` on k3d and `make test-e2e-cloudrun-docker` on local Docker). The optional
-  floci-gcp Java interop smoke suite
-  (`make test-e2e-cloudrun-java`) is corroborating evidence only, not a compliance gate.
+  (`make test-e2e-cloudrun-k8s` on k3d and `make test-e2e-cloudrun-docker` on local Docker).
   Browser reachability is a suffix/port configuration, not a wire feature: with
   `JAISCLOUD_CLOUDRUN_URL_SUFFIX=run.localhost` and the authority port forwarded to the host, the
   synthesized `http://{service}-{token}.{location}.run.localhost:{port}` loads in a browser (the OS/Go

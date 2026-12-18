@@ -20,7 +20,7 @@ Follow the same protocol as `/gcp/new`:
   context, then read the session block in the plan doc.
 - Branch the item's `Branch` off the refreshed base (the base is printed above;
   `base=<branch>` / `--base <branch>` selects a series base).
-- Load the `gcp-phase-workflow` skill and follow `AGENTS.md` / `CLAUDE.md`
+- Load the `gcp-phase-workflow` skill and follow `AGENTS.md`
   (transport-neutral core, `gcperr` errors, REST + gRPC parity, serialized
   shared hotspots).
 - Close out only when CI is green: `make gcp-ci-preflight`, then open the PR

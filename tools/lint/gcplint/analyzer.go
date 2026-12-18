@@ -20,7 +20,7 @@ import (
 // -json consumers).
 var Analyzer = &analysis.Analyzer{
 	Name: "gcplint",
-	Doc:  "checks the GCP house conventions from CLAUDE.md (clock, resource formatters, store sentinels, unsafe assertions, Reset registration, cloud isolation)",
+	Doc:  "checks the GCP house conventions from AGENTS.md (clock, resource formatters, store sentinels, unsafe assertions, Reset registration, cloud isolation)",
 	Run:  run,
 }
 
@@ -110,7 +110,7 @@ func checkClock(pass *analysis.Pass, file *ast.File) {
 		switch obj.Name() {
 		case "Now", "Since", "Until":
 			report(pass, file, sel.Pos(), "clock",
-				"use clock.Now()/clock.RealNow() instead of time.%s (CLAUDE.md: never call time.Now directly)", obj.Name())
+				"use clock.Now()/clock.RealNow() instead of time.%s (AGENTS.md: never call time.Now directly)", obj.Name())
 		}
 		return true
 	})
@@ -158,7 +158,7 @@ func isWallClockCall(pass *analysis.Pass, call *ast.CallExpr) bool {
 
 // checkClockRealNow flags clock.Now() calls that drive a wall-clock wait — a
 // poll loop, a derived deadline compared inside a loop, or a wall-clock
-// primitive argument — where clock.RealNow() is required (CLAUDE.md §Time:
+// primitive argument — where clock.RealNow() is required (AGENTS.md §Time:
 // container lifecycle, keepalive/GC tickers, request latency, rate-limiter
 // refill). It is deliberately conservative (it may miss a misuse it cannot see
 // statically) and any genuine, documented exception is recorded in the
@@ -188,7 +188,7 @@ func auditClockRealNow(pass *analysis.Pass, file *ast.File, body *ast.BlockStmt)
 		}
 		seen[c.Pos()] = true
 		report(pass, file, c.Pos(), "clock-realnow",
-			"clock.Now() feeds a wall-clock wait/deadline; use clock.RealNow() for infrastructure time (CLAUDE.md: container lifecycle, keepalive/GC tickers, request latency, rate-limiter refill)")
+			"clock.Now() feeds a wall-clock wait/deadline; use clock.RealNow() for infrastructure time (AGENTS.md: container lifecycle, keepalive/GC tickers, request latency, rate-limiter refill)")
 	}
 
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -339,7 +339,7 @@ func checkResourcePrefix(pass *analysis.Pass, file *ast.File) {
 			if strings.HasPrefix(s, p) {
 				seen[lit.Pos()] = true
 				report(pass, file, lit.Pos(), "resource-prefix",
-					"build GCP resource names with internal/gcp/resource.ResourceID, not a literal %q (CLAUDE.md)", p)
+					"build GCP resource names with internal/gcp/resource.ResourceID, not a literal %q (AGENTS.md)", p)
 				return
 			}
 		}
@@ -409,7 +409,7 @@ func checkStoreSentinel(pass *analysis.Pass, file *ast.File) {
 			for _, e := range []ast.Expr{v.X, v.Y} {
 				if name, ok := storeSentinelOf(pass, e); ok {
 					report(pass, file, v.Pos(), "store-sentinel",
-						"compare store.%s with errors.Is, not %s (CLAUDE.md)", name, v.Op)
+						"compare store.%s with errors.Is, not %s (AGENTS.md)", name, v.Op)
 				}
 			}
 		case *ast.SwitchStmt:
@@ -421,7 +421,7 @@ func checkStoreSentinel(pass *analysis.Pass, file *ast.File) {
 				for _, e := range cc.List {
 					if name, ok := storeSentinelOf(pass, e); ok {
 						report(pass, file, e.Pos(), "store-sentinel",
-							"compare store.%s with errors.Is, not a switch case (CLAUDE.md)", name)
+							"compare store.%s with errors.Is, not a switch case (AGENTS.md)", name)
 					}
 				}
 			}
@@ -480,7 +480,7 @@ func checkProviderErrorCtor(pass *analysis.Pass, file *ast.File) {
 			return true
 		}
 		report(pass, file, cl.Pos(), "provider-error-ctor",
-			"build provider errors with model.NewProviderError(...) so the code/status/HTTP mapping is applied in one place (CLAUDE.md); chain .WithStatus/.WithDetails for overrides")
+			"build provider errors with model.NewProviderError(...) so the code/status/HTTP mapping is applied in one place (AGENTS.md); chain .WithStatus/.WithDetails for overrides")
 		return true
 	})
 }
@@ -518,7 +518,7 @@ func checkUnsafeAssert(pass *analysis.Pass, file *ast.File) {
 			return true
 		}
 		report(pass, file, ta.Pos(), "unsafe-assert",
-			"unchecked .(string) assertion; use the comma-ok form s, ok := x.(string) (CLAUDE.md)")
+			"unchecked .(string) assertion; use the comma-ok form s, ok := x.(string) (AGENTS.md)")
 		return true
 	})
 }
@@ -624,7 +624,7 @@ func checkResetRegistration(pass *analysis.Pass) {
 			continue
 		}
 		report(pass, file, pos, "reset-registration",
-			"mutating core %s (%s) has no Reset(context.Context) hook; every stateful core must implement Reset and be registered (CLAUDE.md)",
+			"mutating core %s (%s) has no Reset(context.Context) hook; every stateful core must implement Reset and be registered (AGENTS.md)",
 			strings.Join(names, ", "), path)
 	}
 }

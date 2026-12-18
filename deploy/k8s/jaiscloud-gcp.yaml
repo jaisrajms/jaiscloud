@@ -235,7 +235,7 @@ spec:
             # reverse-proxied to it. The jaiscloud-gcp ServiceAccount already
             # has pod/service create+delete from rbac-shared.yaml +
             # rbac-gcp.yaml. The URI suffix/port
-            # are left at the real-GCP default; the optional floci interop smoke
+            # are left at the real-GCP default; the optional interop smoke
             # run overrides them per-target (see the Makefile).
             - name: JAISCLOUD_CLOUDRUN_EXECUTOR_MODE
               value: k8s

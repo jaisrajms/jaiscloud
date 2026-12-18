@@ -87,7 +87,7 @@ entries:
     note: "resolved: project-level IAM shipped in #151"
 
   # #151 also shipped Service Usage v1 (Enable/Disable/BatchEnable/Get/List). The
-  # floci/terraform findings still list Service Usage as missing; the bundled
+  # compatibility/terraform findings still list Service Usage as missing; the bundled
   # "Cloud Run/Tasks/Scheduler/Service Usage" row is intentionally NOT matched
   # (those other services are still absent).
   - match: "service-usage-not-implemented"
@@ -226,20 +226,20 @@ entries:
 
   # #291 implemented Cloud Scheduler v1 (SCH1) and explicitly documented the
   # remaining unimplemented services — Cloud Tasks, Firebase Auth, GKE — as out
-  # of scope (SCH2). The floci compat report is HISTORICAL/superseded: the local
+  # of scope (SCH2). The compatibility report is HISTORICAL/superseded: the local
   # scratch copy now carries `<!-- gcpstatus: superseded -->` so its prose findings
   # contribute no live backlog, but these evidence-gated entries stay as the durable
   # closure for copies where the marker is absent. Cloud Tasks v2 landed in #292
   # (CT1/CT2) + #293 (CT3).
-  - source: "gcp-floci-compat-results"
+  - source: "compat-results"
     match: "implement-or-explicitly-document-the-rem"
     pr: 291
     note: "resolved: Cloud Scheduler v1 shipped in #291 (SCH1); Cloud Tasks v2 fully implemented — control plane in #292 (CT1/CT2), dispatch engine with rate limits + retries in #293 (CT3); Firebase Auth/GKE documented out of scope in #291 (SCH2)"
-  - source: "gcp-floci-compat-results"
+  - source: "compat-results"
     match: "scheduler-4-cloud-scheduler-not-implemen"
     pr: 291
     note: "resolved: Cloud Scheduler v1 shipped in #291 (SCH1)"
-  - source: "gcp-floci-compat-results"
+  - source: "compat-results"
     match: "not-implemented-cloud-tasks-cloud-schedu"
     pr: 291
     note: "resolved: Cloud Scheduler v1 shipped in #291 (SCH1); Cloud Tasks v2 fully implemented — control plane in #292 (CT1/CT2), dispatch engine with rate limits + retries in #293 (CT3)"

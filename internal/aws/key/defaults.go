@@ -105,7 +105,7 @@ func (p *KeyProvider) ensureManagedAliasForRequest(ctx context.Context, accountI
 }
 
 // ensureManagedKeysForRequest materializes the AWS-managed keys for the scope
-// that is about to be read. It is the lazy per-region entry point floci uses.
+// that is about to be read. It is the lazy per-region entry point.
 func (p *KeyProvider) ensureManagedKeysForRequest(ctx context.Context, accountID, region string) {
 	if accountID == "" || region == "" {
 		return

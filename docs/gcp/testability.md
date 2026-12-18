@@ -330,7 +330,7 @@ evidence for any of them.
 
 ### Clock correctness — business vs infrastructure time (TD15)
 
-`CLAUDE.md` §Time splits the two clocks: `clock.Now()` is the controllable
+`AGENTS.md` §Time splits the two clocks: `clock.Now()` is the controllable
 **business** clock (frozen/offset by `POST /_jaiscloud/clock`), and
 `clock.RealNow()` is the **infrastructure** wall clock — container lifecycle,
 keepalive/GC tickers, request latency, TLS/token windows, rate-limiter refill.

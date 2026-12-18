@@ -18,7 +18,7 @@ const (
 
 // TwelveDigit is the strict-anchored 12-digit account-ID validator.
 // Exported so the bundle package can reuse it without a shared package import.
-// We deviate from LocalStack's unanchored \d{12} intentionally — see §5.4.
+// We intentionally require an anchored \d{12} — see §5.4.
 var TwelveDigit = regexp.MustCompile(`^\d{12}$`)
 
 // Source describes how the identity was derived.
@@ -191,7 +191,7 @@ func (p Parsed) ResolveRegion(fallback string) string {
 // the resolved identity. It never errors — any unparseable or missing credential
 // falls back to (DefaultAccountID, Source=SourceDefault).
 //
-// Resolution order (mirrors LocalStack auth.py:39-55):
+// Resolution order:
 //  1. Authorization: AWS4-HMAC-SHA256 Credential=<key>/…  → SigV4Header
 //  2. ?X-Amz-Credential=<key>%2F…                         → SigV4Query
 //  3. Authorization: AWS <accessKey>:<sig>                 → SigV2Header
@@ -280,9 +280,8 @@ func FromRequest(r *http.Request) Parsed {
 }
 
 // AccountFromAccessKey resolves an access-key string to a 12-digit account ID.
-// Reference: localstack-core/localstack/aws/accounts.py:60-81.
 //
-//  1. ^\d{12}$ literal numeric key → the key IS the account (LocalStack pattern).
+//  1. ^\d{12}$ literal numeric key → the key IS the account.
 //  2. "ASIA", "LSIA", or "LKIA" prefix + length ≥ 20 → base32-decode embedded account.
 //     JaisCloud issues ASIA-prefixed keys (AWS-compatible) with an embedded account ID.
 //  3. "AKIA" prefix + JAISCLOUD_PARITY_AWS_ACCESS_KEY_ID=true → same decode.

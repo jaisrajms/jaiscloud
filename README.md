@@ -9,7 +9,7 @@
 
 **JaisCloud — free, open-source cloud emulators for developers and CI. One self-contained binary per cloud. Runs anywhere: laptop, CI, or Kubernetes.**
 
-JaisCloud emulates real cloud APIs so you can test cloud applications locally without touching real cloud infrastructure. It implements the exact wire protocols — no SDK shims, no proxy rewrites — so your existing code works against JaisCloud unmodified. AWS is the reference implementation, an open-source LocalStack alternative with zero runtime dependencies; GCP ships from `v0.1.1` (REST and gRPC, official Google clients); Azure is in the pipeline.
+JaisCloud emulates real cloud APIs so you can test cloud applications locally without touching real cloud infrastructure. It implements the exact wire protocols — no SDK shims, no proxy rewrites — so your existing code works against JaisCloud unmodified. AWS is the reference implementation, an open-source AWS emulator with zero runtime dependencies; GCP ships from `v0.1.1` (REST and gRPC, official Google clients); Azure is in the pipeline.
 
 **One binary per cloud.** Each binary is fully self-contained. There is no `--cloud` flag. This page covers the AWS binary — the GCP binary has its own guide, [README-GCP.md](README-GCP.md).
 

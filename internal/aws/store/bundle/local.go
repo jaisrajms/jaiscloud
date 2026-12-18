@@ -1,6 +1,6 @@
 // Package bundle provides generic per-scope store wrappers for multi-account
-// isolation. Three concrete types mirror LocalStack's LocalAttribute,
-// CrossRegionAttribute, and CrossAccountAttribute semantics.
+// isolation. Three concrete types mirror local, cross-region, and cross-account
+// attribute semantics.
 package bundle
 
 import (
@@ -18,7 +18,7 @@ import (
 type Resetter = snapshottypes.Resetter
 
 // twelveDigit is the strict-anchored 12-digit account-ID validator.
-// We intentionally deviate from LocalStack's unanchored \d{12} to avoid
+// We intentionally require an anchored \d{12} to avoid
 // the foot-gun where a 13-char key yields a 13-char "account" string.
 var twelveDigit = regexp.MustCompile(`^\d{12}$`)
 

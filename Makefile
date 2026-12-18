@@ -88,15 +88,15 @@ GCP_SAMPLES_MODULES  := pubsub:spring-cloud-gcp-pubsub-sample \
                         firestore:spring-cloud-gcp-data-firestore-sample \
                         datastore:spring-cloud-gcp-data-datastore-basic-sample
 
-# Optional floci-gcp interoperability smoke suite (scratch checkout; runs its
+# Optional Java interoperability smoke suite (scratch checkout; runs its
 # suite against the deployed k3d emulator through the in-cluster portmux). This
 # is corroborating evidence, not a compliance gate — real GCP (Discovery +
-# official SDKs) is the authority (see CLAUDE.md). CloudRunTest asserts the
-# synthesized authority is ".<location>.run.floci-gcp:4588" when execution is
+# official SDKs) is the authority (see AGENTS.md). CloudRunTest asserts the
+# synthesized authority is ".<location>.run.example:4588" when execution is
 # enabled, so the Java target overrides the emulator's URL suffix and port to
 # those values for the duration of the run.
-FLOCI_COMPAT_DIR     ?= $(HOME)/code/floci-gcp/compatibility-tests
-CLOUDRUN_URL_SUFFIX  ?= run.floci-gcp
+COMPAT_DIR           ?= $(HOME)/code/compat-tests
+CLOUDRUN_URL_SUFFIX  ?= run.example
 CLOUDRUN_URL_PORT    ?= 4588
 # SPK4 browser reachability: a browser cannot set a Host header, so the demo
 # synthesizes the invocation authority under a *.localhost suffix (the OS/Go
@@ -113,7 +113,7 @@ CLOUDRUN_BROWSER_LAN_PORT ?= 8080
 # SPK7 recording take length (seconds); scripts/demo-record.sh also verifies the
 # result with ffprobe.
 DEMO_RECORD_DURATION ?= 20
-# Bound the full floci Java suite so a hung test cannot wedge the target.
+# Bound the full Java suite so a hung test cannot wedge the target.
 CLOUDRUN_JAVA_TIMEOUT ?= 2400
 
 # ─── K8s configuration ────────────────────────────────────────────────────────
@@ -2827,8 +2827,8 @@ test-lifecycle-k8s: ## Park/resume/switch gate — seeds an S3 and a GCS object,
 	  NS_AWS=$(K8S_NAMESPACE_AWS) NS_GCP=$(K8S_NAMESPACE_GCP) NS_DATA=$(K8S_NAMESPACE_DATA) \
 	  scripts/lifecycle-gate.sh
 
-test-e2e-cloudrun-java: _check-gcp-samples-prereq _refresh-gcp-image ## OPTIONAL floci-gcp Java interop smoke (not a compliance gate) against the k3d emulator with Cloud Run k8s execution, through the in-cluster portmux (asserts CloudRunTest 7/7; JAVA_HOME/mvn on PATH — see AGENTS.md)
-	@test -d $(FLOCI_COMPAT_DIR)/sdk-test-java || (echo "ERROR: $(FLOCI_COMPAT_DIR)/sdk-test-java not found — set FLOCI_COMPAT_DIR"; exit 1)
+test-e2e-cloudrun-java: _check-gcp-samples-prereq _refresh-gcp-image ## OPTIONAL Java interop smoke (not a compliance gate) against the k3d emulator with Cloud Run k8s execution, through the in-cluster portmux (asserts CloudRunTest 7/7; JAVA_HOME/mvn on PATH — see AGENTS.md)
+	@test -d $(COMPAT_DIR)/sdk-test-java || (echo "ERROR: $(COMPAT_DIR)/sdk-test-java not found — set COMPAT_DIR"; exit 1)
 	@command -v mvn >/dev/null 2>&1 || (echo "ERROR: mvn not on PATH — export JAVA_HOME and /tmp/opencode/toolchain/maven/bin (see AGENTS.md)"; exit 1)
 	@kubectl -n $(K8S_NAMESPACE_GCP) set env deployment/jaiscloud-gcp \
 	  JAISCLOUD_CLOUDRUN_EXECUTOR_MODE=k8s \
@@ -2842,21 +2842,21 @@ test-e2e-cloudrun-java: _check-gcp-samples-prereq _refresh-gcp-image ## OPTIONAL
 	  n=0; until curl -sf http://127.0.0.1:$(CLOUDRUN_URL_PORT)/_jaiscloud/health >/dev/null 2>&1; do \
 	    n=$$((n+1)); if [ $$n -ge 60 ]; then echo "ERROR: portmux not healthy on :$(CLOUDRUN_URL_PORT)"; cat /tmp/cloudrun-portmux.log; exit 1; fi; sleep 1; \
 	  done; \
-	  cd $(FLOCI_COMPAT_DIR)/sdk-test-java; \
-	  FLOCI_GCP_ENDPOINT="http://127.0.0.1:$(CLOUDRUN_URL_PORT)" \
-	  FLOCI_GCP_HOST="127.0.0.1:$(CLOUDRUN_URL_PORT)" \
-	  FLOCI_GCP_PROJECT="test-project" \
+	  cd $(COMPAT_DIR)/sdk-test-java; \
+	  INTEROP_GCP_ENDPOINT="http://127.0.0.1:$(CLOUDRUN_URL_PORT)" \
+	  INTEROP_GCP_HOST="127.0.0.1:$(CLOUDRUN_URL_PORT)" \
+	  INTEROP_GCP_PROJECT="test-project" \
 	  GOOGLE_CLOUD_PROJECT="test-project" \
-	  GOOGLE_OAUTH_ACCESS_TOKEN="fake-token-floci-gcp" \
+	  GOOGLE_OAUTH_ACCESS_TOKEN="fake-token-interop" \
 	  PUBSUB_EMULATOR_HOST="127.0.0.1:$(CLOUDRUN_URL_PORT)" \
 	  FIRESTORE_EMULATOR_HOST="127.0.0.1:$(CLOUDRUN_URL_PORT)" \
 	  DATASTORE_EMULATOR_HOST="127.0.0.1:$(CLOUDRUN_URL_PORT)" \
 	  SECRET_MANAGER_EMULATOR_HOST="127.0.0.1:$(CLOUDRUN_URL_PORT)" \
 	  STORAGE_EMULATOR_HOST="http://127.0.0.1:$(CLOUDRUN_URL_PORT)" \
 	  STORAGE_EMULATOR_HOST_GRPC="127.0.0.1:$(CLOUDRUN_URL_PORT)" \
-	  FLOCI_GCP_CLOUDRUN_EXECUTION_ENABLED=true \
+	  INTEROP_GCP_CLOUDRUN_EXECUTION_ENABLED=true \
 	  timeout $(CLOUDRUN_JAVA_TIMEOUT) mvn test -q || true; \
-	  res=$$(sed -n 's/.*tests="\([0-9]*\)" errors="\([0-9]*\)" skipped="\([0-9]*\)" failures="\([0-9]*\)".*/\1 \2 \3 \4/p' target/surefire-reports/TEST-io.floci.gcp.test.CloudRunTest.xml | head -1); \
+	  res=$$(sed -n 's/.*tests="\([0-9]*\)" errors="\([0-9]*\)" skipped="\([0-9]*\)" failures="\([0-9]*\)".*/\1 \2 \3 \4/p' target/surefire-reports/TEST-*CloudRunTest.xml | head -1); \
 	  echo "CloudRunTest surefire (tests errors skipped failures): $$res"; \
 	  case "$$res" in \
 	    "7 0 0 0") echo "CloudRunTest 7/7 with execution enabled";; \

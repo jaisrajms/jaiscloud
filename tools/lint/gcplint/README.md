@@ -1,7 +1,7 @@
 # gcplint
 
 `gcplint` is a static analyzer that enforces the GCP house conventions from
-`CLAUDE.md` over the GCP tree. It is the GCP analogue of
+`AGENTS.md` over the GCP tree. It is the GCP analogue of
 `scripts/check_no_hardcoded_arn.sh` (AWS hardcoded ARNs) and
 `tools/lint/paginationcheck` (pagination heuristic), and runs as part of
 `make lint` (and the `test-gcp-unit` CI job).

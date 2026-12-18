@@ -15,7 +15,7 @@ import (
 // for time-freeze support, AND it normalises to UTC for AWS wire compatibility.
 //
 // Rule: never call time.Now() directly in provider, store, or worker code.
-// Use clock.Now() instead. See CLAUDE.md §Key conventions for the full policy.
+// Use clock.Now() instead. See AGENTS.md §Time for the full policy.
 type Clock interface {
 	Now() time.Time
 }

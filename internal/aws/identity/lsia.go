@@ -13,10 +13,10 @@ const (
 	// Using "ASIA" matches the real AWS prefix for temporary/assumed-role credentials,
 	// which is required for SDK compatibility and test assertions.
 	LSIAPrefix = "ASIA"
-	// LKIAPrefix is the alternative LocalStack-compatible prefix.
+	// LKIAPrefix is the alternative compatible prefix.
 	LKIAPrefix = "LKIA"
 
-	// accountOffset matches LocalStack's ACCOUNT_OFFSET:
+	// accountOffset is the account encoding offset:
 	// int.from_bytes(b32decode(b"QAAAAAAA"), "big") = 549755813888
 	accountOffset  = uint64(549755813888)
 	lsiaTotalLen   = 20
@@ -24,24 +24,24 @@ const (
 )
 
 // alphabet is the RFC 4648 standard base32 alphabet.
-// Must match LocalStack exactly for cross-emulator parity.
+// Alphabet shared by the encoding and decoding paths.
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 // stdBase32NoPad is the standard (non-padded-aware) base32 codec.
 // We use StdEncoding; 5 bytes → exactly 8 chars with a trailing "=" that we trim.
 var stdBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-// parityEnabled mirrors LocalStack's PARITY_AWS_ACCESS_KEY_ID flag.
+// parityEnabled is the JAISCLOUD_PARITY_AWS_ACCESS_KEY_ID switch.
 // When true, AKIA/ASIA prefixed keys are also decoded with the LSIA scheme.
 func parityEnabled() bool {
 	return strings.ToLower(os.Getenv("JAISCLOUD_PARITY_AWS_ACCESS_KEY_ID")) == "true"
 }
 
 // EncodeLSIA produces a 20-char LSIA-prefixed access key that embeds a
-// 12-digit account ID in a LocalStack-compatible encoding (§9.1.2).
+// 12-digit account ID in the compatible encoding (§9.1.2).
 //
-// The produced key round-trips through DecodeLSIA and through LocalStack's
-// extract_account_id_from_access_key_id — this is a hard parity requirement.
+// The produced key round-trips through DecodeLSIA — this is a hard parity
+// requirement.
 func EncodeLSIA(account string) (string, error) {
 	if !TwelveDigit.MatchString(account) {
 		return "", fmt.Errorf("invalid account id %q: must be exactly 12 digits", account)
@@ -73,8 +73,8 @@ func EncodeLSIA(account string) (string, error) {
 	accountPart := stdBase32.EncodeToString(five[:]) // 8 uppercase chars
 
 	// Pick a deterministic parity char within the appropriate alphabet half.
-	// LocalStack picks randomly within the half; we pick index 0 or 16 for
-	// reproducibility in tests. The only constraint is index ≥ 16 ↔ parity=1.
+	// We pick index 0 or 16 deterministically for reproducibility in tests.
+	// The only constraint is index ≥ 16 ↔ parity=1.
 	var parityChar byte
 	if parity == 1 {
 		parityChar = alphabet[16] // 'Q'
@@ -107,7 +107,6 @@ func EncodeLSIA(account string) (string, error) {
 
 // DecodeLSIA extracts the 12-digit account ID from an LSIA-/LKIA-/ASIA-/AKIA-
 // prefixed 20-char access key. Returns ("", false) for any malformed input.
-// Reference: localstack-core/localstack/aws/accounts.py:21-57.
 func DecodeLSIA(accessKey string) (string, bool) {
 	if len(accessKey) < lsiaTotalLen {
 		return "", false

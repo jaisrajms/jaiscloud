@@ -1,6 +1,6 @@
 # AWS managed policy catalog.
 #
-# Floci resolves arn:aws:iam::aws:policy/* ARNs against this list, so an ARN absent here
+# ARNs are resolved against this list, so an ARN absent here
 # returns NoSuchEntity exactly as it does on real AWS. Seeding the real catalog is what
 # keeps that check faithful in both directions: policies AWS publishes attach cleanly, and
 # typos are still rejected.
