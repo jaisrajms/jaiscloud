@@ -1,12 +1,12 @@
 {
   "version": 1,
   "summary": {
-    "total": 1280,
+    "total": 1303,
     "by_state": {
       "ga": 1051,
-      "limited": 163,
+      "limited": 185,
       "preview": 14,
-      "unsupported": 52
+      "unsupported": 53
     },
     "by_transport": {
       "grpc": {
@@ -16,12 +16,16 @@
       },
       "rest": {
         "ga": 601,
-        "limited": 140,
+        "limited": 162,
         "preview": 14,
-        "unsupported": 24
+        "unsupported": 25
       }
     },
     "by_service": {
+      "alloydb": {
+        "limited": 22,
+        "unsupported": 1
+      },
       "bigquery": {
         "ga": 1,
         "limited": 36,
@@ -140,11 +144,11 @@
     "evidence": {
       "verified": {
         "grpc": 455,
-        "rest": 717
+        "rest": 738
       },
       "unverified": {
         "grpc": 46,
-        "rest": 62
+        "rest": 64
       }
     },
     "grpc_only_services": [
@@ -153,6 +157,27 @@
     ]
   },
   "coverage": [
+    {
+      "service": "alloydb",
+      "transport": "rest",
+      "source": "discovery",
+      "source_ref": "alloydb.v1",
+      "published": 40,
+      "served": 40,
+      "graded": 22,
+      "ungraded": 18,
+      "unimplemented": 16,
+      "note": "18 served method(s) have no graded cell; 16 of them are served only by a documented UNIMPLEMENTED stub (served/unsupported, never absent)"
+    },
+    {
+      "service": "alloydb",
+      "transport": "grpc",
+      "source": "unavailable",
+      "published": 0,
+      "served": 0,
+      "graded": 0,
+      "note": "no gRPC service is registered for this service, so its published RPC surface cannot be derived; its surface is REST-only in the matrix"
+    },
     {
       "service": "bigquery",
       "transport": "rest",
@@ -1478,6 +1503,336 @@
     }
   ],
   "cells": [
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.CreateCluster",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.create",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.create",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 15 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.CreateInstance",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.instances.create",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.instances.create",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 5 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.CreateUser",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.users.create",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.users.create",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 5 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.DeleteCluster",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.delete",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.delete",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.DeleteInstance",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.instances.delete",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.instances.delete",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.DeleteOperation",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.operations.delete",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.operations.delete",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 1 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.DeleteUser",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.users.delete",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.users.delete",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.GetBackup",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.backups.get",
+      "verified": false,
+      "evidence": [
+        "discovery=alloydb.projects.locations.backups.get",
+        "postgres=yes",
+        "verified=false (rest, no validated transcript response)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.GetCluster",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.get",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.get",
+        "postgres=yes",
+        "verified=true (rest, 3 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.GetInstance",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.instances.get",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.instances.get",
+        "postgres=yes",
+        "verified=true (rest, 3 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.GetLocation",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.get",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.get",
+        "postgres=yes",
+        "verified=true (rest, 1 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.GetOperation",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.operations.get",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.operations.get",
+        "postgres=yes",
+        "verified=true (rest, 1 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.GetUser",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.users.get",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.users.get",
+        "postgres=yes",
+        "verified=true (rest, 3 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.ListBackups",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.backups.list",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.backups.list",
+        "postgres=yes",
+        "verified=true (rest, 3 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.ListClusters",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.list",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.list",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.ListInstances",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.instances.list",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.instances.list",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.ListLocations",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.list",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.list",
+        "postgres=yes",
+        "verified=true (rest, 1 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.ListOperations",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.operations.list",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.operations.list",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.ListUsers",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.users.list",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.users.list",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.Unimplemented",
+      "transport": "rest",
+      "state": "unsupported",
+      "reason": "explicit Unimplemented stub",
+      "verified": false,
+      "evidence": [
+        "postgres=yes",
+        "verified=false (rest, no Discovery method)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.UpdateCluster",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.patch",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.patch",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.UpdateInstance",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.instances.patch",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.instances.patch",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
+    {
+      "service": "alloydb",
+      "operation": "AlloyDB.UpdateUser",
+      "transport": "rest",
+      "state": "limited",
+      "reason": "metadata-only, no SQL engine",
+      "discovery": "alloydb.projects.locations.clusters.users.patch",
+      "verified": true,
+      "evidence": [
+        "discovery=alloydb.projects.locations.clusters.users.patch",
+        "mutating",
+        "postgres=yes",
+        "verified=true (rest, 2 transcript entries)"
+      ]
+    },
     {
       "service": "bigquery",
       "operation": "BigQuery.BatchDeleteRowAccessPolicies",

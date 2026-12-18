@@ -56,6 +56,7 @@ services:
   # served but graded `limited` end to end: the whole service has no ga cell.
   clouddns:        { matrix_state: limited }
   cloudsql:        { matrix_state: limited }
+  alloydb:         { matrix_state: limited }
   compute:         { matrix_state: limited }
   memorystore:     { matrix_state: limited }
 
@@ -184,6 +185,12 @@ rules:
   - match: google_sql_ssl_cert
     service: cloudsql
     state: limited
+
+  # ── AlloyDB ────────────────────────────────────────────────────────────────
+  - match: google_alloydb_*
+    service: alloydb
+    state: limited
+    reason: "metadata-only, no SQL engine"
 
   # ── BigQuery ───────────────────────────────────────────────────────────────
   - match: google_bigquery_dataset
@@ -672,7 +679,6 @@ rules:
 # classified here, never emulated to make a module plan pass.
 out_of_scope:
   - { match: google_access_context_manager_*, reason: "Access Context Manager (VPC Service Controls) is not an emulated service." }
-  - { match: google_alloydb_*, reason: "AlloyDB is not an emulated service." }
   - { match: google_apigee_*, reason: "Apigee is not an emulated service." }
   - { match: google_app_engine_*, reason: "App Engine is not an emulated service." }
   - { match: google_apphub_*, reason: "App Hub is not an emulated service." }

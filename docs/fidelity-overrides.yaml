@@ -18,6 +18,9 @@ defaults:
   cloudsql:
     state: limited
     reason: "metadata-only over ResourceStore (no control plane)"
+  alloydb:
+    state: limited
+    reason: "metadata-only, no SQL engine"
   compute:
     state: limited
     reason: "metadata-only over ResourceStore (no control plane)"
@@ -154,6 +157,10 @@ operations:
 
   - service: cloudsql
     operation: CloudSQL.Unimplemented
+    state: unsupported
+    reason: "explicit Unimplemented stub"
+  - service: alloydb
+    operation: AlloyDB.Unimplemented
     state: unsupported
     reason: "explicit Unimplemented stub"
   - service: compute

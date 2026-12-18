@@ -41,6 +41,7 @@ func defaultAdapters(env *AdapterEnv) []Adapter {
 		newContainerAdapter(),
 		newComputeAdapter(),
 		newCloudSQLAdapter(),
+		newAlloyDBAdapter(),
 		newMemorystoreAdapter(),
 		newFirestoreAdapter(),
 		newDatastoreAdapter(),

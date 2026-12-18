@@ -27,6 +27,8 @@ package workflows
 import (
 	"context"
 
+	"jaiscloud/internal/gcp/operationfilter"
+	"jaiscloud/internal/gcp/paging"
 	core "jaiscloud/internal/gcp/service/workflows"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -45,6 +47,16 @@ type Provider struct {
 	// Kafka operation poll 404s. Empty (the default) leaves the surface
 	// unchanged; main wires them only in the opt-in async LRO mode.
 	operationResolvers []OperationResolver
+	// externalLister contributes another service's operations to the shared
+	// locations/{location}/operations list (AlloyDB, whose operations use the
+	// same google.longrunning shape and whose list path is host-ambiguous).
+	externalLister []ExternalOperationLister
+}
+
+// ExternalOperationLister returns another service's location-scoped operations
+// in the google.longrunning.Operation JSON shape for the shared list surface.
+type ExternalOperationLister interface {
+	ListExternalOperations(ctx context.Context, project, location string) ([]any, error)
 }
 
 // OperationResolver resolves a location-scoped operation name owned by another
@@ -68,6 +80,11 @@ func NewProvider(c *core.Service, defaultProj string) *Provider {
 // contract is left byte-for-byte unchanged.
 func (p *Provider) SetOperationResolvers(rs ...OperationResolver) {
 	p.operationResolvers = rs
+}
+
+// SetExternalOperationListers wires shared-operation-list contributors.
+func (p *Provider) SetExternalOperationListers(ls ...ExternalOperationLister) {
+	p.externalLister = ls
 }
 
 // Routes maps "Workflow.<Action>" keys to their handlers.
@@ -244,24 +261,101 @@ func (p *Provider) ListOperations(ctx context.Context, nr *model.NormalizedReque
 	if boolParam(nr, "returnPartialSuccess") {
 		return nil, model.NewProviderError("Unimplemented", "ListOperations returnPartialSuccess is not supported", 501)
 	}
-	pageSize, err := pageSizeParam(nr)
+	pageSize, err := paging.PageSize(nr.Params)
 	if err != nil {
 		return nil, err
 	}
-	page, next, err := p.core.ListOperations(ctx, project, location,
-		pageSize, strParam(nr, "pageToken"), strParam(nr, "filter"))
+	filter, err := operationfilter.Compile(strParam(nr, "filter"),
+		"verb", "target", "state",
+		"metadata.verb", "metadata.target", "metadata.state",
+		"createTime", "endTime", "metadata.createTime", "metadata.endTime",
+	)
+	if err != nil {
+		return nil, model.NewProviderError("InvalidArgument", "workflows ListOperations filter: "+err.Error(), 400)
+	}
+	// Fetch every matching Workflows operation first, then merge the external
+	// service's operations and apply filter + paging over the combined set so
+	// the shared location operations list has one consistent contract.
+	const allOps = 1_000_000
+	page, _, err := p.core.ListOperations(ctx, project, location, allOps, "", strParam(nr, "filter"))
 	if err != nil {
 		return nil, err
 	}
-	items := make([]any, 0, len(page))
+	type listedOp struct {
+		name string
+		body map[string]any
+	}
+	combined := make([]listedOp, 0, len(page))
 	for _, op := range page {
-		items = append(items, core.OperationJSON(op, project))
+		body := core.OperationJSON(op, project)
+		name, _ := body["name"].(string)
+		combined = append(combined, listedOp{name: name, body: body})
+	}
+	for _, l := range p.externalLister {
+		more, lerr := l.ListExternalOperations(ctx, project, location)
+		if lerr != nil {
+			return nil, lerr
+		}
+		for _, raw := range more {
+			body, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if !filter.Match(externalOperationRecord(body)) {
+				continue
+			}
+			name, _ := body["name"].(string)
+			combined = append(combined, listedOp{name: name, body: body})
+		}
+	}
+	params := map[string]any{"pageSize": pageSize}
+	if tok := strParam(nr, "pageToken"); tok != "" {
+		params["pageToken"] = tok
+	}
+	pageItems, next, err := paging.Page(combined, func(o listedOp) string { return o.name }, params)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]any, 0, len(pageItems))
+	for _, o := range pageItems {
+		items = append(items, o.body)
 	}
 	out := map[string]any{"operations": items}
 	if next != "" {
 		out["nextPageToken"] = next
 	}
 	return provider.OK(out), nil
+}
+
+// externalOperationRecord renders another service's google.longrunning.Operation
+// JSON into the shared operations-filter view.
+func externalOperationRecord(op map[string]any) operationfilter.Record {
+	name, _ := op["name"].(string)
+	done, _ := op["done"].(bool)
+	state := "RUNNING"
+	if done {
+		state = "DONE"
+	}
+	meta, _ := op["metadata"].(map[string]any)
+	verb, _ := meta["verb"].(string)
+	target, _ := meta["target"].(string)
+	createTime, _ := meta["createTime"].(string)
+	endTime, _ := meta["endTime"].(string)
+	fields := map[string]string{
+		"verb":                verb,
+		"target":              target,
+		"state":               state,
+		"metadata.verb":       verb,
+		"metadata.target":     target,
+		"metadata.state":      state,
+		"createtime":          createTime,
+		"metadata.createtime": createTime,
+	}
+	if endTime != "" {
+		fields["endtime"] = endTime
+		fields["metadata.endtime"] = endTime
+	}
+	return operationfilter.Record{Name: name, Done: done, Fields: fields}
 }
 
 func (p *Provider) GetOperation(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {

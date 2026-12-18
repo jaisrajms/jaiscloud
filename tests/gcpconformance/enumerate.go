@@ -12,6 +12,7 @@ import (
 
 	"jaiscloud/internal/provider"
 
+	alloydbprovider "jaiscloud/internal/gcp/provider/alloydb"
 	bigqueryprovider "jaiscloud/internal/gcp/provider/bigquery"
 	clouddnsprovider "jaiscloud/internal/gcp/provider/clouddns"
 	cloudsqlprovider "jaiscloud/internal/gcp/provider/cloudsql"
@@ -79,6 +80,7 @@ var providerPrefixes = map[string]string{
 	"Memorystore":       "memorystore",
 	"CloudBilling":      "cloudbilling",
 	"CloudSQL":          "cloudsql",
+	"AlloyDB":           "alloydb",
 	"Compute":           "compute",
 	"ServiceUsage":      "serviceusage",
 	"Scheduler":         "scheduler",
@@ -114,6 +116,7 @@ func providers() []provider.Provider {
 		&clouddnsprovider.Provider{},
 		&memorystoreprovider.Provider{},
 		&cloudsqlprovider.Provider{},
+		&alloydbprovider.Provider{},
 		&computeprovider.Provider{},
 		&restserviceusage.Provider{},
 		&restscheduler.Provider{},

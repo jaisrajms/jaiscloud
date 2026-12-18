@@ -85,6 +85,7 @@ locals {
   # Offline defaults for a bare `terraform plan`: the same values
   # terraform-endpoints.yaml generates, derived from var.endpoint.
   endpoint_defaults = {
+    alloydb_custom_endpoint                 = "${var.endpoint}/v1/"
     big_query_custom_endpoint               = "${var.endpoint}/bigquery/v2/"
     cloud_billing_custom_endpoint           = "${var.endpoint}/v1/"
     dns_custom_endpoint                     = "${var.endpoint}/dns/v1/"
@@ -124,6 +125,7 @@ provider "google" {
 
   user_project_override = false
 
+  alloydb_custom_endpoint       = local.endpoints["alloydb_custom_endpoint"]
   big_query_custom_endpoint     = local.endpoints["big_query_custom_endpoint"]
   cloud_billing_custom_endpoint = local.endpoints["cloud_billing_custom_endpoint"]
   dns_custom_endpoint           = local.endpoints["dns_custom_endpoint"]

@@ -47,6 +47,7 @@ import (
 	"jaiscloud/internal/gcp/lro"
 	"jaiscloud/internal/gcp/pluginchain"
 	"jaiscloud/internal/gcp/policy"
+	alloydbprovider "jaiscloud/internal/gcp/provider/alloydb"
 	bigqueryprovider "jaiscloud/internal/gcp/provider/bigquery"
 	clouddnsprovider "jaiscloud/internal/gcp/provider/clouddns"
 	cloudsqlprovider "jaiscloud/internal/gcp/provider/cloudsql"
@@ -768,6 +769,10 @@ func startCmd() *cobra.Command {
 				clusters, _, err := managedKafkaCore.ListClusters(ctx, project, location, 0, "")
 				return err == nil && len(clusters) > 0
 			})
+			cloudAdapter.SetManagedKafkaClusterItemProbe(func(ctx context.Context, project, location, cluster string) bool {
+				_, err := managedKafkaCore.GetCluster(ctx, project, location, cluster)
+				return err == nil
+			})
 
 			icebergP := icebergprovider.New(stores.iceberg)
 
@@ -831,6 +836,27 @@ func startCmd() *cobra.Command {
 
 			// Cloud SQL Admin is metadata-only over the shared ResourceStore.
 			cloudsqlP := cloudsqlprovider.New(stores.resources)
+
+			// AlloyDB Admin is metadata-only over the shared ResourceStore. Its
+			// encryptionConfig.kmsKeyName resolves against the running KMS store
+			// (same as Dataproc/Cloud Run); its shared /v1/ paths are probed so
+			// GetAlloyDB clusters/backups/operations route correctly on the bare
+			// origin as well as under the alloydb.* host token.
+			alloydbP := alloydbprovider.New(stores.resources,
+				alloydbprovider.WithKMSStore(stores.keys),
+				alloydbprovider.WithLROMode(lroMode))
+			cloudAdapter.SetAlloyDBProbes(
+				func(ctx context.Context, project, location string) bool {
+					return alloydbP.HasClusters(ctx, project, location)
+				},
+				func(ctx context.Context, project, location, cluster string) bool {
+					return alloydbP.HasCluster(ctx, project, location, cluster)
+				},
+				func(ctx context.Context, project, location, opID string) bool {
+					return alloydbP.HasOperation(ctx, project, location, opID)
+				},
+			)
+			workflowsP.SetExternalOperationListers(gcpSeams.AlloyDB())
 
 			// Compute Engine is metadata-only over the shared ResourceStore.
 			computeP := computeprovider.New(stores.resources)
@@ -1041,6 +1067,7 @@ func startCmd() *cobra.Command {
 				{"dns", clouddnsP},
 				{"redis", memorystoreP},
 				{"sqladmin", cloudsqlP},
+				{"alloydb", alloydbP},
 				{"compute", computeP},
 				{"container", containerP},
 				{"run", runP},
@@ -1447,6 +1474,7 @@ func startCmd() *cobra.Command {
 			adminHandler.RegisterTasksTicker(tasksEngine)
 			adminHandler.RegisterMonitoringTicker(monitoringEval)
 			adminHandler.RegisterResetter(stores.resources)
+			adminHandler.RegisterResetter(alloydbP)
 			adminHandler.RegisterResetter(iamCredentialsCore)
 			adminHandler.RegisterResetter(containerCore)
 			adminHandler.RegisterResetter(runCore)

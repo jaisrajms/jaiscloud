@@ -77,6 +77,7 @@ func seedAllGCP(t *testing.T, s *server, sfx string) []resourceCheck {
 		seedGCPDataproc,
 		seedGCPCloudDNS,
 		seedGCPCloudSQL,
+		seedGCPAlloyDB,
 		seedGCPCompute,
 		seedGCPContainer,
 		seedGCPEventarc,
@@ -525,6 +526,26 @@ func seedGCPCloudSQL(t *testing.T, s *server, sfx string) resourceCheck {
 		},
 		gone: func(t *testing.T, s *server) {
 			gcpExpectStatus(t, s, "GET", post+"/"+inst, nil, http.StatusNotFound)
+		},
+	}
+}
+
+func seedGCPAlloyDB(t *testing.T, s *server, sfx string) resourceCheck {
+	cluster := "rt-adb-" + sfx
+	post := "/v1/projects/" + gcpProject + "/locations/" + gcpLocation + "/clusters"
+	gcpMust(t, s, "POST", post+"?clusterId="+cluster, map[string]any{
+		"clusterType": "PRIMARY", "databaseVersion": "POSTGRES_15",
+	})
+	get := post + "/" + cluster
+	return resourceCheck{
+		name: "alloydb",
+		verify: func(t *testing.T, s *server) {
+			b := string(gcpMust(t, s, "GET", get, nil))
+			require.Contains(t, b, cluster)
+			require.Contains(t, b, `"state":"READY"`)
+		},
+		gone: func(t *testing.T, s *server) {
+			gcpExpectStatus(t, s, "GET", get, nil, http.StatusNotFound)
 		},
 	}
 }

@@ -18,6 +18,8 @@ Only services `jaiscloud-gcp` implements are declared in `main.tf`:
 - Cloud KMS (key ring + crypto key)
 - Pub/Sub (topic + subscription + topic/subscription IAM members)
 - Cloud SQL for PostgreSQL (instance + database + user + client SSL certificate)
+- AlloyDB for PostgreSQL (PSC-enabled cluster with CMEK + initial user, primary
+  and read-pool instances, IAM user; apply → plan No changes → destroy)
 - Dataproc Metastore (service with an explicit `port` + federation + database
   IAM member)
 - Dataproc (a Dataproc-on-GKE virtual cluster with two node-pool targets, plus a

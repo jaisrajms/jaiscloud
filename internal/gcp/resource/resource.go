@@ -325,6 +325,32 @@ var formatters = map[string]func(project, name string) string{
 	"cloudsql-operation": func(p, n string) string {
 		return fmt.Sprintf("projects/%s/operations/%s", p, n)
 	},
+	// AlloyDB Admin — names embed the location; callers pass
+	// "location/cluster", "location/cluster/instance", "location/cluster/user",
+	// "location/operation", and "location".
+	"alloydb-cluster": func(p, n string) string {
+		loc, c := wfLoc(n)
+		return fmt.Sprintf("projects/%s/locations/%s/clusters/%s", p, loc, c)
+	},
+	"alloydb-instance": func(p, n string) string {
+		loc, c, i := wfExec(n)
+		return fmt.Sprintf("projects/%s/locations/%s/clusters/%s/instances/%s", p, loc, c, i)
+	},
+	"alloydb-user": func(p, n string) string {
+		loc, c, u := wfExec(n)
+		return fmt.Sprintf("projects/%s/locations/%s/clusters/%s/users/%s", p, loc, c, u)
+	},
+	"alloydb-operation": func(p, n string) string {
+		loc, op := wfLoc(n)
+		return fmt.Sprintf("projects/%s/locations/%s/operations/%s", p, loc, op)
+	},
+	"alloydb-location": func(p, n string) string {
+		return fmt.Sprintf("projects/%s/locations/%s", p, n)
+	},
+	"alloydb-service-attachment": func(p, n string) string {
+		loc, id := wfLoc(n)
+		return fmt.Sprintf("projects/%s/regions/%s/serviceAttachments/%s", p, loc, id)
+	},
 	// BigQuery — datasets/tables/jobs carry a projectId but no "name" field on
 	// the REST wire (they use datasetReference/tableReference/jobReference and
 	// the opaque id), so only the dataset formatter backs a v2 REST field (the

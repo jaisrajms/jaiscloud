@@ -303,6 +303,118 @@ func TestProviderListAndDeleteOperations(t *testing.T) {
 	}
 }
 
+type stubExternalLister struct {
+	ops []any
+	err error
+}
+
+func (s stubExternalLister) ListExternalOperations(context.Context, string, string) ([]any, error) {
+	return s.ops, s.err
+}
+
+// TestProviderListOperationsMergesExternal verifies the shared operations list
+// appends operations contributed by another service and surfaces its error.
+func TestProviderListOperationsMergesExternal(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t)
+	create := nr(map[string]any{
+		"project": "proj", "location": "us-central1", "workflowId": "wf1",
+		"body": map[string]any{"sourceContents": source},
+	})
+	if _, err := p.CreateWorkflow(ctx, create); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	p.SetExternalOperationListers(stubExternalLister{ops: []any{
+		map[string]any{"name": "projects/proj/locations/us-central1/operations/ext1", "done": true},
+	}})
+	resp, err := p.ListOperations(ctx, nr(map[string]any{
+		"project": "proj", "location": "us-central1", "name": "locations/us-central1/operations",
+	}))
+	if err != nil {
+		t.Fatalf("list operations: %v", err)
+	}
+	items, _ := resp.Data["operations"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("merged operations = %d, want 2: %v", len(items), items)
+	}
+
+	p.SetExternalOperationListers(stubExternalLister{err: context.Canceled})
+	if _, err := p.ListOperations(ctx, nr(map[string]any{
+		"project": "proj", "location": "us-central1", "name": "locations/us-central1/operations",
+	})); err == nil {
+		t.Fatalf("expected external lister error to propagate")
+	}
+}
+
+// TestProviderListOperationsCombinedFilterAndPaging verifies the filter and
+// pageSize/pageToken contract applies to the merged Workflows + external set,
+// not only to the Workflows half.
+func TestProviderListOperationsCombinedFilterAndPaging(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t)
+	if _, err := p.CreateWorkflow(ctx, nr(map[string]any{
+		"project": "proj", "location": "us-central1", "workflowId": "wf1",
+		"body": map[string]any{"sourceContents": source},
+	})); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	ext := []any{
+		map[string]any{"name": "projects/proj/locations/us-central1/operations/ext-a", "done": true,
+			"metadata": map[string]any{"verb": "create", "target": "ext-a", "createTime": "2025-01-01T00:00:00Z"}},
+		map[string]any{"name": "projects/proj/locations/us-central1/operations/ext-b", "done": true,
+			"metadata": map[string]any{"verb": "delete", "target": "ext-b", "createTime": "2025-01-02T00:00:00Z"}},
+	}
+	p.SetExternalOperationListers(stubExternalLister{ops: ext})
+
+	// Filter selects only external target ext-b.
+	filtered, err := p.ListOperations(ctx, nr(map[string]any{
+		"project": "proj", "location": "us-central1",
+		"name": "locations/us-central1/operations", "filter": `target:"ext-b"`,
+	}))
+	if err != nil {
+		t.Fatalf("filtered list: %v", err)
+	}
+	if items, _ := filtered.Data["operations"].([]any); len(items) != 1 {
+		t.Fatalf("filtered count = %d, want 1: %v", len(items), items)
+	}
+
+	// Page size 1 walks all three operations across the shared cursor.
+	first, err := p.ListOperations(ctx, nr(map[string]any{
+		"project": "proj", "location": "us-central1",
+		"name": "locations/us-central1/operations", "pageSize": "1",
+	}))
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	items, _ := first.Data["operations"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("first page len = %d, want 1", len(items))
+	}
+	next, _ := first.Data["nextPageToken"].(string)
+	if next == "" {
+		t.Fatalf("first page missing nextPageToken")
+	}
+	seen := 1
+	for next != "" {
+		resp, err := p.ListOperations(ctx, nr(map[string]any{
+			"project": "proj", "location": "us-central1",
+			"name": "locations/us-central1/operations", "pageSize": "1", "pageToken": next,
+		}))
+		if err != nil {
+			t.Fatalf("next page: %v", err)
+		}
+		items, _ = resp.Data["operations"].([]any)
+		seen += len(items)
+		next, _ = resp.Data["nextPageToken"].(string)
+		if seen > 10 {
+			t.Fatalf("pagination did not terminate")
+		}
+	}
+	if seen != 3 {
+		t.Fatalf("walked %d operations, want 3", seen)
+	}
+}
+
 // stubOperationResolver reports handled when opID matches want, returning body.
 type stubOperationResolver struct {
 	want    string

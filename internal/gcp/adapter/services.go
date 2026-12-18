@@ -165,6 +165,15 @@ var gcpServices = []ServiceDescriptor{
 		Codec:          func() adapter.Codec { return &CloudSQLCodec{Service: "sqladmin"} },
 	},
 	{
+		// AlloyDB Admin serves v1 and v1beta under the shared /v1/ and /v1beta/
+		// namespaces; its canonical host token and unique resource subpaths
+		// (clusters/{c}/instances|users, :createsecondary, ...) route it, with
+		// store probes resolving the shared clusters/backups/operations paths.
+		ServiceName:    "alloydb",
+		ProviderPrefix: "AlloyDB",
+		Codec:          func() adapter.Codec { return &AlloyDBCodec{Service: "alloydb"} },
+	},
+	{
 		// Cloud DNS's method paths embed the "dns/v1/" service prefix (unlike
 		// the shared /v1/projects/{project}/... services), so it is identified
 		// by path prefix.

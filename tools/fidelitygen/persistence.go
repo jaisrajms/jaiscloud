@@ -39,6 +39,7 @@ package main
 //	cloudsql           -> internal/store (ResourceStore)
 //	compute            -> internal/store (ResourceStore)
 //	memorystore        -> internal/store (ResourceStore)
+//	alloydb            -> internal/store (ResourceStore)
 //	serviceusage       -> internal/store (ResourceStore)
 //	cloudbilling       -> internal/store (ResourceStore)
 //	resourcemanager    -> internal/store (ResourceStore, via internal/gcp/policy)
@@ -83,6 +84,7 @@ var persistentBackends = map[string]bool{
 	"eventarc":           true,
 	"clouddns":           true,
 	"cloudsql":           true,
+	"alloydb":            true,
 	"compute":            true,
 	"memorystore":        true,
 	"serviceusage":       true,

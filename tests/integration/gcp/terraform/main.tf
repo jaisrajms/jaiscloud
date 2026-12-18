@@ -339,6 +339,109 @@ resource "google_sql_ssl_cert" "compat" {
   instance    = google_sql_database_instance.compat.name
 }
 
+# ── AlloyDB for PostgreSQL (metadata-only, no SQL engine) ────────────────────
+# PSC-enabled cluster with CMEK, an initial user, a primary and a read pool,
+# plus an IAM user. The provider applies, re-plans cleanly (the cluster etag is
+# suppressed on its refresh read because the provider schema marks etag
+# Optional, not Computed), and destroys through the AlloyDB v1 REST surface.
+resource "google_alloydb_cluster" "compat" {
+  cluster_id          = "jaiscloud-tf-alloydb"
+  location            = var.region
+  project             = var.project
+  database_version    = "POSTGRES_15"
+  deletion_protection = false
+
+  initial_user {
+    user     = "postgres"
+    password = "jaiscloud-tf-password"
+  }
+
+  psc_config {
+    psc_enabled = true
+  }
+
+  encryption_config {
+    kms_key_name = google_kms_crypto_key.compat.id
+  }
+
+  automated_backup_policy {
+    enabled       = true
+    backup_window = "3600s"
+
+    weekly_schedule {
+      days_of_week = ["MONDAY", "WEDNESDAY"]
+      start_times {
+        hours = 2
+      }
+    }
+
+    quantity_based_retention {
+      count = 3
+    }
+  }
+
+  continuous_backup_config {
+    enabled              = true
+    recovery_window_days = 7
+  }
+
+  labels = {
+    env = "compat-test"
+  }
+}
+
+resource "google_alloydb_instance" "primary" {
+  cluster       = google_alloydb_cluster.compat.name
+  instance_id   = "jaiscloud-tf-alloydb-primary"
+  instance_type = "PRIMARY"
+
+  machine_config {
+    cpu_count = 2
+  }
+
+  client_connection_config {
+    require_connectors = false
+    ssl_config {
+      ssl_mode = "ENCRYPTED_ONLY"
+    }
+  }
+
+  query_insights_config {
+    query_string_length     = 1024
+    record_application_tags = true
+    record_client_address   = true
+  }
+
+  psc_instance_config {
+    allowed_consumer_projects = ["123456789012"]
+    psc_auto_connections {
+      consumer_project = var.project
+      consumer_network = "projects/${var.project}/global/networks/default"
+    }
+  }
+
+  labels = {
+    env = "compat-test"
+  }
+}
+
+resource "google_alloydb_instance" "read_pool" {
+  cluster       = google_alloydb_cluster.compat.name
+  instance_id   = "jaiscloud-tf-alloydb-pool"
+  instance_type = "READ_POOL"
+
+  read_pool_config {
+    node_count = 1
+  }
+}
+
+resource "google_alloydb_user" "iam" {
+  cluster        = google_alloydb_cluster.compat.name
+  user_id        = "jaiscloud-tf-alloydb-iam"
+  user_type      = "ALLOYDB_IAM_USER"
+  database_roles = ["alloydbiamuser"]
+}
+
 # ── Dataproc Metastore — service port + federation + database IAM ─────────────
 # google_dataproc_metastore_service requests an explicit `port` (TF2-13): real
 # Metastore echoes a requested port and the provider's port is Optional+Computed,
@@ -644,6 +747,22 @@ output "sql_user_name" {
 
 output "sql_ssl_cert_fingerprint" {
   value = google_sql_ssl_cert.compat.sha1_fingerprint
+}
+
+output "alloydb_cluster_name" {
+  value = google_alloydb_cluster.compat.name
+}
+
+output "alloydb_instance_ip" {
+  value = google_alloydb_instance.primary.ip_address
+}
+
+output "alloydb_psc_ip" {
+  value = google_alloydb_instance.primary.psc_instance_config[0].psc_auto_connections[0].ip_address
+}
+
+output "alloydb_user_name" {
+  value = google_alloydb_user.iam.name
 }
 
 output "enabled_service" {

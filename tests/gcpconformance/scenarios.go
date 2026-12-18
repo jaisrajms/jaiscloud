@@ -2046,6 +2046,61 @@ func Scenarios(suffix string) []Scenario {
 		Scenario{Service: "tasks", Method: "DELETE", Path: "/v2/" + tasksName},
 	)
 
+	// ─── AlloyDB: cluster + instance + user + operations + backup refresh ────
+	// AlloyDB shares /v1/... clusters/backups/operations with other services
+	// on the single origin, so every request carries its canonical host token.
+	// The cluster's initial user is materialized as a built-in user; a
+	// PSC-enabled instance synthesizes its service attachment and auto
+	// connection IP; backups list empty and a missing backup get is 404.
+	adbHost := "alloydb.localhost:4588"
+	adbCluster := "conf-adb-" + suffix
+	adbInstance := "conf-adb-inst-" + suffix
+	adbUser := "conf-adb-user-" + suffix
+	adbParent := "/v1/projects/" + p + "/locations/us-central1"
+	adbBase := adbParent + "/clusters/" + adbCluster
+	sc = append(sc,
+		Scenario{Service: "alloydb", Method: "POST", Host: adbHost,
+			Path: adbParent + "/clusters?clusterId=" + adbCluster,
+			Body: fmt.Sprintf(`{"clusterType":"PRIMARY","databaseVersion":"POSTGRES_15","initialUser":{"user":"postgres","password":"secret"},"pscConfig":{"pscEnabled":true},"automatedBackupPolicy":{"enabled":true,"weeklySchedule":{"daysOfWeek":["MONDAY"],"startTimes":[{"hours":2}]},"quantityBasedRetention":{"count":3}},"continuousBackupConfig":{"enabled":true,"recoveryWindowDays":7},"labels":{"env":"conformance"}}`),
+			Save: map[string]string{"adbOp": "name"}},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbParent + "/clusters"},
+		Scenario{Service: "alloydb", Method: "PATCH", Host: adbHost,
+			Path: adbBase + "?updateMask=labels", Body: `{"labels":{"env":"conformance-v2"}}`},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: "/v1/${adbOp}"},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbParent + "/operations"},
+		Scenario{Service: "alloydb", Method: "DELETE", Host: adbHost, Path: "/v1/${adbOp}"},
+
+		Scenario{Service: "alloydb", Method: "POST", Host: adbHost,
+			Path: adbBase + "/users?userId=" + adbUser,
+			Body: `{"userType":"ALLOYDB_IAM_USER","databaseRoles":["alloydbiamuser"],"password":"irrelevant"}`},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase + "/users/" + adbUser},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase + "/users"},
+		Scenario{Service: "alloydb", Method: "PATCH", Host: adbHost,
+			Path: adbBase + "/users/" + adbUser + "?updateMask=databaseRoles",
+			Body: `{"databaseRoles":["alloydbiamuser","alloydbreadall"]}`},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase + "/users/" + adbUser},
+
+		Scenario{Service: "alloydb", Method: "POST", Host: adbHost,
+			Path: adbBase + "/instances?instanceId=" + adbInstance,
+			Body: `{"instanceType":"PRIMARY","machineConfig":{"cpuCount":2},"clientConnectionConfig":{"requireConnectors":false,"sslConfig":{"sslMode":"ENCRYPTED_ONLY"}},"queryInsightsConfig":{"queryStringLength":1024,"recordApplicationTags":true,"recordClientAddress":true},"pscInstanceConfig":{"allowedConsumerProjects":["123456789012"],"pscAutoConnections":[{"consumerProject":"consumer-project","consumerNetwork":"projects/consumer-project/global/networks/default"}]}}`},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase + "/instances/" + adbInstance},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase + "/instances"},
+		Scenario{Service: "alloydb", Method: "PATCH", Host: adbHost,
+			Path: adbBase + "/instances/" + adbInstance + "?updateMask=labels", Body: `{"labels":{"tier":"v2"}}`},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase + "/instances/" + adbInstance},
+
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbParent + "/backups"},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbParent + "/backups/missing-" + suffix},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbBase + "/backups"},
+		Scenario{Service: "alloydb", Method: "GET", Host: adbHost, Path: adbParent + "/locations/us-central1"},
+
+		Scenario{Service: "alloydb", Method: "DELETE", Host: adbHost, Path: adbBase + "/instances/" + adbInstance},
+		Scenario{Service: "alloydb", Method: "DELETE", Host: adbHost, Path: adbBase + "/users/" + adbUser},
+		Scenario{Service: "alloydb", Method: "DELETE", Host: adbHost, Path: adbBase},
+	)
+
 	// ─── Cloud SQL: instance + client SSL certificate lifecycle ──────────────
 	// sslCerts.insert returns real certificate material (a self-signed client
 	// cert, its private key, and the instance's server CA), and the fingerprint
