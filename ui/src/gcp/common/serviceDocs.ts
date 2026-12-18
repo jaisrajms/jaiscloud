@@ -7,6 +7,7 @@ export const SERVICE_DOCS: Record<string, string> = {
   pubsub: 'https://cloud.google.com/pubsub/docs',
   firestore: 'https://cloud.google.com/firestore/docs',
   compute: 'https://cloud.google.com/compute/docs',
+  cloudsql: 'https://cloud.google.com/sql/docs',
   run: 'https://cloud.google.com/run/docs',
   functions: 'https://cloud.google.com/functions/docs',
   scheduler: 'https://cloud.google.com/scheduler/docs',

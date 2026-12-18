@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	bigqueryui "jaiscloud/internal/gcp/ui/bigquery"
+	cloudsqlui "jaiscloud/internal/gcp/ui/cloudsql"
 	computeui "jaiscloud/internal/gcp/ui/compute"
 	firestoreui "jaiscloud/internal/gcp/ui/firestore"
 	iamui "jaiscloud/internal/gcp/ui/iam"
@@ -537,6 +538,130 @@ func (p routedCompute) InstancesStop(ctx context.Context, nr *model.NormalizedRe
 func (p routedCompute) InstancesDelete(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	return p.c.call(ctx, "Compute.InstancesDelete", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 		return p.ProviderInterface.InstancesDelete(ctx, nr)
+	}, nr)
+}
+
+// routedCloudSQL serves the Cloud SQL console through the registry (origin "ui").
+type routedCloudSQL struct {
+	cloudsqlui.ProviderInterface
+	c uiCaller
+}
+
+func routeCloudSQL(reg *provider.Registry, p cloudsqlui.ProviderInterface) cloudsqlui.ProviderInterface {
+	return routedCloudSQL{ProviderInterface: p, c: uiCaller{reg: reg}}
+}
+
+func (p routedCloudSQL) InstancesList(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.InstancesList", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.InstancesList(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) InstancesGet(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.InstancesGet", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.InstancesGet(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) InstancesInsert(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.InstancesInsert", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.InstancesInsert(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) InstancesPatch(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.InstancesPatch", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.InstancesPatch(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) InstancesDelete(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.InstancesDelete", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.InstancesDelete(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) InstancesRestart(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.InstancesRestart", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.InstancesRestart(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) DatabasesList(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.DatabasesList", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.DatabasesList(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) DatabasesInsert(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.DatabasesInsert", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.DatabasesInsert(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) DatabasesPatch(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.DatabasesPatch", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.DatabasesPatch(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) DatabasesDelete(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.DatabasesDelete", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.DatabasesDelete(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) UsersList(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.UsersList", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.UsersList(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) UsersInsert(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.UsersInsert", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.UsersInsert(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) UsersUpdate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.UsersUpdate", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.UsersUpdate(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) UsersDelete(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.UsersDelete", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.UsersDelete(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) SslCertsList(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.SslCertsList", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.SslCertsList(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) SslCertsInsert(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.SslCertsInsert", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.SslCertsInsert(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) SslCertsDelete(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.SslCertsDelete", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.SslCertsDelete(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) OperationsList(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.OperationsList", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.OperationsList(ctx, nr)
+	}, nr)
+}
+
+func (p routedCloudSQL) ListTiers(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "CloudSQL.TiersList", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.ListTiers(ctx, nr)
 	}, nr)
 }
 

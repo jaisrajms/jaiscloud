@@ -174,3 +174,71 @@ func TestRDSNR_ServiceIsRds(t *testing.T) {
 		t.Fatalf("expected service=rds, got %s", mock.lastNR.Service)
 	}
 }
+
+func TestRDSListInstances_ParsesStringPortAndFields(t *testing.T) {
+	mock := &mockRDSProvider{resp: &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{
+		"DBInstances": []any{map[string]any{
+			"DBInstanceIdentifier":   "db-1",
+			"DBInstanceStatus":       "available",
+			"Engine":                 "postgres",
+			"EngineVersion":          "15",
+			"DBInstanceClass":        "db.t3.micro",
+			"DBInstanceArn":          "arn:aws:rds:us-east-1:000000000000:db:db-1",
+			"AllocatedStorage":       "20",
+			"MultiAZ":                "true",
+			"PubliclyAccessible":     "false",
+			"StorageEncrypted":       "true",
+			"AvailabilityZone":       "us-east-1a",
+			"Endpoint":               map[string]any{"Address": "db-1.us-east-1.rds.localhost", "Port": "5432"},
+			"DBParameterGroups":      []any{map[string]any{"DBParameterGroupName": "default.postgres15"}},
+			"OptionGroupMemberships": []any{map[string]any{"OptionGroupName": "default:postgres-15"}},
+		}},
+	}}}
+	h := NewHandler(mock, testRDSCfg())
+	req := httptest.NewRequest(http.MethodGet, "/instances", nil)
+	w := httptest.NewRecorder()
+	h.ListDBInstances(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var resp ListDBInstancesResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("items = %+v", resp.Items)
+	}
+	got := resp.Items[0]
+	if got.Port != 5432 {
+		t.Fatalf("port = %d, want 5432 (string Port must be parsed)", got.Port)
+	}
+	if got.EngineVersion != "15" || got.AllocatedStorage != 20 || !got.MultiAZ || !got.StorageEncrypted {
+		t.Fatalf("fields not mapped: %+v", got)
+	}
+	if got.ParameterGroup != "default.postgres15" || got.OptionGroup != "default:postgres-15" {
+		t.Fatalf("groups not mapped: %+v", got)
+	}
+}
+
+func TestRDSCreateInstance_ForwardsOptionalParams(t *testing.T) {
+	mock := &mockRDSProvider{}
+	h := NewHandler(mock, testRDSCfg())
+	body, _ := json.Marshal(map[string]any{
+		"id": "db-2", "engine": "postgres", "class": "db.t3.micro",
+		"allocatedStorage": 50, "multiAZ": true, "publiclyAccessible": true,
+		"dbName": "app", "engineVersion": "15", "port": 5433,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/instances", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.CreateDBInstance(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if mock.lastNR.Params["AllocatedStorage"] != 50 || mock.lastNR.Params["MultiAZ"] != true || mock.lastNR.Params["PubliclyAccessible"] != true {
+		t.Fatalf("optional params not forwarded: %+v", mock.lastNR.Params)
+	}
+	if mock.lastNR.Params["DBName"] != "app" || mock.lastNR.Params["Port"] != 5433 {
+		t.Fatalf("db name/port not forwarded: %+v", mock.lastNR.Params)
+	}
+}

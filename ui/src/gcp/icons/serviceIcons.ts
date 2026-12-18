@@ -21,6 +21,7 @@ import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined'
 import MonitorHeartOutlinedIcon from '@mui/icons-material/MonitorHeartOutlined'
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined'
 import CloudOutlinedIcon from '@mui/icons-material/CloudOutlined'
+import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined'
 
 /** An MUI icon component that accepts the standard SvgIcon props. */
 export type GcpIconComponent = ElementType
@@ -37,6 +38,7 @@ export const SERVICE_ICONS: Record<string, GcpIconComponent> = {
   firestore: LocalFireDepartmentOutlinedIcon,
   datastore: DatasetOutlinedIcon,
   compute: ComputerOutlinedIcon,
+  cloudsql: TableChartOutlinedIcon,
   run: RocketLaunchOutlinedIcon,
   functions: BoltOutlinedIcon,
   scheduler: ScheduleOutlinedIcon,
@@ -62,6 +64,7 @@ export const SERVICE_ACCENTS: Record<string, string> = {
   firestore: '#f9ab00',
   datastore: '#1a73e8',
   compute: '#1a73e8',
+  cloudsql: '#1a73e8',
   run: '#1a73e8',
   functions: '#1a73e8',
   scheduler: '#1a73e8',

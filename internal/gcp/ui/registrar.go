@@ -18,6 +18,7 @@ import (
 	"jaiscloud/internal/gcp/pluginchain"
 	resourcemanagercore "jaiscloud/internal/gcp/service/resourcemanager"
 	bigqueryui "jaiscloud/internal/gcp/ui/bigquery"
+	cloudsqlui "jaiscloud/internal/gcp/ui/cloudsql"
 	computeui "jaiscloud/internal/gcp/ui/compute"
 	dataprocui "jaiscloud/internal/gcp/ui/dataproc"
 	datastoreui "jaiscloud/internal/gcp/ui/datastore"
@@ -50,6 +51,7 @@ type Registrar struct {
 	firestore     firestoreui.ProviderInterface
 	datastore     datastoreui.ProviderInterface
 	compute       computeui.ProviderInterface
+	cloudsql      cloudsqlui.ProviderInterface
 	dataproc      dataprocui.ProviderInterface
 	bigquery      bigqueryui.ProviderInterface
 	run           runui.ProviderInterface
@@ -108,6 +110,13 @@ func (r *Registrar) WithServiceModes(modes ServiceModes) *Registrar {
 	return r
 }
 
+// WithCloudSQL attaches the Cloud SQL console provider. It is optional; a nil
+// provider leaves the service out of the catalog and its UI routes unmounted.
+func (r *Registrar) WithCloudSQL(p cloudsqlui.ProviderInterface) *Registrar {
+	r.cloudsql = p
+	return r
+}
+
 // WithRegistry serves the console of every service whose pages call registry
 // actions through reg (origin "ui"), so a plugin that overrides a service also
 // answers the console. A service the registry does not hold, or a console call
@@ -130,6 +139,9 @@ func (r *Registrar) WithRegistry(reg *provider.Registry) *Registrar {
 	}
 	if r.compute != nil {
 		r.compute = routeCompute(reg, r.compute)
+	}
+	if r.cloudsql != nil {
+		r.cloudsql = routeCloudSQL(reg, r.cloudsql)
 	}
 	if r.iam != nil {
 		r.iam = routeIAM(reg, r.iam)
@@ -388,6 +400,20 @@ func (r *Registrar) Services() []coreui.ServiceDescriptor {
 			},
 		})
 	}
+	if r.cloudsql != nil {
+		services = append(services, coreui.ServiceDescriptor{
+			ID:       "cloudsql",
+			Label:    "Cloud SQL",
+			Category: "Databases",
+			RootPath: "/gcp/cloudsql/instances",
+			Tier:     coreui.TierMetadata,
+			Note:     "Metadata only — no SQL engine or data plane",
+			Children: []coreui.ServiceChild{
+				{Label: "Instances", Path: "/gcp/cloudsql/instances"},
+				{Label: "Operations", Path: "/gcp/cloudsql/operations"},
+			},
+		})
+	}
 	if r.compute != nil {
 		services = append(services, coreui.ServiceDescriptor{
 			ID:       "compute",
@@ -620,6 +646,9 @@ func (r *Registrar) MountRoutes(router chi.Router) {
 	}
 	if r.compute != nil {
 		router.Mount("/api/ui/v1/gcp/compute", computeui.BuildRouter(r.compute, r.cfg))
+	}
+	if r.cloudsql != nil {
+		router.Mount("/api/ui/v1/gcp/cloudsql", cloudsqlui.BuildRouter(r.cloudsql, r.cfg))
 	}
 	if r.run != nil {
 		router.Mount("/api/ui/v1/gcp/run", runui.BuildRouter(r.run, r.cfg))

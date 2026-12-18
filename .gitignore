@@ -121,4 +121,5 @@ jaiscloud-gcp-plugins
 
 # Playwright console smoke output
 ui/test-results/
+ui/test-results-aws/
 ui/playwright-report/

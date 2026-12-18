@@ -12,6 +12,7 @@ const SERVICE_IDS = [
   'pubsub',
   'firestore',
   'compute',
+  'cloudsql',
   'run',
   'functions',
   'scheduler',
