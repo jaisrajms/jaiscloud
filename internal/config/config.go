@@ -121,6 +121,16 @@ type Config struct {
 	GCPIAMSoftMode         bool
 	GCPIAMSeedAdmin        bool
 
+	// SQL data plane (shared across managed relational engines; AlloyDB now,
+	// RDS/Aurora later). Values: off (default) | shared | isolated.
+	SQLDataPlane        string
+	SQLPostgresVersion  int
+	AlloyDBImage        string
+	AlloyDBHost         string
+	AlloyDBPort         int
+	AlloyDBReadyTimeout time.Duration
+	AlloyDBPgdata       string
+
 	// OIDCIssuers maps OIDC issuer URLs to their JWKS endpoint URLs.
 	// Used by AssumeRoleWithWebIdentity to verify JWT signatures.
 	// Env var: JAISCLOUD_OIDC_ISSUERS=issuer1=jwks_url1,issuer2=jwks_url2
@@ -228,6 +238,13 @@ func Load(cloud model.Cloud) (*Config, error) {
 	viper.SetDefault("snapshot_interval", "30s")
 	viper.SetDefault("export_soft_limit", int64(2*1024*1024*1024))
 	viper.SetDefault("executor_mode", "")
+	viper.SetDefault("sql_data_plane", "off")
+	viper.SetDefault("sql_postgres_version", 18)
+	viper.SetDefault("alloydb_image", "")
+	viper.SetDefault("alloydb_host", "127.0.0.1")
+	viper.SetDefault("alloydb_port", 5432)
+	viper.SetDefault("alloydb_ready_timeout", "30s")
+	viper.SetDefault("alloydb_pgdata", "/var/lib/postgresql/data")
 	viper.SetDefault("metrics", false)
 	viper.SetDefault("tracing", false)
 	viper.SetDefault("deterministic", false)
@@ -349,6 +366,12 @@ func Load(cloud model.Cloud) (*Config, error) {
 		SnapshotInterval:    snapshotInterval,
 		ExportSoftLimit:     viper.GetInt64("export_soft_limit"),
 		ExecutorMode:        viper.GetString("executor_mode"),
+		SQLDataPlane:        strings.ToLower(strings.TrimSpace(viper.GetString("sql_data_plane"))),
+		SQLPostgresVersion:  viper.GetInt("sql_postgres_version"),
+		AlloyDBImage:        viper.GetString("alloydb_image"),
+		AlloyDBHost:         viper.GetString("alloydb_host"),
+		AlloyDBPort:         viper.GetInt("alloydb_port"),
+		AlloyDBPgdata:       viper.GetString("alloydb_pgdata"),
 		Metrics:             viper.GetBool("metrics"),
 		Tracing:             viper.GetBool("tracing"),
 		Deterministic:       viper.GetBool("deterministic"),
@@ -432,6 +455,48 @@ func Load(cloud model.Cloud) (*Config, error) {
 		cfg.GCPIAMSeedAdmin = viper.GetBool("gcp_iam_seed_admin")
 	}
 
+	// SQL Postgres version and data-plane flags validation.
+	if cfg.SQLDataPlane == "" {
+		cfg.SQLDataPlane = "off"
+	}
+	switch cfg.SQLDataPlane {
+	case "off", "shared", "isolated":
+	default:
+		return nil, fmt.Errorf("invalid sql_data_plane %q: allowed values are off, shared, isolated", cfg.SQLDataPlane)
+	}
+	if cfg.SQLPostgresVersion < 13 || cfg.SQLPostgresVersion > 18 {
+		return nil, fmt.Errorf("invalid sql_postgres_version %d: supported values are 13..18", cfg.SQLPostgresVersion)
+	}
+	if ready := viper.GetString("alloydb_ready_timeout"); ready != "" {
+		d, err := time.ParseDuration(ready)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("invalid alloydb_ready_timeout %q: must be a positive duration", ready)
+		}
+		cfg.AlloyDBReadyTimeout = d
+	}
+	if cfg.AlloyDBReadyTimeout == 0 {
+		cfg.AlloyDBReadyTimeout = 30 * time.Second
+	}
+	if cfg.AlloyDBPort <= 0 || cfg.AlloyDBPort > 65535 {
+		return nil, fmt.Errorf("invalid alloydb_port %d: must be 1..65535", cfg.AlloyDBPort)
+	}
+	if cfg.AlloyDBHost == "" {
+		cfg.AlloyDBHost = "127.0.0.1"
+	}
+	if cfg.AlloyDBPgdata == "" {
+		cfg.AlloyDBPgdata = "/var/lib/postgresql/data"
+	}
+	if cfg.SQLDataPlane != "off" {
+		if cfg.Ephemeral {
+			return nil, fmt.Errorf("JAISCLOUD_SQL_DATA_PLANE=%s requires persistent mode: --ephemeral stores state only in memory; remove --ephemeral or set JAISCLOUD_SQL_DATA_PLANE=off", cfg.SQLDataPlane)
+		}
+		if cfg.ExecutorMode != "docker" && cfg.ExecutorMode != "k8s" {
+			return nil, fmt.Errorf("JAISCLOUD_SQL_DATA_PLANE=%s requires executor mode docker or k8s (set --executor-mode or JAISCLOUD_EXECUTOR_MODE); current mode is %q", cfg.SQLDataPlane, cfg.ExecutorMode)
+		}
+		if cfg.SQLDataPlane == "isolated" {
+			return nil, fmt.Errorf("JAISCLOUD_SQL_DATA_PLANE=isolated is not implemented in this build")
+		}
+	}
 	if cfg.Ephemeral && cfg.DSN != "" {
 		return nil, fmt.Errorf("--ephemeral and --dsn are mutually exclusive: ephemeral mode runs with no persistence, a DSN implies PostgreSQL storage")
 	}

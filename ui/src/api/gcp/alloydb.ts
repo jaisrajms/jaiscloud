@@ -221,3 +221,21 @@ export const listOperations = (location?: string) =>
   )
 
 export const listLocations = () => api.get<ListLocationsResponse>(`${BASE}/locations`)
+
+/** AlloyDB SQL data-plane mode/connection info (metadata-only `off` by default). */
+export interface AlloyDBDataPlaneInfo {
+  mode: string
+  runtime?: string
+  postgresVersion?: number
+  host?: string
+  port?: number
+  connectionHost?: string
+  connectionPort?: number
+  adminUser?: string
+  adminPassword?: string
+  database?: string
+  dsn?: string
+  persistent?: boolean
+}
+
+export const getDataPlane = () => api.get<AlloyDBDataPlaneInfo>(`${BASE}/dataplane`)

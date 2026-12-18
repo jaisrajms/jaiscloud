@@ -224,7 +224,7 @@ export function ClusterDialog({ open, onClose, cluster }: ClusterDialogProps) {
             </>
           )}
           <Alert severity="info" variant="outlined">
-            AlloyDB is metadata-only here: no PostgreSQL server is started and no IP accepts
+            In metadata-only mode no PostgreSQL server is started and no IP accepts
             connections.
           </Alert>
         </Stack>

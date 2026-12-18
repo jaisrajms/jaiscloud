@@ -12,7 +12,7 @@ import (
 const (
 	// CodeSnapshotVersion is the envelope schema version this binary writes and accepts.
 	// No MinUpgradableFrom — pre-release, no backward compatibility needed.
-	CodeSnapshotVersion = 3
+	CodeSnapshotVersion = 4
 )
 
 var (

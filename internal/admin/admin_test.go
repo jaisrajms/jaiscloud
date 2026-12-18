@@ -194,8 +194,8 @@ func TestHandler_Export_SchemaVersion3(t *testing.T) {
 	h.Export(rec, httptest.NewRequest(http.MethodGet, "/_jaiscloud/export", nil))
 
 	env := decodeExportEnvelope(t, rec.Body.Bytes())
-	if env.SchemaVersion != 3 {
-		t.Errorf("expected schema_version 3, got %d", env.SchemaVersion)
+	if env.SchemaVersion != version.CodeSnapshotVersion {
+		t.Errorf("expected schema_version %d, got %d", version.CodeSnapshotVersion, env.SchemaVersion)
 	}
 }
 
@@ -243,7 +243,7 @@ func TestHandler_Import_CloudMismatch(t *testing.T) {
 	h := NewHandler()
 	h.SetMeta(HandlerMeta{Cloud: "aws"})
 
-	env := SnapshotEnvelope{SchemaVersion: 3, Cloud: "gcp", Stores: map[string]json.RawMessage{}}
+	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "gcp", Stores: map[string]json.RawMessage{}}
 	body, _ := json.Marshal(env)
 
 	rec := httptest.NewRecorder()
@@ -282,7 +282,7 @@ func TestHandler_Import_NonEmptyState_409Body(t *testing.T) {
 	h.RegisterSnapshotter("store-b", &mockSnapshotter{isEmpty: true})
 
 	stores := map[string]json.RawMessage{"store-a": json.RawMessage("{}"), "store-b": json.RawMessage("{}")}
-	env := SnapshotEnvelope{SchemaVersion: 3, Cloud: "aws", Stores: stores}
+	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
 	body, _ := json.Marshal(env)
 
 	rec := httptest.NewRecorder()
@@ -342,7 +342,7 @@ func TestHandler_Import_UnknownStoreKey(t *testing.T) {
 	stores := map[string]json.RawMessage{
 		"unknown-store": json.RawMessage("{}"),
 	}
-	env := SnapshotEnvelope{SchemaVersion: 3, Cloud: "aws", Stores: stores}
+	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
 	body, _ := json.Marshal(env)
 
 	rec := httptest.NewRecorder()
@@ -360,7 +360,7 @@ func TestHandler_Import_RestoreError(t *testing.T) {
 	h.RegisterSnapshotter("resources", snap)
 
 	stores := map[string]json.RawMessage{"resources": json.RawMessage("{}")}
-	env := SnapshotEnvelope{SchemaVersion: 3, Cloud: "aws", Stores: stores}
+	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
 	body, _ := json.Marshal(env)
 
 	rec := httptest.NewRecorder()
@@ -443,7 +443,7 @@ func TestImport_RestoreFailure_RollsBackToEmpty(t *testing.T) {
 		"store1": json.RawMessage(`{"k":"v"}`),
 		"store2": json.RawMessage(`{"k":"v"}`),
 	}
-	env := SnapshotEnvelope{SchemaVersion: 3, Cloud: "aws", Stores: stores}
+	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
 	body, _ := json.Marshal(env)
 
 	rec := httptest.NewRecorder()
@@ -479,7 +479,7 @@ func TestImport_PostRestoreHookFailure_RollsBack(t *testing.T) {
 	h.RegisterPostRestoreHook(hook)
 
 	env := SnapshotEnvelope{
-		SchemaVersion: 3, Cloud: "aws",
+		SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws",
 		Stores: map[string]json.RawMessage{"store1": json.RawMessage(`{"k":"v"}`)},
 	}
 	body, _ := json.Marshal(env)
@@ -590,7 +590,7 @@ func TestHandler_Import_KMSMaterial_NewInstance(t *testing.T) {
 
 	// Plain JSON path (no gzip magic bytes) — KMS gate runs before barrier acquisition.
 	env := SnapshotEnvelope{
-		SchemaVersion: 3,
+		SchemaVersion: version.CodeSnapshotVersion,
 		Cloud:         "aws",
 		Stores:        map[string]json.RawMessage{"keys": json.RawMessage(`{"key-id-1":{}}`)},
 	}
@@ -616,7 +616,7 @@ func TestHandler_Import_KMSMaterial_NewInstance_Empty(t *testing.T) {
 
 	// Plain JSON envelope with "keys": {} — empty, so KMS gate must not fire.
 	env := SnapshotEnvelope{
-		SchemaVersion: 3,
+		SchemaVersion: version.CodeSnapshotVersion,
 		Cloud:         "aws",
 		Stores:        map[string]json.RawMessage{"keys": json.RawMessage(`{}`)},
 	}

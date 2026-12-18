@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -118,33 +119,34 @@ type Resumer interface {
 
 // Handler serves the /_jaiscloud/* admin endpoints.
 type Handler struct {
-	mu               sync.Mutex
-	lifecycleMu      sync.Mutex // one park/resume at a time
-	meta             HandlerMeta
-	resetters        []Resetter
-	serviceResetters map[string]ServiceResetFunc
-	parkers          []Parker
-	resumers         []Resumer
-	snapshotters     map[string]Snapshotter
-	postRestoreHooks []PostRestoreHook
-	lambdaCode       LambdaCodeFetcher
-	firehoseFlusher  FirehoseFlusher
-	cwAlarmEvaluator CWAlarmEvaluator
-	blobStore        SnapshotBlobStore
-	kekFingerprint   string
-	dataDir          string
-	exportSoftLimit  int64
-	barrier          *snapshot.Barrier
-	clockMode        string // "real" | "fixed" | "offset"; "" means real
-	ttlSweeper       TTLSweeper
-	pluginTicker     PluginTicker
-	ebScheduler      EBSchedulerTicker
-	schedulerTicker  SchedulerTicker
-	tasksTicker      TasksTicker
-	monitoringTicker MonitoringTicker
-	throttle         ThrottleController
-	doctorSections   map[string]func() any
-	projectLister    ProjectLister
+	mu                    sync.Mutex
+	lifecycleMu           sync.Mutex // one park/resume at a time
+	meta                  HandlerMeta
+	resetters             []Resetter
+	serviceResetters      map[string]ServiceResetFunc
+	parkers               []Parker
+	resumers              []Resumer
+	snapshotters          map[string]Snapshotter
+	postRestoreHooks      []PostRestoreHook
+	lambdaCode            LambdaCodeFetcher
+	firehoseFlusher       FirehoseFlusher
+	cwAlarmEvaluator      CWAlarmEvaluator
+	blobStore             SnapshotBlobStore
+	dataPlaneSnapshotters []snapshottypes.DataPlaneSnapshotter
+	kekFingerprint        string
+	dataDir               string
+	exportSoftLimit       int64
+	barrier               *snapshot.Barrier
+	clockMode             string // "real" | "fixed" | "offset"; "" means real
+	ttlSweeper            TTLSweeper
+	pluginTicker          PluginTicker
+	ebScheduler           EBSchedulerTicker
+	schedulerTicker       SchedulerTicker
+	tasksTicker           TasksTicker
+	monitoringTicker      MonitoringTicker
+	throttle              ThrottleController
+	doctorSections        map[string]func() any
+	projectLister         ProjectLister
 }
 
 func NewHandler() *Handler {
@@ -171,6 +173,17 @@ func (h *Handler) RegisterBlobStore(b SnapshotBlobStore) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.blobStore = b
+}
+
+// RegisterDataPlaneSnapshotter registers a service data-plane snapshot
+// component (e.g. AlloyDB PGDATA volume-tar).
+func (h *Handler) RegisterDataPlaneSnapshotter(c snapshottypes.DataPlaneSnapshotter) {
+	if c == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.dataPlaneSnapshotters = append(h.dataPlaneSnapshotters, c)
 }
 
 // SetKEKFingerprint stores the running instance's KEK fingerprint for
@@ -622,6 +635,8 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := h.meta
 	blobStore := h.blobStore
+	dataPlanes := append([]snapshottypes.DataPlaneSnapshotter(nil), h.dataPlaneSnapshotters...)
+	metadataOnly := r.URL.Query().Get("metadata_only") == "true"
 	kekFP := h.kekFingerprint
 	softLimit := h.exportSoftLimit
 	barrier := h.barrier
@@ -694,6 +709,12 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	for _, c := range dataPlanes {
+		if err := c.CreateSnapshot(r.Context(), tw, metadataOnly); err != nil {
+			slog.Warn("admin: export write dataplane", "component", c.Name(), "err", err)
+			return
+		}
+	}
 
 	if err := tw.Close(); err != nil {
 		slog.Warn("admin: export tar close", "err", err)
@@ -740,12 +761,17 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 
 	var blobData []byte
 	var envSchemaVersion int
+	var stagedDir string
+	var stagedComponents []string
 	if isTarball {
 		var parsed version.Envelope
-		parsed, stores, blobData, err = h.parseTarball(body)
+		parsed, stores, blobData, stagedDir, stagedComponents, err = h.parseTarball(body)
 		if err != nil {
 			http.Error(w, "parse tarball: "+err.Error(), http.StatusBadRequest)
 			return
+		}
+		if stagedDir != "" {
+			defer os.RemoveAll(stagedDir)
 		}
 		envCloud = parsed.Cloud
 		envInstanceID = parsed.InstanceID
@@ -762,6 +788,32 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 		envCloud = env.Cloud
 		envInstanceID = env.InstanceID
 		envSchemaVersion = env.SchemaVersion
+	}
+
+	metadataOnly := r.URL.Query().Get("metadata_only") == "true"
+	h.mu.Lock()
+	dpByName := make(map[string]snapshottypes.DataPlaneSnapshotter, len(h.dataPlaneSnapshotters))
+	for _, c := range h.dataPlaneSnapshotters {
+		dpByName[c.Name()] = c
+	}
+	h.mu.Unlock()
+	var dpComponents []snapshottypes.DataPlaneSnapshotter
+	for _, name := range stagedComponents {
+		c, ok := dpByName[name]
+		if !ok {
+			http.Error(w, "snapshot contains dataplane data for unregistered component "+name, http.StatusConflict)
+			return
+		}
+		dpComponents = append(dpComponents, c)
+	}
+	// Pre-barrier data-plane validation (read-only; revalidated under barrier).
+	if !dryRun {
+		for _, c := range dpComponents {
+			if err := c.ValidateRestore(r.Context(), filepath.Join(stagedDir, c.Name()), metadataOnly); err != nil {
+				http.Error(w, "dataplane validate "+c.Name()+": "+err.Error(), http.StatusConflict)
+				return
+			}
+		}
 	}
 
 	// Step 1: Schema version check — reject snapshots this binary cannot handle.
@@ -831,6 +883,14 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 			kekMatch = version.CheckKEKFingerprint(envKEKFP, kekFP) == nil
 		}
 
+		dpInfo := map[string]any{}
+		for _, c := range dpComponents {
+			if info, ierr := c.InspectSnapshot(r.Context(), filepath.Join(stagedDir, c.Name())); ierr == nil {
+				dpInfo[c.Name()] = info
+			} else {
+				dpInfo[c.Name()] = map[string]any{"valid": false, "error": ierr.Error()}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"dry_run":          true,
@@ -840,6 +900,7 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 			"kek_match":        kekMatch,
 			"stores_parseable": len(stores),
 			"instance_empty":   instanceEmpty,
+			"data_planes":      dpInfo,
 		})
 		return
 	}
@@ -894,6 +955,12 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 
+	for _, c := range dpComponents {
+		if err := c.ValidateRestore(r.Context(), filepath.Join(stagedDir, c.Name()), metadataOnly); err != nil {
+			http.Error(w, "dataplane validate "+c.Name()+": "+err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	// ?reset_first=true clears all state before improting (analogous to snapshot revert).
 	resetFirst := r.URL.Query().Get("reset_first") == "true"
 	if resetFirst {
@@ -954,6 +1021,9 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 			for _, rs := range resetters {
 				rs.Reset(rollbackCtx)
 			}
+			for _, c := range dpComponents {
+				c.CleanupRestore(rollbackCtx)
+			}
 		}
 	}()
 
@@ -986,6 +1056,17 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	dataPlanesRestored := 0
+	if !metadataOnly {
+		for _, c := range dpComponents {
+			if err := c.Restore(r.Context(), filepath.Join(stagedDir, c.Name())); err != nil {
+				restoreErr = fmt.Errorf("restore dataplane %s: %w", c.Name(), err)
+				http.Error(w, restoreErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			dataPlanesRestored++
+		}
+	}
 
 	clock.SetGlobalClock(clock.RealClock{})
 	h.mu.Lock()
@@ -993,8 +1074,9 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]any{
-		"status":          "imported",
-		"stores_restored": storesRestored,
+		"status":               "imported",
+		"stores_restored":      storesRestored,
+		"data_planes_restored": dataPlanesRestored,
 	}); err != nil {
 		slog.Warn("admin: import encode failed", "err", err)
 	}
@@ -1004,10 +1086,10 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 // its stores map, and a prebuilt tar archieve containing only blob entries.
 // Blob restoreation is deferred so callers can reset state first before calling
 // restoreBlobs - this prevents reset_first from deleting just-restored blobs.
-func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.RawMessage, []byte, error) {
+func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.RawMessage, []byte, string, []string, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
-		return version.Envelope{}, nil, nil, fmt.Errorf("gzip open: %w", err)
+		return version.Envelope{}, nil, nil, "", nil, fmt.Errorf("gzip open: %w", err)
 	}
 	defer gz.Close()
 
@@ -1015,6 +1097,9 @@ func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.R
 
 	var env version.Envelope
 	gotEnvelope := false
+	stagedDir := ""
+	var stagedComponents []string
+	seenComponents := map[string]bool{}
 
 	// Buffer blob enteries for deferred restoration.
 	var blobBuf bytes.Buffer
@@ -1030,7 +1115,7 @@ func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.R
 			break
 		}
 		if err != nil {
-			return version.Envelope{}, nil, nil, fmt.Errorf("tar next: %w", err)
+			return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tar next: %w", err)
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
@@ -1039,33 +1124,71 @@ func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.R
 		case hdr.Name == "envelope.json":
 			data, err := io.ReadAll(tr)
 			if err != nil {
-				return version.Envelope{}, nil, nil, fmt.Errorf("read envelope.json: %w", err)
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("read envelope.json: %w", err)
 			}
 			if err := json.Unmarshal(data, &env); err != nil {
-				return version.Envelope{}, nil, nil, fmt.Errorf("parse envelope.json: %w", err)
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("parse envelope.json: %w", err)
 			}
 			gotEnvelope = true
+
+		case strings.HasPrefix(hdr.Name, "dataplanes/") && len(hdr.Name) > len("dataplanes/"):
+			rest := hdr.Name[len("dataplanes/"):]
+			parts := strings.SplitN(rest, "/", 2)
+			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball: malformed dataplane entry %q", hdr.Name)
+			}
+			comp := parts[0]
+			clean := filepath.Clean(parts[1])
+			if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") || clean == "." {
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball: unsafe dataplane path %q", hdr.Name)
+			}
+			if stagedDir == "" {
+				var terr error
+				stagedDir, terr = os.MkdirTemp("", "jaiscloud-snapshot-dp-")
+				if terr != nil {
+					return version.Envelope{}, nil, nil, "", nil, fmt.Errorf("stage dataplane: %w", terr)
+				}
+			}
+			if !seenComponents[comp] {
+				seenComponents[comp] = true
+				stagedComponents = append(stagedComponents, comp)
+			}
+			dst := filepath.Join(stagedDir, comp, clean)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, err
+			}
+			out, cerr := os.Create(dst)
+			if cerr != nil {
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, cerr
+			}
+			if _, cerr = io.Copy(out, tr); cerr != nil {
+				out.Close()
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, cerr
+			}
+			if err := out.Close(); err != nil {
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, err
+			}
 
 		case strings.HasPrefix(hdr.Name, "blobs/") && len(hdr.Name) > len("blobs/"):
 			rel := hdr.Name[len("blobs/"):]
 			clean := filepath.Clean(rel)
 			if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
-				return version.Envelope{}, nil, nil, fmt.Errorf("tarball: unsafe blob path %q", hdr.Name)
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball: unsafe blob path %q", hdr.Name)
 			}
 			if !hasBlobStore {
 				continue
 			}
 			data, err := io.ReadAll(tr)
 			if err != nil {
-				return version.Envelope{}, nil, nil, fmt.Errorf("read blob %s: %w", hdr.Name, err)
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("read blob %s: %w", hdr.Name, err)
 			}
 			entryHdr := *hdr
 			entryHdr.Size = int64(len(data))
 			if err := blobTW.WriteHeader(&entryHdr); err != nil {
-				return version.Envelope{}, nil, nil, fmt.Errorf("buffer blob header %s: %w", hdr.Name, err)
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("buffer blob header %s: %w", hdr.Name, err)
 			}
 			if _, err := blobTW.Write(data); err != nil {
-				return version.Envelope{}, nil, nil, fmt.Errorf("buffer blob data %s: %w", hdr.Name, err)
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("buffer blob data %s: %w", hdr.Name, err)
 			}
 
 		}
@@ -1073,12 +1196,12 @@ func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.R
 	blobTW.Close()
 
 	if !gotEnvelope {
-		return version.Envelope{}, nil, nil, fmt.Errorf("tarball missing envelope.json")
+		return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball missing envelope.json")
 	}
 	if env.Stores == nil {
 		env.Stores = make(map[string]json.RawMessage)
 	}
-	return env, env.Stores, blobBuf.Bytes(), nil
+	return env, env.Stores, blobBuf.Bytes(), stagedDir, stagedComponents, nil
 }
 
 // restoreBlobs restores blob data from the given tar archive bytes.

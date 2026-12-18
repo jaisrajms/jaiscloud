@@ -97,7 +97,7 @@ func (p *Provider) CreateInstance(ctx context.Context, nr *model.NormalizedReque
 	if err != nil {
 		return nil, err
 	}
-	op, err := p.recordOperation(ctx, nr, project, location, "create", name, inst)
+	op, err := p.recordOperation(ctx, nr, project, location, "create", name, p.instanceForResponse(inst))
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +114,7 @@ func (p *Provider) GetInstance(ctx context.Context, nr *model.NormalizedRequest)
 	if err != nil {
 		return nil, err
 	}
-	return provider.OK(inst), nil
+	return provider.OK(p.instanceForResponse(inst)), nil
 }
 
 func (p *Provider) ListInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -145,7 +145,7 @@ func (p *Provider) ListInstances(ctx context.Context, nr *model.NormalizedReques
 	}
 	items := make([]any, 0, len(page))
 	for _, m := range page {
-		items = append(items, m)
+		items = append(items, p.instanceForResponse(m))
 	}
 	resp := map[string]any{"instances": items}
 	if next != "" {
@@ -203,7 +203,7 @@ func (p *Provider) UpdateInstance(ctx context.Context, nr *model.NormalizedReque
 		return nil, storeErr(err, "instance")
 	}
 	op, err := p.recordOperation(ctx, nr, project, location, "update",
-		resourceName(nr, "alloydb-instance", location+"/"+clusterID+"/"+instanceID), updated)
+		resourceName(nr, "alloydb-instance", location+"/"+clusterID+"/"+instanceID), p.instanceForResponse(updated))
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +240,25 @@ func (p *Provider) loadInstance(ctx context.Context, project, location, clusterI
 		return nil, err
 	}
 	return m, nil
+}
+
+// instanceForResponse returns a copy with the shared data-plane endpoint
+// overlaid on ipAddress when data plane is enabled. Reads never Ensure/start
+// the server; off mode returns the stored synthesized address unchanged.
+func (p *Provider) instanceForResponse(inst map[string]any) map[string]any {
+	if inst == nil {
+		return nil
+	}
+	if !p.dataPlaneEnabled() {
+		return inst
+	}
+	ep := p.dataPlane.Endpoint()
+	out := deepCopyMap(inst)
+	if out == nil {
+		return inst
+	}
+	out["ipAddress"] = ep.Host
+	return out
 }
 
 func instanceKey(clusterID, instanceID string) string { return clusterID + "/" + instanceID }

@@ -4,6 +4,7 @@
 package snapshottypes
 
 import (
+	"archive/tar"
 	"context"
 	"io"
 )
@@ -28,4 +29,22 @@ type Resetter interface {
 type PostRestoreHook interface {
 	Name() string
 	OnRestore(ctx context.Context) error
+}
+
+// DataPlaneSnapshotter is implemented by services that carry data-plane state
+// (e.g. AlloyDB managed PostgreSQL) in export/import/named-snapshot tarballs.
+type DataPlaneSnapshotter interface {
+	// Name is the dataplanes/<name>/ directory owner (e.g. "alloydb").
+	Name() string
+	// CreateSnapshot writes dataplanes/<name>/... entries into tw. When
+	// metadataOnly is true no data-plane entries are written.
+	CreateSnapshot(ctx context.Context, tw *tar.Writer, metadataOnly bool) error
+	// InspectSnapshot validates staged dataplanes/<name>/ entries read-only.
+	InspectSnapshot(ctx context.Context, stagedDir string) (map[string]any, error)
+	// ValidateRestore checks mode/runtime/image/checksum before stores mutate.
+	ValidateRestore(ctx context.Context, stagedDir string, metadataOnly bool) error
+	// Restore applies staged data-plane entries after stores are restored.
+	Restore(ctx context.Context, stagedDir string) error
+	// CleanupRestore removes resources created by a failed restore.
+	CleanupRestore(ctx context.Context)
 }

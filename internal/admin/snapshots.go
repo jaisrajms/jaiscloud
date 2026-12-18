@@ -14,6 +14,7 @@ import (
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/persistence/version"
+	"jaiscloud/internal/snapshottypes"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -43,6 +44,8 @@ func (h *Handler) SnapshotCreate(w http.ResponseWriter, r *http.Request) {
 		snapshots[k] = v
 	}
 	blobStore := h.blobStore
+	dataPlanes := append([]snapshottypes.DataPlaneSnapshotter(nil), h.dataPlaneSnapshotters...)
+	metadataOnly := r.URL.Query().Get("metadata_only") == "true"
 	barrier := h.barrier
 	h.mu.Unlock()
 
@@ -136,6 +139,14 @@ func (h *Handler) SnapshotCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	for _, c := range dataPlanes {
+		if err := c.CreateSnapshot(r.Context(), tw, metadataOnly); err != nil {
+			f.Close()
+			_ = os.Remove(tarPath)
+			http.Error(w, "write dataplane "+c.Name()+": "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 
 	tw.Close()
 	gz.Close()
@@ -226,8 +237,18 @@ func (h *Handler) SnapshotRevert(w http.ResponseWriter, r *http.Request) {
 	// reset_first atomically. SnapshotRevert must NOT acquire the write lock here
 	// because Import also acquires it — re-entrant Lock() on RWMutex deadlocks.
 	importURL := "/_jaiscloud/import"
+	qs := ""
 	if resetFirst {
-		importURL += "?reset_first=true"
+		qs = "reset_first=true"
+	}
+	if r.URL.Query().Get("metadata_only") == "true" {
+		if qs != "" {
+			qs += "&"
+		}
+		qs += "metadata_only=true"
+	}
+	if qs != "" {
+		importURL += "?" + qs
 	}
 	proxyReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, importURL, bytes.NewReader(data))
 	proxyReq.Header.Set("Content-Type", "application/x-tar")

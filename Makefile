@@ -3026,3 +3026,9 @@ _check-managedkafka-broker-k8s-prereq:
 	  (echo "ERROR: namespace '$(K8S_NAMESPACE_GCP)' not found — start the cluster and deploy the emulator"; exit 1)
 	@kubectl -n $(K8S_NAMESPACE_GCP) get svc jaiscloud-gcp > /dev/null 2>&1 || \
 	  (echo "ERROR: svc/jaiscloud-gcp not found — kubectl apply -f deploy/k8s/jaiscloud-gcp.yaml"; exit 1)
+
+test-e2e-alloydb-docker: ## AlloyDB shared SQL data-plane Docker integration (real container/snapshot/restore; needs local Docker socket via JAISCLOUD_ALLOYDB_DOCKER_SOCKET)
+	JAISCLOUD_ALLOYDB_DOCKER_SOCKET=$${JAISCLOUD_ALLOYDB_DOCKER_SOCKET:-/var/run/docker.sock} go test -v -run TestSharedDataPlaneDockerIntegration -timeout 10m ./internal/gcp/provider/alloydb/
+
+test-e2e-alloydb-k8s: ## AlloyDB shared SQL data-plane Kubernetes integration (real Pod/PVC/exec snapshot; needs current kubeconfig context)
+	JAISCLOUD_ALLOYDB_K8S_TEST=1 go test -v -run TestSharedDataPlaneK8sIntegration -timeout 10m ./internal/gcp/provider/alloydb/

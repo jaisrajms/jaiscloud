@@ -842,9 +842,47 @@ func startCmd() *cobra.Command {
 			// (same as Dataproc/Cloud Run); its shared /v1/ paths are probed so
 			// GetAlloyDB clusters/backups/operations route correctly on the bare
 			// origin as well as under the alloydb.* host token.
+			var alloydbDP *alloydbprovider.SharedDataPlane
+			if cfg.SQLDataPlane != "off" {
+				dpCfg := alloydbprovider.DataPlaneConfig{
+					Mode: cfg.SQLDataPlane, Runtime: cfg.ExecutorMode,
+					Version: cfg.SQLPostgresVersion, Image: cfg.AlloyDBImage,
+					Host: cfg.AlloyDBHost, Port: cfg.AlloyDBPort,
+					Pgdata: cfg.AlloyDBPgdata, ReadyTimeout: cfg.AlloyDBReadyTimeout,
+					InstanceID: instanceID, K8sNamespace: cfg.K8sNamespace,
+				}
+				if cfg.ExecutorMode == "k8s" {
+					kc, kerr := buildK8sClient()
+					if kerr != nil {
+						return fmt.Errorf("AlloyDB data plane: build Kubernetes client: %w", kerr)
+					}
+					rc, rerr := k8shelpers.NewRestConfig()
+					if rerr != nil {
+						return fmt.Errorf("AlloyDB data plane: build Kubernetes rest config: %w", rerr)
+					}
+					dpCfg.K8sClient, dpCfg.K8sConfig = kc, rc
+				}
+				dp, derr := alloydbprovider.NewSharedDataPlane(dpCfg)
+				if derr != nil {
+					return fmt.Errorf("AlloyDB data plane: %w", derr)
+				}
+				if perr := dp.Preflight(ctx); perr != nil {
+					return fmt.Errorf("AlloyDB data plane prerequisite preflight failed: %w", perr)
+				}
+				if cfg.FreshStart {
+					dp.FreshStart(ctx)
+				} else if rerr := dp.ReconcileStartup(ctx); rerr != nil {
+					return fmt.Errorf("AlloyDB data plane startup reconcile failed: %w", rerr)
+				}
+				defer dp.Close(context.Background())
+				alloydbDP = dp
+				slog.Info("alloydb data plane", "mode", cfg.SQLDataPlane, "runtime", cfg.ExecutorMode, "postgres", cfg.SQLPostgresVersion, "image", dpCfg.Image, "endpoint", dp.Endpoint())
+			}
 			alloydbP := alloydbprovider.New(stores.resources,
 				alloydbprovider.WithKMSStore(stores.keys),
-				alloydbprovider.WithLROMode(lroMode))
+				alloydbprovider.WithLROMode(lroMode),
+				alloydbprovider.WithDataPlane(alloydbDP),
+				alloydbprovider.WithDefaultDatabaseVersion(fmt.Sprintf("POSTGRES_%d", cfg.SQLPostgresVersion)))
 			cloudAdapter.SetAlloyDBProbes(
 				func(ctx context.Context, project, location string) bool {
 					return alloydbP.HasClusters(ctx, project, location)
@@ -1475,6 +1513,18 @@ func startCmd() *cobra.Command {
 			adminHandler.RegisterMonitoringTicker(monitoringEval)
 			adminHandler.RegisterResetter(stores.resources)
 			adminHandler.RegisterResetter(alloydbP)
+			if alloydbDP != nil {
+				adminHandler.RegisterResetter(alloydbDP)
+				adminHandler.RegisterDataPlaneSnapshotter(alloydbDP)
+			}
+			adminHandler.SetDoctorSection("alloydb", func() any {
+				if alloydbDP == nil {
+					return map[string]any{"mode": "off", "runtime": cfg.ExecutorMode, "postgres_version": cfg.SQLPostgresVersion}
+				}
+				cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				return alloydbDP.Doctor(cctx)
+			})
 			adminHandler.RegisterResetter(iamCredentialsCore)
 			adminHandler.RegisterResetter(containerCore)
 			adminHandler.RegisterResetter(runCore)
@@ -1969,6 +2019,14 @@ func startCmd() *cobra.Command {
 	cmd.Flags().Bool("ui-open", false, "Auto-open browser when UI starts (no-op when not a TTY)")
 	cmd.Flags().Bool("ui-dev", false, "UI dev mode: relaxed CORS for the Vite dev server")
 	cmd.Flags().String("dev-ui-origin", "http://localhost:5173", "Allowed dev UI origin when --ui-dev is set")
+	cmd.Flags().String("executor-mode", "", "Global executor mode: mock|docker|k8s. Env var: JAISCLOUD_EXECUTOR_MODE")
+	cmd.Flags().String("sql-data-plane", "off", "SQL data plane mode: off|shared|isolated. Env var: JAISCLOUD_SQL_DATA_PLANE")
+	cmd.Flags().Int("sql-postgres-version", 18, "PostgreSQL major version for SQL data plane (13..18). Env var: JAISCLOUD_SQL_POSTGRES_VERSION")
+	cmd.Flags().String("alloydb-image", "", "Optional AlloyDB data-plane image override (major must match sql-postgres-version)")
+	cmd.Flags().String("alloydb-host", "127.0.0.1", "Advertised AlloyDB data-plane host (Docker mode)")
+	cmd.Flags().Int("alloydb-port", 5432, "AlloyDB data-plane port (Docker mode)")
+	cmd.Flags().String("alloydb-ready-timeout", "30s", "AlloyDB data-plane readiness timeout")
+	cmd.Flags().String("alloydb-pgdata", "/var/lib/postgresql/data", "PGDATA path inside the AlloyDB data-plane container/Pod")
 	return cmd
 }
 
@@ -2032,6 +2090,14 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("ui_open", cmd.Flags().Lookup("ui-open"))
 	viper.BindPFlag("ui_dev", cmd.Flags().Lookup("ui-dev"))
 	viper.BindPFlag("dev_ui_origin", cmd.Flags().Lookup("dev-ui-origin"))
+	viper.BindPFlag("sql_data_plane", cmd.Flags().Lookup("sql-data-plane"))
+	viper.BindPFlag("sql_postgres_version", cmd.Flags().Lookup("sql-postgres-version"))
+	viper.BindPFlag("alloydb_image", cmd.Flags().Lookup("alloydb-image"))
+	viper.BindPFlag("alloydb_host", cmd.Flags().Lookup("alloydb-host"))
+	viper.BindPFlag("alloydb_port", cmd.Flags().Lookup("alloydb-port"))
+	viper.BindPFlag("alloydb_ready_timeout", cmd.Flags().Lookup("alloydb-ready-timeout"))
+	viper.BindPFlag("alloydb_pgdata", cmd.Flags().Lookup("alloydb-pgdata"))
+	viper.BindPFlag("executor_mode", cmd.Flags().Lookup("executor-mode"))
 }
 
 // pubsubNotificationPublisher adapts the emulator's Pub/Sub publish path to the
@@ -2459,7 +2525,12 @@ func exportCmd() *cobra.Command {
 			host, _ := cmd.Flags().GetString("host")
 			output, _ := cmd.Flags().GetString("output")
 
-			resp, err := http.Get(host + "/_jaiscloud/export")
+			metadataOnly, _ := cmd.Flags().GetBool("metadata-only")
+			exportURL := host + "/_jaiscloud/export"
+			if metadataOnly {
+				exportURL += "?metadata_only=true"
+			}
+			resp, err := http.Get(exportURL)
 			if err != nil {
 				return fmt.Errorf("export: %w", err)
 			}
@@ -2487,6 +2558,7 @@ func exportCmd() *cobra.Command {
 	}
 	cmd.Flags().String("host", defaultHost, "Emulator host URL")
 	cmd.Flags().StringP("output", "o", "-", "Output file (default: stdout)")
+	cmd.Flags().Bool("metadata-only", false, "Exclude AlloyDB data-plane database data (metadata-only snapshot)")
 	return cmd
 }
 
@@ -2499,6 +2571,7 @@ func importCmd() *cobra.Command {
 			input, _ := cmd.Flags().GetString("input")
 			newInstance, _ := cmd.Flags().GetBool("new-instance")
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			metadataOnly, _ := cmd.Flags().GetBool("metadata-only")
 
 			var data []byte
 			var err error
@@ -2519,6 +2592,10 @@ func importCmd() *cobra.Command {
 			}
 			if dryRun {
 				importURL += sep + "dry_run=true"
+				sep = "&"
+			}
+			if metadataOnly {
+				importURL += sep + "metadata_only=true"
 			}
 
 			contentType := "application/json"
@@ -2557,6 +2634,7 @@ func importCmd() *cobra.Command {
 	cmd.Flags().StringP("input", "i", "-", "Input file (default: stdin)")
 	cmd.Flags().Bool("new-instance", false, "Assign a fresh instance ID on import")
 	cmd.Flags().Bool("dry-run", false, "Validate the snapshot without modifying state")
+	cmd.Flags().Bool("metadata-only", false, "Import metadata only, discarding any AlloyDB database data section")
 	return cmd
 }
 
@@ -2585,7 +2663,12 @@ func snapshotCreateCmd() *cobra.Command {
 				return fmt.Errorf("--name is required")
 			}
 			body, _ := json.Marshal(map[string]string{"name": name, "description": desc})
-			resp, err := http.Post(host+"/_jaiscloud/snapshot", "application/json", bytes.NewReader(body))
+			metadataOnly, _ := cmd.Flags().GetBool("metadata-only")
+			snapURL := host + "/_jaiscloud/snapshot"
+			if metadataOnly {
+				snapURL += "?metadata_only=true"
+			}
+			resp, err := http.Post(snapURL, "application/json", bytes.NewReader(body))
 			if err != nil {
 				return fmt.Errorf("snapshot create: %w", err)
 			}
@@ -2601,6 +2684,7 @@ func snapshotCreateCmd() *cobra.Command {
 	cmd.Flags().String("host", defaultHost, "Emulator host URL")
 	cmd.Flags().String("name", "", "Snapshot name (required)")
 	cmd.Flags().String("description", "", "Optional description")
+	cmd.Flags().Bool("metadata-only", false, "Exclude AlloyDB data-plane database data (metadata-only named snapshot)")
 	return cmd
 }
 

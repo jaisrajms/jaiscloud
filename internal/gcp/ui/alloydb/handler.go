@@ -879,3 +879,13 @@ func (h *Handler) ListLocations(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(out, func(i, j int) bool { return out[i].LocationID < out[j].LocationID })
 	uihelper.WriteJSON(w, ListLocationsResponse{Locations: out, Total: len(out)})
 }
+
+// GetDataPlane returns the AlloyDB SQL data-plane mode/endpoint/connection info.
+func (h *Handler) GetDataPlane(w http.ResponseWriter, _ *http.Request) {
+	info := h.provider.DataPlaneInfo()
+	if info == nil {
+		info = map[string]any{"mode": "off"}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(info)
+}

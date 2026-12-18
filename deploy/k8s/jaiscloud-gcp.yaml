@@ -178,6 +178,8 @@ spec:
             # the platform TLS cert live on a small state PVC (outside the blob
             # base dir), so the identity is stable across pod rolls instead of a
             # fresh random UUID.
+            - name: JAISCLOUD_EXECUTOR_MODE
+              value: k8s
             - name: JAISCLOUD_INSTANCE_ID
               value: gcp-substrate-1
             - name: JAISCLOUD_STATE_DIR

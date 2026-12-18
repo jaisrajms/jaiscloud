@@ -5,7 +5,7 @@ import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined'
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
 import { Link as RouterLink } from 'react-router-dom'
-import { deleteCluster, listClusters, type AlloyDBCluster } from '../../api/gcp/alloydb'
+import { deleteCluster, getDataPlane, listClusters, type AlloyDBCluster } from '../../api/gcp/alloydb'
 import { useAccount } from '../../context/AccountContext'
 import { formatDate } from '../../lib/date'
 import { ClusterDialog } from './ClusterDialog'
@@ -28,6 +28,10 @@ export function ClustersPage() {
   const clusters = useQuery({
     queryKey: ['gcp', 'alloydb', 'clusters', accountId],
     queryFn: () => listClusters(),
+  })
+  const dataPlane = useQuery({
+    queryKey: ['gcp', 'alloydb', 'dataplane', accountId],
+    queryFn: () => getDataPlane(),
   })
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['gcp', 'alloydb'] })
@@ -167,6 +171,13 @@ export function ClustersPage() {
         onRefresh={() => void clusters.refetch()}
         refreshing={clusters.isFetching}
       />
+      {dataPlane.data && (
+        <Alert severity={dataPlane.data.mode === 'off' ? 'info' : 'success'} sx={{ mb: 2 }}>
+          {dataPlane.data.mode === 'off'
+            ? 'AlloyDB is metadata-only here: no PostgreSQL server is started and no IP accepts connections.'
+            : `SQL data plane: ${dataPlane.data.mode} (${dataPlane.data.runtime ?? 'managed'}, PostgreSQL ${dataPlane.data.postgresVersion ?? ''}) at ${dataPlane.data.connectionHost ?? dataPlane.data.host ?? ''}:${dataPlane.data.connectionPort ?? dataPlane.data.port ?? ''} — admin ${dataPlane.data.adminUser ?? 'postgres'}/${dataPlane.data.adminPassword ?? 'postgres'}, db ${dataPlane.data.database ?? 'postgres'}`}
+        </Alert>
+      )}
       {remove.isError && (
         <Alert severity="error" sx={{ mb: 2 }}>
           Delete failed: {(remove.error as Error).message}

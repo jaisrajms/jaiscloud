@@ -62,3 +62,47 @@ func NewClient() (kubernetes.Interface, error) {
 		TLSClientConfig: tlsCfg,
 	})
 }
+
+// NewRestConfig returns the same client configuration NewClient builds, for
+// callers that need a rest.Config (for example pod exec streaming).
+func NewRestConfig() (*rest.Config, error) {
+	if cfg, err := rest.InClusterConfig(); err == nil {
+		return cfg, nil
+	}
+	token := strings.TrimSpace(os.Getenv("JAISCLOUD_K8S_TOKEN"))
+	if token == "" {
+		if f := os.Getenv("JAISCLOUD_K8S_TOKEN_FILE"); f != "" {
+			if b, err := os.ReadFile(f); err == nil {
+				token = strings.TrimSpace(string(b))
+			}
+		}
+	}
+	if token == "" {
+		if b, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/token"); err == nil {
+			token = strings.TrimSpace(string(b))
+		}
+	}
+	host := os.Getenv("JAISCLOUD_K8S_APISERVER")
+	if host == "" {
+		host = "https://kubernetes.default.svc"
+	}
+	tlsCfg := rest.TLSClientConfig{}
+	caFile := os.Getenv("JAISCLOUD_K8S_CA_FILE")
+	if caFile == "" {
+		caFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	}
+	if _, err := os.Stat(caFile); err == nil {
+		tlsCfg.CAFile = caFile
+	} else {
+		tlsCfg.Insecure = true
+	}
+	if certFile := os.Getenv("JAISCLOUD_K8S_CLIENT_CERT_FILE"); certFile != "" {
+		tlsCfg.CertFile = certFile
+		tlsCfg.KeyFile = os.Getenv("JAISCLOUD_K8S_CLIENT_KEY_FILE")
+	}
+	return &rest.Config{
+		Host:            host,
+		BearerToken:     token,
+		TLSClientConfig: tlsCfg,
+	}, nil
+}
