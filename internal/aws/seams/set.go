@@ -497,6 +497,34 @@ func (s *Set) Invoke(ctx context.Context, key string, nr *model.NormalizedReques
 	return s.reg.Dispatch(ctx, key, nr)
 }
 
+// VPCExists reports whether vpcID exists in an account/region by asking EC2
+// through the registry. It implements Route53's VPC reference validator.
+func (s *Set) VPCExists(ctx context.Context, account, region, vpcID string) (bool, error) {
+	if vpcID == "" {
+		return false, nil
+	}
+	nr := &model.NormalizedRequest{
+		Service: "ec2", Action: "DescribeVpcs", Cloud: model.CloudAWS, Origin: model.OriginInternal,
+		AccountID: account, Region: region,
+		Params: map[string]any{"VpcId.1": vpcID},
+		Clock:  s.scope.Clock, Port: s.scope.Port,
+		ResourceID: arn.ResourceID(region, account),
+	}
+	resp, err := s.reg.Dispatch(ctx, s.key("ec2", "DescribeVpcs"), nr)
+	if err != nil {
+		return false, err
+	}
+	if resp == nil {
+		return false, nil
+	}
+	for _, raw := range asList(resp.Data["Vpcs"]) {
+		if vpc, ok := raw.(map[string]any); ok && str(vpc["VpcId"]) == vpcID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ---- S3 -----------------------------------------------------------------------------
 
 // S3 lets EMR and EMR on EKS (log upload), Firehose (delivery) and Glue crawlers

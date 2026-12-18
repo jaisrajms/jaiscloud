@@ -586,6 +586,19 @@ func startCmd() *cobra.Command {
 	Env var: JAISCLOUD_SPARK_JOB_TTL`)
 	cmd.Flags().String("s3-virtual-host-bases", "", `Comma-separated host suffixes treated as S3 virtual-hosted bases.
 	Env var: JAISCLOUD_S3_VIRTUAL_HOST_BASES`)
+	cmd.Flags().String("rds-endpoint-host-template", "", `Host template for RDS endpoint addresses.
+	Supported placeholders: {id}/{identifier}, {region}, {role} (instance, writer, reader).
+	Empty keeps the default <id>.<region>.rds.localhost host.
+	Env var: JAISCLOUD_RDS_ENDPOINT_HOST_TEMPLATE`)
+	cmd.Flags().String("rds-instance-endpoint-host-template", "", `Host template for RDS DB instance endpoint addresses.
+	Overrides --rds-endpoint-host-template for instances.
+	Env var: JAISCLOUD_RDS_INSTANCE_ENDPOINT_HOST_TEMPLATE`)
+	cmd.Flags().String("rds-cluster-endpoint-host-template", "", `Host template for RDS DB cluster writer endpoint addresses.
+	Overrides --rds-endpoint-host-template for cluster writer endpoints.
+	Env var: JAISCLOUD_RDS_CLUSTER_ENDPOINT_HOST_TEMPLATE`)
+	cmd.Flags().String("rds-cluster-reader-endpoint-host-template", "", `Host template for RDS DB cluster reader endpoint addresses.
+	Overrides --rds-endpoint-host-template for cluster reader endpoints.
+	Env var: JAISCLOUD_RDS_CLUSTER_READER_ENDPOINT_HOST_TEMPLATE`)
 	cmd.Flags().Bool("sqs-allow-bare-queue-name", false, `Accept a bare queue name where AWS requires a queue URL.
 	Env var: JAISCLOUD_SQS_ALLOW_BARE_QUEUE_NAME`)
 	cmd.Flags().Bool("aws-validate-signatures", false, `Verify AWS SigV4 request signatures (authentication only).
@@ -802,6 +815,10 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("spark_emreks_image", cmd.Flags().Lookup("spark-emreks-image"))
 	viper.BindPFlag("spark_job_ttl", cmd.Flags().Lookup("spark-job-ttl"))
 	viper.BindPFlag("s3_virtual_host_bases", cmd.Flags().Lookup("s3-virtual-host-bases"))
+	viper.BindPFlag("rds_endpoint_host_template", cmd.Flags().Lookup("rds-endpoint-host-template"))
+	viper.BindPFlag("rds_instance_endpoint_host_template", cmd.Flags().Lookup("rds-instance-endpoint-host-template"))
+	viper.BindPFlag("rds_cluster_endpoint_host_template", cmd.Flags().Lookup("rds-cluster-endpoint-host-template"))
+	viper.BindPFlag("rds_cluster_reader_endpoint_host_template", cmd.Flags().Lookup("rds-cluster-reader-endpoint-host-template"))
 	viper.BindPFlag("sqs_allow_bare_queue_name", cmd.Flags().Lookup("sqs-allow-bare-queue-name"))
 	viper.BindPFlag("aws_validate_signatures", cmd.Flags().Lookup("aws-validate-signatures"))
 	viper.BindPFlag("aws_iam_enforcement", cmd.Flags().Lookup("aws-iam-enforcement"))
@@ -1285,9 +1302,9 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(logsProvider).
 		Register(sesP).
 		Register(firehoseP)
-	dnsP, rdsP, cacheP, eksP, elbv2P, backupP, acmpcaP, taggingP, statelessAuthz := registerStatelessProviders(registry, s.resources)
+	dnsP, rdsP, cacheP, eksP, elbv2P, backupP, acmpcaP, taggingP, statelessAuthz := registerStatelessProviders(registry, s.resources, cfg)
 	// Route53 validates a VPC association against EC2, as AWS does.
-	dnsP.SetVPCValidator(computeP.VPCExists)
+	dnsP.SetVPCValidator(seamSet.VPCExists)
 
 	// Second-pass cross-service wiring.
 	objectP.SetFanout(objectprovider.S3FanoutConfig{
@@ -1425,9 +1442,22 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 // Invariant: every provider listed here must have a New(store.ResourceStore)
 // constructor and must NOT require any post-construction Set* calls. If a provider
 // grows cross-service dependencies, move it into buildRegistry with explicit wiring.
-func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, backupP *backupprovider.Provider, acmpcaP *acmpcaprovider.Provider, taggingP *taggingprovider.Provider, authzLookups map[string]any) {
+func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore, cfgs ...*config.Config) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, backupP *backupprovider.Provider, acmpcaP *acmpcaprovider.Provider, taggingP *taggingprovider.Provider, authzLookups map[string]any) {
 	dnsP = dns.New(res)
-	rdsP = rdsprovider.New(res)
+	var rdsOpts []rdsprovider.Option
+	var cfg *config.Config
+	if len(cfgs) > 0 {
+		cfg = cfgs[0]
+	}
+	if cfg != nil {
+		rdsOpts = append(rdsOpts,
+			rdsprovider.WithEndpointHostTemplate(cfg.RDSEndpointHostTemplate),
+			rdsprovider.WithInstanceEndpointHostTemplate(cfg.RDSInstanceEndpointHostTemplate),
+			rdsprovider.WithClusterEndpointHostTemplate(cfg.RDSClusterEndpointHostTemplate),
+			rdsprovider.WithClusterReaderEndpointHostTemplate(cfg.RDSClusterReaderEndpointHostTemplate),
+		)
+	}
+	rdsP = rdsprovider.New(res, rdsOpts...)
 	cacheP = cacheprovider.New(res)
 	eksP = eksprovider.New(res)
 	elbv2P = elbv2provider.New(res)
