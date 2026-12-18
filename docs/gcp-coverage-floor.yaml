@@ -285,6 +285,8 @@ packages:
     min_percent: 83.74
   - package: internal/gcp/ui/bigquery
     min_percent: 79.56
+  - package: internal/gcp/ui/cloudsql
+    min_percent: 72.63
   - package: internal/gcp/ui/compute
     min_percent: 78.5
   - package: internal/gcp/ui/dataproc
