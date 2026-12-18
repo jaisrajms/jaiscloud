@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	alloydbui "jaiscloud/internal/gcp/ui/alloydb"
 	bigqueryui "jaiscloud/internal/gcp/ui/bigquery"
 	cloudsqlui "jaiscloud/internal/gcp/ui/cloudsql"
 	computeui "jaiscloud/internal/gcp/ui/compute"
@@ -662,6 +663,118 @@ func (p routedCloudSQL) OperationsList(ctx context.Context, nr *model.Normalized
 func (p routedCloudSQL) ListTiers(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	return p.c.call(ctx, "CloudSQL.TiersList", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 		return p.ProviderInterface.ListTiers(ctx, nr)
+	}, nr)
+}
+
+// routedAlloyDB serves the AlloyDB console through the registry (origin "ui").
+type routedAlloyDB struct {
+	alloydbui.ProviderInterface
+	c uiCaller
+}
+
+func routeAlloyDB(reg *provider.Registry, p alloydbui.ProviderInterface) alloydbui.ProviderInterface {
+	return routedAlloyDB{ProviderInterface: p, c: uiCaller{reg: reg}}
+}
+
+func (p routedAlloyDB) CreateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.CreateCluster", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.CreateCluster(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) GetCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.GetCluster", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.GetCluster(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) ListClusters(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.ListClusters", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.ListClusters(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) UpdateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.UpdateCluster", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.UpdateCluster(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) DeleteCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.DeleteCluster", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.DeleteCluster(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) CreateInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.CreateInstance", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.CreateInstance(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) GetInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.GetInstance", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.GetInstance(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) ListInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.ListInstances", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.ListInstances(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) UpdateInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.UpdateInstance", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.UpdateInstance(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) DeleteInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.DeleteInstance", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.DeleteInstance(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) CreateUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.CreateUser", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.CreateUser(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) GetUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.GetUser", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.GetUser(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) ListUsers(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.ListUsers", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.ListUsers(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) UpdateUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.UpdateUser", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.UpdateUser(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) DeleteUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.DeleteUser", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.DeleteUser(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) ListOperations(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.ListOperations", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.ListOperations(ctx, nr)
+	}, nr)
+}
+
+func (p routedAlloyDB) ListLocations(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.c.call(ctx, "AlloyDB.ListLocations", func(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+		return p.ProviderInterface.ListLocations(ctx, nr)
 	}, nr)
 }
 

@@ -1,6 +1,7 @@
 import { listBuckets } from '../../api/gcp/storage'
 import { listInstances } from '../../api/gcp/compute'
 import { listInstances as listCloudSQLInstances } from '../../api/gcp/cloudsql'
+import { listClusters as listAlloyDBClusters } from '../../api/gcp/alloydb'
 import { listServices as listRunServices } from '../../api/gcp/run'
 import { listFunctions } from '../../api/gcp/functions'
 import { listTopics } from '../../api/gcp/pubsub'
@@ -71,6 +72,7 @@ export const RESOURCE_SUMMARY_SOURCES: ResourceSummarySource[] = [
   { service: 'storage', label: 'Buckets', path: '/gcp/storage/buckets', arrayKey: 'items', list: listBuckets },
   { service: 'compute', label: 'Instances', path: '/gcp/compute/instances', arrayKey: 'instances', list: listInstances },
   { service: 'cloudsql', label: 'Instances', path: '/gcp/cloudsql/instances', arrayKey: 'instances', list: listCloudSQLInstances },
+  { service: 'alloydb', label: 'Clusters', path: '/gcp/alloydb/clusters', arrayKey: 'clusters', list: listAlloyDBClusters },
   { service: 'run', label: 'Services', path: '/gcp/run/services', arrayKey: 'services', list: listRunServices },
   { service: 'functions', label: 'Functions', path: '/gcp/functions', arrayKey: 'functions', list: listFunctions },
   {

@@ -8,6 +8,7 @@ export const SERVICE_DOCS: Record<string, string> = {
   firestore: 'https://cloud.google.com/firestore/docs',
   compute: 'https://cloud.google.com/compute/docs',
   cloudsql: 'https://cloud.google.com/sql/docs',
+  alloydb: 'https://cloud.google.com/alloydb/docs',
   run: 'https://cloud.google.com/run/docs',
   functions: 'https://cloud.google.com/functions/docs',
   scheduler: 'https://cloud.google.com/scheduler/docs',

@@ -55,6 +55,7 @@ var directLinks = map[string]string{
 	"SetAccountObserver":              "console project discovery hook",
 	"WithServiceModes":                "UI configuration",
 	"WithCloudSQL":                    "UI configuration: console registrar routes Cloud SQL calls through WithRegistry",
+	"WithAlloyDB":                     "UI configuration: console registrar routes AlloyDB calls through WithRegistry",
 	"SetDockerExecutor":               "executor, not a service",
 	"SetSparkRunner":                  "executor, not a service",
 	"WithExecutor":                    "executor, not a service",
