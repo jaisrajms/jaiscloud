@@ -17,6 +17,7 @@
 import * as bigquery from '../../api/gcp/bigquery'
 import * as compute from '../../api/gcp/compute'
 import * as cloudsql from '../../api/gcp/cloudsql'
+import * as alloydb from '../../api/gcp/alloydb'
 import * as dataproc from '../../api/gcp/dataproc'
 import * as datastore from '../../api/gcp/datastore'
 import * as eventarc from '../../api/gcp/eventarc'
@@ -196,6 +197,20 @@ const cloudSQLInstanceResources = async () => {
       instance.name,
       `/gcp/cloudsql/instances/${seg(instance.name)}`,
       instance.region,
+    ),
+  )
+}
+
+const alloyDBClusterResources = async () => {
+  const { clusters } = await alloydb.listClusters()
+  return clusters.map((cluster) =>
+    resource(
+      'alloydb',
+      'Cluster',
+      `${cluster.location}/${cluster.clusterId}`,
+      cluster.clusterId ?? cluster.name,
+      `/gcp/alloydb/clusters/${seg(cluster.location ?? '')}/${seg(cluster.clusterId ?? '')}`,
+      cluster.location,
     ),
   )
 }
@@ -564,6 +579,7 @@ export const RESOURCE_LOADERS: Record<string, () => Promise<SearchableResource[]
   datastore: kindResources,
   compute: instanceResources,
   cloudsql: cloudSQLInstanceResources,
+  alloydb: alloyDBClusterResources,
   run: runServiceResources,
   functions: functionResources,
   scheduler: schedulerJobResources,

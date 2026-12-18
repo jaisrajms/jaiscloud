@@ -283,6 +283,8 @@ packages:
     min_percent: 80.36
   - package: internal/gcp/ui
     min_percent: 83.74
+  - package: internal/gcp/ui/alloydb
+    min_percent: 74.84
   - package: internal/gcp/ui/bigquery
     min_percent: 79.56
   - package: internal/gcp/ui/cloudsql

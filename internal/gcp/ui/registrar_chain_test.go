@@ -14,6 +14,7 @@ import (
 	runstore "jaiscloud/internal/gcp/store/run"
 	schedstore "jaiscloud/internal/gcp/store/scheduler"
 	tasksstore "jaiscloud/internal/gcp/store/tasks"
+	alloydbui "jaiscloud/internal/gcp/ui/alloydb"
 	bigqueryui "jaiscloud/internal/gcp/ui/bigquery"
 	cloudsqlui "jaiscloud/internal/gcp/ui/cloudsql"
 	computeui "jaiscloud/internal/gcp/ui/compute"
@@ -82,6 +83,7 @@ func TestWithRegistryRoutesEveryRegistryActionService(t *testing.T) {
 		bigquery:  struct{ bigqueryui.ProviderInterface }{},
 		compute:   struct{ computeui.ProviderInterface }{},
 		cloudsql:  struct{ cloudsqlui.ProviderInterface }{},
+		alloydb:   struct{ alloydbui.ProviderInterface }{},
 		iam:       struct{ iamui.ProviderInterface }{},
 		kms:       struct{ kmsui.ProviderInterface }{},
 		secretmanager: struct {
@@ -104,6 +106,7 @@ func TestWithRegistryRoutesEveryRegistryActionService(t *testing.T) {
 	_, checks["bigquery"] = r.bigquery.(routedBigQuery)
 	_, checks["compute"] = r.compute.(routedCompute)
 	_, checks["cloudsql"] = r.cloudsql.(routedCloudSQL)
+	_, checks["alloydb"] = r.alloydb.(routedAlloyDB)
 	_, checks["iam"] = r.iam.(routedIAM)
 	_, checks["kms"] = r.kms.(routedKMS)
 	_, checks["secretmanager"] = r.secretmanager.(routedSecret)
