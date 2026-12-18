@@ -8,6 +8,7 @@
 //     re-runs are idempotent and never collide with a previous run's rows),
 //  2. restarts jaiscloud-gcp against the SAME --dsn and asserts the resource
 //     survived the restart,
+//     (alloydb state lives in the shared ResourceStore, like cloudsql)
 //  3. POSTs /_jaiscloud/reset and asserts the resource is gone (resetter parity).
 //
 // The probe inventory below covers the remainder of internal/gcp/provider/:
@@ -19,7 +20,7 @@
 //	  iceberg                           — tests/persistent_mode/gcp/iceberg
 //
 //	probed here:
-//	  bigquery, clouddns, cloudsql, compute, container, eventarc, firestore,
+//	  alloydb, bigquery, clouddns, cloudsql, compute, container, eventarc, firestore,
 //	  functions, managedkafka, memorystore, metastore, run, scheduler, tasks,
 //	  workflowexecutions, workflows
 //
@@ -81,6 +82,7 @@ var probes = []probe{
 	{"bigquery", seedBigQuery},
 	{"clouddns", seedCloudDNS},
 	{"cloudsql", seedCloudSQL},
+	{"alloydb", seedAlloyDB},
 	{"compute", seedCompute},
 	{"container", seedContainer},
 	{"eventarc", seedEventarc},
@@ -304,6 +306,22 @@ func seedCloudSQL(d *driver, suffix string) (func() error, func() error, error) 
 		"region":          location,
 		"databaseVersion": "MYSQL_8_0",
 		"settings":        map[string]any{"tier": "db-n1-standard-1"},
+	}), http.StatusOK); err != nil {
+		return nil, nil, err
+	}
+	get := post + "/" + name
+	return d.verifyPresent(get), d.verifyGone(get), nil
+}
+
+// seedAlloyDB creates a cluster (v1 projects.locations.clusters.create). The
+// cluster body carries the AlloyDB-specific clusterType so the shared /v1/
+// clusters path routes to AlloyDB on the bare origin.
+func seedAlloyDB(d *driver, suffix string) (func() error, func() error, error) {
+	name := "adb-" + suffix
+	post := fmt.Sprintf("/v1/projects/%s/locations/%s/clusters", project, location)
+	if err := d.expect("POST", post+"?clusterId="+url.QueryEscape(name), jsonBody(map[string]any{
+		"clusterType":     "PRIMARY",
+		"databaseVersion": "POSTGRES_15",
 	}), http.StatusOK); err != nil {
 		return nil, nil, err
 	}

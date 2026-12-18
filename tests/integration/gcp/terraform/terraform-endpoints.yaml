@@ -25,6 +25,10 @@ credential_env: GOOGLE_OAUTH_ACCESS_TOKEN
 default_endpoint: http://localhost:8080
 
 services:
+  alloydb:
+    endpoints:
+      - field: alloydb_custom_endpoint
+        path: /v1/
   bigquery:
     endpoints:
       - field: big_query_custom_endpoint

@@ -1,4 +1,8 @@
 provider_resource,service,emulator_state,exercised_by,classification,reason,review_after
+google_alloydb_backup,alloydb,limited,none,served,"metadata-only, no SQL engine",2027-06-30
+google_alloydb_cluster,alloydb,limited,fixture:compat,served,"metadata-only, no SQL engine",2027-06-30
+google_alloydb_instance,alloydb,limited,"fixture:primary,fixture:read_pool",served,"metadata-only, no SQL engine",2027-06-30
+google_alloydb_user,alloydb,limited,fixture:iam,served,"metadata-only, no SQL engine",2027-06-30
 google_bigquery_analytics_hub_data_exchange,bigquery,unsupported,none,unsupported,Analytics Hub (bigqueryanalyticshub) is a separate API; the emulator registers no analyticsHub operation.,2027-06-30
 google_bigquery_analytics_hub_data_exchange_iam_binding,bigquery,unsupported,none,unsupported,Analytics Hub (bigqueryanalyticshub) is a separate API; the emulator registers no analyticsHub operation.,2027-06-30
 google_bigquery_analytics_hub_data_exchange_iam_member,bigquery,unsupported,none,unsupported,Analytics Hub (bigqueryanalyticshub) is a separate API; the emulator registers no analyticsHub operation.,2027-06-30

@@ -9,6 +9,29 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 
 | Service | Action | Permissions | Resource type | Status |
 |---|---|---|---|---|
+| alloydb | CreateCluster | alloydb.clusters.create | project | mapped |
+| alloydb | CreateInstance | alloydb.instances.create | project | mapped |
+| alloydb | CreateUser | alloydb.users.create | project | mapped |
+| alloydb | DeleteCluster | alloydb.clusters.delete | cluster | mapped |
+| alloydb | DeleteInstance | alloydb.instances.delete | instance | mapped |
+| alloydb | DeleteOperation | alloydb.operations.delete | operation | mapped |
+| alloydb | DeleteUser | alloydb.users.delete | user | mapped |
+| alloydb | GetBackup | alloydb.backups.get | backup | mapped |
+| alloydb | GetCluster | alloydb.clusters.get | cluster | mapped |
+| alloydb | GetInstance | alloydb.instances.get | instance | mapped |
+| alloydb | GetLocation | alloydb.locations.get | project | mapped |
+| alloydb | GetOperation | alloydb.operations.get | operation | mapped |
+| alloydb | GetUser | alloydb.users.get | user | mapped |
+| alloydb | ListBackups | alloydb.backups.list | project | mapped |
+| alloydb | ListClusters | alloydb.clusters.list | project | mapped |
+| alloydb | ListInstances | alloydb.instances.list | project | mapped |
+| alloydb | ListLocations | alloydb.locations.list | project | mapped |
+| alloydb | ListOperations | alloydb.operations.list | project | mapped |
+| alloydb | ListUsers | alloydb.users.list | project | mapped |
+| alloydb | Unimplemented | - | - | known-unmapped: operation has no exact IAM permission modeled in the finite catalog |
+| alloydb | UpdateCluster | alloydb.clusters.update | cluster | mapped |
+| alloydb | UpdateInstance | alloydb.instances.update | instance | mapped |
+| alloydb | UpdateUser | alloydb.users.update | user | mapped |
 | bigquery | BatchDeleteRowAccessPolicies | bigquery.tables.delete | table | mapped |
 | bigquery | CancelJob | bigquery.jobs.delete | project | mapped |
 | bigquery | CreateDataset | bigquery.datasets.create | project | mapped |
@@ -1380,6 +1403,7 @@ permission checks and resource type, or as explicitly known-unmapped/out-of-scop
 - `grpc` iam./google.iam.admin.v1.IAM/QueryTestablePermissions — custom role admin APIs are out of scope (GIM27)
 - `grpc` iam./google.iam.admin.v1.IAM/UndeleteRole — custom role admin APIs are out of scope (GIM27)
 - `grpc` iam./google.iam.admin.v1.IAM/UpdateRole — custom role admin APIs are out of scope (GIM27)
+- `rest` alloydb.Unimplemented — operation has no exact IAM permission modeled in the finite catalog
 - `rest` cloudbilling.BillingAccountTestIamPermissions — operation has no exact IAM permission modeled in the finite catalog
 - `rest` cloudbilling.BillingAccountsCreate — operation has no exact IAM permission modeled in the finite catalog
 - `rest` cloudbilling.BillingAccountsGetIamPolicy — operation has no exact IAM permission modeled in the finite catalog

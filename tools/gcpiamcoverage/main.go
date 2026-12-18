@@ -29,7 +29,7 @@ var providerToService = map[string]string{
 	"Function": "functions", "Workflow": "workflows", "WorkflowExecution": "workflowexecutions",
 	"Dataproc": "dataproc", "ManagedKafka": "managedkafka", "BigQuery": "bigquery",
 	"Metastore": "metastore", "Iceberg": "iceberg", "Eventarc": "eventarc",
-	"CloudDNS": "dns", "Memorystore": "redis", "CloudSQL": "sqladmin", "Compute": "compute",
+	"CloudDNS": "dns", "Memorystore": "redis", "CloudSQL": "sqladmin", "AlloyDB": "alloydb", "Compute": "compute",
 	"Container": "container", "Run": "run", "ServiceUsage": "serviceusage",
 	"CloudBilling": "cloudbilling", "Scheduler": "scheduler", "Tasks": "tasks",
 	"ResourceManager": "resourcemanager", "Datastore": "datastore", "Logging": "logging",

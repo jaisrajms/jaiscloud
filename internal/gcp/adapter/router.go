@@ -64,6 +64,14 @@ func detectHost(r *http.Request) (service string, source DetectionSource) {
 	if containerVersionPath(r.URL.Path) && firstHostLabel(r.Host) == "container" {
 		return "container", SourceHost
 	}
+	// AlloyDB Admin publishes v1 and v1beta under the shared /v1/ and /v1beta/
+	// namespaces. Its canonical host token (alloydb.googleapis.com /
+	// alloydb.localhost) claims the surface, including the location-scoped
+	// operations, backups, and location-discovery paths shared on one origin.
+	if alloyDBVersionPath(r.URL.Path) && firstHostLabel(r.Host) == "alloydb" {
+		return "alloydb", SourceHost
+	}
+
 	// Managed Kafka and Dataproc Metastore share the bare
 	// /v1/projects/{project}/locations/{location}/operations[/{id}] LRO path with
 	// Cloud Workflows on the single emulator origin, and the operation resource
@@ -104,6 +112,14 @@ func detectServiceByPath(r *http.Request) (service string, source DetectionSourc
 	// (all /v1/projects/...).
 	if svc := detectBigQueryService(p); svc != "" {
 		return svc, SourcePath
+	}
+	// AlloyDB Admin's unique resource subpaths (clusters/{c}/instances|users,
+	// :createsecondary, and every v1beta path) are claimed before the shared
+	// /v1/ resource-type resolver below. Its bare /v1/.../clusters collection
+	// and item, locations/backups and locations/operations remain shared and
+	// are disambiguated by host or the adapter's store probes.
+	if detectAlloyDBServicePath(r.URL.EscapedPath()) {
+		return "alloydb", SourcePath
 	}
 	// /v1/projects/{project}/... services — resolve by resource type. This must
 	// run before the raw-media fallback: a /v1/... path also has two or more
@@ -845,7 +861,7 @@ func detectMetastoreResourceType(seg []string) string {
 // the bare operations path on Cloud Workflows.
 func operationsHostService(hostLabel, path string) string {
 	switch hostLabel {
-	case "managedkafka", "metastore", "eventarc":
+	case "managedkafka", "metastore", "eventarc", "alloydb":
 	default:
 		return ""
 	}
@@ -853,6 +869,136 @@ func operationsHostService(hostLabel, path string) string {
 		return ""
 	}
 	return hostLabel
+}
+
+// alloyDBVersionPath reports whether path is under the AlloyDB v1 or v1beta
+// namespace.
+func alloyDBVersionPath(path string) bool {
+	return strings.HasPrefix(path, "/v1/") || strings.HasPrefix(path, "/v1beta/")
+}
+
+// detectAlloyDBServicePath claims the AlloyDB paths that cannot be confused
+// with another emulated service on the single origin: any v1beta resource in
+// the AlloyDB location namespace, the nested cluster resources (instances,
+// users, backups, connectionInfo), AlloyDB cluster custom verbs (createsecondary,
+// restore, ...), and prefixed AlloyDB operation ids.
+func detectAlloyDBServicePath(path string) bool {
+	path = "/" + strings.TrimLeft(path, "/")
+	seg := splitEscaped(path)
+	if len(seg) < 4 {
+		return false
+	}
+	version := seg[0]
+	if version != "v1" && version != "v1beta" {
+		return false
+	}
+	pi := -1
+	for i, s := range seg {
+		if s == "projects" {
+			pi = i
+			break
+		}
+	}
+	if pi < 0 || pi+2 >= len(seg) {
+		return false
+	}
+	rest := seg[pi+2:]
+	if rest[0] != "locations" {
+		return false
+	}
+	// v1beta is unambiguously AlloyDB: no other emulated service serves it.
+	if version == "v1beta" {
+		if len(rest) == 1 {
+			return true
+		}
+		if len(rest) == 2 {
+			return true
+		}
+		switch rest[2] {
+		case "clusters", "backups", "operations", "supportedDatabaseFlags":
+			return true
+		}
+		return false
+	}
+	// v1: claim only shapes unique to AlloyDB.
+	if len(rest) <= 2 {
+		return false
+	}
+	custom := ""
+	last := rest[len(rest)-1]
+	if i := strings.IndexByte(last, ':'); i >= 0 {
+		custom = last[i+1:]
+		rest = append(append([]string{}, rest[:len(rest)-1]...), last[:i])
+	}
+	switch rest[2] {
+	case "clusters":
+		if custom == "createsecondary" || custom == "restore" || custom == "restoreFromCloudSQL" {
+			return true
+		}
+		if len(rest) >= 5 {
+			switch rest[4] {
+			case "instances", "users", "backups", "connectionInfo":
+				return true
+			}
+		}
+	case "backups":
+		// locations/{l}/backups is shared with Firestore Admin; the adapter
+		// routes it via host or a cluster probe.
+		return false
+	case "operations":
+		if len(rest) >= 4 && strings.HasPrefix(rest[3], "operation-alloydb-") {
+			return true
+		}
+		return false
+	case "supportedDatabaseFlags":
+		return true
+	}
+	return false
+}
+
+// bareAlloyDBClusterScope extracts project, location, and (for an item path)
+// the cluster id from /v1/projects/{p}/locations/{l}/clusters[/{c}].
+func bareAlloyDBClusterScope(path string) (project, location, cluster string, ok bool) {
+	seg := splitEscaped("/" + strings.TrimLeft(path, "/"))
+	pi := -1
+	for i, s := range seg {
+		if s == "projects" {
+			pi = i
+			break
+		}
+	}
+	if pi < 0 || pi+2 >= len(seg) {
+		return "", "", "", false
+	}
+	rest := seg[pi+2:]
+	if len(rest) == 3 && rest[0] == "locations" && rest[2] == "clusters" {
+		return seg[pi+1], rest[1], "", true
+	}
+	if len(rest) == 4 && rest[0] == "locations" && rest[2] == "clusters" && rest[3] != "" {
+		return seg[pi+1], rest[1], rest[3], true
+	}
+	return "", "", "", false
+}
+
+// alloyDBLocationScope extracts project/location from a location-scoped path
+// and the remaining segments after locations/{l}.
+func alloyDBLocationScope(path string) (project, location string, tail []string, ok bool) {
+	seg := splitEscaped("/" + strings.TrimLeft(path, "/"))
+	pi := -1
+	for i, s := range seg {
+		if s == "projects" {
+			pi = i
+			break
+		}
+	}
+	if pi < 0 || pi+3 >= len(seg) {
+		return "", "", nil, false
+	}
+	rest := seg[pi+2:]
+	if rest[0] != "locations" || rest[1] == "" {
+		return "", "", nil, false
+	}
+	return seg[pi+1], rest[1], rest[2:], true
 }
 
 // isLocationOperationsPath reports whether path is the shared

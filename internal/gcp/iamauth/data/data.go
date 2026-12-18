@@ -61,6 +61,7 @@ func All() []Contribution {
 		functionsContribution(),
 		computeContribution(),
 		sqladminContribution(),
+		alloydbContribution(),
 		redisContribution(),
 		firestoreContribution(),
 		datastoreContribution(),
@@ -1228,6 +1229,42 @@ func sqladminContribution() Contribution {
 			"roles/cloudsql.viewer": view,
 			"roles/cloudsql.editor": all,
 			"roles/cloudsql.client": {"cloudsql.instances.connect"},
+		},
+		BasicRoles: map[string][]string{
+			RoleOwner:  all,
+			RoleEditor: all,
+			RoleViewer: view,
+		},
+	}
+}
+
+func alloydbContribution() Contribution {
+	all := []string{
+		"alloydb.clusters.create", "alloydb.clusters.delete", "alloydb.clusters.get",
+		"alloydb.clusters.list", "alloydb.clusters.update",
+		"alloydb.instances.create", "alloydb.instances.delete", "alloydb.instances.get",
+		"alloydb.instances.list", "alloydb.instances.update",
+		"alloydb.users.create", "alloydb.users.delete", "alloydb.users.get",
+		"alloydb.users.list", "alloydb.users.update",
+		"alloydb.backups.get", "alloydb.backups.list",
+		"alloydb.operations.delete", "alloydb.operations.get", "alloydb.operations.list",
+		"alloydb.locations.get", "alloydb.locations.list",
+	}
+	view := []string{
+		"alloydb.clusters.get", "alloydb.clusters.list",
+		"alloydb.instances.get", "alloydb.instances.list",
+		"alloydb.users.get", "alloydb.users.list",
+		"alloydb.backups.get", "alloydb.backups.list",
+		"alloydb.operations.get", "alloydb.operations.list",
+		"alloydb.locations.get", "alloydb.locations.list",
+	}
+	return Contribution{
+		Service:     "alloydb",
+		Permissions: all,
+		PredefinedRoles: map[string][]string{
+			"roles/alloydb.admin":  all,
+			"roles/alloydb.viewer": view,
+			"roles/alloydb.editor": all,
 		},
 		BasicRoles: map[string][]string{
 			RoleOwner:  all,

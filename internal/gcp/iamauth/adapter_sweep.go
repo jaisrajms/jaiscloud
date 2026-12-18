@@ -23,6 +23,9 @@ func newComputeAdapter() Adapter {
 func newCloudSQLAdapter() Adapter {
 	return NewTableAdapter("sqladmin", simpleRESTOperations("sqladmin", cloudSQLOps))
 }
+func newAlloyDBAdapter() Adapter {
+	return NewTableAdapter("alloydb", simpleRESTOperations("alloydb", alloyDBOps))
+}
 func newMemorystoreAdapter() Adapter {
 	return NewTableAdapter("redis", simpleRESTOperations("redis", memorystoreOps))
 }
@@ -224,6 +227,32 @@ var cloudSQLOps = map[string]opEntry{
 	"TiersList":        {"cloudsql.instances.list", "project"},
 	"ConnectGet":       {"cloudsql.instances.connect", "instance"},
 	"Unimplemented":    {"", ""},
+}
+
+var alloyDBOps = map[string]opEntry{
+	"CreateCluster":   {"alloydb.clusters.create", "project"},
+	"GetCluster":      {"alloydb.clusters.get", "cluster"},
+	"ListClusters":    {"alloydb.clusters.list", "project"},
+	"UpdateCluster":   {"alloydb.clusters.update", "cluster"},
+	"DeleteCluster":   {"alloydb.clusters.delete", "cluster"},
+	"CreateInstance":  {"alloydb.instances.create", "project"},
+	"GetInstance":     {"alloydb.instances.get", "instance"},
+	"ListInstances":   {"alloydb.instances.list", "project"},
+	"UpdateInstance":  {"alloydb.instances.update", "instance"},
+	"DeleteInstance":  {"alloydb.instances.delete", "instance"},
+	"CreateUser":      {"alloydb.users.create", "project"},
+	"GetUser":         {"alloydb.users.get", "user"},
+	"ListUsers":       {"alloydb.users.list", "project"},
+	"UpdateUser":      {"alloydb.users.update", "user"},
+	"DeleteUser":      {"alloydb.users.delete", "user"},
+	"ListBackups":     {"alloydb.backups.list", "project"},
+	"GetBackup":       {"alloydb.backups.get", "backup"},
+	"GetOperation":    {"alloydb.operations.get", "operation"},
+	"ListOperations":  {"alloydb.operations.list", "project"},
+	"DeleteOperation": {"alloydb.operations.delete", "operation"},
+	"GetLocation":     {"alloydb.locations.get", "project"},
+	"ListLocations":   {"alloydb.locations.list", "project"},
+	"Unimplemented":   {"", ""},
 }
 
 var memorystoreOps = map[string]opEntry{

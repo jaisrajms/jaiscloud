@@ -12,22 +12,22 @@ emulator registers a route for and how many the cells grade, so a service can ne
 read as complete while most of its published surface is missing. A method with no
 registered route is listed there as **not served**; it is never counted as `ga`.
 
-Cells: **1280**
+Cells: **1303**
 
 ## Rollup
 
 | state | count |
 | --- | --- |
 | ga | 1051 |
-| limited | 163 |
+| limited | 185 |
 | preview | 14 |
-| unsupported | 52 |
+| unsupported | 53 |
 
 ### By transport
 
 | transport | ga | limited | preview | unsupported |
 | --- | --- | --- | --- | --- |
-| rest | 601 | 140 | 14 | 24 |
+| rest | 601 | 162 | 14 | 25 |
 | grpc | 450 | 23 | 0 | 28 |
 
 gRPC-only services (no REST transport): firestoreadmin, operations.
@@ -38,7 +38,7 @@ Cells backed by **real recorded evidence** (`verified`): a schema-validated tran
 
 | transport | verified | unverified |
 | --- | --- | --- |
-| rest | 717 | 62 |
+| rest | 738 | 64 |
 | grpc | 455 | 46 |
 
 ## Coverage
@@ -47,6 +47,8 @@ Cells backed by **real recorded evidence** (`verified`): a schema-validated tran
 
 | service | transport | published | served | graded | not served | served-but-ungraded | source |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| alloydb | rest | 40 | 40 | 22 | 0 | 18 | alloydb.v1 |
+| alloydb | grpc | — | — | — | — | — | unavailable |
 | bigquery | rest | 47 | 45 | 34 | 2 | 11 | bigquery.v2 |
 | bigquery | grpc | — | — | — | — | — | unavailable |
 | cloudbilling | rest | 28 | 18 | 18 | 10 | 0 | cloudbilling.v1 |
@@ -114,6 +116,8 @@ Cells backed by **real recorded evidence** (`verified`): a schema-validated tran
 
 **Coverage notes**
 
+- `alloydb` REST: 18 served method(s) have no graded cell; 16 of them are served only by a documented UNIMPLEMENTED stub (served/unsupported, never absent)
+- `alloydb` GRPC: no gRPC service is registered for this service, so its published RPC surface cannot be derived; its surface is REST-only in the matrix
 - `bigquery` REST: 11 served method(s) have no graded cell; 9 of them are served only by a documented UNIMPLEMENTED stub (served/unsupported, never absent)
 - `bigquery` GRPC: no gRPC service is registered for this service, so its published RPC surface cannot be derived; its surface is REST-only in the matrix
 - `cloudbilling` GRPC: no gRPC service is registered for this service, so its published RPC surface cannot be derived; its surface is REST-only in the matrix
@@ -167,6 +171,40 @@ Cells backed by **real recorded evidence** (`verified`): a schema-validated tran
 - **tasks** REST (3): cloudtasks.projects.locations.get, cloudtasks.projects.locations.list, cloudtasks.projects.locations.operations.get
 - **workflowexecutions** REST (6): workflowexecutions.projects.locations.workflows.executions.callbacks.list, workflowexecutions.projects.locations.workflows.executions.deleteExecutionHistory, workflowexecutions.projects.locations.workflows.executions.exportData, workflowexecutions.projects.locations.workflows.executions.stepEntries.get, workflowexecutions.projects.locations.workflows.executions.stepEntries.list, workflowexecutions.projects.locations.workflows.triggerPubsubExecution
 - **workflows** REST (2): workflows.projects.locations.get, workflows.projects.locations.list
+
+## alloydb
+
+_Coverage: REST **40 of 40** published methods served · 22 graded · 18 served-but-ungraded (`alloydb.v1` Discovery)_
+
+_Coverage: GRPC: coverage unavailable — no gRPC service is registered for this service, so its published RPC surface cannot be derived; its surface is REST-only in the matrix_
+
+_23 cell(s): ga=0 limited=22 preview=0 unsupported=1_
+
+| operation | transport | state | verified | reason |
+| --- | --- | --- | --- | --- |
+| AlloyDB.CreateCluster | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.CreateInstance | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.CreateUser | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.DeleteCluster | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.DeleteInstance | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.DeleteOperation | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.DeleteUser | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.GetBackup | rest | limited | no | metadata-only, no SQL engine |
+| AlloyDB.GetCluster | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.GetInstance | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.GetLocation | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.GetOperation | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.GetUser | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.ListBackups | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.ListClusters | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.ListInstances | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.ListLocations | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.ListOperations | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.ListUsers | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.Unimplemented | rest | unsupported | no | explicit Unimplemented stub |
+| AlloyDB.UpdateCluster | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.UpdateInstance | rest | limited | yes | metadata-only, no SQL engine |
+| AlloyDB.UpdateUser | rest | limited | yes | metadata-only, no SQL engine |
 
 ## bigquery
 

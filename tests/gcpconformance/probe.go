@@ -67,6 +67,9 @@ var synthServices = map[string]synthService{
 	"metastore":    {host: "metastore.localhost:4588"},
 	// Eventarc likewise owns its operations under its canonical host.
 	"eventarc": {host: "eventarc.localhost:4588"},
+	// AlloyDB shares the /v1/... clusters/backups/operations namespace; its
+	// canonical host disambiguates the synthetic probes.
+	"alloydb": {host: "alloydb.localhost:4588"},
 }
 
 func synthConfigFor(svc string) synthService {

@@ -50,8 +50,16 @@ type GCPAdapter struct {
 	// (/v1/projects/{p}/locations/{l}/clusters): each reports whether its own
 	// store holds a cluster at that project+location. Nil keeps the historical
 	// Managed-Kafka ownership.
-	containerClusterProbe    func(ctx context.Context, project, location string) bool
-	managedKafkaClusterProbe func(ctx context.Context, project, location string) bool
+	containerClusterProbe        func(ctx context.Context, project, location string) bool
+	managedKafkaClusterProbe     func(ctx context.Context, project, location string) bool
+	managedKafkaClusterItemProbe func(ctx context.Context, project, location, cluster string) bool
+	// alloyDBClusterProbe / alloyDBClusterItemProbe / alloyDBOperationProbe
+	// resolve the shared /v1/.../clusters, locations/backups, and
+	// locations/operations paths for AlloyDB (same store-probe pattern as the
+	// GKE/Kafka cluster disambiguation). Nil keeps non-AlloyDB behavior intact.
+	alloyDBClusterProbe     func(ctx context.Context, project, location string) bool
+	alloyDBClusterItemProbe func(ctx context.Context, project, location, cluster string) bool
+	alloyDBOperationProbe   func(ctx context.Context, project, location, opID string) bool
 	// pluginServices is the optional matcher for services a plugin declares.
 	// It sits between host detection and the path grammar (host > plugin >
 	// path), and nil keeps the pipeline byte-identical to the pre-plugin one.
@@ -129,6 +137,20 @@ func (a *GCPAdapter) SetContainerClusterProbe(probe func(ctx context.Context, pr
 // holds only GKE clusters becomes GKE's.
 func (a *GCPAdapter) SetManagedKafkaClusterProbe(probe func(ctx context.Context, project, location string) bool) {
 	a.managedKafkaClusterProbe = probe
+}
+
+// SetManagedKafkaClusterItemProbe installs the named-cluster probe so an
+// AlloyDB item lookup cannot hijack a Managed Kafka cluster with the same id.
+func (a *GCPAdapter) SetManagedKafkaClusterItemProbe(probe func(ctx context.Context, project, location, cluster string) bool) {
+	a.managedKafkaClusterItemProbe = probe
+}
+
+// SetAlloyDBProbes installs the AlloyDB store probes for the shared path
+// disambiguation (location clusters, a specific cluster, and operations).
+func (a *GCPAdapter) SetAlloyDBProbes(locationProbe func(ctx context.Context, project, location string) bool, itemProbe func(ctx context.Context, project, location, cluster string) bool, opProbe func(ctx context.Context, project, location, opID string) bool) {
+	a.alloyDBClusterProbe = locationProbe
+	a.alloyDBClusterItemProbe = itemProbe
+	a.alloyDBOperationProbe = opProbe
 }
 
 // SetPluginCovers installs the plugin host's coverage check (Host.Covers), so
@@ -250,6 +272,55 @@ func (a *GCPAdapter) DetectAndDecode(r *http.Request, body []byte) (*model.Norma
 	}
 	if service == "" {
 		return nil, nil, model.NewProviderError("UnknownService", "cannot detect target GCP service", 404)
+	}
+
+	// AlloyDB shares parts of the /v1/projects/{p}/locations/{l}/ namespace
+	// with Managed Kafka/GKE (clusters), Firestore Admin (backups), and Cloud
+	// Workflows (operations). A request addressed to AlloyDB's unique cluster
+	// body shape (clusterType/databaseVersion/initialUser/pscConfig/...), or to
+	// a project+location where AlloyDB already holds the resource, belongs to
+	// AlloyDB; everything else keeps its existing owner.
+	if source != SourceHost && firstHostLabel(r.Host) != "managedkafka" && (service == "managedkafka" || service == "container") {
+		if project, location, clusterID, ok := bareAlloyDBClusterScope(r.URL.Path); ok {
+			alloySignal := alloyDBClusterBodySignal(body)
+			isAlloyDB := false
+			kafkaOwnsItem := clusterID != "" && a.managedKafkaClusterItemProbe != nil &&
+				a.managedKafkaClusterItemProbe(r.Context(), project, location, clusterID)
+			kafkaOwnsLocation := clusterID == "" && a.managedKafkaClusterProbe != nil &&
+				a.managedKafkaClusterProbe(r.Context(), project, location)
+			switch {
+			case alloySignal:
+				isAlloyDB = true
+			case clusterID == "" && r.Method == http.MethodGet && !kafkaOwnsLocation &&
+				a.alloyDBClusterProbe != nil && a.alloyDBClusterProbe(r.Context(), project, location):
+				isAlloyDB = true
+			case clusterID != "" && !kafkaOwnsItem && a.alloyDBClusterItemProbe != nil &&
+				a.alloyDBClusterItemProbe(r.Context(), project, location, clusterID):
+				isAlloyDB = true
+			}
+			if isAlloyDB {
+				service, source = "alloydb", SourcePath
+			}
+		}
+	}
+	if source != SourceHost && service == "firestore" {
+		if project, location, tail, ok := alloyDBLocationScope(r.URL.Path); ok &&
+			len(tail) > 0 && tail[0] == "backups" &&
+			a.alloyDBClusterProbe != nil && a.alloyDBClusterProbe(r.Context(), project, location) {
+			service, source = "alloydb", SourcePath
+		}
+	}
+	if source != SourceHost && firstHostLabel(r.Host) != "managedkafka" && service == "workflows" {
+		if project, location, tail, ok := alloyDBLocationScope(r.URL.Path); ok && len(tail) >= 2 && tail[0] == "operations" &&
+			a.alloyDBOperationProbe != nil {
+			opID := tail[1]
+			if i := strings.IndexByte(opID, ':'); i >= 0 {
+				opID = opID[:i]
+			}
+			if opID != "" && a.alloyDBOperationProbe(r.Context(), project, location, opID) {
+				service, source = "alloydb", SourcePath
+			}
+		}
 	}
 
 	// The bare /v1/projects/{p}/locations/{l}/clusters collection is genuinely

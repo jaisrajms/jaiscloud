@@ -41,6 +41,7 @@ import (
 	grpcsecretmanager "jaiscloud/internal/gcp/grpc/secretmanager"
 	grpcstorage "jaiscloud/internal/gcp/grpc/storage"
 	grpcstoragepb "jaiscloud/internal/gcp/grpc/storage/storagepb"
+	alloydbprovider "jaiscloud/internal/gcp/provider/alloydb"
 	bigqueryprovider "jaiscloud/internal/gcp/provider/bigquery"
 	clouddnsprovider "jaiscloud/internal/gcp/provider/clouddns"
 	cloudsqlprovider "jaiscloud/internal/gcp/provider/cloudsql"
@@ -119,6 +120,7 @@ func servedProviders() []provider.Provider {
 		&clouddnsprovider.Provider{},
 		&memorystoreprovider.Provider{},
 		&cloudsqlprovider.Provider{},
+		&alloydbprovider.Provider{},
 		&computeprovider.Provider{},
 		&restserviceusage.Provider{},
 		&restscheduler.Provider{},

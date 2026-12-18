@@ -69,6 +69,8 @@ packages:
     min_percent: 100
   - package: internal/gcp/policy
     min_percent: 81.32
+  - package: internal/gcp/provider/alloydb
+    min_percent: 83.2
   - package: internal/gcp/provider/bigquery
     min_percent: 78.51
   - package: internal/gcp/provider/bigquery/discoverydoc

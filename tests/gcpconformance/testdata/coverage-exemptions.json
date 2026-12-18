@@ -1,6 +1,10 @@
 {
   "exemptions": [
     {
+      "operation": "AlloyDB.GetBackup",
+      "reason": "AlloyDB backup records are not stored (out of scope); backups.list returns an empty collection and backups.get answers NotFound 404 by design, so the 404 response is recorded in the curated scenario rather than a 2xx shape."
+    },
+    {
       "operation": "BigQuery.CancelJob",
       "reason": "BigQuery jobs are created by query/load with a server-assigned job id; dataset/table update is a full replace that needs a prior create with the reference sub-objects. The emulator serves these (the curated SQL/load scenarios exercise them); the generic path probe cannot stage them."
     },

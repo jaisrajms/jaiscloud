@@ -195,6 +195,10 @@ SQL_INSTANCE="$(out sql_instance_name)"
 SQL_DB="$(out sql_database_name)"
 SQL_USER="$(out sql_user_name)"
 SQL_CERT_FP="$(out sql_ssl_cert_fingerprint)"
+ALLOYDB_CLUSTER="$(out alloydb_cluster_name)"
+ALLOYDB_IP="$(out alloydb_instance_ip)"
+ALLOYDB_PSC_IP="$(out alloydb_psc_ip)"
+ALLOYDB_USER="$(out alloydb_user_name)"
 ENABLED_SERVICE="$(out enabled_service)"
 MS_SERVICE="$(out metastore_service_name)"
 FED_NAME="$(out metastore_federation_name)"
@@ -388,6 +392,30 @@ check "Cloud SQL client certificate created" \
 check "Cloud SQL instance exposes its server CA" \
   "$ENDPOINT/sql/v1beta4/projects/$PROJECT/instances/$SQL_INSTANCE" \
   '"serverCaCert"' 'BEGIN CERTIFICATE'
+check "AlloyDB cluster created" \
+  "$ENDPOINT/v1/$ALLOYDB_CLUSTER" \
+  '"state":"READY"' '"clusterType":"PRIMARY"' '"databaseVersion":"POSTGRES_15"' \
+  '"pscEnabled":true' '"encryptionType":"CUSTOMER_MANAGED_ENCRYPTION"' \
+  '"continuousBackupInfo"'
+check "AlloyDB primary instance exposes a synthesized IP and PSC endpoint" \
+  "$ENDPOINT/v1/$ALLOYDB_CLUSTER/instances/jaiscloud-tf-alloydb-primary" \
+  "\"ipAddress\":\"$ALLOYDB_IP\"" '"instanceType":"PRIMARY"' \
+  '"serviceAttachmentLink"' "\"ipAddress\":\"$ALLOYDB_PSC_IP\"" '"status":"ACTIVE"'
+check "AlloyDB read pool created" \
+  "$ENDPOINT/v1/$ALLOYDB_CLUSTER/instances/jaiscloud-tf-alloydb-pool" \
+  '"instanceType":"READ_POOL"' '"nodeCount":1'
+check "AlloyDB IAM user created" \
+  "$ENDPOINT/v1/projects/$PROJECT/locations/$REGION/clusters/jaiscloud-tf-alloydb/users/jaiscloud-tf-alloydb-iam" \
+  "\"name\":\"$ALLOYDB_USER\"" '"userType":"ALLOYDB_IAM_USER"' '"alloydbiamuser"'
+check "AlloyDB initial user is a built-in user without a password" \
+  "$ENDPOINT/v1/projects/$PROJECT/locations/$REGION/clusters/jaiscloud-tf-alloydb/users" \
+  '"userType":"ALLOYDB_BUILT_IN"' '"name":"projects/'"$PROJECT"'/locations/'"$REGION"'/clusters/jaiscloud-tf-alloydb/users/postgres"'
+check_absent "AlloyDB cluster never returns initialUser or its password" \
+  "$ENDPOINT/v1/$ALLOYDB_CLUSTER" '"initialUser"' '"password"'
+check_absent "AlloyDB user never returns its password" \
+  "$ENDPOINT/v1/projects/$PROJECT/locations/$REGION/clusters/jaiscloud-tf-alloydb/users/jaiscloud-tf-alloydb-iam" '"password"'
+check "AlloyDB backups list is empty" \
+  "$ENDPOINT/v1/projects/$PROJECT/locations/$REGION/backups" '"backups":[]'
 check "Dataproc Metastore service echoes its requested port" \
   "$ENDPOINT/v1/$MS_SERVICE" '"port":9080' ':9080' '"state":"ACTIVE"'
 check "Dataproc Metastore federation created" \
@@ -628,6 +656,17 @@ check "Dataproc node pools survive the virtual-cluster delete" \
 
 echo "== destroy"
 destroy
+
+ALLOYDB_STATUS="$(curl -s -o /dev/null -w '%{http_code}' \
+  -H "Authorization: Bearer $GOOGLE_OAUTH_ACCESS_TOKEN" \
+  "$ENDPOINT/v1/$ALLOYDB_CLUSTER" 2>/dev/null || true)"
+if [[ "$ALLOYDB_STATUS" == "404" ]]; then
+  printf '  [PASS] AlloyDB cluster deleted on destroy\n'
+  PASS=$((PASS + 1))
+else
+  printf '  [FAIL] AlloyDB cluster GET after destroy = HTTP %s, want 404\n' "$ALLOYDB_STATUS"
+  FAIL=$((FAIL + 1))
+fi
 
 # Destroy (above) removed the uptime check; a get must now be NotFound (404).
 UPTIME_STATUS="$(curl -s -o /dev/null -w '%{http_code}' \
