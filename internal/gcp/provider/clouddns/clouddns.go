@@ -773,6 +773,11 @@ func (p *Provider) ListResourceRecordSets(ctx context.Context, nr *model.Normali
 	if _, err := p.loadManagedZone(ctx, nr, zone); err != nil {
 		return nil, err
 	}
+	filterName := strParam(nr, "name")
+	filterType := strParam(nr, "type")
+	if filterType != "" && filterName == "" {
+		return nil, model.NewProviderError("InvalidArgument", "name is required when type is specified", 400)
+	}
 	size, err := resolvePageSize(bound)
 	if err != nil {
 		return nil, err
@@ -784,9 +789,16 @@ func (p *Provider) ListResourceRecordSets(ctx context.Context, nr *model.Normali
 	sets := make([]ResourceRecordSet, 0, len(entries))
 	for _, e := range entries {
 		var s storedRRSet
-		if json.Unmarshal(e.Data, &s) == nil && s.Zone == zone {
-			sets = append(sets, s.RR)
+		if json.Unmarshal(e.Data, &s) != nil || s.Zone != zone {
+			continue
 		}
+		if filterName != "" && !strings.EqualFold(fqdn(s.RR.Name), fqdn(filterName)) {
+			continue
+		}
+		if filterType != "" && !strings.EqualFold(s.RR.Type, filterType) {
+			continue
+		}
+		sets = append(sets, s.RR)
 	}
 	return provider.OK(p.pageRRSets(nr, sets, size)), nil
 }

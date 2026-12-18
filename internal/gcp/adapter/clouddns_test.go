@@ -79,6 +79,15 @@ func TestCloudDNSCodecParams(t *testing.T) {
 		t.Errorf("rrsetType = %v", nr.Params["rrsetType"])
 	}
 
+	// List filters are passed through to the provider.
+	nr, err = codec.Decode(httptest.NewRequest("GET", "/dns/v1/projects/p/managedZones/z/rrsets?name=www.example.com.&type=A", nil), nil)
+	if err != nil {
+		t.Fatalf("decode list filters: %v", err)
+	}
+	if nr.Action != "ResourceRecordSetList" || nr.Params["name"] != "www.example.com." || nr.Params["type"] != "A" {
+		t.Errorf("list filter params = %q / %v / %v", nr.Action, nr.Params["name"], nr.Params["type"])
+	}
+
 	// Query-parameter delete form.
 	nr, err = codec.Decode(httptest.NewRequest("DELETE", "/dns/v1/projects/p/managedZones/z/rrsets?name=mail.example.com.&type=MX", nil), nil)
 	if err != nil {
