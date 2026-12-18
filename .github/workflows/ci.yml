@@ -305,8 +305,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Verify UI-enabled AWS server builds
-        run: go build -tags ui -o /tmp/jaiscloud-ui-aws ./cmd/jaiscloud-aws/
+      - name: Build UI-enabled AWS server for the console smoke
+        run: go build -tags ui -o jaiscloud-aws ./cmd/jaiscloud-aws/
 
       # The console smoke suite starts this binary itself (see
       # ui/playwright.config.ts), so it is built where the webServer expects it.
@@ -333,12 +333,18 @@ jobs:
         working-directory: ui
         run: pnpm exec playwright test
 
+      - name: Console smoke (AWS RDS)
+        working-directory: ui
+        run: pnpm exec playwright test --config playwright.aws.config.ts
+
       - name: Upload console smoke artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: ui-console-smoke
-          path: ui/test-results
+          path: |
+            ui/test-results
+            ui/test-results-aws
           retention-days: 7
 
   # ─── Dependency + image vulnerability gate (SEC1) ──────────────────────────

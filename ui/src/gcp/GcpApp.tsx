@@ -48,6 +48,9 @@ import { EntitiesPage as DatastoreEntitiesPage } from './datastore/EntitiesPage'
 import { EntityDetailPage as DatastoreEntityDetailPage } from './datastore/EntityDetailPage'
 import { QueryPage as DatastoreQueryPage } from './datastore/QueryPage'
 import { InstancesPage } from './compute/InstancesPage'
+import { InstancesPage as CloudSQLInstancesPage } from './cloudsql/InstancesPage'
+import { InstanceDetailPage as CloudSQLInstanceDetailPage } from './cloudsql/InstanceDetailPage'
+import { OperationsPage as CloudSQLOperationsPage } from './cloudsql/OperationsPage'
 import { InstanceDetailPage } from './compute/InstanceDetailPage'
 import { ServicesPage as RunServicesPage } from './run/ServicesPage'
 import { ServiceDetailPage as RunServiceDetailPage } from './run/ServiceDetailPage'
@@ -304,6 +307,9 @@ function GcpShell({ appearance }: { appearance: GcpAppearance }) {
           <Route path="/gcp/datastore/query" element={<DatastoreQueryPage />} />
           <Route path="/gcp/compute/instances" element={<InstancesPage />} />
           <Route path="/gcp/compute/instances/:zone/:instance" element={<InstanceDetailPage />} />
+          <Route path="/gcp/cloudsql/instances" element={<CloudSQLInstancesPage />} />
+          <Route path="/gcp/cloudsql/instances/:instance" element={<CloudSQLInstanceDetailPage />} />
+          <Route path="/gcp/cloudsql/operations" element={<CloudSQLOperationsPage />} />
           <Route path="/gcp/run/services" element={<RunServicesPage />} />
           <Route path="/gcp/run/services/:region/:service" element={<RunServiceDetailPage />} />
           <Route

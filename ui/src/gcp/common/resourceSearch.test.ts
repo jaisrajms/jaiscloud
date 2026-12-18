@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   firestore: { listCollections: vi.fn(), listIndexes: vi.fn() },
   datastore: { listKinds: vi.fn() },
   compute: { listInstances: vi.fn() },
+  cloudsql: { listInstances: vi.fn() },
   run: { listServices: vi.fn() },
   functions: { listFunctions: vi.fn() },
   scheduler: { listJobs: vi.fn() },
@@ -44,6 +45,7 @@ vi.mock('../../api/gcp/pubsub', () => api.pubsub)
 vi.mock('../../api/gcp/firestore', () => api.firestore)
 vi.mock('../../api/gcp/datastore', () => api.datastore)
 vi.mock('../../api/gcp/compute', () => api.compute)
+vi.mock('../../api/gcp/cloudsql', () => api.cloudsql)
 vi.mock('../../api/gcp/run', () => api.run)
 vi.mock('../../api/gcp/functions', () => api.functions)
 vi.mock('../../api/gcp/scheduler', () => api.scheduler)
@@ -79,6 +81,10 @@ function seedOneOfEach() {
   api.datastore.listKinds.mockResolvedValue({ kinds: [{ name: 'Order' }], total: 1 })
   api.compute.listInstances.mockResolvedValue({
     instances: [{ name: 'vm-1', zone: 'us-central1-a', status: 'RUNNING', machineType: 'e2' }],
+    total: 1,
+  })
+  api.cloudsql.listInstances.mockResolvedValue({
+    instances: [{ name: 'orders-db', region: 'us-central1', databaseVersion: 'POSTGRES_15' }],
     total: 1,
   })
   api.run.listServices.mockResolvedValue({
@@ -190,6 +196,7 @@ describe('loadResourceIndex', () => {
       [
         'bigquery:Dataset',
         'bigquery:Job',
+        'cloudsql:Instance',
         'compute:Instance',
         'dataproc:Cluster',
         'dataproc:Job',
@@ -240,6 +247,7 @@ describe('loadResourceIndex', () => {
       'firestore:Index': '/gcp/firestore/indexes',
       'datastore:Kind': '/gcp/datastore/kinds/Order',
       'compute:Instance': '/gcp/compute/instances/us-central1-a/vm-1',
+      'cloudsql:Instance': '/gcp/cloudsql/instances/orders-db',
       'run:Service': '/gcp/run/services/us-central1/web',
       'functions:Function': '/gcp/functions/us-central1/thumb',
       'scheduler:Job': '/gcp/scheduler/jobs/us-central1/nightly',

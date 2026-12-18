@@ -10,7 +10,8 @@
     "test": "vitest run --passWithNoTests",
     "lint": "eslint src",
     "test:e2e": "playwright test",
-    "test:e2e:install": "playwright install chromium"
+    "test:e2e:install": "playwright install chromium",
+    "test:e2e:aws": "playwright test --config playwright.aws.config.ts"
   },
   "dependencies": {
     "@cloudscape-design/collection-hooks": "^1.0.110",

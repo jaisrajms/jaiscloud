@@ -33,6 +33,7 @@ var routedServices = []struct {
 	{"firestore", []string{"../provider/firestore"}, routeFirestore},
 	{"bigquery", []string{"../provider/bigquery"}, routeBigQuery},
 	{"compute", []string{"../provider/compute"}, routeCompute},
+	{"cloudsql", []string{"../provider/cloudsql"}, routeCloudSQL},
 	{"iam", []string{"../provider/iam"}, routeIAM},
 	{"kms", []string{"../transport/rest/kms"}, routeKMS},
 	{"secretmanager", []string{"../provider/secretmanager"}, routeSecret},
@@ -193,7 +194,7 @@ func TestEveryRegistryActionConsoleMethodIsForwardedOrListed(t *testing.T) {
 	for _, s := range routedServices {
 		typ := "routed" + map[string]string{
 			"pubsub": "PubSub", "storage": "Storage", "firestore": "Firestore", "bigquery": "BigQuery",
-			"compute": "Compute", "iam": "IAM", "kms": "KMS", "secretmanager": "Secret",
+			"compute": "Compute", "cloudsql": "CloudSQL", "iam": "IAM", "kms": "KMS", "secretmanager": "Secret",
 			"logging": "Logging", "monitoring": "Monitoring",
 		}[s.ui]
 		for m := range consoleMethods(t, s.ui) {

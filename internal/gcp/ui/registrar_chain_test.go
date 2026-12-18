@@ -15,6 +15,7 @@ import (
 	schedstore "jaiscloud/internal/gcp/store/scheduler"
 	tasksstore "jaiscloud/internal/gcp/store/tasks"
 	bigqueryui "jaiscloud/internal/gcp/ui/bigquery"
+	cloudsqlui "jaiscloud/internal/gcp/ui/cloudsql"
 	computeui "jaiscloud/internal/gcp/ui/compute"
 	firestoreui "jaiscloud/internal/gcp/ui/firestore"
 	iamui "jaiscloud/internal/gcp/ui/iam"
@@ -80,6 +81,7 @@ func TestWithRegistryRoutesEveryRegistryActionService(t *testing.T) {
 		firestore: struct{ firestoreui.ProviderInterface }{},
 		bigquery:  struct{ bigqueryui.ProviderInterface }{},
 		compute:   struct{ computeui.ProviderInterface }{},
+		cloudsql:  struct{ cloudsqlui.ProviderInterface }{},
 		iam:       struct{ iamui.ProviderInterface }{},
 		kms:       struct{ kmsui.ProviderInterface }{},
 		secretmanager: struct {
@@ -101,6 +103,7 @@ func TestWithRegistryRoutesEveryRegistryActionService(t *testing.T) {
 	_, checks["firestore"] = r.firestore.(routedFirestore)
 	_, checks["bigquery"] = r.bigquery.(routedBigQuery)
 	_, checks["compute"] = r.compute.(routedCompute)
+	_, checks["cloudsql"] = r.cloudsql.(routedCloudSQL)
 	_, checks["iam"] = r.iam.(routedIAM)
 	_, checks["kms"] = r.kms.(routedKMS)
 	_, checks["secretmanager"] = r.secretmanager.(routedSecret)

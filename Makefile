@@ -165,7 +165,7 @@ IMAGE             := jaiscloud-aws
 # (make docker first) by passing JAISCLOUD_IMAGE=jaiscloud-aws:latest to make.
 JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
 
-.PHONY: build-plugins build-plugins-release build-plugins-aws build-plugins-gcp plugin plugin-example sdk-tag check-sdk-tag test-sdk test-plugins lint lint-gcp lint-pagination help build build-all build-ui build-ui-gcp test-ui-smoke ui-smoke-install docker docker-all docker-gcp-samples test test-aws test-gcp test-gcp-tools test-release test-gcp-coverage test-gcp-coverage-update clean \
+.PHONY: build-plugins build-plugins-release build-plugins-aws build-plugins-gcp plugin plugin-example sdk-tag check-sdk-tag test-sdk test-plugins lint lint-gcp lint-pagination help build build-all build-ui build-ui-gcp test-ui-smoke test-ui-smoke-aws ui-smoke-install docker docker-all docker-gcp-samples test test-aws test-gcp test-gcp-tools test-release test-gcp-coverage test-gcp-coverage-update clean \
         server-memory server-ephemeral server-postgres server-docker server-k8s server-postgres-all \
         server-gcp server-gcp-ephemeral server-gcp-postgres \
         server-ui server-ui-gcp stop-server up-docker down-docker up-k8s up-k8s-gcp down-k8s \
@@ -281,6 +281,9 @@ ui-smoke-install: ## Install the Playwright browser the console smoke suite driv
 
 test-ui-smoke: build-ui-gcp ## Playwright smoke over every static GCP console route (needs ui-smoke-install once)
 	pnpm --dir ui run test:e2e
+
+test-ui-smoke-aws: build-ui ## Playwright smoke/CRUD for the AWS console (RDS) (needs ui-smoke-install once)
+	pnpm --dir ui run test:e2e:aws
 
 # In-process plugins (Go plugins, --plugin so:<path>). Go loads a plugin only into a
 # binary built by the same toolchain, with the same flags and the same source for every

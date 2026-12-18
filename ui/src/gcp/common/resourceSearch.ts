@@ -16,6 +16,7 @@
  */
 import * as bigquery from '../../api/gcp/bigquery'
 import * as compute from '../../api/gcp/compute'
+import * as cloudsql from '../../api/gcp/cloudsql'
 import * as dataproc from '../../api/gcp/dataproc'
 import * as datastore from '../../api/gcp/datastore'
 import * as eventarc from '../../api/gcp/eventarc'
@@ -181,6 +182,20 @@ const instanceResources = async () => {
       instance.name,
       `/gcp/compute/instances/${seg(instance.zone)}/${seg(instance.name)}`,
       instance.zone,
+    ),
+  )
+}
+
+const cloudSQLInstanceResources = async () => {
+  const { instances } = await cloudsql.listInstances()
+  return instances.map((instance) =>
+    resource(
+      'cloudsql',
+      'Instance',
+      instance.name,
+      instance.name,
+      `/gcp/cloudsql/instances/${seg(instance.name)}`,
+      instance.region,
     ),
   )
 }
@@ -548,6 +563,7 @@ export const RESOURCE_LOADERS: Record<string, () => Promise<SearchableResource[]
   firestore: () => collect(collectionResources, firestoreIndexResources),
   datastore: kindResources,
   compute: instanceResources,
+  cloudsql: cloudSQLInstanceResources,
   run: runServiceResources,
   functions: functionResources,
   scheduler: schedulerJobResources,
