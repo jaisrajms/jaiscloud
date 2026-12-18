@@ -332,6 +332,88 @@ func TestResourceRecordSetRoundTrip(t *testing.T) {
 	}
 }
 
+func TestListResourceRecordSetsFilters(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider()
+	mustCreateZone(t, p, "zone-a")
+	for _, h := range []string{"a", "b"} {
+		if _, err := p.CreateResourceRecordSet(ctx, newNR(map[string]any{
+			"managedZone": "zone-a",
+			"body": map[string]any{
+				"name":    h + ".example.com.",
+				"type":    "A",
+				"ttl":     300,
+				"rrdatas": []any{"10.0.0.1"},
+			},
+		})); err != nil {
+			t.Fatalf("create rrset %s: %v", h, err)
+		}
+	}
+	list := func(params map[string]any) []any {
+		t.Helper()
+		params["managedZone"] = "zone-a"
+		resp, err := p.ListResourceRecordSets(ctx, newNR(params))
+		if err != nil {
+			t.Fatalf("list rrsets %v: %v", params, err)
+		}
+		sets, _ := resp.Data["rrsets"].([]any)
+		return sets
+	}
+
+	if sets := list(map[string]any{"name": "a.example.com.", "type": "A"}); len(sets) != 1 || sets[0].(map[string]any)["name"] != "a.example.com." {
+		t.Fatalf("name+type filter = %v, want only a.example.com.", sets)
+	}
+	if sets := list(map[string]any{"name": "a.example.com.", "type": "a"}); len(sets) != 1 {
+		t.Fatalf("case-insensitive type filter returned %d sets, want 1", len(sets))
+	}
+	if sets := list(map[string]any{"name": "a.example.com."}); len(sets) != 1 {
+		t.Fatalf("name filter returned %d sets, want 1", len(sets))
+	}
+	if sets := list(map[string]any{"name": "A.EXAMPLE.COM"}); len(sets) != 1 {
+		t.Fatalf("case-insensitive, relative name filter returned %d sets, want 1", len(sets))
+	}
+	if sets := list(map[string]any{"name": "a.example.com.", "type": "AAAA"}); len(sets) != 0 {
+		t.Fatalf("non-matching type filter returned %d sets, want 0", len(sets))
+	}
+	if _, err := p.ListResourceRecordSets(ctx, newNR(map[string]any{"managedZone": "zone-a", "type": "A"})); !isCode(err, "InvalidArgument") {
+		t.Fatalf("type without name err = %v, want InvalidArgument", err)
+	}
+
+	// Filtering happens before paging: only matching sets count toward the page.
+	if _, err := p.CreateResourceRecordSet(ctx, newNR(map[string]any{
+		"managedZone": "zone-a",
+		"body":        map[string]any{"name": "a.example.com.", "type": "AAAA", "ttl": 300, "rrdatas": []any{"::1"}},
+	})); err != nil {
+		t.Fatalf("create AAAA rrset: %v", err)
+	}
+	firstResp, err := p.ListResourceRecordSets(ctx, newNR(map[string]any{"managedZone": "zone-a", "name": "a.example.com.", "maxResults": "1"}))
+	if err != nil {
+		t.Fatalf("list first page: %v", err)
+	}
+	first, _ := firstResp.Data["rrsets"].([]any)
+	next, _ := firstResp.Data["nextPageToken"].(string)
+	if len(first) != 1 || next == "" {
+		t.Fatalf("first filtered page = %d sets, next token %q; want 1 + token", len(first), next)
+	}
+	secondResp, err := p.ListResourceRecordSets(ctx, newNR(map[string]any{"managedZone": "zone-a", "name": "a.example.com.", "maxResults": "1", "pageToken": next}))
+	if err != nil {
+		t.Fatalf("list second page: %v", err)
+	}
+	second, _ := secondResp.Data["rrsets"].([]any)
+	if len(second) != 1 || secondResp.Data["nextPageToken"] != nil {
+		t.Fatalf("second filtered page = %d sets, next token %v; want 1 + none", len(second), secondResp.Data["nextPageToken"])
+	}
+	// A one-result filter fits in one page even with maxResults=1.
+	singleResp, err := p.ListResourceRecordSets(ctx, newNR(map[string]any{"managedZone": "zone-a", "name": "b.example.com.", "type": "A", "maxResults": "1"}))
+	if err != nil {
+		t.Fatalf("list single-result page: %v", err)
+	}
+	single, _ := singleResp.Data["rrsets"].([]any)
+	if len(single) != 1 || singleResp.Data["nextPageToken"] != nil {
+		t.Fatalf("single-result filtered page = %d sets, next token %v; want 1 + none", len(single), singleResp.Data["nextPageToken"])
+	}
+}
+
 func TestResourceRecordSetUnknownZone(t *testing.T) {
 	p := newProvider()
 	_, err := p.CreateResourceRecordSet(context.Background(), newNR(map[string]any{
