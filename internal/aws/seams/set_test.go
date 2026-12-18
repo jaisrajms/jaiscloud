@@ -25,6 +25,7 @@ import (
 var wireToPrefix = map[string]string{
 	"s3": "Object", "monitoring": "CloudWatch", "dynamodbstreams": "Streams",
 	"kms": "Key", "secretsmanager": "Secret", "logs": "CloudWatchLogs", "lambda": "Function", "sqs": "Queue",
+	"ec2": "Compute",
 }
 
 func newSet(reg *provider.Registry) *seams.Set {

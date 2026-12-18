@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"text/template"
 
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -17,11 +18,54 @@ import (
 
 // RelationalProvider handles RDS DB instances, clusters, and subnet groups.
 type RelationalProvider struct {
-	resources store.ResourceStore
+	resources    store.ResourceStore
+	endpointHost endpointHostTemplates
 }
 
-func New(resources store.ResourceStore) *RelationalProvider {
-	return &RelationalProvider{resources: resources}
+// Option customises a RelationalProvider.
+type Option func(*RelationalProvider)
+
+type endpointHostTemplates struct {
+	general       string
+	instance      string
+	cluster       string
+	clusterReader string
+}
+
+// WithEndpointHostTemplate sets the fallback endpoint host template for every
+// RDS endpoint (instance, cluster writer and cluster reader) whose more
+// specific template is unset. Supported placeholders: {id}/{identifier},
+// {region}, and {role} (instance, writer, reader).
+func WithEndpointHostTemplate(template string) Option {
+	return func(p *RelationalProvider) { p.endpointHost.general = strings.TrimSpace(template) }
+}
+
+// WithInstanceEndpointHostTemplate sets the endpoint host template for DB
+// instances.
+func WithInstanceEndpointHostTemplate(template string) Option {
+	return func(p *RelationalProvider) { p.endpointHost.instance = strings.TrimSpace(template) }
+}
+
+// WithClusterEndpointHostTemplate sets the endpoint host template for DB
+// cluster writer endpoints.
+func WithClusterEndpointHostTemplate(template string) Option {
+	return func(p *RelationalProvider) { p.endpointHost.cluster = strings.TrimSpace(template) }
+}
+
+// WithClusterReaderEndpointHostTemplate sets the endpoint host template for DB
+// cluster reader endpoints.
+func WithClusterReaderEndpointHostTemplate(template string) Option {
+	return func(p *RelationalProvider) { p.endpointHost.clusterReader = strings.TrimSpace(template) }
+}
+
+func New(resources store.ResourceStore, opts ...Option) *RelationalProvider {
+	p := &RelationalProvider{resources: resources}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 // DescribeGlobalClusters is a metadata-only view. JaisCloud does not model
@@ -327,6 +371,10 @@ type dbInstance struct {
 }
 
 func (d dbInstance) toWire() map[string]any {
+	return d.toWireWithAddress(d.endpointAddress())
+}
+
+func (d dbInstance) toWireWithAddress(address string) map[string]any {
 	port := d.Port
 	if port == 0 {
 		port = defaultPort(d.Engine)
@@ -407,7 +455,7 @@ func (d dbInstance) toWire() map[string]any {
 		"BackupTarget":                       d.BackupTarget,
 		"Port":                               fmt.Sprintf("%d", port),
 		"Endpoint": map[string]any{
-			"Address": d.endpointAddress(),
+			"Address": address,
 			"Port":    fmt.Sprintf("%d", port),
 		},
 		"AssociatedRoles": rolesToWire(d.AssociatedRoles),
@@ -427,18 +475,64 @@ func (d dbInstance) toWire() map[string]any {
 	return w
 }
 
-// endpointAddress returns the DNS address for this DB instance.
+// endpointAddress returns the default DNS address for this DB instance.
 // Format: <id>.<region>.rds.localhost
 // The region is embedded via the dbInstance.DBInstanceArn field; however since
-// we don't store region directly we fall back to parsing it, or use a sensible default.
+// we don't store region directly we parse it, or use a sensible default.
 func (d dbInstance) endpointAddress() string {
-	// Extract region from ARN: arn:aws:rds:<region>:<acct>:db:<id>
-	region := "us-east-1"
-	if d.DBInstanceArn != "" {
-		parts := strings.Split(d.DBInstanceArn, ":")
-		if len(parts) >= 4 {
-			region = parts[3]
+	return d.DBInstanceIdentifier + "." + rdsResourceRegion(d.DBInstanceArn, "us-east-1") + ".rds.localhost"
+}
+
+func rdsResourceRegion(arn, fallback string) string {
+	if arn != "" {
+		parts := strings.Split(arn, ":")
+		if len(parts) >= 4 && parts[3] != "" {
+			return parts[3]
 		}
+	}
+	return fallback
+}
+
+// applyEndpointHostTemplate substitutes the supported endpoint placeholders.
+// Both simple token forms ({id}, ${id}, <id>) and Go text/template field forms
+// ({{.Identifier}}) are accepted.
+func applyEndpointHostTemplate(tmpl, id, region, role string) string {
+	pairs := [][2]string{
+		{"{{identifier}}", id}, {"{{id}}", id}, {"{{name}}", id},
+		{"{{region}}", region}, {"{{role}}", role}, {"{{kind}}", role},
+		{"${identifier}", id}, {"${id}", id}, {"${name}", id},
+		{"${region}", region}, {"${role}", role}, {"${kind}", role},
+		{"{identifier}", id}, {"{ID}", id}, {"{Identifier}", id},
+		{"{id}", id}, {"{name}", id},
+		{"{db_identifier}", id}, {"{db_id}", id},
+		{"{region}", region}, {"{Region}", region},
+		{"{role}", role}, {"{Role}", role}, {"{role_name}", role}, {"{kind}", role},
+		{"<identifier>", id}, {"<id>", id}, {"<region>", region}, {"<role>", role},
+	}
+	out := tmpl
+	for _, pair := range pairs {
+		out = strings.ReplaceAll(out, pair[0], pair[1])
+	}
+	if strings.Contains(out, "{{") {
+		if t, err := template.New("rds-endpoint").Parse(out); err == nil {
+			var buf strings.Builder
+			data := map[string]string{
+				"ID": id, "Id": id, "Identifier": id, "Name": id,
+				"Region": region, "Role": role, "Kind": role,
+			}
+			if err := t.Execute(&buf, data); err == nil {
+				return buf.String()
+			}
+		}
+	}
+	return out
+}
+
+func (p *RelationalProvider) instanceEndpointAddress(d dbInstance) string {
+	template := firstNonEmpty(p.endpointHost.instance, p.endpointHost.general)
+	region := rdsResourceRegion(d.DBInstanceArn, "us-east-1")
+	if template != "" {
+		return applyEndpointHostTemplate(template, d.DBInstanceIdentifier, region, "instance")
 	}
 	return d.DBInstanceIdentifier + "." + region + ".rds.localhost"
 }
@@ -472,6 +566,10 @@ func defaultEngineVersion(engine string) string {
 	default:
 		return "8.0"
 	}
+}
+
+func (p *RelationalProvider) instanceWire(d dbInstance) map[string]any {
+	return d.toWireWithAddress(p.instanceEndpointAddress(d))
 }
 
 func (p *RelationalProvider) CreateDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -591,7 +689,7 @@ func (p *RelationalProvider) CreateDBInstance(ctx context.Context, nr *model.Nor
 	if len(tags) > 0 {
 		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn, tags)
 	}
-	wire := inst.toWire()
+	wire := p.instanceWire(inst)
 	wire["TagList"] = tagsToList(tags)
 	return &model.ProviderResponse{
 		HTTPStatus: http.StatusOK,
@@ -659,7 +757,7 @@ func (p *RelationalProvider) DescribeDBInstances(ctx context.Context, nr *model.
 		}
 		var inst dbInstance
 		json.Unmarshal(e.Data, &inst)
-		wire := inst.toWire()
+		wire := p.instanceWire(inst)
 		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn))
 		return provider.OK(map[string]any{"DBInstances": []map[string]any{wire}}), nil
 	}
@@ -712,7 +810,7 @@ func (p *RelationalProvider) DescribeDBInstances(ctx context.Context, nr *model.
 
 	list := make([]map[string]any, 0, len(page))
 	for _, inst := range page {
-		wire := inst.toWire()
+		wire := p.instanceWire(inst)
 		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn))
 		list = append(list, wire)
 	}
@@ -841,7 +939,7 @@ func (p *RelationalProvider) ModifyDBInstance(ctx context.Context, nr *model.Nor
 		return nil, err
 	}
 
-	wireInst := inst.toWire()
+	wireInst := p.instanceWire(inst)
 	wireInst["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, inst.DBInstanceArn))
 	if pendingWire != nil {
 		wireInst["PendingModifiedValues"] = pendingWire
@@ -863,7 +961,7 @@ func (p *RelationalProvider) DeleteDBInstance(ctx context.Context, nr *model.Nor
 	inst.DBInstanceStatus = "deleting"
 	p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBInstance, id)
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, inst.DBInstanceArn)
-	return provider.OK(map[string]any{"DBInstanceDeleted": inst.toWire()}), nil
+	return provider.OK(map[string]any{"DBInstanceDeleted": p.instanceWire(inst)}), nil
 }
 
 func (p *RelationalProvider) RebootDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -875,7 +973,7 @@ func (p *RelationalProvider) RebootDBInstance(ctx context.Context, nr *model.Nor
 	if err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"DBInstanceRebooted": inst.toWire()}), nil
+	return provider.OK(map[string]any{"DBInstanceRebooted": p.instanceWire(inst)}), nil
 }
 
 func (p *RelationalProvider) StartDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -887,7 +985,7 @@ func (p *RelationalProvider) StartDBInstance(ctx context.Context, nr *model.Norm
 	if err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"DBInstanceStarted": inst.toWire()}), nil
+	return provider.OK(map[string]any{"DBInstanceStarted": p.instanceWire(inst)}), nil
 }
 
 func (p *RelationalProvider) StopDBInstance(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -899,7 +997,7 @@ func (p *RelationalProvider) StopDBInstance(ctx context.Context, nr *model.Norma
 	if err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"DBInstanceStopped": inst.toWire()}), nil
+	return provider.OK(map[string]any{"DBInstanceStopped": p.instanceWire(inst)}), nil
 }
 
 func (p *RelationalProvider) PromoteReadReplica(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -911,7 +1009,7 @@ func (p *RelationalProvider) PromoteReadReplica(ctx context.Context, nr *model.N
 	if err != nil {
 		return nil, err
 	}
-	return provider.OK(map[string]any{"DBInstancePromoted": inst.toWire()}), nil
+	return provider.OK(map[string]any{"DBInstancePromoted": p.instanceWire(inst)}), nil
 }
 
 func (p *RelationalProvider) CreateDBInstanceReadReplica(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -959,7 +1057,7 @@ func (p *RelationalProvider) CreateDBInstanceReadReplica(ctx context.Context, nr
 	if tags := extractRDSTags(nr.Params); len(tags) > 0 {
 		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, replica.DBInstanceArn, tags)
 	}
-	return provider.OK(map[string]any{"DBInstanceReadReplica": replica.toWire()}), nil
+	return provider.OK(map[string]any{"DBInstanceReadReplica": p.instanceWire(replica)}), nil
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -1104,26 +1202,48 @@ type dbCluster struct {
 }
 
 func (c dbCluster) endpointAddress() string {
-	if c.DBClusterArn != "" {
-		parts := strings.Split(c.DBClusterArn, ":")
-		if len(parts) >= 4 {
-			return c.DBClusterIdentifier + "." + parts[3] + ".rds.localhost"
-		}
+	region := rdsResourceRegion(c.DBClusterArn, "")
+	if region == "" {
+		return c.DBClusterIdentifier + ".rds.localhost"
 	}
-	return c.DBClusterIdentifier + ".rds.localhost"
+	return c.DBClusterIdentifier + "." + region + ".rds.localhost"
 }
 
 func (c dbCluster) readerEndpointAddress() string {
-	if c.DBClusterArn != "" {
-		parts := strings.Split(c.DBClusterArn, ":")
-		if len(parts) >= 4 {
-			return c.DBClusterIdentifier + ".cluster-ro." + parts[3] + ".rds.localhost"
-		}
+	region := rdsResourceRegion(c.DBClusterArn, "")
+	if region == "" {
+		return c.DBClusterIdentifier + ".cluster-ro.rds.localhost"
 	}
-	return c.DBClusterIdentifier + ".cluster-ro.rds.localhost"
+	return c.DBClusterIdentifier + ".cluster-ro." + region + ".rds.localhost"
+}
+
+func (p *RelationalProvider) clusterEndpointAddress(c dbCluster) string {
+	template := firstNonEmpty(p.endpointHost.cluster, p.endpointHost.general)
+	if template == "" {
+		return c.endpointAddress()
+	}
+	region := rdsResourceRegion(c.DBClusterArn, "us-east-1")
+	return applyEndpointHostTemplate(template, c.DBClusterIdentifier, region, "writer")
+}
+
+func (p *RelationalProvider) clusterReaderEndpointAddress(c dbCluster) string {
+	template := firstNonEmpty(p.endpointHost.clusterReader, p.endpointHost.cluster, p.endpointHost.general)
+	if template == "" {
+		return c.readerEndpointAddress()
+	}
+	region := rdsResourceRegion(c.DBClusterArn, "us-east-1")
+	return applyEndpointHostTemplate(template, c.DBClusterIdentifier, region, "reader")
+}
+
+func (p *RelationalProvider) clusterWire(c dbCluster) map[string]any {
+	return c.toWireWithEndpoints(p.clusterEndpointAddress(c), p.clusterReaderEndpointAddress(c))
 }
 
 func (c dbCluster) toWire() map[string]any {
+	return c.toWireWithEndpoints(c.endpointAddress(), c.readerEndpointAddress())
+}
+
+func (c dbCluster) toWireWithEndpoints(endpoint, readerEndpoint string) map[string]any {
 	vpcGroups := make([]map[string]any, 0, len(c.VpcSecurityGroupIds))
 	for _, id := range c.VpcSecurityGroupIds {
 		vpcGroups = append(vpcGroups, map[string]any{
@@ -1172,8 +1292,8 @@ func (c dbCluster) toWire() map[string]any {
 		"AutoMinorVersionUpgrade":            fmt.Sprintf("%v", c.AutoMinorVersionUpgrade),
 		"MonitoringInterval":                 fmt.Sprintf("%d", c.MonitoringInterval),
 		"MonitoringRoleArn":                  c.MonitoringRoleArn,
-		"Endpoint":                           c.endpointAddress(),
-		"ReaderEndpoint":                     c.readerEndpointAddress(),
+		"Endpoint":                           endpoint,
+		"ReaderEndpoint":                     readerEndpoint,
 		"DBClusterMembers":                   []map[string]any{},
 		"DBClusterOptionGroupMemberships":    []map[string]any{},
 		"AssociatedRoles":                    rolesToWire(c.AssociatedRoles),
@@ -1264,7 +1384,7 @@ func (p *RelationalProvider) CreateDBCluster(ctx context.Context, nr *model.Norm
 	if len(tags) > 0 {
 		saveRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn, tags)
 	}
-	wire := c.toWire()
+	wire := p.clusterWire(c)
 	wire["TagList"] = tagsToList(tags)
 	return &model.ProviderResponse{
 		HTTPStatus: http.StatusOK,
@@ -1284,7 +1404,7 @@ func (p *RelationalProvider) DescribeDBClusters(ctx context.Context, nr *model.N
 		}
 		var c dbCluster
 		json.Unmarshal(e.Data, &c)
-		wire := c.toWire()
+		wire := p.clusterWire(c)
 		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn))
 		return provider.OK(map[string]any{"DBClusters": []map[string]any{wire}}), nil
 	}
@@ -1319,7 +1439,7 @@ func (p *RelationalProvider) DescribeDBClusters(ctx context.Context, nr *model.N
 
 	list := make([]map[string]any, 0, len(page))
 	for _, c := range page {
-		wire := c.toWire()
+		wire := p.clusterWire(c)
 		wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn))
 		list = append(list, wire)
 	}
@@ -1390,7 +1510,7 @@ func (p *RelationalProvider) ModifyDBCluster(ctx context.Context, nr *model.Norm
 	if err != nil {
 		return nil, err
 	}
-	wire := c.toWire()
+	wire := p.clusterWire(c)
 	wire["TagList"] = tagsToList(loadRDSTags(ctx, p.resources, nr.AccountID, nr.Region, c.DBClusterArn))
 	return provider.OK(map[string]any{"DBClusterModified": wire}), nil
 }
@@ -1409,7 +1529,7 @@ func (p *RelationalProvider) DeleteDBCluster(ctx context.Context, nr *model.Norm
 	c.Status = "deleting"
 	p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDBCluster, id)
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtRDSTags, c.DBClusterArn)
-	return provider.OK(map[string]any{"DBClusterDeleted": c.toWire()}), nil
+	return provider.OK(map[string]any{"DBClusterDeleted": p.clusterWire(c)}), nil
 }
 
 // ─── DB Subnet Groups ─────────────────────────────────────────────────────────

@@ -70,6 +70,16 @@ type Config struct {
 	// bases (in addition to amazonaws.com). Comma-separated env var.
 	S3VirtualHostBases []string
 
+	// RDS endpoint host templates. Empty keeps the default synthetic hosts:
+	// <id>.<region>.rds.localhost for instances, <id>.<region>.rds.localhost
+	// for cluster writers, and <id>.cluster-ro.<region>.rds.localhost for
+	// cluster readers. Templates support {id}/{identifier}, {region}, and
+	// {role} (instance, writer, reader).
+	RDSEndpointHostTemplate              string
+	RDSInstanceEndpointHostTemplate      string
+	RDSClusterEndpointHostTemplate       string
+	RDSClusterReaderEndpointHostTemplate string
+
 	// SQSAllowBareQueueName accepts a bare queue name where AWS requires a
 	// queue URL. Off by default for wire parity.
 	SQSAllowBareQueueName bool
@@ -157,6 +167,15 @@ type Config struct {
 	RandSource rand.Source
 }
 
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // splitCSV splits a comma-separated string into trimmed, non-empty tokens.
 func splitCSV(s string) []string {
 	if s == "" {
@@ -235,6 +254,10 @@ func Load(cloud model.Cloud) (*Config, error) {
 		viper.SetDefault("spark_emreks_image", "")
 		viper.SetDefault("aws_emulator_endpoint", "")
 		viper.SetDefault("s3_virtual_host_bases", "")
+		viper.SetDefault("rds_endpoint_host_template", "")
+		viper.SetDefault("rds_instance_endpoint_host_template", "")
+		viper.SetDefault("rds_cluster_endpoint_host_template", "")
+		viper.SetDefault("rds_cluster_reader_endpoint_host_template", "")
 		viper.SetDefault("imds_enabled", false)
 		viper.SetDefault("aws_validate_signatures", false)
 		viper.SetDefault("aws_iam_enforcement", false)
@@ -349,6 +372,29 @@ func Load(cloud model.Cloud) (*Config, error) {
 		cfg.SparkEMREKSImage = viper.GetString("spark_emreks_image")
 		cfg.AWSEmulatorEndpoint = viper.GetString("aws_emulator_endpoint")
 		cfg.S3VirtualHostBases = splitCSV(viper.GetString("s3_virtual_host_bases"))
+		cfg.RDSEndpointHostTemplate = firstNonEmptyString(
+			viper.GetString("rds_endpoint_host_template"),
+			os.Getenv("JAISCLOUD_RDS_HOST_TEMPLATE"),
+			os.Getenv("JAISCLOUD_RDS_ENDPOINT_TEMPLATE"),
+			os.Getenv("JAISCLOUD_RDS_ENDPOINT_HOST"),
+		)
+		cfg.RDSInstanceEndpointHostTemplate = firstNonEmptyString(
+			viper.GetString("rds_instance_endpoint_host_template"),
+			os.Getenv("JAISCLOUD_RDS_INSTANCE_HOST_TEMPLATE"),
+			os.Getenv("JAISCLOUD_RDS_INSTANCE_ENDPOINT_TEMPLATE"),
+		)
+		cfg.RDSClusterEndpointHostTemplate = firstNonEmptyString(
+			viper.GetString("rds_cluster_endpoint_host_template"),
+			os.Getenv("JAISCLOUD_RDS_CLUSTER_HOST_TEMPLATE"),
+			os.Getenv("JAISCLOUD_RDS_CLUSTER_WRITER_ENDPOINT_HOST_TEMPLATE"),
+			os.Getenv("JAISCLOUD_RDS_CLUSTER_ENDPOINT_TEMPLATE"),
+		)
+		cfg.RDSClusterReaderEndpointHostTemplate = firstNonEmptyString(
+			viper.GetString("rds_cluster_reader_endpoint_host_template"),
+			os.Getenv("JAISCLOUD_RDS_CLUSTER_READER_HOST_TEMPLATE"),
+			os.Getenv("JAISCLOUD_RDS_READER_ENDPOINT_HOST_TEMPLATE"),
+			os.Getenv("JAISCLOUD_RDS_CLUSTER_READER_ENDPOINT_TEMPLATE"),
+		)
 		cfg.SQSAllowBareQueueName = viper.GetBool("sqs_allow_bare_queue_name")
 		cfg.IMDSEnabled = viper.GetBool("imds_enabled")
 		cfg.AWSValidateSignatures = viper.GetBool("aws_validate_signatures")
