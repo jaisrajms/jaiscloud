@@ -13,6 +13,7 @@ import (
 	"jaiscloud/internal/model"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -73,6 +74,18 @@ type RoleSpec struct {
 // SharedDataPlane owns one deployment-shared PostgreSQL server (Docker
 // container or Kubernetes Pod+Service+PVC) and implements both provider
 // operations and the admin DataPlaneSnapshotter hook.
+// pgxConn is the subset of *pgx.Conn the data-plane roles/readiness paths use.
+// A seam (pgConnect) lets unit tests drive SQL outcomes without a live server.
+type pgxConn interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Close(ctx context.Context) error
+}
+
+var pgConnect = func(ctx context.Context, dsn string) (pgxConn, error) {
+	return pgx.Connect(ctx, dsn)
+}
+
 type SharedDataPlane struct {
 	cfg DataPlaneConfig
 
@@ -242,7 +255,7 @@ func (dp *SharedDataPlane) waitReady(ctx context.Context) error {
 	var last error
 	for clock.RealNow().Before(deadline) {
 		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		conn, err := pgx.Connect(cctx, dp.adminDSN())
+		conn, err := pgConnect(cctx, dp.adminDSN())
 		if err == nil {
 			var dataDir string
 			var verNum int
@@ -274,8 +287,8 @@ func (dp *SharedDataPlane) waitReady(ctx context.Context) error {
 	return model.NewProviderError("Unavailable", fmt.Sprintf("AlloyDB data plane PostgreSQL did not become ready within %s: %v", dp.cfg.ReadyTimeout, last), 503)
 }
 
-func (dp *SharedDataPlane) withConn(ctx context.Context, fn func(context.Context, *pgx.Conn) error) error {
-	conn, err := pgx.Connect(ctx, dp.adminDSN())
+func (dp *SharedDataPlane) withConn(ctx context.Context, fn func(context.Context, pgxConn) error) error {
+	conn, err := pgConnect(ctx, dp.adminDSN())
 	if err != nil {
 		return model.NewProviderError("Unavailable", fmt.Sprintf("AlloyDB data plane connection failed: %v", err), 503)
 	}
@@ -304,7 +317,7 @@ func roleSQLAttrs(spec RoleSpec) (login bool, superuser bool) {
 	return login, superuser
 }
 
-func (dp *SharedDataPlane) roleExists(ctx context.Context, conn *pgx.Conn, user string) (bool, error) {
+func (dp *SharedDataPlane) roleExists(ctx context.Context, conn pgxConn, user string) (bool, error) {
 	var one int
 	err := conn.QueryRow(ctx, "SELECT 1 FROM pg_roles WHERE rolname = $1", user).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -318,7 +331,7 @@ func (dp *SharedDataPlane) roleExists(ctx context.Context, conn *pgx.Conn, user 
 
 func (dp *SharedDataPlane) createRoleSQL(ctx context.Context, spec RoleSpec) error {
 	login, super := roleSQLAttrs(spec)
-	return dp.withConn(ctx, func(ctx context.Context, conn *pgx.Conn) error {
+	return dp.withConn(ctx, func(ctx context.Context, conn pgxConn) error {
 		exists, err := dp.roleExists(ctx, conn, spec.UserID)
 		if err != nil {
 			return err
@@ -352,7 +365,7 @@ func (dp *SharedDataPlane) createRoleSQL(ctx context.Context, spec RoleSpec) err
 
 func (dp *SharedDataPlane) updateRoleSQL(ctx context.Context, spec RoleSpec) error {
 	login, super := roleSQLAttrs(spec)
-	return dp.withConn(ctx, func(ctx context.Context, conn *pgx.Conn) error {
+	return dp.withConn(ctx, func(ctx context.Context, conn pgxConn) error {
 		exists, err := dp.roleExists(ctx, conn, spec.UserID)
 		if err != nil {
 			return err
@@ -388,7 +401,7 @@ func (dp *SharedDataPlane) updateRoleSQL(ctx context.Context, spec RoleSpec) err
 }
 
 func (dp *SharedDataPlane) deleteRoleSQL(ctx context.Context, user string) error {
-	return dp.withConn(ctx, func(ctx context.Context, conn *pgx.Conn) error {
+	return dp.withConn(ctx, func(ctx context.Context, conn pgxConn) error {
 		exists, err := dp.roleExists(ctx, conn, user)
 		if err != nil {
 			return err
@@ -423,7 +436,7 @@ func (dp *SharedDataPlane) ApplyInitialUser(ctx context.Context, spec RoleSpec) 
 		return err
 	}
 	exists := false
-	if err := dp.withConn(ctx, func(ctx context.Context, conn *pgx.Conn) error {
+	if err := dp.withConn(ctx, func(ctx context.Context, conn pgxConn) error {
 		var e error
 		exists, e = dp.roleExists(ctx, conn, spec.UserID)
 		return e
@@ -576,9 +589,7 @@ func (p *Provider) DataPlaneInfo() map[string]any {
 		"connectionHost":   h,
 		"connectionPort":   port,
 		"adminUser":        "postgres",
-		"adminPassword":    "postgres",
 		"database":         "postgres",
-		"dsn":              dp.adminDSN(),
 		"persistent":       true,
 		"postgresDatabase": "postgres",
 	}

@@ -451,6 +451,7 @@ JAISCLOUD_ALLOYDB_PORT=5432         # Docker published port
 JAISCLOUD_ALLOYDB_PGDATA=/var/lib/postgresql/data # PGDATA path inside the managed container/Pod (mounted directly in K8s)
 JAISCLOUD_ALLOYDB_READY_TIMEOUT=30s # data-plane readiness timeout
 JAISCLOUD_ALLOYDB_EXECUTOR_MODE=    # optional per-service runtime override (docker|k8s); falls back to JAISCLOUD_EXECUTOR_MODE
+JAISCLOUD_DOCKER_SOCKET=            # optional Docker socket path for AlloyDB data plane (Docker Desktop: ~/.docker/run/docker.sock)
 JAISCLOUD_RDS_ENDPOINT_HOST_TEMPLATE= # RDS endpoint host template ({id}/{identifier}, {region}, {role}); default rds.localhost
 JAISCLOUD_RDS_INSTANCE_ENDPOINT_HOST_TEMPLATE= # optional per-role RDS templates (instance, cluster, cluster reader)
 JAISCLOUD_RDS_CLUSTER_ENDPOINT_HOST_TEMPLATE=

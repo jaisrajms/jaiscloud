@@ -175,7 +175,7 @@ export function ClustersPage() {
         <Alert severity={dataPlane.data.mode === 'off' ? 'info' : 'success'} sx={{ mb: 2 }}>
           {dataPlane.data.mode === 'off'
             ? 'AlloyDB is metadata-only here: no PostgreSQL server is started and no IP accepts connections.'
-            : `SQL data plane: ${dataPlane.data.mode} (${dataPlane.data.runtime ?? 'managed'}, PostgreSQL ${dataPlane.data.postgresVersion ?? ''}) at ${dataPlane.data.connectionHost ?? dataPlane.data.host ?? ''}:${dataPlane.data.connectionPort ?? dataPlane.data.port ?? ''} — admin ${dataPlane.data.adminUser ?? 'postgres'}/${dataPlane.data.adminPassword ?? 'postgres'}, db ${dataPlane.data.database ?? 'postgres'}`}
+            : `SQL data plane: ${dataPlane.data.mode} (${dataPlane.data.runtime ?? 'managed'}, PostgreSQL ${dataPlane.data.postgresVersion ?? ''}) at ${dataPlane.data.connectionHost ?? dataPlane.data.host ?? ''}:${dataPlane.data.connectionPort ?? dataPlane.data.port ?? ''} — admin ${dataPlane.data.adminUser ?? 'postgres'}, db ${dataPlane.data.database ?? 'postgres'} (fixed admin password: postgres)`}
         </Alert>
       )}
       {remove.isError && (

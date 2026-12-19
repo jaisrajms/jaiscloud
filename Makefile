@@ -165,7 +165,7 @@ IMAGE             := jaiscloud-aws
 # (make docker first) by passing JAISCLOUD_IMAGE=jaiscloud-aws:latest to make.
 JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
 
-.PHONY: build-plugins build-plugins-release build-plugins-aws build-plugins-gcp plugin plugin-example sdk-tag check-sdk-tag test-sdk test-plugins lint lint-gcp lint-pagination help build build-all build-ui build-ui-gcp test-ui-smoke test-ui-smoke-aws ui-smoke-install docker docker-all docker-gcp-samples test test-aws test-gcp test-gcp-tools test-release test-gcp-coverage test-gcp-coverage-update clean \
+.PHONY: build-plugins build-plugins-release build-plugins-aws build-plugins-gcp plugin plugin-example sdk-tag check-sdk-tag test-sdk test-plugins lint lint-gcp lint-pagination help build build-all build-ui build-ui-gcp test-ui-smoke test-ui-smoke-aws test-ui-alloydb-shared ui-smoke-install docker docker-all docker-gcp-samples test test-aws test-gcp test-gcp-tools test-release test-gcp-coverage test-gcp-coverage-update clean \
         server-memory server-ephemeral server-postgres server-docker server-k8s server-postgres-all \
         server-gcp server-gcp-ephemeral server-gcp-postgres \
         server-ui server-ui-gcp stop-server up-docker down-docker up-k8s up-k8s-gcp down-k8s \
@@ -284,6 +284,9 @@ test-ui-smoke: build-ui-gcp ## Playwright smoke over every static GCP console ro
 
 test-ui-smoke-aws: build-ui ## Playwright smoke/CRUD for the AWS console (RDS) (needs ui-smoke-install once)
 	pnpm --dir ui run test:e2e:aws
+
+test-ui-alloydb-shared: build-ui-gcp ## Playwright shared AlloyDB data-plane console e2e (needs Docker + Playwright browser)
+	pnpm --dir ui run test:e2e:alloydb-shared
 
 # In-process plugins (Go plugins, --plugin so:<path>). Go loads a plugin only into a
 # binary built by the same toolchain, with the same flags and the same source for every
@@ -3031,4 +3034,20 @@ test-e2e-alloydb-docker: ## AlloyDB shared SQL data-plane Docker integration (re
 	JAISCLOUD_ALLOYDB_DOCKER_SOCKET=$${JAISCLOUD_ALLOYDB_DOCKER_SOCKET:-/var/run/docker.sock} go test -v -run TestSharedDataPlaneDockerIntegration -timeout 10m ./internal/gcp/provider/alloydb/
 
 test-e2e-alloydb-k8s: ## AlloyDB shared SQL data-plane Kubernetes integration (real Pod/PVC/exec snapshot; needs current kubeconfig context)
-	JAISCLOUD_ALLOYDB_K8S_TEST=1 go test -v -run TestSharedDataPlaneK8sIntegration -timeout 10m ./internal/gcp/provider/alloydb/
+	JAISCLOUD_ALLOYDB_K8S_TEST=1 go test -v -run TestSharedDataPlaneK8s -timeout 10m ./internal/gcp/provider/alloydb/
+
+test-e2e-alloydb-binary: build-gcp ## AlloyDB shared data-plane binary-level HTTP/DB/export-import/snapshot e2e (needs Docker)
+	@set -e; \
+	  rm -rf /tmp/jaiscloud-gcp-alloydb-e2e; mkdir -p /tmp/jaiscloud-gcp-alloydb-e2e; \
+	  JAISCLOUD_SQL_DATA_PLANE=shared JAISCLOUD_ALLOYDB_EXECUTOR_MODE=docker \
+	  JAISCLOUD_DOCKER_SOCKET=$(or $(JAISCLOUD_DOCKER_SOCKET),/var/run/docker.sock) \
+	  JAISCLOUD_ALLOYDB_PORT=$(or $(ALLOYDB_E2E_PGPORT),55434) \
+	    ./jaiscloud-gcp start --port 18080 --grpc-port 18081 --data-dir /tmp/jaiscloud-gcp-alloydb-e2e > /tmp/jaiscloud-gcp-alloydb-e2e.log 2>&1 & \
+	  pid=$$!; \
+	  cleanup() { kill "$$pid" 2>/dev/null || true; wait "$$pid" 2>/dev/null || true; }; \
+	  trap cleanup EXIT INT TERM; \
+	  n=0; until curl -sf http://127.0.0.1:18080/_jaiscloud/health >/dev/null 2>&1; do \
+	    n=$$((n+1)); if [ $$n -ge 60 ]; then echo "ERROR: jaiscloud-gcp not healthy"; cat /tmp/jaiscloud-gcp-alloydb-e2e.log; exit 1; fi; sleep 1; \
+	  done; \
+	  JAISCLOUD_GCP_ENDPOINT=http://127.0.0.1:18080 ALLOYDB_E2E_PORT=$(or $(ALLOYDB_E2E_PGPORT),55434) ALLOYDB_E2E_HOST=127.0.0.1 \
+	    go test -v -count=1 -tags alloydb_dataplane_e2e -run TestAlloyDBDataPlaneE2E -timeout 10m ./tests/integration/gcp/

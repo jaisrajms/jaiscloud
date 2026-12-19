@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"jaiscloud/internal/docker"
 	"jaiscloud/internal/k8shelpers"
 	"jaiscloud/internal/model"
 
@@ -25,6 +24,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
+
+// k8sExecStream is a test seam around the Kubernetes exec transport.
+var k8sExecStream = k8shelpers.ExecStream
 
 const (
 	alloydbSnapshotFormat  = 1
@@ -82,9 +84,6 @@ func (dp *SharedDataPlane) CreateSnapshot(ctx context.Context, tw *tar.Writer, m
 		captureErr = dp.captureDockerPGDATA(ctx, tmp)
 	} else {
 		captureErr = dp.captureK8sPGDATA(ctx, tmp)
-	}
-	if captureErr != nil {
-		return captureErr
 	}
 	// Always restart/readiness after quiesce, even if archive failed.
 	restartCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dp.cfg.ReadyTimeout+30*time.Second)
@@ -256,7 +255,7 @@ func (dp *SharedDataPlane) captureK8sPGDATA(ctx context.Context, out io.Writer) 
 	}
 	rel := strings.TrimPrefix(dp.pgdataPath, "/")
 	cmd := []string{"tar", "-C", "/", "-cf", "-", rel}
-	err := k8shelpers.ExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, nil, out, io.Discard)
+	err := k8sExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, nil, out, io.Discard)
 	delErr := dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
 	if delErr != nil && !apierrors.IsNotFound(delErr) && err == nil {
 		err = delErr
@@ -364,6 +363,14 @@ func (dp *SharedDataPlane) readStagedManifest(stagedDir string) (*snapshotManife
 		return nil, fmt.Errorf("alloydb snapshot: unsupported manifest format/service (%d/%s)", m.FormatVersion, m.Service)
 	}
 	return &m, nil
+}
+
+func (dp *SharedDataPlane) dockerAvailable(ctx context.Context) bool {
+	if dp.dockerClient == nil {
+		return false
+	}
+	_, status, err := dp.dockerClient.Call(ctx, "GET", "/_ping", nil)
+	return err == nil && status == 200
 }
 
 func (dp *SharedDataPlane) validateUnit(stagedDir string, u snapshotUnit) error {
@@ -495,7 +502,7 @@ func (dp *SharedDataPlane) InspectSnapshot(ctx context.Context, stagedDir string
 		"valid":            valid,
 		"reason":           reason,
 		"requires_owner":   false,
-		"docker_available": dp.cfg.Runtime != "docker" || docker.Ping(ctx, "") == nil,
+		"docker_available": dp.cfg.Runtime != "docker" || dp.dockerAvailable(ctx),
 		"runtime_matches":  m.Runtime == dp.cfg.Runtime,
 		"mode_matches":     m.Mode == dp.cfg.Mode,
 	}, nil
@@ -522,7 +529,10 @@ func (dp *SharedDataPlane) ValidateRestore(ctx context.Context, stagedDir string
 		return nil
 	}
 	if dp.cfg.Runtime == "docker" {
-		if err := docker.Ping(ctx, ""); err != nil {
+		if _, status, err := dp.dockerClient.Call(ctx, "GET", "/_ping", nil); err != nil || status != 200 {
+			if err == nil {
+				err = fmt.Errorf("HTTP %d", status)
+			}
 			return model.NewProviderError("Unavailable", fmt.Sprintf("Docker daemon unavailable for snapshot restore: %v", err), 503)
 		}
 	} else {
@@ -580,6 +590,9 @@ func (dp *SharedDataPlane) restoreDocker(ctx context.Context, u snapshotUnit, ar
 	defer func() {
 		if cleanup {
 			_ = dp.dockerClient.Remove(context.WithoutCancel(ctx), id)
+			if dp.containerID == id {
+				dp.containerID = ""
+			}
 		}
 	}()
 	if err := dp.dockerClient.ArchivePut(ctx, id, "/", f); err != nil {
@@ -631,7 +644,7 @@ func (dp *SharedDataPlane) restoreK8s(ctx context.Context, u snapshotUnit, archi
 		return err
 	}
 	cmd := []string{"tar", "-C", "/", "-xf", "-"}
-	if err := k8shelpers.ExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, f, io.Discard, io.Discard); err != nil {
+	if err := k8sExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, f, io.Discard, io.Discard); err != nil {
 		_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
 		return fmt.Errorf("alloydb restore: upload PGDATA to Kubernetes volume: %w", err)
 	}

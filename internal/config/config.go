@@ -125,6 +125,7 @@ type Config struct {
 	// RDS/Aurora later). Values: off (default) | shared | isolated.
 	SQLDataPlane        string
 	AlloyDBExecutorMode string
+	DockerSocket        string
 	SQLPostgresVersion  int
 	AlloyDBImage        string
 	AlloyDBHost         string
@@ -246,6 +247,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 	viper.SetDefault("alloydb_port", 5432)
 	viper.SetDefault("alloydb_ready_timeout", "30s")
 	viper.SetDefault("alloydb_executor_mode", "")
+	viper.SetDefault("docker_socket", "")
 	viper.SetDefault("alloydb_pgdata", "/var/lib/postgresql/data")
 	viper.SetDefault("metrics", false)
 	viper.SetDefault("tracing", false)
@@ -370,6 +372,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		ExecutorMode:        viper.GetString("executor_mode"),
 		SQLDataPlane:        strings.ToLower(strings.TrimSpace(viper.GetString("sql_data_plane"))),
 		AlloyDBExecutorMode: firstNonEmptyString(viper.GetString("alloydb_executor_mode"), viper.GetString("executor_mode")),
+		DockerSocket:        viper.GetString("docker_socket"),
 		SQLPostgresVersion:  viper.GetInt("sql_postgres_version"),
 		AlloyDBImage:        viper.GetString("alloydb_image"),
 		AlloyDBHost:         viper.GetString("alloydb_host"),

@@ -12,13 +12,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/jackc/pgx/v5"
@@ -261,5 +264,94 @@ func runPortForwardLoop(ctx context.Context, t *testing.T, ns, podName, svcName 
 			}
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// TestSharedDataPlaneK8sRBACIntegration verifies the Kubernetes RBAC preflight
+// against a real API server using ServiceAccount impersonation: the executor
+// rules grant preflight, while an unbound ServiceAccount is rejected with the
+// missing permissions named.
+func TestSharedDataPlaneK8sRBACIntegration(t *testing.T) {
+	if os.Getenv("JAISCLOUD_ALLOYDB_K8S_TEST") != "1" {
+		t.Skip("set JAISCLOUD_ALLOYDB_K8S_TEST=1 to run real Kubernetes integration test")
+	}
+	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	adminCfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, &clientcmd.ConfigOverrides{}).ClientConfig()
+	if err != nil {
+		t.Fatalf("kubeconfig: %v", err)
+	}
+	adminClient, err := kubernetes.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatalf("kube client: %v", err)
+	}
+	ctx := context.Background()
+	ns := fmt.Sprintf("jaiscloud-alloydb-rbac-%d", time.Now().UnixNano())
+	_, err = adminClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	defer func() { _ = adminClient.CoreV1().Namespaces().Delete(context.Background(), ns, metav1.DeleteOptions{}) }()
+
+	for _, name := range []string{"allowed", "denied"} {
+		if _, err := adminClient.CoreV1().ServiceAccounts(ns).Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create serviceaccount %s: %v", name, err)
+		}
+	}
+	_, err = adminClient.RbacV1().Roles(ns).Create(ctx, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "jaiscloud-executor-test", Namespace: ns},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"pods", "pods/exec", "services", "persistentvolumeclaims"}, Verbs: []string{"get", "list", "create", "delete"}},
+		},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+	_, err = adminClient.RbacV1().RoleBindings(ns).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "jaiscloud-executor-test", Namespace: ns},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "allowed", Namespace: ns}},
+		RoleRef:    rbacv1.RoleRef{Kind: "Role", Name: "jaiscloud-executor-test", APIGroup: "rbac.authorization.k8s.io"},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("create rolebinding: %v", err)
+	}
+
+	impersonated := func(sa string) (kubernetes.Interface, *rest.Config) {
+		cfg := rest.CopyConfig(adminCfg)
+		cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + ns + ":" + sa}
+		client, cerr := kubernetes.NewForConfig(cfg)
+		if cerr != nil {
+			t.Fatalf("impersonated client %s: %v", sa, cerr)
+		}
+		return client, cfg
+	}
+
+	allowedClient, allowedCfg := impersonated("allowed")
+	allowedDP, err := NewSharedDataPlane(DataPlaneConfig{
+		Mode: "shared", Runtime: "k8s", Version: 18, InstanceID: "itest-rbac-ok",
+		K8sNamespace: ns, K8sClient: allowedClient, K8sConfig: allowedCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowedDP.skipRuntimeCheck = true
+	if err := allowedDP.Preflight(ctx); err != nil {
+		t.Fatalf("Preflight with executor RBAC should pass: %v", err)
+	}
+
+	deniedClient, deniedCfg := impersonated("denied")
+	deniedDP, err := NewSharedDataPlane(DataPlaneConfig{
+		Mode: "shared", Runtime: "k8s", Version: 18, InstanceID: "itest-rbac-no",
+		K8sNamespace: ns, K8sClient: deniedClient, K8sConfig: deniedCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedDP.skipRuntimeCheck = true
+	err = deniedDP.Preflight(ctx)
+	if err == nil || !strings.Contains(err.Error(), "RBAC missing permissions") {
+		t.Fatalf("Preflight without RBAC = %v, want RBAC missing permissions", err)
+	}
+	if !strings.Contains(err.Error(), "pods/exec") || !strings.Contains(err.Error(), "create persistentvolumeclaims") {
+		t.Fatalf("Preflight error should name missing permissions: %v", err)
 	}
 }

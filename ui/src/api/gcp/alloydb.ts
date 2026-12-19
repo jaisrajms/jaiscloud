@@ -232,9 +232,7 @@ export interface AlloyDBDataPlaneInfo {
   connectionHost?: string
   connectionPort?: number
   adminUser?: string
-  adminPassword?: string
   database?: string
-  dsn?: string
   persistent?: boolean
 }
 

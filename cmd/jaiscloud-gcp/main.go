@@ -851,6 +851,9 @@ func startCmd() *cobra.Command {
 					Pgdata: cfg.AlloyDBPgdata, ReadyTimeout: cfg.AlloyDBReadyTimeout,
 					InstanceID: instanceID, K8sNamespace: cfg.K8sNamespace,
 				}
+				if cfg.AlloyDBExecutorMode == "docker" && cfg.DockerSocket != "" {
+					dpCfg.Docker = docker.New(docker.Config{Socket: cfg.DockerSocket})
+				}
 				if cfg.AlloyDBExecutorMode == "k8s" {
 					kc, kerr := buildK8sClient()
 					if kerr != nil {
@@ -2027,6 +2030,7 @@ func startCmd() *cobra.Command {
 	cmd.Flags().Int("alloydb-port", 5432, "AlloyDB data-plane port (Docker mode)")
 	cmd.Flags().String("alloydb-ready-timeout", "30s", "AlloyDB data-plane readiness timeout")
 	cmd.Flags().String("alloydb-pgdata", "/var/lib/postgresql/data", "PGDATA path inside the AlloyDB data-plane container/Pod")
+	cmd.Flags().String("docker-socket", "", "Optional Docker daemon socket path for the AlloyDB data plane (default /var/run/docker.sock)")
 	return cmd
 }
 
@@ -2097,6 +2101,7 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("alloydb_port", cmd.Flags().Lookup("alloydb-port"))
 	viper.BindPFlag("alloydb_ready_timeout", cmd.Flags().Lookup("alloydb-ready-timeout"))
 	viper.BindPFlag("alloydb_pgdata", cmd.Flags().Lookup("alloydb-pgdata"))
+	viper.BindPFlag("docker_socket", cmd.Flags().Lookup("docker-socket"))
 	viper.BindPFlag("executor_mode", cmd.Flags().Lookup("executor-mode"))
 }
 
@@ -2732,12 +2737,20 @@ func snapshotRevertCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, _ := cmd.Flags().GetString("host")
 			resetFirst, _ := cmd.Flags().GetBool("reset-first")
+			metadataOnly, _ := cmd.Flags().GetBool("metadata-only")
 			name := args[0]
-			url := host + "/_jaiscloud/snapshot/" + name + "/revert"
+			revertURL := host + "/_jaiscloud/snapshot/" + url.PathEscape(name) + "/revert"
+			qs := url.Values{}
 			if resetFirst {
-				url += "?reset_first=true"
+				qs.Set("reset_first", "true")
 			}
-			resp, err := http.Post(url, "application/json", nil)
+			if metadataOnly {
+				qs.Set("metadata_only", "true")
+			}
+			if len(qs) > 0 {
+				revertURL += "?" + qs.Encode()
+			}
+			resp, err := http.Post(revertURL, "application/json", nil)
 			if err != nil {
 				return fmt.Errorf("snapshot revert: %w", err)
 			}

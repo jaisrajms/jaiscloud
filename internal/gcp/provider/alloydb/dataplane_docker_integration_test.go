@@ -5,6 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -187,6 +189,102 @@ func TestSharedDataPlaneDockerIntegration(t *testing.T) {
 		t.Fatalf("restored role: %v count=%d", err, one)
 	}
 	_ = vars.Close(ctx)
+	// A role that owns objects cannot be dropped non-destructively; the error
+	// explains recovery and the role remains until the object is dropped.
+	owner := RoleSpec{UserID: "ownerrole", UserType: "ALLOYDB_BUILT_IN", Password: "x"}
+	if err := dp.CreateRole(ctx, owner); err != nil {
+		t.Fatalf("CreateRole owner: %v", err)
+	}
+	vars, err = pgx.Connect(ctx, "postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vars.Exec(ctx, "CREATE DATABASE ownerdb OWNER ownerrole"); err != nil {
+		t.Fatalf("create owned db: %v", err)
+	}
+	if err := dp.DeleteRole(ctx, owner); err == nil {
+		t.Fatal("DeleteRole of role owning a database should fail")
+	}
+	if err := vars.QueryRow(ctx, "SELECT count(*) FROM pg_roles WHERE rolname='ownerrole'").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("owned role removed despite failure: %v count=%d", err, one)
+	}
+	if _, err := vars.Exec(ctx, "DROP DATABASE ownerdb"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dp.DeleteRole(ctx, owner); err != nil {
+		t.Fatalf("DeleteRole after dropping owned db: %v", err)
+	}
+	_ = vars.Close(ctx)
+
+	// Validation rejects a manifest with a mismatched PGDATA path without
+	// touching the running server or its data.
+	badManifest := m
+	badManifest.Units = append([]snapshotUnit(nil), m.Units...)
+	badManifest.Units[0].Pgdata = "/wrong/pgdata"
+	badDir := t.TempDir()
+	bmb, _ := json.Marshal(badManifest)
+	if err := os.WriteFile(filepath.Join(badDir, "manifest.json"), bmb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origArchive, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(alloydbUnitArchiveName)))
+	badArchivePath := filepath.Join(badDir, filepath.FromSlash(alloydbUnitArchiveName))
+	_ = os.MkdirAll(filepath.Dir(badArchivePath), 0o700)
+	if err := os.WriteFile(badArchivePath, origArchive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dp.ValidateRestore(ctx, badDir, false); err == nil {
+		t.Fatal("ValidateRestore accepted mismatched PGDATA")
+	}
+	conn, err = pgx.Connect(ctx, "postgres://postgres:postgres@127.0.0.1:55432/appdb?sslmode=disable")
+	if err != nil {
+		t.Fatalf("server affected by rejected validation: %v", err)
+	}
+	if err := conn.QueryRow(ctx, "SELECT name FROM items WHERE id=1").Scan(&name); err != nil || name != "one" {
+		t.Fatalf("data affected by rejected validation: %v name=%q", err, name)
+	}
+	_ = conn.Close(ctx)
+
+	// A restore that fails after validation cleans up the new container and
+	// leaves the data plane able to start fresh.
+	junkDir := t.TempDir()
+	var junkBuf bytes.Buffer
+	jtw := tar.NewWriter(&junkBuf)
+	junkBody := []byte("not a postgres data directory")
+	_ = jtw.WriteHeader(&tar.Header{Name: "var/lib/postgresql/data/README", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(junkBody))})
+	_, _ = jtw.Write(junkBody)
+	_ = jtw.Close()
+	junkBytes := junkBuf.Bytes()
+	jsum := sha256.Sum256(junkBytes)
+	junkManifest := snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{{
+		ID: "shared", Image: image, PostgresMajor: version, Pgdata: "/var/lib/postgresql/data",
+		Archive: alloydbUnitArchiveName, SizeBytes: int64(len(junkBytes)), SHA256: hex.EncodeToString(jsum[:]),
+	}}}
+	jmb, _ := json.Marshal(junkManifest)
+	if err := os.WriteFile(filepath.Join(junkDir, "manifest.json"), jmb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jArchive := filepath.Join(junkDir, filepath.FromSlash(alloydbUnitArchiveName))
+	_ = os.MkdirAll(filepath.Dir(jArchive), 0o700)
+	if err := os.WriteFile(jArchive, junkBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dp.ValidateRestore(ctx, junkDir, false); err != nil {
+		t.Fatalf("junk restore validation should pass archive checks: %v", err)
+	}
+	oldTimeout := dp.cfg.ReadyTimeout
+	dp.cfg.ReadyTimeout = 10 * time.Second
+	rerr := dp.Restore(ctx, junkDir)
+	dp.cfg.ReadyTimeout = oldTimeout
+	if rerr == nil {
+		t.Fatal("Restore with bogus PGDATA should fail readiness")
+	}
+	if dp.serverExists(ctx) {
+		t.Fatal("failed Restore left the container behind")
+	}
+	if _, err := dp.Ensure(ctx); err != nil {
+		t.Fatalf("Ensure after failed Restore: %v", err)
+	}
+
 	// FreshStart removes the server (no stale data/roles).
 	dp.FreshStart(ctx)
 	if dp.serverExists(ctx) {

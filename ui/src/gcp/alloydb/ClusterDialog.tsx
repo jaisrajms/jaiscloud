@@ -13,6 +13,7 @@ import {
 } from '@mui/material'
 import {
   createCluster,
+  getDataPlane,
   listLocations,
   updateCluster,
   type AlloyDBCluster,
@@ -20,7 +21,7 @@ import {
 import { useAccount } from '../../context/AccountContext'
 import { formatLabels, parseLabels } from './util'
 
-const DATABASE_VERSIONS = ['POSTGRES_15', 'POSTGRES_16', 'POSTGRES_17']
+const DATABASE_VERSIONS = ['POSTGRES_15', 'POSTGRES_16', 'POSTGRES_17', 'POSTGRES_18']
 const FALLBACK_LOCATIONS = [
   'asia-east1',
   'asia-northeast1',
@@ -50,7 +51,7 @@ export function ClusterDialog({ open, onClose, cluster }: ClusterDialogProps) {
   const [location, setLocation] = useState('us-central1')
   const [displayName, setDisplayName] = useState('')
   const [clusterType, setClusterType] = useState('PRIMARY')
-  const [databaseVersion, setDatabaseVersion] = useState('POSTGRES_15')
+  const [databaseVersion, setDatabaseVersion] = useState('POSTGRES_18')
   const [network, setNetwork] = useState('')
   const [labelsText, setLabelsText] = useState('')
   const [initialUser, setInitialUser] = useState('')
@@ -63,6 +64,14 @@ export function ClusterDialog({ open, onClose, cluster }: ClusterDialogProps) {
     staleTime: 60_000,
   })
 
+  const dataPlane = useQuery({
+    queryKey: ['gcp', 'alloydb', 'dataplane', accountId],
+    queryFn: getDataPlane,
+    enabled: open,
+    staleTime: 60_000,
+  })
+  const sharedMode = dataPlane.data?.mode === 'shared'
+
   const locationOptions = locations.data?.locations.map((entry) => entry.locationId) ?? []
   const options = locationOptions.length > 0 ? locationOptions : FALLBACK_LOCATIONS
 
@@ -72,7 +81,7 @@ export function ClusterDialog({ open, onClose, cluster }: ClusterDialogProps) {
     setLocation(cluster?.location ?? 'us-central1')
     setDisplayName(cluster?.displayName ?? '')
     setClusterType(cluster?.clusterType ?? 'PRIMARY')
-    setDatabaseVersion(cluster?.databaseVersion ?? 'POSTGRES_15')
+    setDatabaseVersion(cluster?.databaseVersion ?? 'POSTGRES_18')
     setNetwork(
       typeof cluster?.networkConfig?.network === 'string' ? cluster.networkConfig.network : '',
     )
@@ -80,6 +89,12 @@ export function ClusterDialog({ open, onClose, cluster }: ClusterDialogProps) {
     setInitialUser('')
     setInitialPassword('')
   }, [open, cluster])
+
+  useEffect(() => {
+    if (open && !cluster && sharedMode && dataPlane.data?.postgresVersion) {
+      setDatabaseVersion(`POSTGRES_${dataPlane.data.postgresVersion}`)
+    }
+  }, [open, cluster, sharedMode, dataPlane.data?.postgresVersion])
 
   const save = useMutation({
     mutationFn: () => {
@@ -170,7 +185,7 @@ export function ClusterDialog({ open, onClose, cluster }: ClusterDialogProps) {
               label="Database version"
               value={databaseVersion}
               onChange={(event) => setDatabaseVersion(event.target.value)}
-              disabled={editing}
+              disabled={editing || sharedMode}
               fullWidth
             >
               {DATABASE_VERSIONS.map((version) => (
@@ -224,8 +239,9 @@ export function ClusterDialog({ open, onClose, cluster }: ClusterDialogProps) {
             </>
           )}
           <Alert severity="info" variant="outlined">
-            In metadata-only mode no PostgreSQL server is started and no IP accepts
-            connections.
+            {sharedMode
+              ? `Shared SQL data plane: one ${dataPlane.data?.runtime ?? 'managed'} PostgreSQL ${dataPlane.data?.postgresVersion ?? ''} server (${dataPlane.data?.connectionHost ?? dataPlane.data?.host ?? ''}:${dataPlane.data?.connectionPort ?? dataPlane.data?.port ?? ''}) serves every cluster in this deployment; clusters share the server and fixed admin login postgres/postgres.`
+              : 'In metadata-only mode no PostgreSQL server is started and no IP accepts connections.'}
           </Alert>
         </Stack>
       </DialogContent>

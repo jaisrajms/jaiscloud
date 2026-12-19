@@ -311,8 +311,11 @@ func TestDataPlaneInfoOffAndShared(t *testing.T) {
 	if info["mode"] != "shared" || info["runtime"] != "docker" || info["postgresVersion"] != 16 || info["port"] != 55432 || info["adminUser"] != "postgres" {
 		t.Fatalf("shared DataPlaneInfo = %#v", info)
 	}
-	if _, ok := info["dsn"].(string); !ok {
-		t.Fatalf("missing dsn: %#v", info)
+	if _, leaked := info["dsn"]; leaked {
+		t.Fatalf("dsn must not be exposed: %#v", info)
+	}
+	if _, leaked := info["adminPassword"]; leaked {
+		t.Fatalf("admin password must not be exposed: %#v", info)
 	}
 	// fake interface fallback path
 	fake := &fakeDataPlane{enabled: true, version: 16}

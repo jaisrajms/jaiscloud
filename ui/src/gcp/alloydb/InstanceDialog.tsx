@@ -18,7 +18,6 @@ import {
   updateInstance,
   type AlloyDBInstance,
 } from '../../api/gcp/alloydb'
-import { useAccount } from '../../context/AccountContext'
 
 const INSTANCE_TYPES = ['PRIMARY', 'READ_POOL', 'SECONDARY']
 const AVAILABILITY_TYPES = ['REGIONAL', 'ZONAL']
@@ -41,7 +40,6 @@ export function InstanceDialog({
   cluster,
   instance,
 }: InstanceDialogProps) {
-  const { accountId } = useAccount()
   const queryClient = useQueryClient()
   const editing = Boolean(instance)
   const [instanceId, setInstanceId] = useState('')
