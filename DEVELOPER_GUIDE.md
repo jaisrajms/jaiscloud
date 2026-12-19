@@ -146,6 +146,13 @@ Use this path if you are developing JaisCloud itself or need to iterate quickly 
   - [IMDS emulator](#imds-emulator)
   - [Spark conf precedence](#spark-conf-precedence)
 - [S3 Virtual-Hosted Style Routing](#s3-virtual-hosted-style-routing)
+- [AlloyDB Shared SQL Data Plane (jaiscloud-gcp)](#alloydb-shared-sql-data-plane-jaiscloud-gcp)
+  - [Quick start: Docker](#quick-start-docker)
+  - [Quick start: Kubernetes](#quick-start-kubernetes)
+  - [Configuration reference](#configuration-reference)
+  - [Lifecycle, roles and reset](#lifecycle-roles-and-reset)
+  - [Snapshots, export and import](#snapshots-export-and-import)
+  - [Testing the data plane](#testing-the-data-plane)
 - [Testing aids: time control and fault injection](#testing-aids-time-control-and-fault-injection)
 - [Plugins](#plugins)
 - [Platform Setup](#platform-setup)
@@ -2760,6 +2767,215 @@ export JAISCLOUD_GCP_PROJECT_ID=my-gcp-project
 
 ./jaiscloud-gcp start --dsn "postgres://..."
 ```
+
+The opt-in AlloyDB PostgreSQL data plane is documented in
+[AlloyDB Shared SQL Data Plane (jaiscloud-gcp)](#alloydb-shared-sql-data-plane-jaiscloud-gcp)
+below.
+
+---
+
+## AlloyDB Shared SQL Data Plane (jaiscloud-gcp)
+
+AlloyDB is metadata-only by default (`JAISCLOUD_SQL_DATA_PLANE=off`). Setting
+`JAISCLOUD_SQL_DATA_PLANE=shared` makes `jaiscloud-gcp` manage **one shared
+PostgreSQL server per deployment** so `clusters.users` and `initialUser` become
+real PostgreSQL roles and `virtualIpAddress`/`ipAddress` point at a server you
+can connect to. This is an opt-in dev/test data plane, not a PostgreSQL
+emulator: it does not implement AlloyDB-specific SQL extensions or backups.
+
+Requirements:
+
+- Persistent mode only — `--ephemeral` is rejected (`shared` stores metadata and
+  the shared server is part of persisted state). Use a `--data-dir` (or `--dsn`).
+- Runtime follows the jaiscloud executor mode: `docker` or `k8s` (mock mode is
+  rejected). `JAISCLOUD_ALLOYDB_EXECUTOR_MODE` can override the global
+  `JAISCLOUD_EXECUTOR_MODE` for AlloyDB only; this is why the shipped
+  `deploy/k8s/jaiscloud-gcp.yaml` sets `JAISCLOUD_ALLOYDB_EXECUTOR_MODE=k8s`
+  instead of changing Functions/Cloud Run defaults.
+- `isolated` is reserved for Phase 2 and currently fails startup with a clear
+  message.
+- No AlloyDB-specific DSN/admin/database configuration exists. `JAISCLOUD_DSN`
+  remains the emulator state-store database only; the fixed AlloyDB admin login
+  is always `postgres`/`postgres`.
+
+### Quick start: Docker
+
+```bash
+# Pull the configured image (default postgres:18-alpine); lazy-pulled on first use.
+docker pull postgres:18-alpine
+
+# Docker Desktop users: point at the Docker Desktop socket (or enable the
+# default /var/run/docker.sock on the host). Linux/CI can omit --docker-socket.
+export JAISCLOUD_DOCKER_SOCKET="$HOME/.docker/run/docker.sock"
+
+JAISCLOUD_SQL_DATA_PLANE=shared JAISCLOUD_ALLOYDB_EXECUTOR_MODE=docker JAISCLOUD_ALLOYDB_PORT=5432 ./jaiscloud-gcp start --data-dir /tmp/jaiscloud-gcp
+```
+
+`start --sql-data-plane shared --sql-postgres-version 18 --executor-mode docker`
+is equivalent. The server is created lazily on the first `CreateCluster` (not at
+boot), so `GET /_jaiscloud/health` works before any container exists.
+
+```bash
+# Create a cluster with a real role, then an instance whose ipAddress points at
+# the server (Docker advertises JAISCLOUD_ALLOYDB_HOST:JAISCLOUD_ALLOYDB_PORT).
+curl -sS -X POST "http://localhost:8080/v1/projects/my-project/locations/us-central1/clusters?clusterId=dev" \
+  -H 'Content-Type: application/json' \
+  -d '{"clusterType":"PRIMARY","databaseVersion":"POSTGRES_18","initialUser":{"user":"app","password":"secret"}}'
+curl -sS -X POST "http://localhost:8080/v1/projects/my-project/locations/us-central1/clusters/dev/instances?instanceId=primary" \
+  -H 'Content-Type: application/json' -d '{"instanceType":"PRIMARY"}'
+
+# Connect with psql/pgx as the created role (or fixed admin postgres/postgres):
+psql "postgres://app:secret@127.0.0.1:5432/postgres?sslmode=disable"
+```
+
+`/_jaiscloud/doctor` reports the active mode/runtime/server version/endpoint and
+admin user under `alloydb`; passwords and DSNs are never exposed. The AlloyDB
+console (`--ui`) shows a shared-mode banner and disables the database version
+selector to the running server major.
+
+### Quick start: Kubernetes
+
+Apply `deploy/k8s/rbac-shared.yaml` + `deploy/k8s/rbac-gcp.yaml` (the
+`jaiscloud-executor` ClusterRole already grants pods, pods/exec, services and
+PVCs), ensure the target namespace exists, and run with Kubernetes access via
+in-cluster config or the `JAISCLOUD_K8S_*` variables.
+
+```bash
+export JAISCLOUD_SQL_DATA_PLANE=shared
+export JAISCLOUD_ALLOYDB_EXECUTOR_MODE=k8s
+export JAISCLOUD_K8S_NAMESPACE=jaiscloud-gcp
+
+./jaiscloud-gcp start --dsn "postgres://..."   # persistent state
+```
+
+The managed server is a Pod + ClusterIP Service + 1Gi PVC named
+`jaiscloud-alloydb-<instance>`; the PVC is mounted directly at `PGDATA`
+(`/var/lib/postgresql/data` by default — do not mount a parent directory, or
+the postgres image's `VOLUME` shadows it and data is lost). `ipAddress` is the
+Service ClusterIP and port 5432; from outside the cluster use
+`kubectl port-forward svc/jaiscloud-alloydb-<instance> 5432:5432`.
+Startup preflight checks API reachability, the namespace, and RBAC via
+`SelfSubjectAccessReview` (pods create/delete/get/list, pods/exec create,
+services and PVCs create/delete/get), failing with the missing verbs before
+anything is created. Snapshot capture/restore uses a short-lived helper Pod
+mounting the same PVC with `tar` streamed through `pods/exec`.
+
+### Configuration reference
+
+| Env var | CLI flag | Default | Description |
+|---|---|---|---|
+| `JAISCLOUD_SQL_DATA_PLANE` | `--sql-data-plane` | `off` | `off` (metadata-only) or `shared` (`isolated` reserved, startup error) |
+| `JAISCLOUD_SQL_POSTGRES_VERSION` | `--sql-postgres-version` | `18` | Server major (13–18); default cluster `databaseVersion` is `POSTGRES_<version>` in all modes |
+| `JAISCLOUD_ALLOYDB_EXECUTOR_MODE` | _(none)_ | `JAISCLOUD_EXECUTOR_MODE` | Per-service runtime override (`docker` or `k8s`) |
+| `JAISCLOUD_ALLOYDB_IMAGE` | `--alloydb-image` | `postgres:<version>-alpine` | Optional image override; the parsed major must match the configured version |
+| `JAISCLOUD_ALLOYDB_HOST` | `--alloydb-host` | `127.0.0.1` | Advertised Docker endpoint host |
+| `JAISCLOUD_ALLOYDB_PORT` | `--alloydb-port` | `5432` | Published Docker port |
+| `JAISCLOUD_ALLOYDB_READY_TIMEOUT` | `--alloydb-ready-timeout` | `30s` | Readiness wait after start/restart/restore |
+| `JAISCLOUD_ALLOYDB_PGDATA` | `--alloydb-pgdata` | `/var/lib/postgresql/data` | PGDATA inside the container/Pod; must match snapshot manifests |
+| `JAISCLOUD_DOCKER_SOCKET` | `--docker-socket` | `/var/run/docker.sock` | Docker daemon socket for the data-plane driver |
+
+Startup preflight is read-only and actionable: Docker ping/addressing/port
+collision, or Kubernetes API/namespace/RBAC, fail startup with the cause and
+remediation; a missing local image is not an error and is pulled on first use.
+`JAISCLOUD_DSN` is untouched and still selects the emulator state database.
+
+### Lifecycle, roles and reset
+
+- **Lazy create / shared owner:** the container (Docker) or Pod+Service+PVC
+  (Kubernetes) is created on the first `CreateCluster`; all clusters and
+  instances in the deployment share it. There is no per-process owner lease.
+- **Graceful shutdown:** stopping the emulator stops the container (Docker) or
+  deletes the Postgres Pod while keeping the PVC (Kubernetes). Data is retained;
+  startup reconciles/restarts an existing owned server and waits for readiness
+  and the expected major version.
+- **Restart/reset:** `/_jaiscloud/reset` (or `--fresh-start`) removes the
+  container/Pod/Service/PVC and the role registry. A normal restart reattaches
+  to retained data. Do not run two concurrent emulator instances against the
+  same container name/instance ID.
+- **Roles:** `initialUser` (except the fixed `postgres` admin) and
+  `clusters.users` create/update/delete real PostgreSQL roles with quoted
+  identifiers/literals; passwords are applied and never stored or returned.
+  `UpdateCluster` updates the role before committing metadata and rolls back a
+  newly created role if the metadata write fails; re-applying the same
+  `initialUser` is an idempotent create-or-update. Role ownership is tracked in
+  the persisted role registry so two clusters cannot collide on a role name.
+- **Deleting owned roles:** `DROP ROLE` is intentionally non-destructive. If a
+  role owns database objects, delete returns `FailedPrecondition` explaining
+  that the role is retained; drop/reassign the objects or reset the shared
+  server. The fixed `postgres` role cannot be deleted.
+
+### Snapshots, export and import
+
+`jaiscloud-gcp export`/`import`, `/_jaiscloud/export`/`import`, and named
+snapshots (`snapshot create/list/revert/delete`) include a `dataplanes/alloydb`
+section when a shared server exists: `manifest.json` plus
+`units/shared/pgdata.tar` (a normalized tar of the stopped container's PGDATA or
+the PVC via the Kubernetes helper Pod). This is a filesystem-level PGDATA copy,
+**not** `pg_dump`/`pg_restore`; the server is restarted and made ready after
+capture even when capture fails.
+
+- Export snapshot envelope schema is **v4** (older binaries refuse it with a
+  clear message; state on disk is not silently migrated).
+- **Compatibility on import/restore:** mode (`shared`), runtime (`docker` vs
+  `k8s`), server major (`JAISCLOUD_SQL_POSTGRES_VERSION`) and PGDATA path must
+  match the current emulator; mismatches return a conflict/invalid argument.
+  Restore into the same runtime/mode.
+- **Validation:** manifest format/service, archive size, mandatory 64-hex
+  SHA256, and the nested tar are checked before mutation. The PGDATA tar may
+  contain only regular files/directories under the configured PGDATA prefix; it
+  rejects absolute/traversal paths, symlinks/hardlinks/devices and entries
+  outside PGDATA. `?dry_run=true` reports per-data-plane validity and aggregates
+  it into the top-level `valid` flag.
+- **Metadata-only:** pass `--metadata-only` to `jaiscloud-gcp export` /
+  `import` / `snapshot create` / `snapshot revert` (or `?metadata_only=true` on
+  the HTTP endpoints) to omit/ignore the data-plane section. Importing or
+  reverting metadata-only leaves/removes database data accordingly.
+- **Restore semantics:** restore creates a fresh server from the supplied
+  PGDATA archive and waits for readiness/version; if restore fails, the new
+  container/PVC/helper Pod is cleaned up and the next `Ensure` starts fresh.
+  Capturing metadata and DB state is synchronized under the data-plane snapshot
+  lock so metadata and PGDATA come from the same quiesce point.
+
+```bash
+./jaiscloud-gcp export -o full.tar.gz
+./jaiscloud-gcp import -i full.tar.gz
+./jaiscloud-gcp export --metadata-only -o metadata.tar.gz
+./jaiscloud-gcp snapshot create --name base
+./jaiscloud-gcp snapshot revert base --metadata-only
+```
+
+### Testing the data plane
+
+```bash
+# Unit tests (no Docker/K8s needed) incl. driver/snapshot/RBAC fakes
+go test ./internal/gcp/provider/alloydb/... ./internal/admin/... ./internal/config/... ./internal/gcp/ui/alloydb/...
+
+# Real Docker integration (server, roles, snapshot/restore, failure cleanup)
+JAISCLOUD_ALLOYDB_DOCKER_SOCKET="$HOME/.docker/run/docker.sock" \
+  go test -run TestSharedDataPlaneDockerIntegration -timeout 3m ./internal/gcp/provider/alloydb/
+
+# Binary-level HTTP + pgx + export/import + named-snapshot e2e (needs Docker)
+make test-e2e-alloydb-binary
+
+# Real Kubernetes integration (Pod/PVC/Service, helper-Pod snapshots, RBAC)
+JAISCLOUD_ALLOYDB_K8S_TEST=1 \
+  go test -run TestSharedDataPlaneK8s -timeout 5m ./internal/gcp/provider/alloydb/
+
+# Console shared-mode smoke (needs Docker + Playwright browser)
+make test-ui-alloydb-shared
+```
+
+CI runs Docker integration, the binary-level e2e, and ephemeral k3d Kubernetes
+integration in the `test-gcp-alloydb-dataplane` job. `make test-ui-smoke` covers
+the mock/off console; the shared-mode Playwright spec is
+`ui/playwright.alloydb-shared.config.ts`.
+
+Common failures: `--ephemeral` rejected (use persistent mode); runtime `mock`
+rejected (set `docker`/`k8s`); Docker socket not found (Docker Desktop users set
+`JAISCLOUD_DOCKER_SOCKET`); port already in use (choose
+`JAISCLOUD_ALLOYDB_PORT`); `databaseVersion` mismatch (create clusters with
+`POSTGRES_<JAISCLOUD_SQL_POSTGRES_VERSION>`); Kubernetes RBAC preflight lists the
+missing verbs; deleted role owns objects (drop/reassign them or reset).
 
 ---
 

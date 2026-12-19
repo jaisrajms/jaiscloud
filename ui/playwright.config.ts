@@ -19,6 +19,7 @@ const wirePort = Number(process.env.UIA_WIRE_PORT ?? 8080)
  */
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: 'alloydb-shared.spec.ts',
   fullyParallel: false,
   // One shared emulator; parallel pages would race the seeded fixtures.
   workers: 1,

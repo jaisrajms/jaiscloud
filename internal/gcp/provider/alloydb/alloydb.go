@@ -42,7 +42,7 @@ const (
 )
 
 const (
-	defaultDatabaseVersion = "POSTGRES_15"
+	defaultDatabaseVersion = "POSTGRES_18"
 	operationMetadataType  = "type.googleapis.com/google.cloud.alloydb.v1.OperationMetadata"
 	// operationIDPrefix makes an AlloyDB operation id self-identifying on the
 	// shared locations/{location}/operations path even before a store probe.
@@ -66,9 +66,11 @@ var alloydbRegions = []string{
 // Provider handles AlloyDB clusters, instances, users, backups, operations,
 // and location discovery.
 type Provider struct {
-	resources store.ResourceStore
-	kms       kmsstore.Store
-	lroMode   lro.Mode
+	resources              store.ResourceStore
+	kms                    kmsstore.Store
+	lroMode                lro.Mode
+	dataPlane              alloyDBDataPlane
+	defaultDatabaseVersion string
 }
 
 // Option configures a Provider.
@@ -88,13 +90,35 @@ func WithLROMode(m lro.Mode) Option {
 	return func(p *Provider) { p.lroMode = m }
 }
 
+// WithDataPlane attaches the opt-in shared SQL data plane (nil/off otherwise).
+func WithDataPlane(dp alloyDBDataPlane) Option {
+	return func(p *Provider) { p.dataPlane = dp }
+}
+
+// WithDefaultDatabaseVersion sets the default cluster databaseVersion
+// (e.g. POSTGRES_18 from JAISCLOUD_SQL_POSTGRES_VERSION).
+func WithDefaultDatabaseVersion(v string) Option {
+	return func(p *Provider) {
+		if v != "" {
+			p.defaultDatabaseVersion = v
+		}
+	}
+}
+
 // New returns an AlloyDB provider backed by the shared ResourceStore.
 func New(resources store.ResourceStore, opts ...Option) *Provider {
-	p := &Provider{resources: resources}
+	p := &Provider{resources: resources, defaultDatabaseVersion: defaultDatabaseVersion}
 	for _, o := range opts {
 		o(p)
 	}
 	return p
+}
+
+// DataPlane returns the configured data plane (nil when off).
+func (p *Provider) DataPlane() alloyDBDataPlane { return p.dataPlane }
+
+func (p *Provider) dataPlaneEnabled() bool {
+	return p != nil && p.dataPlane != nil && p.dataPlane.Enabled()
 }
 
 // SetKMSStore attaches the Cloud KMS store after construction.
@@ -103,6 +127,9 @@ func (p *Provider) SetKMSStore(k kmsstore.Store) { p.kms = k }
 // Reset clears every AlloyDB record from the shared ResourceStore so the
 // provider participates in /_jaiscloud/reset.
 func (p *Provider) Reset(ctx context.Context) {
+	if p != nil && p.dataPlane != nil && p.dataPlane.Enabled() {
+		p.dataPlane.Reset(ctx)
+	}
 	if p != nil && p.resources != nil {
 		_ = p.resources.DeleteByTypePrefix(ctx, "gcp_alloydb_")
 	}
@@ -152,6 +179,9 @@ func (p *Provider) Unimplemented(context.Context, *model.NormalizedRequest) (*mo
 // ─── Cluster operations ───────────────────────────────────────────────────────
 
 func (p *Provider) CreateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if p.dataPlaneEnabled() {
+		defer p.dataPlane.LockMutations()()
+	}
 	project := projectOf(nr)
 	location := strParam(nr, "location")
 	if project == "" || location == "" {
@@ -183,7 +213,16 @@ func (p *Provider) CreateCluster(ctx context.Context, nr *model.NormalizedReques
 		return nil, model.NewProviderError("InvalidArgument", "clusterType must be PRIMARY or SECONDARY", 400)
 	}
 	if stringField(cluster, "databaseVersion") == "" {
-		cluster["databaseVersion"] = defaultDatabaseVersion
+		cluster["databaseVersion"] = p.defaultDatabaseVersion
+	}
+	if p.dataPlaneEnabled() {
+		want := fmt.Sprintf("POSTGRES_%d", p.dataPlane.ServerVersion())
+		if got := stringField(cluster, "databaseVersion"); got != want {
+			return nil, model.NewProviderError("InvalidArgument", fmt.Sprintf("databaseVersion %q does not match the shared data plane server version %q; set JAISCLOUD_SQL_POSTGRES_VERSION=%d or change databaseVersion", got, want, p.dataPlane.ServerVersion()), 400)
+		}
+		if _, err := p.dataPlane.Ensure(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.validateClusterKMS(ctx, location, cluster); err != nil {
 		return nil, err
@@ -224,6 +263,20 @@ func (p *Provider) CreateCluster(ctx context.Context, nr *model.NormalizedReques
 		if userID != "" {
 			if err := p.ensureInitialUser(ctx, nr, project, location, clusterID, userID); err != nil {
 				return nil, err
+			}
+			if p.dataPlaneEnabled() && userID != "postgres" {
+				if err := p.claimRole(ctx, project, location, clusterID, userID, "ALLOYDB_BUILT_IN"); err != nil {
+					_ = p.resources.Delete(ctx, project, location, rtCluster, clusterID)
+					p.purgeClusterChildren(ctx, project, location, clusterID)
+					return nil, err
+				}
+				spec := RoleSpec{Project: project, Location: location, Cluster: clusterID, UserID: userID, UserType: "ALLOYDB_BUILT_IN", Password: initialUser.password}
+				if err := p.dataPlane.ApplyInitialUser(ctx, spec); err != nil {
+					_ = p.resources.Delete(ctx, project, location, rtCluster, clusterID)
+					p.purgeClusterChildren(ctx, project, location, clusterID)
+					_ = p.releaseRole(ctx, userID)
+					return nil, err
+				}
 			}
 		}
 	}
@@ -332,9 +385,15 @@ func (p *Provider) ListClusters(ctx context.Context, nr *model.NormalizedRequest
 }
 
 func (p *Provider) UpdateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if p.dataPlaneEnabled() {
+		defer p.dataPlane.LockMutations()()
+	}
 	project, location, clusterID := clusterParams(nr)
 	if clusterID == "" {
 		return nil, model.NewProviderError("InvalidArgument", "missing cluster", 400)
+	}
+	if _, err := p.loadCluster(ctx, project, location, clusterID); err != nil {
+		return nil, err
 	}
 	body := bodyMap(nr)
 	updateMask := strParam(nr, "updateMask")
@@ -342,6 +401,40 @@ func (p *Provider) UpdateCluster(ctx context.Context, nr *model.NormalizedReques
 		if err := p.validateClusterKMS(ctx, location, body); err != nil {
 			return nil, err
 		}
+	}
+	// Shared mode must never diverge from the running server major.
+	if p.dataPlaneEnabled() && maskTouchesField(updateMask, "databaseVersion") {
+		if dv := stringField(body, "databaseVersion"); dv != "" {
+			want := fmt.Sprintf("POSTGRES_%d", p.dataPlane.ServerVersion())
+			if dv != want {
+				return nil, model.NewProviderError("InvalidArgument", fmt.Sprintf("databaseVersion %q does not match the shared data plane server version %q; set JAISCLOUD_SQL_POSTGRES_VERSION=%d or change databaseVersion", dv, want, p.dataPlane.ServerVersion()), 400)
+			}
+		}
+	}
+	// Apply initialUser SQL BEFORE committing metadata so a role failure leaves
+	// the stored cluster unchanged; create-or-update makes retries idempotent.
+	var iu *initialUserInput
+	var roleApplied bool
+	var roleSpec RoleSpec
+	userExisted := false
+	if maskTouchesField(updateMask, "initialUser") {
+		iu = initialUserFrom(body)
+	}
+	if p.dataPlaneEnabled() && iu != nil && iu.user != "" && iu.user != "postgres" {
+		if err := p.claimRole(ctx, project, location, clusterID, iu.user, "ALLOYDB_BUILT_IN"); err != nil {
+			return nil, err
+		}
+		roleSpec = RoleSpec{Project: project, Location: location, Cluster: clusterID, UserID: iu.user, UserType: "ALLOYDB_BUILT_IN", Password: iu.password}
+		if err := p.dataPlane.ApplyInitialUser(ctx, roleSpec); err != nil {
+			if _, gerr := p.resources.Get(ctx, project, location, rtUser, userKey(clusterID, iu.user)); gerr != nil {
+				_ = p.releaseRole(ctx, iu.user)
+			}
+			return nil, err
+		}
+		if _, gerr := p.resources.Get(ctx, project, location, rtUser, userKey(clusterID, iu.user)); gerr == nil {
+			userExisted = true
+		}
+		roleApplied = true
 	}
 	var updated map[string]any
 	_, err := p.resources.UpsertAtomic(ctx, project, location, rtCluster, clusterID, func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
@@ -353,13 +446,6 @@ func (p *Provider) UpdateCluster(ctx context.Context, nr *model.NormalizedReques
 			return store.ResourceEntry{}, err
 		}
 		mergeMutable(cluster, body, updateMask, clusterImmutable)
-		if maskTouchesField(updateMask, "initialUser") {
-			if iu := initialUserFrom(body); iu != nil && iu.user != "" {
-				if err := p.ensureInitialUser(ctx, nr, project, location, clusterID, iu.user); err != nil {
-					return store.ResourceEntry{}, err
-				}
-			}
-		}
 		delete(cluster, "initialUser")
 		finalizeClusterComputed(cluster, project, location)
 		cluster["updateTime"] = formatTimestamp(clock.Now().UTC())
@@ -372,7 +458,16 @@ func (p *Provider) UpdateCluster(ctx context.Context, nr *model.NormalizedReques
 		return current, nil
 	})
 	if err != nil {
+		if roleApplied && !userExisted {
+			_ = p.dataPlane.DeleteRole(ctx, roleSpec)
+			_ = p.releaseRole(ctx, roleSpec.UserID)
+		}
 		return nil, storeErr(err, "cluster")
+	}
+	if maskTouchesField(updateMask, "initialUser") && iu != nil && iu.user != "" {
+		if err := p.ensureInitialUser(ctx, nr, project, location, clusterID, iu.user); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.loadAndSetClusterResponse(ctx, project, location, clusterID, &updated); err != nil {
 		// The operation still records the target; only the inline response is
@@ -428,6 +523,12 @@ func (p *Provider) DeleteCluster(ctx context.Context, nr *model.NormalizedReques
 	name := resourceName(nr, "alloydb-cluster", location+"/"+clusterID)
 	if _, err := p.loadCluster(ctx, project, location, clusterID); err != nil {
 		return nil, err
+	}
+	if p.dataPlaneEnabled() {
+		defer p.dataPlane.LockMutations()()
+		if err := p.dropClusterRoles(ctx, project, location, clusterID); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.resources.Delete(ctx, project, location, rtCluster, clusterID); err != nil {
 		return nil, storeErr(err, "cluster")
@@ -813,4 +914,11 @@ func mergeMutable(dst, body map[string]any, updateMask string, immutable map[str
 			delete(dst, top)
 		}
 	}
+}
+
+func (p *Provider) effectiveDefaultDatabaseVersion() string {
+	if p == nil || p.defaultDatabaseVersion == "" {
+		return defaultDatabaseVersion
+	}
+	return p.defaultDatabaseVersion
 }

@@ -30,5 +30,6 @@ type ProviderInterface interface {
 	DeleteUser(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error)
 
 	ListOperations(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error)
+	DataPlaneInfo() map[string]any
 	ListLocations(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error)
 }

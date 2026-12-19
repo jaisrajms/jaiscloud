@@ -30,6 +30,7 @@ func BuildRouter(p ProviderInterface, cfg *config.Config) chi.Router {
 
 	r.Get("/operations", h.ListOperations)
 	r.Get("/locations", h.ListLocations)
+	r.Get("/dataplane", h.GetDataPlane)
 
 	return r
 }
