@@ -37,9 +37,12 @@ test('shared data-plane banner and cluster creation with default POSTGRES_18', a
   await expect(banner).not.toContainText('/postgres')
   await expect(banner).not.toContainText('postgres://')
 
-  const dp = await wire.get('/api/ui/v1/gcp/alloydb/dataplane')
-  expect(dp.status()).toBe(200)
-  const info = await dp.json()
+  const dp = await page.evaluate(async () => {
+    const res = await fetch('/api/ui/v1/gcp/alloydb/dataplane', { credentials: 'include' })
+    return { status: res.status, body: await res.json() }
+  })
+  expect(dp.status).toBe(200)
+  const info = dp.body as Record<string, unknown>
   expect(info.mode).toBe('shared')
   expect(info.runtime).toBe('docker')
   expect(info.postgresVersion).toBe(18)
@@ -50,8 +53,9 @@ test('shared data-plane banner and cluster creation with default POSTGRES_18', a
   const createDialog = page.getByRole('dialog')
   await expect(createDialog).toContainText('Shared SQL data plane')
   await createDialog.getByLabel('Cluster ID').fill(cluster)
-  await expect(createDialog.getByLabel('Database version')).toHaveValue('POSTGRES_18')
-  await expect(createDialog.getByLabel('Database version')).toBeDisabled()
+  const dbVersion = createDialog.getByRole('combobox', { name: 'Database version' })
+  await expect(dbVersion).toContainText('POSTGRES_18')
+  await expect(dbVersion).toHaveAttribute('aria-disabled', 'true')
   await createDialog.getByLabel('Initial user (optional)').fill('shareduser')
   await createDialog.getByLabel('Initial password (optional)').fill('sharedpass')
   await createDialog.getByRole('button', { name: 'Create', exact: true }).click()

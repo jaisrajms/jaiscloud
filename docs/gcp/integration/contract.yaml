@@ -279,6 +279,8 @@ topology:
               value: jaiscloud-gcp
             - name: JAISCLOUD_K8S_SA_NAMESPACE
               value: jaiscloud-gcp
+            - name: JAISCLOUD_ALLOYDB_EXECUTOR_MODE
+              value: k8s
             - name: JAISCLOUD_INSTANCE_ID
               value: gcp-substrate-1
             - name: JAISCLOUD_STATE_DIR
@@ -424,6 +426,7 @@ env:
       JAISCLOUD_STATE_DIR: /data/state
   - workload: jaiscloud-gcp
     values:
+      JAISCLOUD_ALLOYDB_EXECUTOR_MODE: k8s
       JAISCLOUD_CLOUDRUN_EXECUTOR_MODE: k8s
       JAISCLOUD_DATAPROC_HMS_ENDPOINT: jaiscloud-gcp.jaiscloud-gcp.svc.cluster.local:9083
       JAISCLOUD_DSN: <secret:jaiscloud-gcp-dsn/dsn>
