@@ -294,3 +294,74 @@ func TestSharedDeleteClusterTransactionalAndInstanceEndpoint(t *testing.T) {
 
 // tiny helpers avoid extra imports in this focused test file.
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func TestSharedUpdateClusterVersionIdempotentAndRollback(t *testing.T) {
+	ctx := context.Background()
+	dp := &fakeDataPlane{enabled: true, version: 18}
+	p := newDPProvider(t, dp)
+	if _, err := p.CreateCluster(ctx, testNR(map[string]any{"clusterId": "c1", "body": map[string]any{
+		"initialUser": map[string]any{"user": "app", "password": "p1"},
+		"labels":      map[string]any{"v": "1"},
+	}})); err != nil {
+		t.Fatal(err)
+	}
+	dp.applied = nil
+
+	// Version mutation is rejected before any role work or metadata change.
+	if _, err := p.UpdateCluster(ctx, testNR(map[string]any{
+		"cluster": "c1", "updateMask": "databaseVersion", "body": map[string]any{"databaseVersion": "POSTGRES_15"},
+	})); err == nil || !strings.Contains(err.Error(), "POSTGRES_18") {
+		t.Fatalf("version update err = %v", err)
+	}
+	if len(dp.applied) != 0 {
+		t.Fatalf("applied called on rejected version update: %+v", dp.applied)
+	}
+
+	// Re-submitting the same initialUser is idempotent (create-or-update on SQL)
+	// and updates metadata.
+	if _, err := p.UpdateCluster(ctx, testNR(map[string]any{
+		"cluster": "c1", "updateMask": "initialUser",
+		"body": map[string]any{"initialUser": map[string]any{"user": "app", "password": "p2"}},
+	})); err != nil {
+		t.Fatalf("duplicate initialUser update: %v", err)
+	}
+	if len(dp.applied) == 0 || dp.applied[len(dp.applied)-1].Password != "p2" {
+		t.Fatalf("applied = %+v", dp.applied)
+	}
+
+	// Role apply failure leaves metadata unchanged and releases a new role claim.
+	dp.applied = nil
+	dp.applyErr = providerError("FailedPrecondition", 400)
+	if _, err := p.UpdateCluster(ctx, testNR(map[string]any{
+		"cluster": "c1", "updateMask": "labels,initialUser",
+		"body": map[string]any{
+			"labels":      map[string]any{"v": "2"},
+			"initialUser": map[string]any{"user": "newrole", "password": "x"},
+		},
+	})); err == nil {
+		t.Fatal("expected apply failure")
+	}
+	cl, _ := p.loadCluster(ctx, testProject, testLocation, "c1")
+	if lbls, _ := cl["labels"].(map[string]any); lbls["v"] != "1" {
+		t.Fatalf("labels changed despite SQL failure: %#v", cl["labels"])
+	}
+	if _, err := p.loadUser(ctx, testProject, testLocation, "c1", "newrole"); err == nil {
+		t.Fatal("user metadata created despite SQL failure")
+	}
+	if err := p.claimRole(ctx, testProject, testLocation, "othercluster", "newrole", "ALLOYDB_BUILT_IN"); err != nil {
+		t.Fatalf("newrole claim not released after failure: %v", err)
+	}
+	_ = p.releaseRole(ctx, "newrole")
+
+	// Label-only update never calls the data plane.
+	dp.applyErr = nil
+	dp.applied = nil
+	if _, err := p.UpdateCluster(ctx, testNR(map[string]any{
+		"cluster": "c1", "updateMask": "labels", "body": map[string]any{"labels": map[string]any{"v": "3"}},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if len(dp.applied) != 0 {
+		t.Fatalf("label-only update called data plane: %+v", dp.applied)
+	}
+}

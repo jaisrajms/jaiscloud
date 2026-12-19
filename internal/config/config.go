@@ -124,6 +124,7 @@ type Config struct {
 	// SQL data plane (shared across managed relational engines; AlloyDB now,
 	// RDS/Aurora later). Values: off (default) | shared | isolated.
 	SQLDataPlane        string
+	AlloyDBExecutorMode string
 	SQLPostgresVersion  int
 	AlloyDBImage        string
 	AlloyDBHost         string
@@ -244,6 +245,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 	viper.SetDefault("alloydb_host", "127.0.0.1")
 	viper.SetDefault("alloydb_port", 5432)
 	viper.SetDefault("alloydb_ready_timeout", "30s")
+	viper.SetDefault("alloydb_executor_mode", "")
 	viper.SetDefault("alloydb_pgdata", "/var/lib/postgresql/data")
 	viper.SetDefault("metrics", false)
 	viper.SetDefault("tracing", false)
@@ -367,6 +369,7 @@ func Load(cloud model.Cloud) (*Config, error) {
 		ExportSoftLimit:     viper.GetInt64("export_soft_limit"),
 		ExecutorMode:        viper.GetString("executor_mode"),
 		SQLDataPlane:        strings.ToLower(strings.TrimSpace(viper.GetString("sql_data_plane"))),
+		AlloyDBExecutorMode: firstNonEmptyString(viper.GetString("alloydb_executor_mode"), viper.GetString("executor_mode")),
 		SQLPostgresVersion:  viper.GetInt("sql_postgres_version"),
 		AlloyDBImage:        viper.GetString("alloydb_image"),
 		AlloyDBHost:         viper.GetString("alloydb_host"),
@@ -490,8 +493,8 @@ func Load(cloud model.Cloud) (*Config, error) {
 		if cfg.Ephemeral {
 			return nil, fmt.Errorf("JAISCLOUD_SQL_DATA_PLANE=%s requires persistent mode: --ephemeral stores state only in memory; remove --ephemeral or set JAISCLOUD_SQL_DATA_PLANE=off", cfg.SQLDataPlane)
 		}
-		if cfg.ExecutorMode != "docker" && cfg.ExecutorMode != "k8s" {
-			return nil, fmt.Errorf("JAISCLOUD_SQL_DATA_PLANE=%s requires executor mode docker or k8s (set --executor-mode or JAISCLOUD_EXECUTOR_MODE); current mode is %q", cfg.SQLDataPlane, cfg.ExecutorMode)
+		if cfg.AlloyDBExecutorMode != "docker" && cfg.AlloyDBExecutorMode != "k8s" {
+			return nil, fmt.Errorf("JAISCLOUD_SQL_DATA_PLANE=%s requires executor mode docker or k8s (set JAISCLOUD_ALLOYDB_EXECUTOR_MODE or JAISCLOUD_EXECUTOR_MODE / --executor-mode); current mode is %q", cfg.SQLDataPlane, cfg.AlloyDBExecutorMode)
 		}
 		if cfg.SQLDataPlane == "isolated" {
 			return nil, fmt.Errorf("JAISCLOUD_SQL_DATA_PLANE=isolated is not implemented in this build")

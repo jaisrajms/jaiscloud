@@ -845,13 +845,13 @@ func startCmd() *cobra.Command {
 			var alloydbDP *alloydbprovider.SharedDataPlane
 			if cfg.SQLDataPlane != "off" {
 				dpCfg := alloydbprovider.DataPlaneConfig{
-					Mode: cfg.SQLDataPlane, Runtime: cfg.ExecutorMode,
+					Mode: cfg.SQLDataPlane, Runtime: cfg.AlloyDBExecutorMode,
 					Version: cfg.SQLPostgresVersion, Image: cfg.AlloyDBImage,
 					Host: cfg.AlloyDBHost, Port: cfg.AlloyDBPort,
 					Pgdata: cfg.AlloyDBPgdata, ReadyTimeout: cfg.AlloyDBReadyTimeout,
 					InstanceID: instanceID, K8sNamespace: cfg.K8sNamespace,
 				}
-				if cfg.ExecutorMode == "k8s" {
+				if cfg.AlloyDBExecutorMode == "k8s" {
 					kc, kerr := buildK8sClient()
 					if kerr != nil {
 						return fmt.Errorf("AlloyDB data plane: build Kubernetes client: %w", kerr)
@@ -876,7 +876,7 @@ func startCmd() *cobra.Command {
 				}
 				defer dp.Close(context.Background())
 				alloydbDP = dp
-				slog.Info("alloydb data plane", "mode", cfg.SQLDataPlane, "runtime", cfg.ExecutorMode, "postgres", cfg.SQLPostgresVersion, "image", dpCfg.Image, "endpoint", dp.Endpoint())
+				slog.Info("alloydb data plane", "mode", cfg.SQLDataPlane, "runtime", cfg.AlloyDBExecutorMode, "postgres", cfg.SQLPostgresVersion, "image", dpCfg.Image, "endpoint", dp.Endpoint())
 			}
 			alloydbP := alloydbprovider.New(stores.resources,
 				alloydbprovider.WithKMSStore(stores.keys),
@@ -1519,7 +1519,7 @@ func startCmd() *cobra.Command {
 			}
 			adminHandler.SetDoctorSection("alloydb", func() any {
 				if alloydbDP == nil {
-					return map[string]any{"mode": "off", "runtime": cfg.ExecutorMode, "postgres_version": cfg.SQLPostgresVersion}
+					return map[string]any{"mode": "off", "runtime": cfg.AlloyDBExecutorMode, "postgres_version": cfg.SQLPostgresVersion}
 				}
 				cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
@@ -2752,6 +2752,7 @@ func snapshotRevertCmd() *cobra.Command {
 	}
 	cmd.Flags().String("host", defaultHost, "Emulator host URL")
 	cmd.Flags().Bool("reset-first", false, "Reset state before reverting")
+	cmd.Flags().Bool("metadata-only", false, "Revert metadata only, discarding AlloyDB data-plane database data")
 	return cmd
 }
 

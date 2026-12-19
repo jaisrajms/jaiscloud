@@ -56,6 +56,9 @@ func TestSharedDataPlaneDockerIntegration(t *testing.T) {
 	if err := dp.ApplyInitialUser(ctx, boot); err != nil {
 		t.Fatalf("ApplyInitialUser: %v", err)
 	}
+	if err := dp.ApplyInitialUser(ctx, boot); err != nil {
+		t.Fatalf("ApplyInitialUser idempotent retry: %v", err)
+	}
 	boot.DatabaseRoles = []string{"alloydbsuperuser"}
 	boot.Password = "updated'pw"
 	if err := dp.UpdateRole(ctx, boot); err != nil {

@@ -48,3 +48,9 @@ type DataPlaneSnapshotter interface {
 	// CleanupRestore removes resources created by a failed restore.
 	CleanupRestore(ctx context.Context)
 }
+
+// DataPlaneSnapshotLocker lets the admin snapshot flow hold the service's
+// data-plane mutation lock across metadata capture and DB capture.
+type DataPlaneSnapshotLocker interface {
+	LockSnapshot() func()
+}

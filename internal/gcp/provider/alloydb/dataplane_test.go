@@ -39,6 +39,21 @@ func TestNewSharedDataPlaneValidation(t *testing.T) {
 	}
 }
 
+func makePGDATATarForTest(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	hdr := &tar.Header{Name: "var/lib/postgresql/data/PG_VERSION", Typeflag: tar.TypeReg, Mode: 0o600, Size: 3}
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write([]byte("18\n"))
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestQuoteLiteralRejectsNUL(t *testing.T) {
 	if _, err := quoteLiteral("a\x00b"); err == nil {
 		t.Fatal("expected NUL password rejection")
@@ -80,7 +95,7 @@ func TestNormalizeArchivePrefixesPGDATA(t *testing.T) {
 
 func TestSnapshotManifestValidate(t *testing.T) {
 	dir := t.TempDir()
-	content := []byte("fake-pgdata-tar")
+	content := makePGDATATarForTest(t)
 	sum := sha256.Sum256(content)
 	unit := snapshotUnit{
 		ID: "shared", Image: "postgres:18-alpine", PostgresMajor: 18,
@@ -142,7 +157,7 @@ func TestRoleRegistryClaimConflict(t *testing.T) {
 func TestInspectSnapshotAndValidateErrors(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	content := []byte("data")
+	content := makePGDATATarForTest(t)
 	sum := sha256.Sum256(content)
 	write := func(m snapshotManifest, archive []byte) {
 		t.Helper()
@@ -304,5 +319,102 @@ func TestDataPlaneInfoOffAndShared(t *testing.T) {
 	pf := New(store.NewMemoryResourceStore(), WithDataPlane(fake))
 	if fi := pf.DataPlaneInfo(); fi["mode"] != "shared" || fi["postgresVersion"] != 16 {
 		t.Fatalf("fake DataPlaneInfo = %#v", fi)
+	}
+}
+
+func TestSnapshotRestoreRejectsMaliciousOrMismatchedData(t *testing.T) {
+	ctx := context.Background()
+	dp, _ := NewSharedDataPlane(DataPlaneConfig{Mode: "shared", Runtime: "docker", Version: 18, InstanceID: "i"})
+	dp.skipRuntimeCheck = true
+	writeManifest := func(t *testing.T, m snapshotManifest, archive []byte) string {
+		t.Helper()
+		dir := t.TempDir()
+		mb, _ := json.Marshal(m)
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), mb, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if archive != nil {
+			ap := filepath.Join(dir, filepath.FromSlash(alloydbUnitArchiveName))
+			_ = os.MkdirAll(filepath.Dir(ap), 0o700)
+			if err := os.WriteFile(ap, archive, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	makeUnit := func(content []byte) (snapshotUnit, []byte) {
+		sum := sha256.Sum256(content)
+		return snapshotUnit{ID: "shared", Image: "postgres:18-alpine", PostgresMajor: 18, Pgdata: "/var/lib/postgresql/data", Archive: alloydbUnitArchiveName, SizeBytes: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}, content
+	}
+	// Missing SHA256
+	content := makePGDATATarForTest(t)
+	u, _ := makeUnit(content)
+	u.SHA256 = ""
+	dir := writeManifest(t, snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{u}}, content)
+	if err := dp.ValidateRestore(ctx, dir, false); err == nil || !strings.Contains(err.Error(), "sha256 is required") {
+		t.Fatalf("missing sha error = %v", err)
+	}
+	// Invalid SHA format
+	u, _ = makeUnit(content)
+	u.SHA256 = strings.Repeat("z", 64)
+	dir = writeManifest(t, snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{u}}, content)
+	if err := dp.ValidateRestore(ctx, dir, false); err == nil || !strings.Contains(err.Error(), "invalid sha256") {
+		t.Fatalf("invalid sha error = %v", err)
+	}
+	// PGDATA path mismatch
+	u, _ = makeUnit(content)
+	u.Pgdata = "/other/path"
+	dir = writeManifest(t, snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{u}}, content)
+	if err := dp.ValidateRestore(ctx, dir, false); err == nil || !strings.Contains(err.Error(), "PGDATA path") {
+		t.Fatalf("pgdata mismatch error = %v", err)
+	}
+	// tar member traversal
+	badTraversal := func() []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		_ = tw.WriteHeader(&tar.Header{Name: "/etc/passwd", Typeflag: tar.TypeReg, Size: 1})
+		_, _ = tw.Write([]byte("x"))
+		_ = tw.Close()
+		return buf.Bytes()
+	}()
+	u, _ = makeUnit(badTraversal)
+	dir = writeManifest(t, snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{u}}, badTraversal)
+	if err := dp.ValidateRestore(ctx, dir, false); err == nil || !strings.Contains(err.Error(), "unsafe tar member") {
+		t.Fatalf("traversal tar error = %v", err)
+	}
+	// symlink member
+	badLink := func() []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		_ = tw.WriteHeader(&tar.Header{Name: "var/lib/postgresql/data/PG_VERSION", Typeflag: tar.TypeReg, Size: 1})
+		_, _ = tw.Write([]byte("x"))
+		_ = tw.WriteHeader(&tar.Header{Name: "var/lib/postgresql/data/link", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"})
+		_ = tw.Close()
+		return buf.Bytes()
+	}()
+	u, _ = makeUnit(badLink)
+	dir = writeManifest(t, snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{u}}, badLink)
+	if err := dp.ValidateRestore(ctx, dir, false); err == nil || !strings.Contains(err.Error(), "unsupported tar member") {
+		t.Fatalf("symlink tar error = %v", err)
+	}
+	// member outside PGDATA
+	badOutside := func() []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		_ = tw.WriteHeader(&tar.Header{Name: "etc/passwd", Typeflag: tar.TypeReg, Size: 1})
+		_, _ = tw.Write([]byte("x"))
+		_ = tw.Close()
+		return buf.Bytes()
+	}()
+	u, _ = makeUnit(badOutside)
+	dir = writeManifest(t, snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{u}}, badOutside)
+	if err := dp.ValidateRestore(ctx, dir, false); err == nil || !strings.Contains(err.Error(), "outside PGDATA") {
+		t.Fatalf("outside pgdata error = %v", err)
+	}
+	// valid tar passes
+	u, _ = makeUnit(content)
+	dir = writeManifest(t, snapshotManifest{FormatVersion: 1, Service: "alloydb", Mode: "shared", Runtime: "docker", Units: []snapshotUnit{u}}, content)
+	if err := dp.ValidateRestore(ctx, dir, false); err != nil {
+		t.Fatalf("valid restore rejected: %v", err)
 	}
 }

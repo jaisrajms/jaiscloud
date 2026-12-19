@@ -314,3 +314,40 @@ func TestSnapshotCreateWithDataPlaneAndMetadataOnly(t *testing.T) {
 		t.Fatal("metadata_only named snapshot included data-plane entry")
 	}
 }
+
+func TestDataPlaneSnapshotPathTraversalRejected(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("x")
+	_ = tw.WriteHeader(&tar.Header{Name: "envelope.json", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(`{"schema_version":4,"stores":{}}`))})
+	_, _ = tw.Write([]byte(`{"schema_version":4,"stores":{}}`))
+	_ = tw.WriteHeader(&tar.Header{Name: "dataplanes/../evil", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(body))})
+	_, _ = tw.Write(body)
+	_ = tw.Close()
+	_ = gz.Close()
+	h := NewHandler()
+	rec := httptest.NewRecorder()
+	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(buf.Bytes())))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unsafe dataplane component") {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDataPlaneDryRunReportsInvalid(t *testing.T) {
+	src := NewHandler()
+	src.RegisterDataPlaneSnapshotter(&fakeDPComponent{name: "alloydb"})
+	body := exportTarball(t, src, "")
+	dst := NewHandler()
+	dst.RegisterDataPlaneSnapshotter(&fakeDPComponent{name: "alloydb", inspect: map[string]any{"valid": false, "reason": "mode mismatch"}})
+	rec := httptest.NewRecorder()
+	dst.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import?dry_run=true", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var res map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &res)
+	if res["valid"] != false {
+		t.Fatalf("dry-run top-level valid = %v, want false for invalid component", res["valid"])
+	}
+}

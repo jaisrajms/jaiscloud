@@ -652,6 +652,17 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 	}
+	var dpUnlocks []func()
+	for _, c := range dataPlanes {
+		if locker, ok := c.(snapshottypes.DataPlaneSnapshotLocker); ok {
+			dpUnlocks = append(dpUnlocks, locker.LockSnapshot())
+		}
+	}
+	defer func() {
+		for i := len(dpUnlocks) - 1; i >= 0; i-- {
+			dpUnlocks[i]()
+		}
+	}()
 
 	stores := make(map[string]json.RawMessage, len(snapshots))
 	for name, s := range snapshots {
@@ -884,17 +895,22 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 		}
 
 		dpInfo := map[string]any{}
+		dataPlanesValid := true
 		for _, c := range dpComponents {
 			if info, ierr := c.InspectSnapshot(r.Context(), filepath.Join(stagedDir, c.Name())); ierr == nil {
 				dpInfo[c.Name()] = info
+				if v, ok := info["valid"].(bool); ok && !v {
+					dataPlanesValid = false
+				}
 			} else {
 				dpInfo[c.Name()] = map[string]any{"valid": false, "error": ierr.Error()}
+				dataPlanesValid = false
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"dry_run":          true,
-			"valid":            true,
+			"valid":            dataPlanesValid,
 			"schema_version":   version.CodeSnapshotVersion,
 			"cloud":            envCloud,
 			"kek_match":        kekMatch,
@@ -1082,6 +1098,21 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func validDataPlaneComponent(c string) bool {
+	if c == "" || len(c) > 64 {
+		return false
+	}
+	for i, r := range c {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return false
+		}
+		if i == 0 && !(r >= 'a' && r <= 'z') {
+			return false
+		}
+	}
+	return true
+}
+
 // parseTarball decompresses a gzip tarball and returns the parsed envelope,
 // its stores map, and a prebuilt tar archieve containing only blob entries.
 // Blob restoreation is deferred so callers can reset state first before calling
@@ -1138,6 +1169,9 @@ func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.R
 				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball: malformed dataplane entry %q", hdr.Name)
 			}
 			comp := parts[0]
+			if !validDataPlaneComponent(comp) {
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball: unsafe dataplane component %q", comp)
+			}
 			clean := filepath.Clean(parts[1])
 			if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") || clean == "." {
 				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball: unsafe dataplane path %q", hdr.Name)
@@ -1154,6 +1188,12 @@ func (h *Handler) parseTarball(body []byte) (version.Envelope, map[string]json.R
 				stagedComponents = append(stagedComponents, comp)
 			}
 			dst := filepath.Join(stagedDir, comp, clean)
+			rootClean, _ := filepath.Abs(stagedDir)
+			dstAbs, _ := filepath.Abs(dst)
+			relCheck, relErr := filepath.Rel(rootClean, dstAbs)
+			if relErr != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, fmt.Errorf("tarball: dataplane path escapes staging dir %q", hdr.Name)
+			}
 			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 				return version.Envelope{}, nil, nil, stagedDir, stagedComponents, err
 			}

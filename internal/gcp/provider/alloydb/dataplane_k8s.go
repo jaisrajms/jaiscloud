@@ -40,7 +40,9 @@ func (dp *SharedDataPlane) ensureK8s(ctx context.Context) error {
 	if err == nil {
 		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
 			_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, dp.podName, metav1.DeleteOptions{})
-			dp.waitPodGone(ctx, dp.podName)
+			if werr := dp.waitPodGone(ctx, dp.podName); werr != nil {
+				return model.NewProviderError("Unavailable", fmt.Sprintf("AlloyDB Kubernetes Pod still terminating: %v", werr), 503)
+			}
 			pod = nil
 		}
 	} else if apierrors.IsNotFound(err) {
@@ -74,8 +76,14 @@ func (dp *SharedDataPlane) ensureK8s(ctx context.Context) error {
 }
 
 func (dp *SharedDataPlane) ensureK8sPVC(ctx context.Context) error {
-	if _, err := dp.k8sClient.CoreV1().PersistentVolumeClaims(dp.namespace).Get(ctx, dp.pvcName, metav1.GetOptions{}); err == nil {
-		return nil
+	if pvc, err := dp.k8sClient.CoreV1().PersistentVolumeClaims(dp.namespace).Get(ctx, dp.pvcName, metav1.GetOptions{}); err == nil {
+		if pvc.DeletionTimestamp != nil {
+			if werr := dp.waitPVCGone(ctx, dp.pvcName); werr != nil {
+				return model.NewProviderError("Unavailable", fmt.Sprintf("previous AlloyDB Kubernetes PVC still terminating: %v", werr), 503)
+			}
+		} else {
+			return nil
+		}
 	} else if !apierrors.IsNotFound(err) {
 		return model.NewProviderError("Unavailable", fmt.Sprintf("check AlloyDB Kubernetes PVC: %v", err), 503)
 	}
@@ -96,10 +104,12 @@ func (dp *SharedDataPlane) ensureK8sPVC(ctx context.Context) error {
 
 func (dp *SharedDataPlane) createK8sPod(ctx context.Context) error {
 	labels := dp.k8sLabels()
+	automount := false
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: dp.podName, Namespace: dp.namespace, Labels: labels},
 		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyAlways,
+			RestartPolicy:                corev1.RestartPolicyAlways,
+			AutomountServiceAccountToken: &automount,
 			Containers: []corev1.Container{{
 				Name:  "postgres",
 				Image: dp.image,
@@ -199,7 +209,9 @@ func (dp *SharedDataPlane) stopK8s(ctx context.Context) error {
 	if err := dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, dp.podName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return model.NewProviderError("Unavailable", fmt.Sprintf("delete AlloyDB Kubernetes Pod: %v", err), 503)
 	}
-	dp.waitPodGone(ctx, dp.podName)
+	if err := dp.waitPodGone(ctx, dp.podName); err != nil {
+		return model.NewProviderError("Unavailable", fmt.Sprintf("AlloyDB Kubernetes Pod still terminating: %v", err), 503)
+	}
 	return nil
 }
 
@@ -210,18 +222,23 @@ func (dp *SharedDataPlane) resetK8s(ctx context.Context) {
 	_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, dp.podName, metav1.DeleteOptions{})
 	_ = dp.k8sClient.CoreV1().Services(dp.namespace).Delete(ctx, dp.serviceName, metav1.DeleteOptions{})
 	_ = dp.k8sClient.CoreV1().PersistentVolumeClaims(dp.namespace).Delete(ctx, dp.pvcName, metav1.DeleteOptions{})
-	dp.waitPVCGone(ctx, dp.pvcName)
+	_ = dp.waitPVCGone(ctx, dp.pvcName)
 }
 
-func (dp *SharedDataPlane) waitPVCGone(ctx context.Context, name string) {
-	deadline := clock.RealNow().Add(30 * time.Second)
+func (dp *SharedDataPlane) waitPVCGone(ctx context.Context, name string) error {
+	deadline := clock.RealNow().Add(60 * time.Second)
 	for clock.RealNow().Before(deadline) {
 		_, err := dp.k8sClient.CoreV1().PersistentVolumeClaims(dp.namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			return
+			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
+	return fmt.Errorf("PVC %s did not terminate within 60s", name)
 }
 
 func (dp *SharedDataPlane) reconcileK8s(ctx context.Context) error {

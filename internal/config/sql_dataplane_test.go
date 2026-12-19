@@ -11,7 +11,7 @@ import (
 func clearSQLDataPlaneEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		"JAISCLOUD_EPHEMERAL", "JAISCLOUD_DSN", "JAISCLOUD_EXECUTOR_MODE",
+		"JAISCLOUD_EPHEMERAL", "JAISCLOUD_DSN", "JAISCLOUD_EXECUTOR_MODE", "JAISCLOUD_ALLOYDB_EXECUTOR_MODE",
 		"JAISCLOUD_SQL_DATA_PLANE", "JAISCLOUD_SQL_POSTGRES_VERSION",
 		"JAISCLOUD_ALLOYDB_IMAGE", "JAISCLOUD_ALLOYDB_HOST", "JAISCLOUD_ALLOYDB_PORT",
 		"JAISCLOUD_ALLOYDB_READY_TIMEOUT", "JAISCLOUD_ALLOYDB_PGDATA",
@@ -76,5 +76,19 @@ func TestSQLDataPlaneErrorConditions(t *testing.T) {
 				t.Fatalf("Load error = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestSQLDataPlanePerServiceExecutorOverride(t *testing.T) {
+	clearSQLDataPlaneEnv(t)
+	t.Setenv("JAISCLOUD_EXECUTOR_MODE", "mock")
+	t.Setenv("JAISCLOUD_ALLOYDB_EXECUTOR_MODE", "k8s")
+	t.Setenv("JAISCLOUD_SQL_DATA_PLANE", "shared")
+	cfg, err := config.Load(model.CloudGCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ExecutorMode != "mock" || cfg.AlloyDBExecutorMode != "k8s" {
+		t.Fatalf("modes global=%q alloydb=%q", cfg.ExecutorMode, cfg.AlloyDBExecutorMode)
 	}
 }

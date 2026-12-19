@@ -59,9 +59,6 @@ func (dp *SharedDataPlane) CreateSnapshot(ctx context.Context, tw *tar.Writer, m
 	if dp == nil || !dp.Enabled() || metadataOnly {
 		return nil
 	}
-	unlock := dp.SnapshotLock()
-	defer unlock()
-
 	if !dp.serverExists(ctx) {
 		// No server provisioned yet -> metadata-only snapshot (no data section).
 		return nil
@@ -239,32 +236,47 @@ func (dp *SharedDataPlane) captureK8sPGDATA(ctx context.Context, out io.Writer) 
 	}
 	// Delete Postgres Pod (keep PVC) then run a helper Pod that streams a tar of
 	// the data volume through exec.
-	_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, dp.podName, metav1.DeleteOptions{})
-	dp.waitPodGone(ctx, dp.podName)
+	if err := dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, dp.podName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete postgres pod before snapshot: %w", err)
+	}
+	if err := dp.waitPodGone(ctx, dp.podName); err != nil {
+		return fmt.Errorf("postgres pod did not terminate before snapshot: %w", err)
+	}
 	helperName := dp.podName + "-snap"
-	_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, helperName, metav1.DeleteOptions{})
+	forced := int64(5)
+	if err := dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, helperName, metav1.DeleteOptions{GracePeriodSeconds: &forced}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete stale helper pod: %w", err)
+	}
 	if err := dp.createHelperPod(ctx, helperName, []string{"sh", "-c", "sleep 3600"}); err != nil {
 		return err
 	}
 	if err := dp.waitK8sPodByNameReady(ctx, helperName); err != nil {
-		_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, helperName, metav1.DeleteOptions{})
+		_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
 		return err
 	}
 	rel := strings.TrimPrefix(dp.pgdataPath, "/")
 	cmd := []string{"tar", "-C", "/", "-cf", "-", rel}
-	err := k8shelpers.ExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, nil, out)
-	_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
+	err := k8shelpers.ExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, nil, out, io.Discard)
+	delErr := dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
+	if delErr != nil && !apierrors.IsNotFound(delErr) && err == nil {
+		err = delErr
+	}
+	if werr := dp.waitPodGone(context.WithoutCancel(ctx), helperName); werr != nil && err == nil {
+		err = werr
+	}
 	return err
 }
 
 func (dp *SharedDataPlane) helperPod(helperName string, cmd []string) *corev1.Pod {
+	automount := false
 	labels := dp.k8sLabels()
 	delete(labels, "jaiscloud.io/alloydb-component")
 	labels["jaiscloud.io/alloydb-helper"] = "snapshot"
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: helperName, Namespace: dp.namespace, Labels: labels},
 		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyNever,
+			RestartPolicy:                corev1.RestartPolicyNever,
+			AutomountServiceAccountToken: &automount,
 			Containers: []corev1.Container{{
 				Name:         "postgres",
 				Image:        dp.image,
@@ -282,8 +294,14 @@ func (dp *SharedDataPlane) helperPod(helperName string, cmd []string) *corev1.Po
 }
 
 func (dp *SharedDataPlane) createHelperPod(ctx context.Context, name string, cmd []string) error {
+	if err := dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete stale helper pod: %w", err)
+	}
+	if err := dp.waitPodGone(ctx, name); err != nil {
+		return fmt.Errorf("stale helper pod not removed: %w", err)
+	}
 	_, err := dp.k8sClient.CoreV1().Pods(dp.namespace).Create(ctx, dp.helperPod(name, cmd), metav1.CreateOptions{})
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	if err != nil {
 		return fmt.Errorf("create helper pod: %w", err)
 	}
 	return nil
@@ -317,15 +335,20 @@ func (dp *SharedDataPlane) waitK8sPodByNameReady(ctx context.Context, name strin
 	return fmt.Errorf("pod %s not ready within %s", name, dp.cfg.ReadyTimeout)
 }
 
-func (dp *SharedDataPlane) waitPodGone(ctx context.Context, name string) {
-	deadline := clock.RealNow().Add(20 * time.Second)
+func (dp *SharedDataPlane) waitPodGone(ctx context.Context, name string) error {
+	deadline := clock.RealNow().Add(60 * time.Second)
 	for clock.RealNow().Before(deadline) {
 		_, err := dp.k8sClient.CoreV1().Pods(dp.namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
-			return
+			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
+	return fmt.Errorf("pod %s did not terminate within 60s", name)
 }
 
 func (dp *SharedDataPlane) readStagedManifest(stagedDir string) (*snapshotManifest, error) {
@@ -344,6 +367,9 @@ func (dp *SharedDataPlane) readStagedManifest(stagedDir string) (*snapshotManife
 }
 
 func (dp *SharedDataPlane) validateUnit(stagedDir string, u snapshotUnit) error {
+	if cleanPath(u.Pgdata) != cleanPath(dp.cfg.Pgdata) {
+		return fmt.Errorf("alloydb snapshot PGDATA path %q does not match configured %q; set JAISCLOUD_ALLOYDB_PGDATA to match", u.Pgdata, dp.cfg.Pgdata)
+	}
 	if u.PostgresMajor != dp.cfg.Version {
 		return fmt.Errorf("alloydb snapshot requires PostgreSQL %d but this emulator is configured for %d; set JAISCLOUD_SQL_POSTGRES_VERSION=%d to restore", u.PostgresMajor, dp.cfg.Version, u.PostgresMajor)
 	}
@@ -371,8 +397,62 @@ func (dp *SharedDataPlane) validateUnit(stagedDir string, u snapshotUnit) error 
 	if _, err := io.Copy(h, f); err != nil {
 		return err
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); u.SHA256 != "" && got != u.SHA256 {
+	if len(u.SHA256) != 64 {
+		return fmt.Errorf("alloydb snapshot: sha256 is required (64 hex chars)")
+	}
+	if _, err := hex.DecodeString(u.SHA256); err != nil {
+		return fmt.Errorf("alloydb snapshot: invalid sha256: %v", err)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != u.SHA256 {
 		return fmt.Errorf("alloydb snapshot: archive checksum mismatch")
+	}
+	return validatePGDATATar(path, dp.cfg.Pgdata)
+}
+
+func cleanPath(p string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(p), "/"), "/")
+}
+
+// validatePGDATATar rejects tar members that could escape PGDATA or which the
+// Docker/Kubernetes restore extractors would materialise as special files.
+func validatePGDATATar(archivePath, pgdata string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tr := tar.NewReader(f)
+	wantRoot := cleanPath(pgdata)
+	foundFile := false
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("alloydb snapshot: invalid PGDATA tar: %w", err)
+		}
+		name := hdr.Name
+		if strings.HasPrefix(name, "/") || strings.Contains(name, "\\") {
+			return fmt.Errorf("alloydb snapshot: unsafe tar member %q", name)
+		}
+		clean := filepath.ToSlash(filepath.Clean(name))
+		if clean == ".." || strings.HasPrefix(clean, "../") || clean == "." || strings.Contains(clean, "/../") {
+			return fmt.Errorf("alloydb snapshot: unsafe tar member %q", name)
+		}
+		if clean != wantRoot && !strings.HasPrefix(clean, wantRoot+"/") {
+			return fmt.Errorf("alloydb snapshot: tar member %q is outside PGDATA %q", name, pgdata)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeReg, tar.TypeRegA:
+			foundFile = true
+		case tar.TypeDir:
+		default:
+			return fmt.Errorf("alloydb snapshot: unsupported tar member type %d for %q", hdr.Typeflag, name)
+		}
+	}
+	if !foundFile {
+		return fmt.Errorf("alloydb snapshot: PGDATA tar contains no files")
 	}
 	return nil
 }
@@ -536,25 +616,31 @@ func (dp *SharedDataPlane) restoreK8s(ctx context.Context, u snapshotUnit, archi
 	}
 	defer f.Close()
 	dp.resetK8s(ctx)
+	if err := dp.waitPVCGone(ctx, dp.pvcName); err != nil {
+		return fmt.Errorf("alloydb restore: previous PVC still terminating: %w", err)
+	}
 	if err := dp.ensureK8sPVC(ctx); err != nil {
 		return err
 	}
 	helperName := dp.podName + "-restore"
-	_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, helperName, metav1.DeleteOptions{})
 	if err := dp.createHelperPod(ctx, helperName, []string{"sh", "-c", "sleep 3600"}); err != nil {
 		return err
 	}
-	defer func() {
-		_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
-	}()
 	if err := dp.waitK8sPodByNameReady(ctx, helperName); err != nil {
+		_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
 		return err
 	}
 	cmd := []string{"tar", "-C", "/", "-xf", "-"}
-	if err := k8shelpers.ExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, f, io.Discard); err != nil {
+	if err := k8shelpers.ExecStream(ctx, dp.k8sConfig, dp.k8sClient, dp.namespace, helperName, "postgres", cmd, f, io.Discard, io.Discard); err != nil {
+		_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(context.WithoutCancel(ctx), helperName, metav1.DeleteOptions{})
 		return fmt.Errorf("alloydb restore: upload PGDATA to Kubernetes volume: %w", err)
 	}
-	_ = dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, helperName, metav1.DeleteOptions{})
+	if err := dp.k8sClient.CoreV1().Pods(dp.namespace).Delete(ctx, helperName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := dp.waitPodGone(ctx, helperName); err != nil {
+		return fmt.Errorf("alloydb restore: helper pod still terminating: %w", err)
+	}
 	if err := dp.ensureK8s(ctx); err != nil {
 		return err
 	}

@@ -65,6 +65,17 @@ func (h *Handler) SnapshotCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		defer release()
 	}
+	var dpUnlocks []func()
+	for _, c := range dataPlanes {
+		if locker, ok := c.(snapshottypes.DataPlaneSnapshotLocker); ok {
+			dpUnlocks = append(dpUnlocks, locker.LockSnapshot())
+		}
+	}
+	defer func() {
+		for i := len(dpUnlocks) - 1; i >= 0; i-- {
+			dpUnlocks[i]()
+		}
+	}()
 
 	// Build envelope — all store reads happen under the read lock.
 	stores := make(map[string]json.RawMessage, len(snapshots))

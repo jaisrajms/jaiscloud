@@ -392,12 +392,49 @@ func (p *Provider) UpdateCluster(ctx context.Context, nr *model.NormalizedReques
 	if clusterID == "" {
 		return nil, model.NewProviderError("InvalidArgument", "missing cluster", 400)
 	}
+	if _, err := p.loadCluster(ctx, project, location, clusterID); err != nil {
+		return nil, err
+	}
 	body := bodyMap(nr)
 	updateMask := strParam(nr, "updateMask")
 	if maskTouchesClusterKMS(updateMask) {
 		if err := p.validateClusterKMS(ctx, location, body); err != nil {
 			return nil, err
 		}
+	}
+	// Shared mode must never diverge from the running server major.
+	if p.dataPlaneEnabled() && maskTouchesField(updateMask, "databaseVersion") {
+		if dv := stringField(body, "databaseVersion"); dv != "" {
+			want := fmt.Sprintf("POSTGRES_%d", p.dataPlane.ServerVersion())
+			if dv != want {
+				return nil, model.NewProviderError("InvalidArgument", fmt.Sprintf("databaseVersion %q does not match the shared data plane server version %q; set JAISCLOUD_SQL_POSTGRES_VERSION=%d or change databaseVersion", dv, want, p.dataPlane.ServerVersion()), 400)
+			}
+		}
+	}
+	// Apply initialUser SQL BEFORE committing metadata so a role failure leaves
+	// the stored cluster unchanged; create-or-update makes retries idempotent.
+	var iu *initialUserInput
+	var roleApplied bool
+	var roleSpec RoleSpec
+	userExisted := false
+	if maskTouchesField(updateMask, "initialUser") {
+		iu = initialUserFrom(body)
+	}
+	if p.dataPlaneEnabled() && iu != nil && iu.user != "" && iu.user != "postgres" {
+		if err := p.claimRole(ctx, project, location, clusterID, iu.user, "ALLOYDB_BUILT_IN"); err != nil {
+			return nil, err
+		}
+		roleSpec = RoleSpec{Project: project, Location: location, Cluster: clusterID, UserID: iu.user, UserType: "ALLOYDB_BUILT_IN", Password: iu.password}
+		if err := p.dataPlane.ApplyInitialUser(ctx, roleSpec); err != nil {
+			if _, gerr := p.resources.Get(ctx, project, location, rtUser, userKey(clusterID, iu.user)); gerr != nil {
+				_ = p.releaseRole(ctx, iu.user)
+			}
+			return nil, err
+		}
+		if _, gerr := p.resources.Get(ctx, project, location, rtUser, userKey(clusterID, iu.user)); gerr == nil {
+			userExisted = true
+		}
+		roleApplied = true
 	}
 	var updated map[string]any
 	_, err := p.resources.UpsertAtomic(ctx, project, location, rtCluster, clusterID, func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
@@ -409,13 +446,6 @@ func (p *Provider) UpdateCluster(ctx context.Context, nr *model.NormalizedReques
 			return store.ResourceEntry{}, err
 		}
 		mergeMutable(cluster, body, updateMask, clusterImmutable)
-		if maskTouchesField(updateMask, "initialUser") {
-			if iu := initialUserFrom(body); iu != nil && iu.user != "" {
-				if err := p.ensureInitialUser(ctx, nr, project, location, clusterID, iu.user); err != nil {
-					return store.ResourceEntry{}, err
-				}
-			}
-		}
 		delete(cluster, "initialUser")
 		finalizeClusterComputed(cluster, project, location)
 		cluster["updateTime"] = formatTimestamp(clock.Now().UTC())
@@ -428,17 +458,15 @@ func (p *Provider) UpdateCluster(ctx context.Context, nr *model.NormalizedReques
 		return current, nil
 	})
 	if err != nil {
+		if roleApplied && !userExisted {
+			_ = p.dataPlane.DeleteRole(ctx, roleSpec)
+			_ = p.releaseRole(ctx, roleSpec.UserID)
+		}
 		return nil, storeErr(err, "cluster")
 	}
-	if p.dataPlaneEnabled() && maskTouchesField(updateMask, "initialUser") {
-		if iu := initialUserFrom(body); iu != nil && iu.user != "" && iu.user != "postgres" {
-			if err := p.claimRole(ctx, project, location, clusterID, iu.user, "ALLOYDB_BUILT_IN"); err != nil {
-				return nil, err
-			}
-			spec := RoleSpec{Project: project, Location: location, Cluster: clusterID, UserID: iu.user, UserType: "ALLOYDB_BUILT_IN", Password: iu.password}
-			if err := p.dataPlane.ApplyInitialUser(ctx, spec); err != nil {
-				return nil, err
-			}
+	if maskTouchesField(updateMask, "initialUser") && iu != nil && iu.user != "" {
+		if err := p.ensureInitialUser(ctx, nr, project, location, clusterID, iu.user); err != nil {
+			return nil, err
 		}
 	}
 	if err := p.loadAndSetClusterResponse(ctx, project, location, clusterID, &updated); err != nil {

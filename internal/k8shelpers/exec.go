@@ -12,7 +12,7 @@ import (
 )
 
 // ExecStream runs cmd in pod/container streaming stdin/stdout.
-func ExecStream(ctx context.Context, cfg *rest.Config, client kubernetes.Interface, namespace, pod, container string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+func ExecStream(ctx context.Context, cfg *rest.Config, client kubernetes.Interface, namespace, pod, container string, cmd []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	req := client.CoreV1().RESTClient().Post().
 		Resource("pods").
 		Name(pod).
@@ -23,7 +23,7 @@ func ExecStream(ctx context.Context, cfg *rest.Config, client kubernetes.Interfa
 			Command:   cmd,
 			Stdin:     stdin != nil,
 			Stdout:    stdout != nil,
-			Stderr:    stdout != nil,
+			Stderr:    stderr != nil,
 			TTY:       false,
 		}, scheme.ParameterCodec)
 	exec, err := remotecommand.NewSPDYExecutor(cfg, "POST", req.URL())
@@ -33,6 +33,6 @@ func ExecStream(ctx context.Context, cfg *rest.Config, client kubernetes.Interfa
 	return exec.StreamWithContext(ctx, remotecommand.StreamOptions{
 		Stdin:  stdin,
 		Stdout: stdout,
-		Stderr: stdout,
+		Stderr: stderr,
 	})
 }

@@ -116,7 +116,11 @@ func NewSharedDataPlane(cfg DataPlaneConfig) (*SharedDataPlane, error) {
 	if cfg.Image == "" {
 		cfg.Image = fmt.Sprintf("postgres:%d-alpine", cfg.Version)
 	}
-	if major := imageMajorVersion(cfg.Image); major != 0 && major != cfg.Version {
+	major := imageMajorVersion(cfg.Image)
+	if major == 0 {
+		return nil, fmt.Errorf("image %q has no parseable PostgreSQL major version; set JAISCLOUD_SQL_POSTGRES_VERSION/image to postgres:<major>-alpine", cfg.Image)
+	}
+	if major != cfg.Version {
 		return nil, fmt.Errorf("image %q major %d does not match sql_postgres_version %d", cfg.Image, major, cfg.Version)
 	}
 	if cfg.Host == "" {
@@ -196,6 +200,10 @@ func (dp *SharedDataPlane) SnapshotLock() func() {
 	dp.snapMu.Lock()
 	return dp.snapMu.Unlock
 }
+
+// LockSnapshot implements snapshottypes.DataPlaneSnapshotLocker for the admin
+// snapshot flow (held across metadata capture and DB capture).
+func (dp *SharedDataPlane) LockSnapshot() func() { return dp.SnapshotLock() }
 func (dp *SharedDataPlane) LockMutations() func() {
 	dp.snapMu.RLock()
 	return dp.snapMu.RUnlock
@@ -409,7 +417,23 @@ func (dp *SharedDataPlane) ApplyInitialUser(ctx context.Context, spec RoleSpec) 
 	if spec.UserID == "" || spec.UserID == "postgres" {
 		return nil
 	}
-	return dp.CreateRole(ctx, spec)
+	dp.mu.Lock()
+	defer dp.mu.Unlock()
+	if err := dp.ensureLocked(ctx); err != nil {
+		return err
+	}
+	exists := false
+	if err := dp.withConn(ctx, func(ctx context.Context, conn *pgx.Conn) error {
+		var e error
+		exists, e = dp.roleExists(ctx, conn, spec.UserID)
+		return e
+	}); err != nil {
+		return err
+	}
+	if exists {
+		return dp.updateRoleSQL(ctx, spec)
+	}
+	return dp.createRoleSQL(ctx, spec)
 }
 
 func (dp *SharedDataPlane) CreateRole(ctx context.Context, spec RoleSpec) error {
@@ -483,7 +507,7 @@ func (dp *SharedDataPlane) ReconcileStartup(ctx context.Context) error {
 			return nil
 		}
 		if state.Running {
-			return nil
+			return dp.ensureDocker(ctx)
 		}
 		if err := dp.dockerClient.ContainerStart(ctx, dp.containerName()); err != nil {
 			return fmt.Errorf("alloydb data plane: restart retained container: %w", err)
@@ -506,9 +530,7 @@ func (dp *SharedDataPlane) doctorState(ctx context.Context) map[string]any {
 		"host":             dp.host,
 		"port":             dp.port,
 		"admin_user":       "postgres",
-		"admin_password":   "postgres",
 		"database":         "postgres",
-		"dsn":              dp.adminDSN(),
 		"pgdata":           dp.pgdataPath,
 		"persistent":       true,
 	}
