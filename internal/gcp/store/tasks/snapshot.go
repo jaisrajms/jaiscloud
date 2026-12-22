@@ -20,7 +20,7 @@ func (s *MemoryStore) Snapshot(_ context.Context, w io.Writer) error {
 	return json.NewEncoder(w).Encode(map[string]any{"queues": s.queues, "tasks": s.tasks, "cmekConfigs": s.cmek})
 }
 
-func (s *MemoryStore) Restore(_ context.Context, r io.Reader) error {
+func (s *MemoryStore) Restore(ctx context.Context, r io.Reader) error {
 	var snap struct {
 		Queues      map[string]map[string]Queue `json:"queues"`
 		Tasks       map[string]map[string]Task  `json:"tasks"`
@@ -38,12 +38,14 @@ func (s *MemoryStore) Restore(_ context.Context, r io.Reader) error {
 	if snap.CmekConfigs == nil {
 		snap.CmekConfigs = map[string]CmekConfig{}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.queues = snap.Queues
-	s.tasks = snap.Tasks
-	s.cmek = snap.CmekConfigs
-	return nil
+	return s.guardMutation(ctx, "tasks.MemoryStore.Restore", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.queues = snap.Queues
+		s.tasks = snap.Tasks
+		s.cmek = snap.CmekConfigs
+		return nil
+	})
 }
 
 // --- Postgres store ---
@@ -112,53 +114,55 @@ func (s *PostgresStore) Restore(ctx context.Context, r io.Reader) error {
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `DELETE FROM jc_tasks_tasks`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM jc_tasks_queues`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM jc_tasks_cmek_configs`); err != nil {
-		return err
-	}
-	for _, row := range snap.Queues {
-		data, err := encodeQueue(row.Queue)
+	return s.guardMutation(ctx, "tasks.PostgresStore.Restore", func() error {
+		tx, err := s.pool.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO jc_tasks_queues (project_id, location, queue_name, data)
-			VALUES ($1,$2,$3,$4)
-		`, row.ProjectID, row.Location, row.Queue.Name, data); err != nil {
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_tasks_tasks`); err != nil {
 			return err
 		}
-	}
-	for _, row := range snap.Tasks {
-		data, err := encodeTask(row.Task)
-		if err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_tasks_queues`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO jc_tasks_tasks (project_id, location, queue_name, task_name, data)
-			VALUES ($1,$2,$3,$4,$5)
-		`, row.ProjectID, row.Location, row.Queue, row.Task.Name, data); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_tasks_cmek_configs`); err != nil {
 			return err
 		}
-	}
-	for _, row := range snap.CmekConfigs {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO jc_tasks_cmek_configs (project_id, location, kms_key)
-			VALUES ($1,$2,$3)
-		`, row.ProjectID, row.Location, row.KmsKey); err != nil {
-			return err
+		for _, row := range snap.Queues {
+			data, err := encodeQueue(row.Queue)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO jc_tasks_queues (project_id, location, queue_name, data)
+				VALUES ($1,$2,$3,$4)
+			`, row.ProjectID, row.Location, row.Queue.Name, data); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit(ctx)
+		for _, row := range snap.Tasks {
+			data, err := encodeTask(row.Task)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO jc_tasks_tasks (project_id, location, queue_name, task_name, data)
+				VALUES ($1,$2,$3,$4,$5)
+			`, row.ProjectID, row.Location, row.Queue, row.Task.Name, data); err != nil {
+				return err
+			}
+		}
+		for _, row := range snap.CmekConfigs {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO jc_tasks_cmek_configs (project_id, location, kms_key)
+				VALUES ($1,$2,$3)
+			`, row.ProjectID, row.Location, row.KmsKey); err != nil {
+				return err
+			}
+		}
+		return tx.Commit(ctx)
+	})
 }
 
 func (s *PostgresStore) listAllQueues(ctx context.Context) ([]queueSnapshotRow, error) {

@@ -100,18 +100,7 @@ func eventarcRetryPolicy(body map[string]any) retryPolicy {
 // retryDelay is the exponential backoff before attempt n (1-based). Tests lower
 // deliveryRetryBase so a retry sequence does not spend real seconds.
 func (s *Service) retryDelay(attempt int) time.Duration {
-	base := s.deliveryRetryBase
-	if base <= 0 {
-		base = 100 * time.Millisecond
-	}
-	d := base
-	for i := 1; i < attempt && d < 10*time.Second; i++ {
-		d *= 2
-	}
-	if d > 10*time.Second {
-		d = 10 * time.Second
-	}
-	return d
+	return retryDelayFor(s.deliveryRetryBase, attempt)
 }
 
 // DispatchEvent is the eventing.Dispatcher entry point. It delivers a produced
@@ -126,16 +115,29 @@ func (s *Service) retryDelay(attempt int) time.Duration {
 // the CloudRunInvoker seam, honoring its path. gke and workflow destinations
 // are logged and dropped. Other event sources are ignored.
 func (s *Service) DispatchEvent(ctx context.Context, ev eventing.Event) {
+	if err := s.DispatchEventErr(ctx, ev); err != nil {
+		slog.Warn("eventarc: dispatch event failed", "project", ev.Project, "event", ev.EventID, "err", err)
+	}
+}
+
+// DispatchEventErr is the error-returning DispatchEvent variant. In virtual
+// mode initial timer registration is atomic and fail-closed: on failure no
+// partial timers are left behind, all matched deliveries are retained for
+// retryable reconciliation, and the typed error is returned to the caller.
+func (s *Service) DispatchEventErr(ctx context.Context, ev eventing.Event) error {
 	if s == nil {
-		return
+		return nil
 	}
 	if ev.Source != eventing.SourcePubSub && ev.Source != eventing.SourceStorage {
-		return
+		return nil
 	}
 	triggers, err := s.store.ListTriggersAllLocations(ctx, ev.Project)
 	if err != nil {
 		slog.Warn("eventarc: list triggers for event", "project", ev.Project, "err", err)
-		return
+		return err
+	}
+	if s.isVirtualMode() {
+		return s.dispatchEventVirtualErr(ctx, ev, triggers)
 	}
 	for _, t := range triggers {
 		body := decodeBody(t.Config)
@@ -174,6 +176,7 @@ func (s *Service) DispatchEvent(ctx context.Context, ev eventing.Event) {
 				"trigger", t.Name, "service", runTarget.service, "region", runTarget.region)
 		}
 	}
+	return nil
 }
 
 // pubsubEventAttributes synthesizes the attribute map matched for a Pub/Sub

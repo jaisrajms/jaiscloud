@@ -17,6 +17,7 @@ import (
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/logstream"
 	"jaiscloud/internal/provider"
+	"jaiscloud/internal/virtualtime"
 )
 
 // LogIngestor is the minimal interface the engine needs to forward logs to CloudWatch Logs.
@@ -40,11 +41,33 @@ type ExecutionEngine struct {
 	tokenARN map[string]string
 
 	wg sync.WaitGroup
+
+	// Virtual-time conversion state. All fields below are inert (nil/empty)
+	// in default wall-clock mode.
+	stateMu     sync.Mutex
+	guard       *virtualtime.EffectBoundary
+	vt          virtualTimerClient
+	jitter      func() float64
+	vexecs      map[string]*virtualExecution
+	vtimers     map[string]virtualTimerState
+	vhandled    map[string]virtualtime.WakeResult
+	vhandledSeq []string
+	vtokens     map[string]*virtualTokenState
+	timerGen    uint64
+	wakeMu      sync.Mutex
+
+	// persistFlush is the provider-owned durable snapshot flush hook invoked
+	// synchronously (through a tracked bounded effect) before virtual operations
+	// return/acknowledge.
+	persistFlush func(context.Context) error
 }
 
 // SetLogsIngestor wires a CloudWatch Logs ingestor for task log forwarding.
 func (e *ExecutionEngine) SetLogsIngestor(ingestor LogIngestor) {
-	e.logIngestor = ingestor
+	_ = e.mutate(context.Background(), "stepfunctions.Engine.SetLogsIngestor", func() error {
+		e.logIngestor = ingestor
+		return nil
+	})
 }
 
 type taskCallback struct {
@@ -60,11 +83,36 @@ func New(store *sfnstore.MemoryStepFunctionsStore, dispatcher provider.ServiceDi
 		running:    make(map[string]context.CancelFunc),
 		tokens:     make(map[string]chan taskCallback),
 		tokenARN:   make(map[string]string),
+		vexecs:     make(map[string]*virtualExecution),
+		vtimers:    make(map[string]virtualTimerState),
+		vhandled:   make(map[string]virtualtime.WakeResult),
+		vtokens:    make(map[string]*virtualTokenState),
 	}
 }
 
-// Start launches an execution in a background goroutine.
+// Start launches an execution in a background goroutine (default wall-clock
+// mode) or advances it through the virtual-time timer/wake machinery (virtual
+// mode, without spawning a goroutine). Errors from the virtual start path are
+// reported through StartWithContext; Start keeps its historical void signature.
 func (e *ExecutionEngine) Start(execARN string, def *asl.StateMachineDefinition, input string) {
+	_ = e.StartWithContext(context.Background(), execARN, def, input)
+}
+
+// StartWithContext is the context-aware execution start API used by the
+// provider. In virtual mode it runs synchronously inside an idle reservation
+// until the execution either completes or pauses on a registered virtual
+// timer; it never creates an execution goroutine.
+func (e *ExecutionEngine) StartWithContext(ctx context.Context, execARN string, def *asl.StateMachineDefinition, input string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if e.isVirtualMode() {
+		return e.startVirtual(ctx, execARN, def, input)
+	}
+	return e.startWall(execARN, def, input)
+}
+
+func (e *ExecutionEngine) startWall(execARN string, def *asl.StateMachineDefinition, input string) error {
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if def.TimeoutSeconds > 0 {
@@ -73,44 +121,74 @@ func (e *ExecutionEngine) Start(execARN string, def *asl.StateMachineDefinition,
 		ctx, cancel = context.WithCancel(context.Background())
 	}
 
-	e.mu.Lock()
-	e.running[execARN] = cancel
-	e.mu.Unlock()
+	if err := e.mutate(context.Background(), "stepfunctions.Engine.Start", func() error {
+		e.mu.Lock()
+		e.running[execARN] = cancel
+		e.mu.Unlock()
+		return nil
+	}); err != nil {
+		cancel()
+		return err
+	}
 
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
 		defer cancel()
 		defer func() {
-			e.mu.Lock()
-			delete(e.running, execARN)
-			e.mu.Unlock()
+			_ = e.mutate(context.Background(), "stepfunctions.Engine.finishExecution", func() error {
+				e.mu.Lock()
+				delete(e.running, execARN)
+				e.mu.Unlock()
+				return nil
+			})
 		}()
 		e.runExecution(ctx, execARN, def, input)
 	}()
+	return nil
 }
 
 // Stop aborts a running execution.
 func (e *ExecutionEngine) Stop(execARN, errCode, cause string) {
+	_ = e.StopContext(context.Background(), execARN, errCode, cause)
+}
+
+// StopContext is the context-aware, transactional stop API. In virtual mode it
+// cancels the execution's registered timers before finalizing the execution;
+// a cancellation failure leaves the execution running and returns the error.
+func (e *ExecutionEngine) StopContext(ctx context.Context, execARN, errCode, cause string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if e.isVirtualMode() {
+		return e.stopVirtual(ctx, execARN, errCode, cause)
+	}
 	e.mu.Lock()
 	cancel, ok := e.running[execARN]
 	e.mu.Unlock()
 	if !ok {
-		return
+		return nil
 	}
 	// Only append the abort event when this Stop wins the terminal transition;
 	// a late Stop against a finished execution must not add a second terminal
 	// event.
-	if err := e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusAborted, "", errCode, cause); err == nil {
-		_ = e.store.AppendHistory(execARN, sfnstore.HistoryEvent{
-			Type: "ExecutionAborted",
-			ExecutionAbortedEventDetails: &sfnstore.ExecutionAbortedEventDetails{
-				Error: errCode,
-				Cause: cause,
-			},
-		})
+	if err := e.mutate(ctx, "stepfunctions.Engine.Stop", func() error {
+		if err := e.store.FinalizeExecution(execARN, sfnstore.ExecutionStatusAborted, "", errCode, cause); err == nil {
+			_ = e.store.AppendHistory(execARN, sfnstore.HistoryEvent{
+				Timestamp: clock.Now(),
+				Type:      "ExecutionAborted",
+				ExecutionAbortedEventDetails: &sfnstore.ExecutionAbortedEventDetails{
+					Error: errCode,
+					Cause: cause,
+				},
+			})
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	cancel()
+	return nil
 }
 
 // ResolveTaskTokenARN returns the state machine ARN a task token belongs to.
@@ -122,6 +200,19 @@ func (e *ExecutionEngine) ResolveTaskTokenARN(token string) string {
 
 // SendTaskSuccess unblocks a .waitForTaskToken task with output.
 func (e *ExecutionEngine) SendTaskSuccess(token, output string) error {
+	return e.SendTaskSuccessContext(context.Background(), token, output)
+}
+
+// SendTaskSuccessContext is the context-aware callback success API. In virtual
+// mode it resumes the paused execution synchronously inside a guarded idle
+// transaction and returns any infrastructure/timer error.
+func (e *ExecutionEngine) SendTaskSuccessContext(ctx context.Context, token, output string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if e.isVirtualMode() {
+		return e.sendVirtualTaskCallback(ctx, token, taskCallback{output: output})
+	}
 	e.tokenMu.Lock()
 	ch, ok := e.tokens[token]
 	e.tokenMu.Unlock()
@@ -134,6 +225,17 @@ func (e *ExecutionEngine) SendTaskSuccess(token, output string) error {
 
 // SendTaskFailure unblocks a .waitForTaskToken task with an error.
 func (e *ExecutionEngine) SendTaskFailure(token, errCode, cause string) error {
+	return e.SendTaskFailureContext(context.Background(), token, errCode, cause)
+}
+
+// SendTaskFailureContext is the context-aware callback failure API.
+func (e *ExecutionEngine) SendTaskFailureContext(ctx context.Context, token, errCode, cause string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if e.isVirtualMode() {
+		return e.sendVirtualTaskCallback(ctx, token, taskCallback{err: &sfnError{code: errCode, cause: cause}})
+	}
 	e.tokenMu.Lock()
 	ch, ok := e.tokens[token]
 	e.tokenMu.Unlock()
@@ -144,8 +246,16 @@ func (e *ExecutionEngine) SendTaskFailure(token, errCode, cause string) error {
 	return nil
 }
 
-// Shutdown cancels all running executions and waits for them to finish.
+// Shutdown cancels all running executions and waits for them to finish. In
+// virtual mode there are no wall execution goroutines; registered execution
+// timers are cancelled best-effort and the virtual continuation maps cleared.
 func (e *ExecutionEngine) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if e.isVirtualMode() {
+		_ = e.resetVirtual(ctx)
+	}
 	e.mu.Lock()
 	for _, cancel := range e.running {
 		cancel()

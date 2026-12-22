@@ -10,6 +10,7 @@ import (
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/storeutil"
+	"jaiscloud/internal/virtualtime"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,8 +20,9 @@ import (
 // PostgresStore implements Store against jc_kms_keyrings / jc_kms_cryptokeys /
 // jc_kms_cryptokey_versions.
 type PostgresStore struct {
-	pool *pgxpool.Pool
-	kek  []byte // optional 32-byte KEK; when set the DEK is wrapped at rest
+	pool  *pgxpool.Pool
+	kek   []byte // optional 32-byte KEK; when set the DEK is wrapped at rest
+	guard *virtualtime.EffectBoundary
 }
 
 // NewPostgresStore returns a Postgres-backed store.
@@ -30,12 +32,18 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 
 // SetKEK sets the 32-byte KEK used to wrap the server DEK at rest. When unset
 // the DEK is stored plaintext (dev mode), mirroring AWS key bootstrap.
-func (s *PostgresStore) SetKEK(kek []byte) { s.kek = kek }
+func (s *PostgresStore) SetKEK(kek []byte) {
+	_ = s.guardMutation(context.Background(), "kms.PostgresStore.SetKEK", func() error {
+		s.kek = kek
+		return nil
+	})
+}
 
-// dek loads the server DEK from jc_kms_dek, creating it on first use. It
-// protects key material at rest (mirrors AWS key bootstrap.LoadOrCreateDEK),
-// wrapping the DEK with the KEK when one is configured.
-func (s *PostgresStore) dek(ctx context.Context) ([]byte, error) {
+// postgresDEK loads the server DEK from jc_kms_dek, creating it on first use.
+// It protects key material at rest (mirrors AWS key bootstrap.LoadOrCreateDEK),
+// wrapping the DEK with the KEK when one is configured. Callers hold the store
+// guard (or run in default nil-guard mode).
+func postgresDEK(ctx context.Context, s *PostgresStore) ([]byte, error) {
 	var blob []byte
 	err := s.pool.QueryRow(ctx, `SELECT dek FROM jc_kms_dek WHERE id = 1`).Scan(&blob)
 	if err == nil {
@@ -77,10 +85,22 @@ func (s *PostgresStore) unwrapDEK(blob []byte) ([]byte, error) {
 }
 
 func (s *PostgresStore) ServerDEK(ctx context.Context) ([]byte, error) {
-	return s.dek(ctx)
+	var dek []byte
+	err := s.guardMutation(ctx, "kms.PostgresStore.ServerDEK", func() error {
+		var err error
+		dek, err = postgresDEK(ctx, s)
+		return err
+	})
+	return dek, err
 }
 
 func (s *PostgresStore) CreateKeyRing(ctx context.Context, projectID, location, id string, kr KeyRing) error {
+	return s.guardMutation(ctx, "kms.PostgresStore.CreateKeyRing", func() error {
+		return postgresCreateKeyRing(s, ctx, projectID, location, id, kr)
+	})
+}
+
+func postgresCreateKeyRing(s *PostgresStore, ctx context.Context, projectID, location, id string, kr KeyRing) error {
 	if kr.CreateTime.IsZero() {
 		kr.CreateTime = clock.Now()
 	}
@@ -157,10 +177,16 @@ func (s *PostgresStore) CreateCryptoKey(ctx context.Context, projectID, location
 }
 
 func (s *PostgresStore) CreateCryptoKeyWithVersion(ctx context.Context, projectID, location, keyringID, id string, ck CryptoKey, initial Version, withInitialVersion bool) error {
+	return s.guardMutation(ctx, "kms.PostgresStore.CreateCryptoKeyWithVersion", func() error {
+		return postgresCreateCryptoKeyWithVersion(s, ctx, projectID, location, keyringID, id, ck, initial, withInitialVersion)
+	})
+}
+
+func postgresCreateCryptoKeyWithVersion(s *PostgresStore, ctx context.Context, projectID, location, keyringID, id string, ck CryptoKey, initial Version, withInitialVersion bool) error {
 	if ck.CreateTime.IsZero() {
 		ck.CreateTime = clock.Now()
 	}
-	dek, err := s.dek(ctx)
+	dek, err := postgresDEK(ctx, s)
 	if err != nil {
 		return err
 	}
@@ -304,6 +330,19 @@ func (s *PostgresStore) UpdateCryptoKeyAtomic(ctx context.Context, projectID, lo
 }
 
 func (s *PostgresStore) updateCryptoKeyAtomicOnce(ctx context.Context, projectID, location, keyringID, id string, mutate func(CryptoKey) (CryptoKey, error)) (CryptoKey, error) {
+	var r0 CryptoKey
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.updateCryptoKeyAtomicOnce", func() error {
+		r0, r1 = postgresupdateCryptoKeyAtomicOnce(s, ctx, projectID, location, keyringID, id, mutate)
+		return r1
+	}); err != nil {
+		var z0 CryptoKey
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresupdateCryptoKeyAtomicOnce(s *PostgresStore, ctx context.Context, projectID, location, keyringID, id string, mutate func(CryptoKey) (CryptoKey, error)) (CryptoKey, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
 	if err != nil {
 		return CryptoKey{}, err
@@ -339,7 +378,20 @@ func (s *PostgresStore) updateCryptoKeyAtomicOnce(ctx context.Context, projectID
 }
 
 func (s *PostgresStore) CreateVersion(ctx context.Context, projectID, location, keyringID, keyID string, v Version) (string, error) {
-	dek, err := s.dek(ctx)
+	var r0 string
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.CreateVersion", func() error {
+		r0, r1 = postgresCreateVersion(s, ctx, projectID, location, keyringID, keyID, v)
+		return r1
+	}); err != nil {
+		var z0 string
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresCreateVersion(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID string, v Version) (string, error) {
+	dek, err := postgresDEK(ctx, s)
 	if err != nil {
 		return "", err
 	}
@@ -394,7 +446,20 @@ func protectionLevelOrDefault(p string) string {
 // built from caller-supplied material (Cloud KMS key import), DEK-wrapping each
 // non-nil component at rest.
 func (s *PostgresStore) CreateImportedVersion(ctx context.Context, projectID, location, keyringID, keyID string, v Version, keyMat, privDER, pubDER []byte) (string, error) {
-	dek, err := s.dek(ctx)
+	var r0 string
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.CreateImportedVersion", func() error {
+		r0, r1 = postgresCreateImportedVersion(s, ctx, projectID, location, keyringID, keyID, v, keyMat, privDER, pubDER)
+		return r1
+	}); err != nil {
+		var z0 string
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresCreateImportedVersion(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID string, v Version, keyMat, privDER, pubDER []byte) (string, error) {
+	dek, err := postgresDEK(ctx, s)
 	if err != nil {
 		return "", err
 	}
@@ -517,6 +582,12 @@ func (s *PostgresStore) ListVersions(ctx context.Context, projectID, location, k
 // UpdateVersionState applies an ENABLED/DISABLED transition and clears any
 // destruction timestamps so the version carries no stale destroy_time.
 func (s *PostgresStore) UpdateVersionState(ctx context.Context, projectID, location, keyringID, keyID, version, state string) error {
+	return s.guardMutation(ctx, "kms.PostgresStore.UpdateVersionState", func() error {
+		return postgresUpdateVersionState(s, ctx, projectID, location, keyringID, keyID, version, state)
+	})
+}
+
+func postgresUpdateVersionState(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version, state string) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE jc_kms_cryptokey_versions SET state=$6, destroy_time=NULL, destroy_event_time=NULL
 		WHERE project_id=$1 AND location=$2 AND keyring_id=$3 AND key_id=$4 AND version=$5
@@ -535,6 +606,19 @@ func (s *PostgresStore) UpdateVersionState(ctx context.Context, projectID, locat
 // DESTROY_SCHEDULED and DESTROYED are idempotent; only ENABLED and DISABLED may
 // be destroyed.
 func (s *PostgresStore) DestroyVersion(ctx context.Context, projectID, location, keyringID, keyID, version string, destroyTime time.Time) (Version, error) {
+	var r0 Version
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.DestroyVersion", func() error {
+		r0, r1 = postgresDestroyVersion(s, ctx, projectID, location, keyringID, keyID, version, destroyTime)
+		return r1
+	}); err != nil {
+		var z0 Version
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresDestroyVersion(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version string, destroyTime time.Time) (Version, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Version{}, err
@@ -578,6 +662,19 @@ func (s *PostgresStore) DestroyVersion(ctx context.Context, projectID, location,
 // RestoreVersion reverses a scheduled destruction, moving DESTROY_SCHEDULED to
 // DISABLED and clearing destroy_time.
 func (s *PostgresStore) RestoreVersion(ctx context.Context, projectID, location, keyringID, keyID, version string) (Version, error) {
+	var r0 Version
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.RestoreVersion", func() error {
+		r0, r1 = postgresRestoreVersion(s, ctx, projectID, location, keyringID, keyID, version)
+		return r1
+	}); err != nil {
+		var z0 Version
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresRestoreVersion(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version string) (Version, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Version{}, err
@@ -617,6 +714,19 @@ func (s *PostgresStore) RestoreVersion(ctx context.Context, projectID, location,
 // PromoteDestroyed moves every DESTROY_SCHEDULED version of the key whose
 // destroy window has elapsed to DESTROYED.
 func (s *PostgresStore) PromoteDestroyed(ctx context.Context, projectID, location, keyringID, keyID string, now time.Time) (int, error) {
+	var r0 int
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.PromoteDestroyed", func() error {
+		r0, r1 = postgresPromoteDestroyed(s, ctx, projectID, location, keyringID, keyID, now)
+		return r1
+	}); err != nil {
+		var z0 int
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresPromoteDestroyed(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID string, now time.Time) (int, error) {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE jc_kms_cryptokey_versions
 		SET state='DESTROYED', destroy_event_time=destroy_time, destroy_time=NULL
@@ -630,6 +740,12 @@ func (s *PostgresStore) PromoteDestroyed(ctx context.Context, projectID, locatio
 }
 
 func (s *PostgresStore) UpdatePrimaryVersion(ctx context.Context, projectID, location, keyringID, keyID, version string) error {
+	return s.guardMutation(ctx, "kms.PostgresStore.UpdatePrimaryVersion", func() error {
+		return postgresUpdatePrimaryVersion(s, ctx, projectID, location, keyringID, keyID, version)
+	})
+}
+
+func postgresUpdatePrimaryVersion(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version string) error {
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS(SELECT 1 FROM jc_kms_cryptokey_versions
@@ -654,6 +770,12 @@ func (s *PostgresStore) UpdatePrimaryVersion(ctx context.Context, projectID, loc
 }
 
 func (s *PostgresStore) DeleteVersion(ctx context.Context, projectID, location, keyringID, keyID, version string) error {
+	return s.guardMutation(ctx, "kms.PostgresStore.DeleteVersion", func() error {
+		return postgresDeleteVersion(s, ctx, projectID, location, keyringID, keyID, version)
+	})
+}
+
+func postgresDeleteVersion(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version string) error {
 	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM jc_kms_cryptokey_versions
 		WHERE project_id=$1 AND location=$2 AND keyring_id=$3 AND key_id=$4 AND version=$5
@@ -668,6 +790,12 @@ func (s *PostgresStore) DeleteVersion(ctx context.Context, projectID, location, 
 }
 
 func (s *PostgresStore) DeleteCryptoKey(ctx context.Context, projectID, location, keyringID, id string) error {
+	return s.guardMutation(ctx, "kms.PostgresStore.DeleteCryptoKey", func() error {
+		return postgresDeleteCryptoKey(s, ctx, projectID, location, keyringID, id)
+	})
+}
+
+func postgresDeleteCryptoKey(s *PostgresStore, ctx context.Context, projectID, location, keyringID, id string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -693,6 +821,12 @@ func (s *PostgresStore) DeleteCryptoKey(ctx context.Context, projectID, location
 }
 
 func (s *PostgresStore) DeleteKeyRing(ctx context.Context, projectID, location, id string) error {
+	return s.guardMutation(ctx, "kms.PostgresStore.DeleteKeyRing", func() error {
+		return postgresDeleteKeyRing(s, ctx, projectID, location, id)
+	})
+}
+
+func postgresDeleteKeyRing(s *PostgresStore, ctx context.Context, projectID, location, id string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -727,7 +861,20 @@ func (s *PostgresStore) DeleteKeyRing(ctx context.Context, projectID, location, 
 }
 
 func (s *PostgresStore) KeyMaterial(ctx context.Context, projectID, location, keyringID, keyID, version string) ([]byte, error) {
-	dek, err := s.dek(ctx)
+	var r0 []byte
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.KeyMaterial", func() error {
+		r0, r1 = postgresKeyMaterial(s, ctx, projectID, location, keyringID, keyID, version)
+		return r1
+	}); err != nil {
+		var z0 []byte
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresKeyMaterial(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version string) ([]byte, error) {
+	dek, err := postgresDEK(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -749,7 +896,20 @@ func (s *PostgresStore) KeyMaterial(ctx context.Context, projectID, location, ke
 }
 
 func (s *PostgresStore) PrivateKey(ctx context.Context, projectID, location, keyringID, keyID, version string) ([]byte, error) {
-	dek, err := s.dek(ctx)
+	var r0 []byte
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.PrivateKey", func() error {
+		r0, r1 = postgresPrivateKey(s, ctx, projectID, location, keyringID, keyID, version)
+		return r1
+	}); err != nil {
+		var z0 []byte
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresPrivateKey(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version string) ([]byte, error) {
+	dek, err := postgresDEK(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -771,7 +931,20 @@ func (s *PostgresStore) PrivateKey(ctx context.Context, projectID, location, key
 }
 
 func (s *PostgresStore) PublicKey(ctx context.Context, projectID, location, keyringID, keyID, version string) ([]byte, error) {
-	dek, err := s.dek(ctx)
+	var r0 []byte
+	var r1 error
+	if err := s.guardMutation(ctx, "kms.PostgresStore.PublicKey", func() error {
+		r0, r1 = postgresPublicKey(s, ctx, projectID, location, keyringID, keyID, version)
+		return r1
+	}); err != nil {
+		var z0 []byte
+		return z0, err
+	}
+	return r0, r1
+}
+
+func postgresPublicKey(s *PostgresStore, ctx context.Context, projectID, location, keyringID, keyID, version string) ([]byte, error) {
+	dek, err := postgresDEK(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -793,8 +966,11 @@ func (s *PostgresStore) PublicKey(ctx context.Context, projectID, location, keyr
 }
 
 func (s *PostgresStore) Reset(ctx context.Context) {
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_cryptokey_versions`)
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_cryptokeys`)
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_keyrings`)
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_dek`)
+	_ = s.guardMutation(ctx, "kms.PostgresStore.Reset", func() error {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_cryptokey_versions`)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_cryptokeys`)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_keyrings`)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_kms_dek`)
+		return nil
+	})
 }

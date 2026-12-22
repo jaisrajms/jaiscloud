@@ -20,6 +20,7 @@ import (
 	"jaiscloud/internal/pagination"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 )
 
 // ComputeProvider handles EC2 instances, VPC networking, security groups, and key pairs.
@@ -32,10 +33,29 @@ type ComputeProvider struct {
 	// without this, a revoke of the default egress rule can overwrite a rule
 	// added by the standalone resource (a lost update).
 	sgMu sync.Mutex
+
+	// Virtual-time state for synthetic instance state-transition timers. All
+	// fields are zero/nil in default wall mode.
+	vtMu       sync.Mutex
+	vt         *virtualtime.Client
+	guard      *virtualtime.EffectBoundary
+	timers     map[string]instanceTimerState
+	instTimers map[string]string
+	handled    map[string]virtualtime.WakeResult
+	handledSeq []string
+	timerGen   uint64
+	wakeMu     sync.Mutex
 }
 
 func New(resources store.ResourceStore, accountID, region string) *ComputeProvider {
-	p := &ComputeProvider{resources: resources, accountID: accountID, region: region}
+	p := &ComputeProvider{
+		resources:  resources,
+		accountID:  accountID,
+		region:     region,
+		timers:     make(map[string]instanceTimerState),
+		instTimers: make(map[string]string),
+		handled:    make(map[string]virtualtime.WakeResult),
+	}
 	p.seedDefaultVPC(context.Background(), accountID, region)
 	return p
 }
@@ -204,6 +224,9 @@ func (p *ComputeProvider) seedDefaultVPC(ctx context.Context, accountID, region 
 
 // Reset implements admin.Resetter — reseeds the default VPC after a store wipe.
 func (p *ComputeProvider) Reset(ctx context.Context) {
+	if err := p.ResetVirtualState(ctx); err != nil {
+		return
+	}
 	p.seedDefaultVPC(ctx, p.accountID, p.region)
 }
 
@@ -365,6 +388,7 @@ type ec2Instance struct {
 	IamInstanceProfileName string            `json:"IamInstanceProfileName,omitempty"`
 	DisableApiTermination  bool              `json:"DisableApiTermination,omitempty"`
 	LastRebootTime         string            `json:"LastRebootTime,omitempty"`
+	TransitionDue          time.Time         `json:"TransitionDue,omitempty"`
 }
 
 func (p *ComputeProvider) saveInstance(ctx context.Context, account, region string, inst ec2Instance) error {
@@ -439,6 +463,19 @@ func stateCode(state string) string {
 // ─── Instance operations ──────────────────────────────────────────────────────
 
 func (p *ComputeProvider) RunInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "compute.ComputeProvider.RunInstances", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.runInstancesTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *ComputeProvider) runInstancesTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "compute.ComputeProvider.RunInstances"); err != nil {
+		return nil, err
+	}
 	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	imageId := strParam(nr.Params, "ImageId")
 	instanceType := strParam(nr.Params, "InstanceType")
@@ -516,7 +553,9 @@ func (p *ComputeProvider) RunInstances(ctx context.Context, nr *model.Normalized
 	tags := extractTagSpecTags(nr.Params, "instance")
 
 	instances := make([]map[string]any, 0, maxCount)
+	created := make([]ec2Instance, 0, maxCount)
 	reservationId := newID("r")
+	virtual := p.virtualModeActive()
 	for i := 0; i < maxCount; i++ {
 		inst := ec2Instance{
 			InstanceId:             newID("i"),
@@ -535,23 +574,24 @@ func (p *ComputeProvider) RunInstances(ctx context.Context, nr *model.Normalized
 			Tags:                   tags,
 		}
 		inst.PrivateDnsName = fmt.Sprintf("ip-%s.ec2.internal", strings.ReplaceAll(inst.PrivateIpAddress, ".", "-"))
-		if err := p.saveInstance(ctx, nr.AccountID, nr.Region, inst); err != nil {
+		if virtual {
+			inst.TransitionDue = clock.Now().UTC().Add(instanceTransitionDelay)
+		}
+		instances = append(instances, instanceToWire(inst))
+		created = append(created, inst)
+	}
+	if virtual {
+		if err := p.createInstancesVirtual(ctx, nr.AccountID, nr.Region, created); err != nil {
 			return nil, err
 		}
-		// Transition pending → running after 2s; skip if instance was deleted (reset).
-		instCopy := inst
-		account, region := nr.AccountID, nr.Region
-		// Real wall time: simulates EC2 state-transition latency with a real 2s delay.
-		// Must use actual wall time — a simulated clock cannot fire a real timer.
-		time.AfterFunc(2*time.Second, func() {
-			loaded, err := p.loadInstance(context.Background(), account, region, instCopy.InstanceId)
-			if err != nil || loaded.State != "pending" {
-				return
+	} else {
+		for _, inst := range created {
+			if err := p.saveInstance(ctx, nr.AccountID, nr.Region, inst); err != nil {
+				return nil, err
 			}
-			loaded.State = "running"
-			p.saveInstance(context.Background(), account, region, loaded)
-		})
-		instances = append(instances, instanceToWire(inst))
+			// Default wall mode: simulate the pending → running transition after 2s.
+			p.scheduleWallInstanceTransition(nr.AccountID, nr.Region, inst.InstanceId, "pending", "running")
+		}
 	}
 	return provider.OK(map[string]any{
 		"ReservationId": reservationId,
@@ -824,9 +864,40 @@ func (p *ComputeProvider) DescribeInstances(ctx context.Context, nr *model.Norma
 }
 
 func (p *ComputeProvider) TerminateInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "compute.ComputeProvider.TerminateInstances", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.terminateInstancesTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *ComputeProvider) terminateInstancesTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "compute.ComputeProvider.TerminateInstances"); err != nil {
+		return nil, err
+	}
 	ids := extractIndexedParam(nr.Params, "InstanceId")
-	result := []map[string]any{}
 	account, region := nr.AccountID, nr.Region
+	if p.virtualModeActive() {
+		plans, err := p.buildInstanceTransitionPlans(ctx, account, region, ids, "shutting-down", "terminated")
+		if err != nil {
+			return nil, err
+		}
+		if err := p.applyInstancePlansVirtual(ctx, plans); err != nil {
+			return nil, err
+		}
+		result := make([]map[string]any, 0, len(plans))
+		for _, pl := range plans {
+			result = append(result, map[string]any{
+				"InstanceId":    pl.original.InstanceId,
+				"CurrentState":  map[string]any{"Code": stateCode("shutting-down"), "Name": "shutting-down"},
+				"PreviousState": map[string]any{"Code": stateCode(pl.original.State), "Name": pl.original.State},
+			})
+		}
+		return provider.OK(map[string]any{"TerminatingInstances": result}), nil
+	}
+	result := []map[string]any{}
 	for _, id := range ids {
 		inst, err := p.loadInstance(ctx, account, region, id)
 		if err != nil {
@@ -834,19 +905,13 @@ func (p *ComputeProvider) TerminateInstances(ctx context.Context, nr *model.Norm
 		}
 		prev := inst.State
 		inst.State = "shutting-down"
-		p.saveInstance(ctx, account, region, inst)
-		// Transition shutting-down → terminated after 2s; skip if instance was deleted (reset).
-		instCopy := inst
-		// Real wall time: simulates EC2 state-transition latency with a real 2s delay.
-		// Must use actual wall time — a simulated clock cannot fire a real timer.
-		time.AfterFunc(2*time.Second, func() {
-			loaded, err := p.loadInstance(context.Background(), account, region, instCopy.InstanceId)
-			if err != nil || loaded.State != "shutting-down" {
-				return
-			}
-			loaded.State = "terminated"
-			p.saveInstance(context.Background(), account, region, loaded)
-		})
+		if err := p.mutate(ctx, "compute.ComputeProvider.TerminateInstances", func() error {
+			return p.saveInstance(ctx, account, region, inst)
+		}); err != nil {
+			return nil, err
+		}
+		// Default wall mode: simulate the shutting-down → terminated transition after 2s.
+		p.scheduleWallInstanceTransition(account, region, id, "shutting-down", "terminated")
 		result = append(result, map[string]any{
 			"InstanceId":    id,
 			"CurrentState":  map[string]any{"Code": stateCode("shutting-down"), "Name": "shutting-down"},
@@ -877,9 +942,40 @@ func (p *ComputeProvider) StartInstances(ctx context.Context, nr *model.Normaliz
 }
 
 func (p *ComputeProvider) StopInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "compute.ComputeProvider.StopInstances", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.stopInstancesTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *ComputeProvider) stopInstancesTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "compute.ComputeProvider.StopInstances"); err != nil {
+		return nil, err
+	}
 	ids := extractIndexedParam(nr.Params, "InstanceId")
-	result := []map[string]any{}
 	account, region := nr.AccountID, nr.Region
+	if p.virtualModeActive() {
+		plans, err := p.buildInstanceTransitionPlans(ctx, account, region, ids, "stopping", "stopped")
+		if err != nil {
+			return nil, err
+		}
+		if err := p.applyInstancePlansVirtual(ctx, plans); err != nil {
+			return nil, err
+		}
+		result := make([]map[string]any, 0, len(plans))
+		for _, pl := range plans {
+			result = append(result, map[string]any{
+				"InstanceId":    pl.original.InstanceId,
+				"CurrentState":  map[string]any{"Code": stateCode("stopping"), "Name": "stopping"},
+				"PreviousState": map[string]any{"Code": stateCode(pl.original.State), "Name": pl.original.State},
+			})
+		}
+		return provider.OK(map[string]any{"StoppingInstances": result}), nil
+	}
+	result := []map[string]any{}
 	for _, id := range ids {
 		inst, err := p.loadInstance(ctx, account, region, id)
 		if err != nil {
@@ -887,15 +983,13 @@ func (p *ComputeProvider) StopInstances(ctx context.Context, nr *model.Normalize
 		}
 		prev := inst.State
 		inst.State = "stopping"
-		p.saveInstance(ctx, account, region, inst)
-		// Transition stopping → stopped after 2s.
-		instCopy := inst
-		// Real wall time: simulates EC2 state-transition latency with a real 2s delay.
-		// Must use actual wall time — a simulated clock cannot fire a real timer.
-		time.AfterFunc(2*time.Second, func() {
-			instCopy.State = "stopped"
-			p.saveInstance(context.Background(), account, region, instCopy)
-		})
+		if err := p.mutate(ctx, "compute.ComputeProvider.StopInstances", func() error {
+			return p.saveInstance(ctx, account, region, inst)
+		}); err != nil {
+			return nil, err
+		}
+		// Default wall mode: simulate the stopping → stopped transition after 2s.
+		p.scheduleWallInstanceTransition(account, region, id, "stopping", "stopped")
 		result = append(result, map[string]any{
 			"InstanceId":    id,
 			"CurrentState":  map[string]any{"Code": stateCode("stopping"), "Name": "stopping"},

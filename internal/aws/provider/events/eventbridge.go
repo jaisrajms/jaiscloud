@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -89,8 +90,23 @@ func (p *EventBridgeProvider) SetScheduler(s *scheduler.Scheduler) {
 // Name implements admin.Resetter.
 func (p *EventBridgeProvider) Name() string { return "eventbridge" }
 
-// Reset implements admin.Resetter — clears all in-memory state and the scheduler heap.
-func (p *EventBridgeProvider) Reset(ctx context.Context) {
+// ResetVirtualState clears EventBridge's derived in-memory state and resets
+// the rule scheduler's virtual timers. Scheduler cancellation failures are
+// returned (and leave scheduler local state intact) so callers never see a
+// false success.
+func (p *EventBridgeProvider) ResetVirtualState(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.scheduler != nil {
+		if err := p.scheduler.ResetVirtualState(ctx); err != nil {
+			return err
+		}
+	}
+
 	p.patternMu.Lock()
 	p.patternCache = make(map[string]*pattern.Pattern)
 	p.patternMu.Unlock()
@@ -98,9 +114,15 @@ func (p *EventBridgeProvider) Reset(ctx context.Context) {
 	p.archiveMu.Lock()
 	p.archiveEvents = make(map[string][]map[string]any)
 	p.archiveMu.Unlock()
+	return nil
+}
 
-	if p.scheduler != nil {
-		p.scheduler.Reset()
+// Reset implements admin.Resetter — clears all in-memory state and the scheduler heap.
+// It routes through ResetVirtualState for virtual-timer-safe reset; legacy
+// callers keep the void signature and errors are logged.
+func (p *EventBridgeProvider) Reset(ctx context.Context) {
+	if err := p.ResetVirtualState(ctx); err != nil {
+		slog.Warn("eventbridge: reset failed", "err", err)
 	}
 }
 

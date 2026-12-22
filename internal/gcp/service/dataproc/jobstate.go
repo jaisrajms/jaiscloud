@@ -125,8 +125,9 @@ func (s *Service) advanceJob(ctx context.Context, project, region, jobID string)
 	if err != nil {
 		return j, err
 	}
+	var emitErr error
 	if transitioned {
-		s.emitJobStateChange(ctx, project, region, j, prev)
+		emitErr = s.emitJobStateChange(ctx, project, region, j, prev)
 	}
 	if transitioned && jobTerminal(j.Status.State) {
 		// Mock mode has no executor goroutine to capture driver logs, so write a
@@ -135,7 +136,7 @@ func (s *Service) advanceJob(ctx context.Context, project, region, jobID string)
 		s.materializeDriverOutput(ctx, j, nil)
 		s.completeSubmitOperation(ctx, project, region, j)
 	}
-	return j, nil
+	return j, emitErr
 }
 
 // setJobState moves a job from one of the from states to to, atomically. It is
@@ -161,7 +162,9 @@ func (s *Service) setJobState(ctx context.Context, project, region, jobID string
 		return dpstore.Job{}, false
 	}
 	if applied {
-		s.emitJobStateChange(ctx, project, region, j, prev)
+		if err := s.emitJobStateChange(ctx, project, region, j, prev); err != nil {
+			slog.Warn("dataproc: setJobState event emission failed", "job", jobID, "state", to, "err", err)
+		}
 	}
 	return j, applied
 }

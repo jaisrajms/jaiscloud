@@ -1101,6 +1101,10 @@ func (p *SNSProvider) deliverToLambda(ctx context.Context, subArn, tArn, message
 }
 
 func (p *SNSProvider) deliverToHTTP(tArn, messageID, message, subject, endpoint string, msgAttrs map[string]any) error {
+	return p.deliverToHTTPContext(context.Background(), tArn, messageID, message, subject, endpoint, msgAttrs)
+}
+
+func (p *SNSProvider) deliverToHTTPContext(ctx context.Context, tArn, messageID, message, subject, endpoint string, msgAttrs map[string]any) error {
 	envelope := map[string]any{
 		"Type":             "Notification",
 		"MessageId":        messageID,
@@ -1116,7 +1120,7 @@ func (p *SNSProvider) deliverToHTTP(tArn, messageID, message, subject, endpoint 
 		envelope["MessageAttributes"] = msgAttrs
 	}
 	body, _ := json.Marshal(envelope)
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

@@ -20,6 +20,7 @@ import (
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/resourcemgr"
+	"jaiscloud/internal/virtualtime"
 )
 
 const (
@@ -48,12 +49,30 @@ type KeyProvider struct {
 	managedMu      sync.Mutex
 	managedScopes  map[string]bool
 	managedAliases map[string]bool
+
+	// Virtual-time state. Nil/zero in default mode.
+	vtMu       sync.Mutex
+	vt         *virtualtime.Client
+	guard      *virtualtime.EffectBoundary
+	timers     map[string]keyTimerState
+	keyTimers  map[string]string
+	handled    map[string]virtualtime.WakeResult
+	handledSeq []string
+	timerGen   uint64
+	wakeMu     sync.Mutex
 }
 
 // New constructs a KeyProvider.
 // serverDEK is the 32-byte DEK from the bootstrap process.
 func New(store KeyStore, rm *resourcemgr.Manager, serverDEK []byte) *KeyProvider {
-	return &KeyProvider{store: store, rm: rm, serverDEK: serverDEK}
+	return &KeyProvider{
+		store:     store,
+		rm:        rm,
+		serverDEK: serverDEK,
+		timers:    make(map[string]keyTimerState),
+		keyTimers: make(map[string]string),
+		handled:   make(map[string]virtualtime.WakeResult),
+	}
 }
 
 // SetKEK records the configured KEK (32-byte hex string, empty when dev
@@ -167,6 +186,9 @@ func (p *KeyProvider) Routes() map[string]provider.HandlerFunc {
 // ─── Key lifecycle ────────────────────────────────────────────────────────────
 
 func (p *KeyProvider) CreateKey(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.CreateKey"); err != nil {
+		return nil, err
+	}
 	keyID := newID()
 	keyUsage, _ := nr.Params["KeyUsage"].(string)
 	if keyUsage == "" {
@@ -248,7 +270,7 @@ func (p *KeyProvider) DescribeKey(ctx context.Context, nr *model.NormalizedReque
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -267,11 +289,14 @@ func (p *KeyProvider) DisableKey(ctx context.Context, nr *model.NormalizedReques
 }
 
 func (p *KeyProvider) setEnabled(ctx context.Context, nr *model.NormalizedRequest, enabled bool) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.setEnabled"); err != nil {
+		return nil, err
+	}
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -290,6 +315,16 @@ func (p *KeyProvider) setEnabled(ctx context.Context, nr *model.NormalizedReques
 }
 
 func (p *KeyProvider) ScheduleKeyDeletion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "key.KeyProvider.ScheduleKeyDeletion", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.scheduleKeyDeletionTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *KeyProvider) scheduleKeyDeletionTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -308,7 +343,7 @@ func (p *KeyProvider) ScheduleKeyDeletion(ctx context.Context, nr *model.Normali
 			fmt.Sprintf("PendingWindowInDays should be between 7 and 30, but it is %d", pendingDays), 400)
 	}
 
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -319,13 +354,64 @@ func (p *KeyProvider) ScheduleKeyDeletion(ctx context.Context, nr *model.Normali
 		return nil, managedKeyDenied(e, "kms:ScheduleKeyDeletion")
 	}
 
-	deletionDate := nr.Clock.Now().Add(time.Duration(pendingDays) * 24 * time.Hour)
-	e.Enabled = false
-	e.PendingDeletion = true
-	e.DeletionDate = deletionDate
-	if err := p.store.UpdateKey(ctx, e); err != nil {
-		return nil, fmt.Errorf("kms: schedule deletion: %w", err)
+	if err := p.ensureGuard(ctx, "key.KeyProvider.ScheduleKeyDeletion"); err != nil {
+		return nil, err
 	}
+	now := requestNow(nr)
+	deletionDate := now.Add(time.Duration(pendingDays) * 24 * time.Hour)
+	updated := e
+	updated.Enabled = false
+	updated.PendingDeletion = true
+	updated.DeletionDate = deletionDate
+	if vt := p.virtualClient(); vt != nil {
+		oldRot, hasRot := p.keyTimerSnapshotLocal(keyID, kmsTimerKindRot)
+		oldDel, hasDel := p.keyTimerSnapshotLocal(keyID, kmsTimerKindDel)
+		due := deletionDate.UTC()
+		timerID := keyOccurrenceTimerID(kmsTimerKindDel, keyID, due)
+		newSt := keyTimerState{timerID: timerID, due: due, keyID: keyID, kind: kmsTimerKindDel, accountID: e.AccountID, region: e.Region}
+		registered, err := p.registerKeyTimerRPC(ctx, vt, newSt)
+		if err != nil {
+			return nil, fmt.Errorf("kms: register deletion timer: %w", err)
+		}
+		if hasRot {
+			if err := cancelKeyTimer(ctx, vt, oldRot.timerID, 2); err != nil {
+				_ = cancelKeyTimer(ctx, vt, registered.timerID, 2)
+				return nil, fmt.Errorf("kms: cancel rotation timer: %w", err)
+			}
+		}
+		if err := p.mutate(ctx, "key.KeyProvider.ScheduleKeyDeletion", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			_ = cancelKeyTimer(ctx, vt, registered.timerID, 2)
+			if hasRot {
+				_ = p.restoreKeyTimer(ctx, vt, oldRot)
+			}
+			return nil, fmt.Errorf("kms: schedule deletion: %w", err)
+		}
+		replaceOld := ""
+		if hasDel {
+			replaceOld = oldDel.timerID
+		}
+		if err := p.recordKeyTimerLocal(ctx, registered, replaceOld); err != nil {
+			_ = cancelKeyTimer(ctx, vt, registered.timerID, 2)
+			if hasRot {
+				_ = p.restoreKeyTimer(ctx, vt, oldRot)
+			}
+			return nil, err
+		}
+		if hasRot {
+			if err := p.removeKeyTimerLocal(ctx, keyID, kmsTimerKindRot, oldRot.timerID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := p.mutate(ctx, "key.KeyProvider.ScheduleKeyDeletion", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			return nil, fmt.Errorf("kms: schedule deletion: %w", err)
+		}
+	}
+	e = updated
 	keyARN := nr.ResourceID(model.RTKMSKey, keyID)
 	return provider.OK(map[string]any{
 		"KeyId":               keyARN,
@@ -336,23 +422,95 @@ func (p *KeyProvider) ScheduleKeyDeletion(ctx context.Context, nr *model.Normali
 }
 
 func (p *KeyProvider) CancelKeyDeletion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "key.KeyProvider.CancelKeyDeletion", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.cancelKeyDeletionTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *KeyProvider) cancelKeyDeletionTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
 	if !e.PendingDeletion {
 		return nil, model.NewProviderError("KMSInvalidStateException", "key is not pending deletion: "+keyID, 400)
 	}
-	e.PendingDeletion = false
-	e.DeletionDate = time.Time{}
-	e.Enabled = false // AWS: CancelKeyDeletion transitions to Disabled, not Enabled
-	if err := p.store.UpdateKey(ctx, e); err != nil {
-		return nil, fmt.Errorf("kms: cancel key deletion: %w", err)
+	if err := p.ensureGuard(ctx, "key.KeyProvider.CancelKeyDeletion"); err != nil {
+		return nil, err
 	}
+	updated := e
+	updated.PendingDeletion = false
+	updated.DeletionDate = time.Time{}
+	updated.Enabled = false // AWS: CancelKeyDeletion transitions to Disabled, not Enabled
+	if vt := p.virtualClient(); vt != nil {
+		now := requestNow(nr)
+		oldDel, hasDel := p.keyTimerSnapshotLocal(keyID, kmsTimerKindDel)
+		var rotSt keyTimerState
+		hasNewRot := false
+		if e.RotationEnabled && !e.NextRotationDate.IsZero() {
+			due := e.NextRotationDate.UTC()
+			if due.Before(now) {
+				due = now
+			}
+			timerID := keyOccurrenceTimerID(kmsTimerKindRot, keyID, due)
+			rotSt = keyTimerState{timerID: timerID, due: due, keyID: keyID, kind: kmsTimerKindRot, accountID: e.AccountID, region: e.Region}
+			registered, err := p.registerKeyTimerRPC(ctx, vt, rotSt)
+			if err != nil {
+				return nil, fmt.Errorf("kms: register rotation timer: %w", err)
+			}
+			rotSt = registered
+			hasNewRot = true
+		}
+		if hasDel {
+			if err := cancelKeyTimer(ctx, vt, oldDel.timerID, 2); err != nil {
+				if hasNewRot {
+					_ = cancelKeyTimer(ctx, vt, rotSt.timerID, 2)
+				}
+				return nil, fmt.Errorf("kms: cancel deletion timer: %w", err)
+			}
+		}
+		if err := p.mutate(ctx, "key.KeyProvider.CancelKeyDeletion", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			if hasNewRot {
+				_ = cancelKeyTimer(ctx, vt, rotSt.timerID, 2)
+			}
+			if hasDel {
+				_ = p.restoreKeyTimer(ctx, vt, oldDel)
+			}
+			return nil, fmt.Errorf("kms: cancel key deletion: %w", err)
+		}
+		if hasDel {
+			if err := p.removeKeyTimerLocal(ctx, keyID, kmsTimerKindDel, oldDel.timerID); err != nil {
+				return nil, err
+			}
+		}
+		if hasNewRot {
+			oldRot, hasOldRot := p.keyTimerSnapshotLocal(keyID, kmsTimerKindRot)
+			oldID := ""
+			if hasOldRot {
+				oldID = oldRot.timerID
+			}
+			if err := p.recordKeyTimerLocal(ctx, rotSt, oldID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := p.mutate(ctx, "key.KeyProvider.CancelKeyDeletion", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			return nil, fmt.Errorf("kms: cancel key deletion: %w", err)
+		}
+	}
+	e = updated
 	keyARN := nr.ResourceID(model.RTKMSKey, keyID)
 	return provider.OK(map[string]any{"KeyId": keyARN}), nil
 }
@@ -360,6 +518,18 @@ func (p *KeyProvider) CancelKeyDeletion(ctx context.Context, nr *model.Normalize
 func (p *KeyProvider) ListKeys(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.ensureManagedKeysForRequest(ctx, nr.AccountID, nr.Region)
 	keys, err := p.store.ListKeys(ctx, nr.AccountID, nr.Region)
+	if err != nil {
+		return nil, fmt.Errorf("kms: list keys: %w", err)
+	}
+	now := requestNow(nr)
+	for _, k := range keys {
+		if k.PendingDeletion && !k.DeletionDate.IsZero() && !now.Before(k.DeletionDate) {
+			if _, ferr := p.finalizeKeyDeletion(ctx, k.KeyID, now); ferr != nil {
+				return nil, fmt.Errorf("kms: finalize scheduled deletion: %w", ferr)
+			}
+		}
+	}
+	keys, err = p.store.ListKeys(ctx, nr.AccountID, nr.Region)
 	if err != nil {
 		return nil, fmt.Errorf("kms: list keys: %w", err)
 	}
@@ -389,11 +559,14 @@ func (p *KeyProvider) ListKeys(ctx context.Context, nr *model.NormalizedRequest)
 // ─── Tags ─────────────────────────────────────────────────────────────────────
 
 func (p *KeyProvider) TagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.TagResource"); err != nil {
+		return nil, err
+	}
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -414,11 +587,14 @@ func (p *KeyProvider) TagResource(ctx context.Context, nr *model.NormalizedReque
 }
 
 func (p *KeyProvider) UntagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.UntagResource"); err != nil {
+		return nil, err
+	}
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -441,7 +617,7 @@ func (p *KeyProvider) ListResourceTags(ctx context.Context, nr *model.Normalized
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -473,6 +649,9 @@ func (p *KeyProvider) ListResourceTags(ctx context.Context, nr *model.Normalized
 // ─── Aliases ──────────────────────────────────────────────────────────────────
 
 func (p *KeyProvider) CreateAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.CreateAlias"); err != nil {
+		return nil, err
+	}
 	aliasName, _ := nr.Params["AliasName"].(string)
 	targetKeyID, _ := nr.Params["TargetKeyId"].(string)
 	if aliasName == "" || targetKeyID == "" {
@@ -511,6 +690,9 @@ func requireAliasName(aliasName string) error {
 }
 
 func (p *KeyProvider) DeleteAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.DeleteAlias"); err != nil {
+		return nil, err
+	}
 	aliasName, _ := nr.Params["AliasName"].(string)
 	if err := requireAliasName(aliasName); err != nil {
 		return nil, err
@@ -528,6 +710,9 @@ func (p *KeyProvider) DeleteAlias(ctx context.Context, nr *model.NormalizedReque
 }
 
 func (p *KeyProvider) UpdateAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.UpdateAlias"); err != nil {
+		return nil, err
+	}
 	aliasName, _ := nr.Params["AliasName"].(string)
 	newTarget, _ := nr.Params["TargetKeyId"].(string)
 	if err := requireAliasName(aliasName); err != nil {
@@ -600,7 +785,7 @@ func (p *KeyProvider) GetParametersForImport(ctx context.Context, nr *model.Norm
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -608,6 +793,13 @@ func (p *KeyProvider) GetParametersForImport(ctx context.Context, nr *model.Norm
 		return nil, model.NewProviderError("UnsupportedOperationException",
 			"GetParametersForImport is only supported for keys with Origin=EXTERNAL", 400)
 	}
+	// Import parameter expiry classification (RL-06): this emulator does not
+	// persist issued import parameters/tokens because ImportKeyMaterial and
+	// DeleteImportedKeyMaterial always return UnsupportedOperationException.
+	// ParametersValidTo is therefore pure stateless metadata derived from the
+	// current business/slot clock; there is no persisted token state to expire
+	// in a background timer or lazy finalizer.
+	//
 	// Return dummy wrapping key and import token (base64-encoded random bytes).
 	dummyKey := make([]byte, 256)
 	io.ReadFull(rand.Reader, dummyKey)
@@ -617,7 +809,7 @@ func (p *KeyProvider) GetParametersForImport(ctx context.Context, nr *model.Norm
 		"KeyId":             keyID,
 		"PublicKey":         base64.StdEncoding.EncodeToString(dummyKey),
 		"ImportToken":       base64.StdEncoding.EncodeToString(token),
-		"ParametersValidTo": clock.Now().Add(24 * time.Hour).Unix(),
+		"ParametersValidTo": requestNow(nr).Add(24 * time.Hour).Unix(),
 		"KeySpec":           "RSA_2048",
 		"WrappingAlgorithm": "RSAES_OAEP_SHA_256",
 	}), nil
@@ -646,11 +838,14 @@ var validGrantOperations = map[string]bool{
 // ─── Grants ───────────────────────────────────────────────────────────────────
 
 func (p *KeyProvider) CreateGrant(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.CreateGrant"); err != nil {
+		return nil, err
+	}
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	keyEntry, err := p.store.GetKey(ctx, keyID)
+	keyEntry, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -713,6 +908,9 @@ func (p *KeyProvider) CreateGrant(ctx context.Context, nr *model.NormalizedReque
 }
 
 func (p *KeyProvider) RevokeGrant(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.RevokeGrant"); err != nil {
+		return nil, err
+	}
 	grantID, _ := nr.Params["GrantId"].(string)
 	if err := p.store.RevokeGrant(ctx, grantID); err != nil {
 		if errors.Is(err, ErrGrantNotFound) {
@@ -724,6 +922,9 @@ func (p *KeyProvider) RevokeGrant(ctx context.Context, nr *model.NormalizedReque
 }
 
 func (p *KeyProvider) RetireGrant(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.RetireGrant"); err != nil {
+		return nil, err
+	}
 	grantToken, _ := nr.Params["GrantToken"].(string)
 	grantID, _ := nr.Params["GrantId"].(string)
 
@@ -817,7 +1018,7 @@ func (p *KeyProvider) Encrypt(ctx context.Context, nr *model.NormalizedRequest) 
 	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, "kms:Encrypt"); err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -928,7 +1129,7 @@ func (p *KeyProvider) Decrypt(ctx context.Context, nr *model.NormalizedRequest) 
 				"The key ID in the request does not identify a CMK that can perform this operation.", 400)
 		}
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1000,7 +1201,7 @@ func (p *KeyProvider) generateDataKeyAction(ctx context.Context, nr *model.Norma
 	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, action); err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1067,7 +1268,7 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 	if err := p.checkKeyPolicy(ctx, nr, srcKeyID, nr.AccountID, nr.Region, "kms:ReEncryptFrom"); err != nil {
 		return nil, err
 	}
-	srcKey, err := p.store.GetKey(ctx, srcKeyID)
+	srcKey, err := p.loadKey(ctx, srcKeyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1099,7 +1300,7 @@ func (p *KeyProvider) ReEncrypt(ctx context.Context, nr *model.NormalizedRequest
 	if err := p.checkKeyPolicy(ctx, nr, dstKeyID, nr.AccountID, nr.Region, "kms:ReEncryptTo"); err != nil {
 		return nil, err
 	}
-	dstKey, err := p.store.GetKey(ctx, dstKeyID)
+	dstKey, err := p.loadKey(ctx, dstKeyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1156,14 +1357,14 @@ func (p *KeyProvider) checkKeyPolicy(ctx context.Context, nr *model.NormalizedRe
 	if nr != nil && (nr.GetMeta("iam_enforcement_authorized") == "true" || nr.GetMeta("iam_root_bypass") == "true") {
 		return nil
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil // key not found is handled by the caller
 	}
 	partition := "aws"
 	if nr != nil {
-		if p := strings.TrimSpace(nr.GetMeta("aws_partition")); p != "" {
-			partition = p
+		if part := strings.TrimSpace(nr.GetMeta("aws_partition")); part != "" {
+			partition = part
 		}
 	}
 	if accountID == "" {
@@ -1190,7 +1391,7 @@ func (p *KeyProvider) GetKeyPolicy(ctx context.Context, nr *model.NormalizedRequ
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1201,8 +1402,8 @@ func (p *KeyProvider) GetKeyPolicy(ctx context.Context, nr *model.NormalizedRequ
 			acct = nr.AccountID
 		}
 		partition := "aws"
-		if p := strings.TrimSpace(nr.GetMeta("aws_partition")); p != "" {
-			partition = p
+		if part := strings.TrimSpace(nr.GetMeta("aws_partition")); part != "" {
+			partition = part
 		}
 		policy = defaultKeyPolicyFor(acct, partition)
 	}
@@ -1210,11 +1411,14 @@ func (p *KeyProvider) GetKeyPolicy(ctx context.Context, nr *model.NormalizedRequ
 }
 
 func (p *KeyProvider) PutKeyPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.PutKeyPolicy"); err != nil {
+		return nil, err
+	}
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1236,7 +1440,7 @@ func (p *KeyProvider) GetKeyRotationStatus(ctx context.Context, nr *model.Normal
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1247,53 +1451,170 @@ func (p *KeyProvider) GetKeyRotationStatus(ctx context.Context, nr *model.Normal
 }
 
 func (p *KeyProvider) EnableKeyRotation(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "key.KeyProvider.EnableKeyRotation", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.enableKeyRotationTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *KeyProvider) enableKeyRotationTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
 	if keyManagerOf(e) == keyManagerAWS {
 		return nil, managedKeyDenied(e, "kms:EnableKeyRotation")
 	}
-	e.RotationEnabled = true
+	if err := p.ensureGuard(ctx, "key.KeyProvider.EnableKeyRotation"); err != nil {
+		return nil, err
+	}
+	now := requestNow(nr)
+	updated := e
+	updated.RotationEnabled = true
 	if days, ok := nr.Params["RotationPeriodInDays"]; ok {
 		if d, ok := days.(float64); ok && d > 0 {
-			e.RotationPeriodInDays = int(d)
+			updated.RotationPeriodInDays = int(d)
 		}
 	}
-	if e.RotationPeriodInDays == 0 {
-		e.RotationPeriodInDays = 365
+	if updated.RotationPeriodInDays == 0 {
+		updated.RotationPeriodInDays = 365
 	}
-	return provider.OK(map[string]any{}), p.store.UpdateKey(ctx, e)
+	updated.NextRotationDate = now.Add(time.Duration(updated.RotationPeriodInDays) * 24 * time.Hour)
+	if vt := p.virtualClient(); vt != nil {
+		oldRot, hasOld := p.keyTimerSnapshotLocal(keyID, kmsTimerKindRot)
+		due := updated.NextRotationDate.UTC()
+		timerID := keyOccurrenceTimerID(kmsTimerKindRot, keyID, due)
+		newSt := keyTimerState{timerID: timerID, due: due, keyID: keyID, kind: kmsTimerKindRot, accountID: e.AccountID, region: e.Region}
+		registered := newSt
+		reuse := hasOld && oldRot.timerID == newSt.timerID && oldRot.due.Equal(newSt.due)
+		if reuse {
+			registered = oldRot
+		} else {
+			var err error
+			registered, err = p.registerKeyTimerRPC(ctx, vt, newSt)
+			if err != nil {
+				return nil, fmt.Errorf("kms: register rotation timer: %w", err)
+			}
+			if hasOld {
+				if err := cancelKeyTimer(ctx, vt, oldRot.timerID, 2); err != nil {
+					_ = cancelKeyTimer(ctx, vt, registered.timerID, 2)
+					return nil, fmt.Errorf("kms: cancel old rotation timer: %w", err)
+				}
+			}
+		}
+		if err := p.mutate(ctx, "key.KeyProvider.EnableKeyRotation", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			if !reuse {
+				_ = cancelKeyTimer(ctx, vt, registered.timerID, 2)
+				if hasOld {
+					_ = p.restoreKeyTimer(ctx, vt, oldRot)
+				}
+			}
+			return nil, err
+		}
+		if !reuse {
+			oldID := ""
+			if hasOld {
+				oldID = oldRot.timerID
+			}
+			if err := p.recordKeyTimerLocal(ctx, registered, oldID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := p.mutate(ctx, "key.KeyProvider.EnableKeyRotation", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return provider.OK(map[string]any{}), nil
 }
 
 func (p *KeyProvider) DisableKeyRotation(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "key.KeyProvider.DisableKeyRotation", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.disableKeyRotationTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *KeyProvider) disableKeyRotationTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
 	if keyManagerOf(e) == keyManagerAWS {
 		return nil, managedKeyDenied(e, "kms:DisableKeyRotation")
 	}
-	e.RotationEnabled = false
-	return provider.OK(map[string]any{}), p.store.UpdateKey(ctx, e)
+	if err := p.ensureGuard(ctx, "key.KeyProvider.DisableKeyRotation"); err != nil {
+		return nil, err
+	}
+	updated := e
+	updated.RotationEnabled = false
+	updated.NextRotationDate = time.Time{}
+	if vt := p.virtualClient(); vt != nil {
+		oldRot, hasOld := p.keyTimerSnapshotLocal(keyID, kmsTimerKindRot)
+		if hasOld {
+			if err := cancelKeyTimer(ctx, vt, oldRot.timerID, 2); err != nil {
+				return nil, fmt.Errorf("kms: cancel rotation timer: %w", err)
+			}
+		}
+		if err := p.mutate(ctx, "key.KeyProvider.DisableKeyRotation", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			if hasOld {
+				_ = p.restoreKeyTimer(ctx, vt, oldRot)
+			}
+			return nil, err
+		}
+		if hasOld {
+			if err := p.removeKeyTimerLocal(ctx, keyID, kmsTimerKindRot, oldRot.timerID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := p.mutate(ctx, "key.KeyProvider.DisableKeyRotation", func() error {
+			return p.store.UpdateKey(ctx, updated)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return provider.OK(map[string]any{}), nil
 }
 
 // RotateKeyOnDemand rotates a SYMMETRIC_DEFAULT key by generating new material,
 // saving the old material in PreviousKeyMaterials for decryption of old ciphertexts.
 func (p *KeyProvider) RotateKeyOnDemand(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "key.KeyProvider.RotateKeyOnDemand", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.rotateKeyOnDemandTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *KeyProvider) rotateKeyOnDemandTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1319,10 +1640,20 @@ func (p *KeyProvider) RotateKeyOnDemand(ctx context.Context, nr *model.Normalize
 	if err != nil {
 		return nil, fmt.Errorf("kms: encrypt new material: %w", err)
 	}
-	e.PreviousKeyMaterials = append(e.PreviousKeyMaterials, e.KeyMaterial)
-	e.KeyMaterial = encNew
+	if err := p.ensureGuard(ctx, "key.KeyProvider.RotateKeyOnDemand"); err != nil {
+		return nil, err
+	}
+	updated := e
+	updated.PreviousKeyMaterials = append(updated.PreviousKeyMaterials, updated.KeyMaterial)
+	updated.KeyMaterial = encNew
+	updated.LastRotatedDate = requestNow(nr)
 	keyARN := nr.ResourceID(model.RTKMSKey, keyID)
-	return provider.OK(map[string]any{"KeyId": keyARN}), p.store.UpdateKey(ctx, e)
+	if err := p.mutate(ctx, "key.KeyProvider.RotateKeyOnDemand", func() error {
+		return p.store.UpdateKey(ctx, updated)
+	}); err != nil {
+		return nil, err
+	}
+	return provider.OK(map[string]any{"KeyId": keyARN}), nil
 }
 
 // ─── Asymmetric operations ────────────────────────────────────────────────────
@@ -1335,7 +1666,7 @@ func (p *KeyProvider) Sign(ctx context.Context, nr *model.NormalizedRequest) (*m
 	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, "kms:Sign"); err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1384,7 +1715,7 @@ func (p *KeyProvider) Verify(ctx context.Context, nr *model.NormalizedRequest) (
 	if err := p.checkKeyPolicy(ctx, nr, keyID, nr.AccountID, nr.Region, "kms:Verify"); err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1432,7 +1763,7 @@ func (p *KeyProvider) GetPublicKey(ctx context.Context, nr *model.NormalizedRequ
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1463,7 +1794,7 @@ func (p *KeyProvider) GenerateDataKeyPair(ctx context.Context, nr *model.Normali
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1531,7 +1862,7 @@ func (p *KeyProvider) GenerateMac(ctx context.Context, nr *model.NormalizedReque
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1587,7 +1918,7 @@ func (p *KeyProvider) VerifyMac(ctx context.Context, nr *model.NormalizedRequest
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1687,7 +2018,7 @@ func (p *KeyProvider) Encrypt2(ctx context.Context, keyID string, pt []byte, enc
 			resolvedID = id
 		}
 	}
-	e, err := p.store.GetKey(ctx, resolvedID)
+	e, err := p.loadKey(ctx, resolvedID, clock.Now())
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -1712,7 +2043,7 @@ func (p *KeyProvider) Decrypt2(ctx context.Context, _ string, ctBlob []byte, enc
 	if err != nil {
 		return nil, fmt.Errorf("kms: invalid ciphertext blob")
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, clock.Now())
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -2071,7 +2402,7 @@ func (p *KeyProvider) DeriveSharedSecret(ctx context.Context, nr *model.Normaliz
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}
@@ -2135,11 +2466,14 @@ func kmsMarkerIndex[T any](items []T, marker string, keyFn func(int) string) int
 }
 
 func (p *KeyProvider) UpdateKeyDescription(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "key.KeyProvider.UpdateKeyDescription"); err != nil {
+		return nil, err
+	}
 	keyID, err := p.resolveKeyID(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-	e, err := p.store.GetKey(ctx, keyID)
+	e, err := p.loadKey(ctx, keyID, requestNow(nr))
 	if err != nil {
 		return nil, p.keyErr(err)
 	}

@@ -19,6 +19,12 @@ import (
 // paired topic/subscription are discoverable in topics.list /
 // subscriptions.list. An existing topic is left untouched.
 func (p *Provider) EnsureEventarcTopic(ctx context.Context, project, location, triggerID string) (string, error) {
+	return providerIdleCall(ctx, p, "pubsub.Provider.EnsureEventarcTopic", func(txCtx context.Context) (string, error) {
+		return p.ensureEventarcTopic(txCtx, project, location, triggerID)
+	})
+}
+
+func (p *Provider) ensureEventarcTopic(ctx context.Context, project, location, triggerID string) (string, error) {
 	id := eventing.EventarcTopicID(location, triggerID)
 	meta := map[string]any{
 		"name":   resource.ResourceID(project)("pubsub-topic", id),
@@ -52,6 +58,12 @@ func (p *Provider) DeleteEventarcTopic(ctx context.Context, project, topic strin
 // is left untouched so a user-configured deadLetterPolicy survives
 // re-provisioning (a function PATCH re-ensures the trigger).
 func (p *Provider) EnsureEventarcSubscription(ctx context.Context, project, location, triggerID, topic string) (string, error) {
+	return providerIdleCall(ctx, p, "pubsub.Provider.EnsureEventarcSubscription", func(txCtx context.Context) (string, error) {
+		return p.ensureEventarcSubscription(txCtx, project, location, triggerID, topic)
+	})
+}
+
+func (p *Provider) ensureEventarcSubscription(ctx context.Context, project, location, triggerID, topic string) (string, error) {
 	id := eventing.EventarcSubscriptionID(location, triggerID)
 	topicID := lastSegment(topic)
 	if !p.topicExists(ctx, project, topicID) {
@@ -64,8 +76,13 @@ func (p *Provider) EnsureEventarcSubscription(ctx context.Context, project, loca
 		if json.Unmarshal(e.Data, &meta) == nil && meta != nil {
 			if cur, _ := meta["topic"].(string); lastSegment(cur) != topicID {
 				meta["topic"] = resource.ResourceID(project)("pubsub-topic", topicID)
+				p.core.PrepareSubscriptionUpdate(e, meta, false)
 				data, _ := json.Marshal(meta)
 				if err := p.resources.Update(ctx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: data}); err != nil {
+					return "", err
+				}
+				if err := p.core.SyncSubscriptionTimer(ctx, project, id); err != nil {
+					_ = p.resources.Update(ctx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: e.Data})
 					return "", err
 				}
 			}
@@ -83,11 +100,16 @@ func (p *Provider) EnsureEventarcSubscription(ctx context.Context, project, loca
 		"expirationPolicy":         map[string]any{"ttl": "2678400s"},
 		"labels":                   map[string]string{"goog-eventarc-trigger": triggerID},
 	}
+	p.core.PrepareSubscriptionCreate(meta)
 	data, _ := json.Marshal(meta)
 	if err := p.resources.Create(ctx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: data}); err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
 			return id, nil
 		}
+		return "", err
+	}
+	if err := p.core.SyncSubscriptionTimer(ctx, project, id); err != nil {
+		_ = p.resources.Delete(ctx, project, store.GlobalRegion, rtSubscription, id)
 		return "", err
 	}
 	return id, nil
@@ -96,17 +118,42 @@ func (p *Provider) EnsureEventarcSubscription(ctx context.Context, project, loca
 // DeleteEventarcSubscription removes a trigger's transport subscription and its
 // queued messages, tolerating absence.
 func (p *Provider) DeleteEventarcSubscription(ctx context.Context, project, subscription string) error {
+	return p.idleOrTracked(ctx, "pubsub.Provider.DeleteEventarcSubscription", func(txCtx context.Context) error {
+		return p.deleteEventarcSubscription(txCtx, project, subscription)
+	})
+}
+
+func (p *Provider) deleteEventarcSubscription(ctx context.Context, project, subscription string) error {
 	id := lastSegment(subscription)
-	if err := p.resources.Delete(ctx, project, store.GlobalRegion, rtSubscription, id); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+	if p.core.IsVirtualMode() {
+		if cerr := p.core.CancelSubscriptionTimer(ctx, project, id); cerr != nil {
+			return cerr
+		}
+	}
+	restoreTimer := func() error {
+		if !p.core.IsVirtualMode() {
 			return nil
 		}
-		return err
+		return p.core.SyncSubscriptionTimer(ctx, project, id)
 	}
-	if msgs, err := p.messages.List(ctx, id); err == nil {
-		for _, m := range msgs {
-			_ = p.messages.Delete(ctx, id, m.MessageID)
+	msgs, lerr := p.messages.List(ctx, id)
+	if lerr != nil {
+		return joinDeleteErrors(lerr, restoreTimer())
+	}
+	for _, m := range msgs {
+		if derr := p.messages.Delete(ctx, id, m.MessageID); derr != nil {
+			return joinDeleteErrors(derr, restoreTimer())
 		}
+	}
+	if err := p.resources.Delete(ctx, project, store.GlobalRegion, rtSubscriptionPolicy, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return joinDeleteErrors(err, restoreTimer())
+	}
+	if err := p.resources.Delete(ctx, project, store.GlobalRegion, rtSubscription, id); err != nil {
+		restoreErr := restoreTimer()
+		if errors.Is(err, store.ErrNotFound) {
+			return restoreErr
+		}
+		return joinDeleteErrors(err, restoreErr)
 	}
 	return nil
 }

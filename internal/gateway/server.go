@@ -133,9 +133,19 @@ func (s *Server) buildRouter() {
 	if s.cfg.Metrics {
 		r.Use(middleware.Metrics)
 	}
+	virtualEnabled := s.adminHandler != nil && s.adminHandler.VirtualEnabled()
+	if virtualEnabled {
+		r.Use(s.virtualBusinessGuard)
+	}
 
 	r.Route("/_jaiscloud", func(r chi.Router) {
+		if virtualEnabled {
+			r.Use(s.virtualAdminGuard)
+		}
 		r.Get("/health", s.adminHandler.Health)
+		if virtualEnabled {
+			r.Get("/ready", s.adminHandler.Ready)
+		}
 		r.Get("/doctor", s.adminHandler.Doctor)
 		// GCP project discovery (configured ∪ registered ∪ observed). Registered
 		// by the GCP binary; 501 on a binary that does not wire it.
@@ -198,6 +208,39 @@ func (s *Server) buildRouter() {
 	}
 
 	s.router = r
+}
+
+// virtualBusinessGuard denies cloud API business routes (including reads) by
+// default whenever virtual-time mode is not healthy idle. Admin routes are
+// guarded per-endpoint by the admin plane; /metrics is infrastructure status.
+func (s *Server) virtualBusinessGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if path == "/_jaiscloud" || strings.HasPrefix(path, "/_jaiscloud/") || path == "/metrics" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if vt := s.adminHandler.VirtualTime(); vt.Enabled() {
+			if err := vt.Owner().CheckBusiness(); err != nil {
+				admin.WriteVirtualTimeError(w, err)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// virtualAdminGuard enforces the §4.9 admin route × state matrix before any
+// admin handler runs. Pure-status allowlist routes and endpoint-specific 409
+// handlers (clock POST, per-engine ticks) pass through to their handlers.
+func (s *Server) virtualAdminGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.adminHandler.VirtualCheckAdminRoute(r.Method, r.URL.Path); err != nil {
+			admin.WriteVirtualTimeError(w, err)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // isS3StreamingUpload returns true for S3 PutObject and UploadPart requests —

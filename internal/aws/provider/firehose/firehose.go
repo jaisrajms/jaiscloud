@@ -14,11 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"jaiscloud/internal/clock"
 	"jaiscloud/internal/aws/store/object"
+	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 )
 
 const rtDeliveryStream = "firehose_delivery_stream"
@@ -47,20 +48,39 @@ type Provider struct {
 	mu      sync.Mutex
 	buffers map[string][]string // streamName → buffered records (base64-decoded)
 
+	// Virtual-time state. All fields are zero/nil in default wall mode.
+	vtMu         sync.Mutex
+	vt           *virtualtime.Client
+	guard        *virtualtime.EffectBoundary
+	timers       map[string]firehoseTimerState
+	streamTimers map[string]string
+	handled      map[string]virtualtime.WakeResult
+	handledSeq   []string
+	timerGen     uint64
+	wakeMu       sync.Mutex
+
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
 
 func New(resources store.ResourceStore) *Provider {
 	p := &Provider{
-		resources: resources,
-		buffers:   make(map[string][]string),
+		resources:    resources,
+		buffers:      make(map[string][]string),
+		timers:       make(map[string]firehoseTimerState),
+		streamTimers: make(map[string]string),
+		handled:      make(map[string]virtualtime.WakeResult),
 	}
 	return p
 }
 
-// Start launches the background flush goroutine.
+// Start launches the background flush goroutine. In virtual mode no wall
+// ticker is created; flushes are driven exclusively by authority-dispatched
+// per-stream virtual timer wakes.
 func (p *Provider) Start() {
+	if p.virtualClient() != nil || clock.IsVirtualClockInstalled() {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	p.wg.Add(1)
@@ -69,12 +89,16 @@ func (p *Provider) Start() {
 		// Real wall time: background flush ticker fires on real elapsed time.
 		// Firehose buffering is a delivery-infrastructure concern, not a business
 		// timestamp — it must run on actual wall time so buffers are flushed even
-		// when the emulated clock is frozen.
+		// when the emulated clock is frozen. In virtual mode Start returns before
+		// creating this ticker (see above).
 		ticker := time.NewTicker(flushInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
+				if p.virtualClient() != nil || clock.IsVirtualClockInstalled() {
+					return
+				}
 				p.FlushAll(ctx)
 			case <-ctx.Done():
 				return
@@ -207,10 +231,12 @@ func (p *Provider) loadStream(ctx context.Context, account, region, name string)
 	return s, nil
 }
 
-func (p *Provider) saveStream(ctx context.Context, account, region string, s deliveryStream) {
+func (p *Provider) saveStream(ctx context.Context, account, region string, s deliveryStream) error {
 	data, _ := json.Marshal(s)
 	entry := store.ResourceEntry{Type: rtDeliveryStream, ID: s.Name, Data: data}
-	_ = p.resources.Upsert(ctx, account, region, entry)
+	return p.mutate(ctx, "firehose.Provider.saveStream", func() error {
+		return p.resources.Upsert(ctx, account, region, entry)
+	})
 }
 
 func extractDestinations(params map[string]any) []map[string]any {
@@ -242,6 +268,19 @@ func extractS3Config(params map[string]any) (bucket, prefix string) {
 }
 
 func (p *Provider) CreateDeliveryStream(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "firehose.Provider.CreateDeliveryStream", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.createDeliveryStreamTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *Provider) createDeliveryStreamTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "firehose.Provider.CreateDeliveryStream"); err != nil {
+		return nil, err
+	}
 	name := str(nr.Params, "DeliveryStreamName")
 	if name == "" {
 		return nil, fhErr("InvalidArgumentException", "DeliveryStreamName is required", http.StatusBadRequest)
@@ -288,20 +327,97 @@ func (p *Provider) CreateDeliveryStream(ctx context.Context, nr *model.Normalize
 		S3Bucket:        bucket,
 		S3Prefix:        prefix,
 	}
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
+	if err := p.saveStream(ctx, nr.AccountID, nr.Region, s); err != nil {
+		return nil, fmt.Errorf("firehose: create delivery stream: %w", err)
+	}
+	if vt := p.virtualClient(); vt != nil {
+		due := clock.Now().UTC().Add(flushInterval)
+		timerID := firehoseOccurrenceTimerID(nr.AccountID, nr.Region, name, due)
+		st := firehoseTimerState{
+			timerID:        timerID,
+			idempotencyKey: fmt.Sprintf("%s/r", timerID),
+			due:            due,
+			account:        nr.AccountID,
+			region:         nr.Region,
+			stream:         name,
+			streamKey:      streamTimerKey(nr.AccountID, nr.Region, name),
+		}
+		if _, err := p.registerFirehoseTimer(ctx, vt, st); err != nil {
+			if derr := p.mutate(ctx, "firehose.Provider.CreateDeliveryStream.rollback", func() error {
+				return p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDeliveryStream, name)
+			}); derr != nil {
+				return nil, fmt.Errorf("firehose: register flush timer: %v (rollback delete failed: %v)", err, derr)
+			}
+			return nil, fmt.Errorf("firehose: register flush timer: %w", err)
+		}
+	}
 	return provider.OK(map[string]any{"DeliveryStreamARN": s.ARN}), nil
 }
 
 func (p *Provider) DeleteDeliveryStream(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := str(nr.Params, "DeliveryStreamName")
-	if _, err := p.loadStream(ctx, nr.AccountID, nr.Region, name); err != nil {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "firehose.Provider.DeleteDeliveryStream", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.deleteDeliveryStreamTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *Provider) deleteDeliveryStreamTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "firehose.Provider.DeleteDeliveryStream"); err != nil {
 		return nil, err
 	}
-	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDeliveryStream, name)
-	// Remove buffer
-	p.mu.Lock()
-	delete(p.buffers, bufferKey(nr.AccountID, nr.Region, name))
-	p.mu.Unlock()
+	name := str(nr.Params, "DeliveryStreamName")
+	s, err := p.loadStream(ctx, nr.AccountID, nr.Region, name)
+	if err != nil {
+		return nil, err
+	}
+	rawEntry, rawErr := p.resources.Get(ctx, nr.AccountID, nr.Region, rtDeliveryStream, name)
+	key := bufferKey(nr.AccountID, nr.Region, name)
+	skey := streamTimerKey(nr.AccountID, nr.Region, name)
+
+	// Delete the control-plane stream first. A store-delete failure must leave
+	// the timer (authority and local) untouched so the stream remains flushable.
+	if err := p.mutate(ctx, "firehose.Provider.DeleteDeliveryStream", func() error {
+		return p.resources.Delete(ctx, nr.AccountID, nr.Region, rtDeliveryStream, name)
+	}); err != nil {
+		return nil, fmt.Errorf("firehose: delete delivery stream: %w", err)
+	}
+
+	if vt := p.virtualClient(); vt != nil {
+		if timerID := p.streamTimerIDLocal(skey); timerID != "" {
+			if _, err := cancelFirehoseTimer(ctx, vt, timerID, 2); err != nil {
+				// Restore the stream if the timer could not be canceled so the
+				// stream/timer invariant is never broken.
+				rerr := p.mutate(ctx, "firehose.Provider.DeleteDeliveryStream.restore", func() error {
+					if rawErr == nil && rawEntry.ID != "" {
+						return p.resources.Upsert(ctx, nr.AccountID, nr.Region, rawEntry)
+					}
+					return p.saveStream(ctx, nr.AccountID, nr.Region, s)
+				})
+				if rerr != nil {
+					return nil, fmt.Errorf("firehose: cancel flush timer: %v (restore stream failed: %v)", err, rerr)
+				}
+				return nil, fmt.Errorf("firehose: cancel flush timer: %w", err)
+			}
+		}
+	}
+
+	if err := p.mutate(ctx, "firehose.Provider.DeleteDeliveryStream.commit", func() error {
+		p.mu.Lock()
+		delete(p.buffers, key)
+		p.mu.Unlock()
+		p.vtMu.Lock()
+		if id := p.streamTimers[skey]; id != "" {
+			delete(p.timers, id)
+			delete(p.streamTimers, skey)
+		}
+		p.vtMu.Unlock()
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("firehose: delete delivery stream local state: %w", err)
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -333,7 +449,9 @@ func (p *Provider) UpdateDestination(ctx context.Context, nr *model.NormalizedRe
 		return nil, err
 	}
 	s.VersionID = randHex(4)
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
+	if err := p.saveStream(ctx, nr.AccountID, nr.Region, s); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -343,27 +461,45 @@ func bufferKey(account, region, name string) string {
 }
 
 // bufferRecord appends a decoded record to the in-memory buffer for a stream.
-// If the buffer exceeds maxBufferBytes, it triggers an async flush.
-func (p *Provider) bufferRecord(ctx context.Context, account, region, streamName string, data []byte) {
+// If the buffer exceeds maxBufferBytes, it triggers a flush. In default wall
+// mode the flush is async; in virtual mode it runs synchronously as the
+// accepted request's tracked effect (never as an untracked goroutine).
+func (p *Provider) bufferRecord(ctx context.Context, account, region, streamName string, data []byte) error {
 	key := bufferKey(account, region, streamName)
-	p.mu.Lock()
-	p.buffers[key] = append(p.buffers[key], string(data))
-	totalBytes := 0
-	for _, r := range p.buffers[key] {
-		totalBytes += len(r)
+	var shouldFlush bool
+	if err := p.mutate(ctx, "firehose.Provider.bufferRecord", func() error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.buffers[key] = append(p.buffers[key], string(data))
+		totalBytes := 0
+		for _, r := range p.buffers[key] {
+			totalBytes += len(r)
+		}
+		shouldFlush = totalBytes >= maxBufferBytes
+		return nil
+	}); err != nil {
+		return err
 	}
-	shouldFlush := totalBytes >= maxBufferBytes
-	p.mu.Unlock()
 
 	if shouldFlush {
+		if p.virtualClient() != nil {
+			return p.flushStreamAt(ctx, account, region, streamName, clock.Now().UTC())
+		}
 		go p.flushStream(context.WithoutCancel(ctx), account, region, streamName)
 	}
+	return nil
 }
 
-// s3KeyForStream builds a time-stamped S3 key with optional prefix.
+// s3KeyForStream builds a time-stamped S3 key with optional prefix using the
+// current business clock.
 func s3KeyForStream(prefix string) string {
-	now := clock.Now()
-	datePart := fmt.Sprintf("%04d/%02d/%02d/%02d", now.Year(), now.Month(), now.Day(), now.Hour())
+	return s3KeyForStreamAt(prefix, clock.Now())
+}
+
+// s3KeyForStreamAt builds a time-stamped S3 key using the supplied instant
+// (the virtual slot time for authority-dispatched flushes).
+func s3KeyForStreamAt(prefix string, now time.Time) string {
+	datePart := fmt.Sprintf("%04d/%02d/%02d/%02d", now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), now.UTC().Hour())
 	uuidBytes := make([]byte, 16)
 	rand.Read(uuidBytes)
 	uuid := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
@@ -374,37 +510,104 @@ func s3KeyForStream(prefix string) string {
 	return strings.TrimRight(prefix, "/") + "/" + datePart + "/" + uuid
 }
 
-// flushStream writes buffered records for a stream to S3.
+// flushStream writes buffered records for a stream to S3 using the current
+// business clock for the S3 key timestamp.
 func (p *Provider) flushStream(ctx context.Context, account, region, streamName string) {
-	key := bufferKey(account, region, streamName)
-	p.mu.Lock()
-	records := p.buffers[key]
-	if len(records) == 0 {
-		p.mu.Unlock()
-		return
-	}
-	p.buffers[key] = nil
-	p.mu.Unlock()
+	_ = p.flushStreamAt(ctx, account, region, streamName, clock.Now().UTC())
+}
 
-	// Load stream config to find the S3 destination
+// flushStreamAt drains the buffered records for a stream at the supplied
+// instant and writes them to S3 through a guarded, bounded effect. On write
+// failure the drained records are restored so a later flush can retry.
+func (p *Provider) flushStreamAt(ctx context.Context, account, region, streamName string, now time.Time) error {
+	key := bufferKey(account, region, streamName)
+	var records []string
+	if err := p.mutate(ctx, "firehose.Provider.flushStream.snapshot", func() error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		records = append([]string(nil), p.buffers[key]...)
+		if len(records) > 0 {
+			p.buffers[key] = nil
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		return nil
+	}
+
+	// Load stream config to find the S3 destination.
 	s, err := p.loadStream(ctx, account, region, streamName)
 	if err != nil || s.S3Bucket == "" || p.s3writer == nil {
-		return
+		// Preserve existing behavior: missing stream/destination discards the
+		// buffer snapshot (there is nothing to deliver to).
+		return nil
 	}
 
-	// Concatenate records
 	var buf bytes.Buffer
 	for _, r := range records {
 		buf.WriteString(r)
 		buf.WriteByte('\n')
 	}
 
-	s3key := s3KeyForStream(s.S3Prefix)
-	_ = p.s3writer.InternalPutObject(ctx, s.S3Bucket, s3key, "application/octet-stream", buf.Bytes())
+	s3key := s3KeyForStreamAt(s.S3Prefix, now)
+	writeCtx, cancelWrite := p.boundedEffectContext(ctx)
+	defer cancelWrite()
+	werr := p.effect(writeCtx, "firehose.Provider.flushStream.write", func() error {
+		return p.s3writer.InternalPutObject(writeCtx, s.S3Bucket, s3key, "application/octet-stream", buf.Bytes())
+	})
+	if werr == nil && writeCtx.Err() != nil {
+		werr = writeCtx.Err()
+	}
+	if werr != nil {
+		rerr := p.mutate(ctx, "firehose.Provider.flushStream.restore", func() error {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			cur := p.buffers[key]
+			restored := make([]string, 0, len(records)+len(cur))
+			restored = append(restored, records...)
+			restored = append(restored, cur...)
+			p.buffers[key] = restored
+			return nil
+		})
+		if rerr != nil {
+			return virtualtime.NewError(virtualtime.CodeIncomplete,
+				fmt.Sprintf("firehose: restore buffer after failed flush: %v (write error: %v)", rerr, werr))
+		}
+		return werr
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		rerr := p.mutate(ctx, "firehose.Provider.flushStream.restore", func() error {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			cur := p.buffers[key]
+			restored := make([]string, 0, len(records)+len(cur))
+			restored = append(restored, records...)
+			restored = append(restored, cur...)
+			p.buffers[key] = restored
+			return nil
+		})
+		if rerr != nil {
+			return virtualtime.NewError(virtualtime.CodeIncomplete,
+				fmt.Sprintf("firehose: restore buffer after canceled flush: %v", rerr))
+		}
+		return ctxErr
+	}
+	return nil
 }
 
-// FlushAll flushes all stream buffers immediately. Used by the admin flush endpoint.
+// FlushAll flushes all stream buffers immediately. Used by the admin flush
+// endpoint and by the default wall-clock ticker.
 func (p *Provider) FlushAll(ctx context.Context) {
+	if p.virtualClient() != nil || clock.IsVirtualClockInstalled() {
+		// Virtual mode flushes are driven only by authority-dispatched timer
+		// wakes; direct admin/test flushes are a no-op here (admin guarded).
+		return
+	}
+	if err := p.ensureGuard(ctx, "firehose.Provider.FlushAll"); err != nil {
+		return
+	}
 	p.mu.Lock()
 	keys := make([]string, 0, len(p.buffers))
 	for k := range p.buffers {
@@ -415,9 +618,101 @@ func (p *Provider) FlushAll(ctx context.Context) {
 		// key format: "account:region:streamName"
 		parts := strings.SplitN(k, ":", 3)
 		if len(parts) == 3 {
-			p.flushStream(ctx, parts[0], parts[1], parts[2])
+			_ = p.flushStreamAt(ctx, parts[0], parts[1], parts[2], clock.Now().UTC())
 		}
 	}
+}
+
+func decodeFirehoseRecords(records []any) [][]byte {
+	var out [][]byte
+	for _, item := range records {
+		rec, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		dataStr, ok := rec["Data"].(string)
+		if !ok {
+			continue
+		}
+		decoded, err := base64.StdEncoding.DecodeString(dataStr)
+		if err != nil {
+			continue
+		}
+		out = append(out, decoded)
+	}
+	return out
+}
+
+// appendAndPersistRecords atomically appends records to a stream buffer and
+// persists the updated RecordCount. When a synchronous virtual-mode size-trigger
+// flush fails, both the buffer and the stream metadata are rolled back.
+func (p *Provider) appendAndPersistRecords(ctx context.Context, account, region, streamName string, s deliveryStream, count int, records [][]byte) error {
+	key := bufferKey(account, region, streamName)
+	oldStream := s
+	s.RecordCount += count
+	if len(records) == 0 {
+		return p.saveStream(ctx, account, region, s)
+	}
+	var oldBuf []string
+	if err := p.mutate(ctx, "firehose.Provider.PutRecord.snapshot", func() error {
+		p.mu.Lock()
+		oldBuf = append([]string(nil), p.buffers[key]...)
+		p.mu.Unlock()
+		return nil
+	}); err != nil {
+		return err
+	}
+	rollbackBuffer := func(reasonName string) error {
+		return p.mutate(ctx, reasonName, func() error {
+			p.mu.Lock()
+			p.buffers[key] = append([]string(nil), oldBuf...)
+			p.mu.Unlock()
+			return nil
+		})
+	}
+	var shouldFlush bool
+	if err := p.mutate(ctx, "firehose.Provider.PutRecord.buffer", func() error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		cur := append([]string(nil), p.buffers[key]...)
+		for _, r := range records {
+			cur = append(cur, string(r))
+		}
+		p.buffers[key] = cur
+		totalBytes := 0
+		for _, r := range cur {
+			totalBytes += len(r)
+		}
+		shouldFlush = totalBytes >= maxBufferBytes
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := p.saveStream(ctx, account, region, s); err != nil {
+		if rerr := rollbackBuffer("firehose.Provider.PutRecord.rollbackBuffer"); rerr != nil {
+			return virtualtime.NewError(virtualtime.CodeIncomplete,
+				fmt.Sprintf("firehose: persist stream metadata failed: %v (buffer rollback failed: %v)", err, rerr))
+		}
+		return err
+	}
+	if !shouldFlush {
+		return nil
+	}
+	if p.virtualClient() != nil {
+		flushErr := p.flushStreamAt(ctx, account, region, streamName, clock.Now().UTC())
+		if flushErr != nil {
+			rbErr := rollbackBuffer("firehose.Provider.PutRecord.rollbackBuffer")
+			rsErr := p.saveStream(ctx, account, region, oldStream)
+			if rbErr != nil || rsErr != nil {
+				return virtualtime.NewError(virtualtime.CodeIncomplete,
+					fmt.Sprintf("firehose: flush failed: %v (rollback buffer: %v, rollback metadata: %v)", flushErr, rbErr, rsErr))
+			}
+			return flushErr
+		}
+		return nil
+	}
+	go p.flushStream(context.WithoutCancel(ctx), account, region, streamName)
+	return nil
 }
 
 func (p *Provider) PutRecord(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -426,21 +721,15 @@ func (p *Provider) PutRecord(ctx context.Context, nr *model.NormalizedRequest) (
 	if err != nil {
 		return nil, err
 	}
-	s.RecordCount++
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
-
-	// Buffer the record for S3 delivery
+	var records [][]byte
 	if s.S3Bucket != "" {
 		if rec, ok := nr.Params["Record"].(map[string]any); ok {
-			if dataStr, ok := rec["Data"].(string); ok {
-				decoded, derr := base64.StdEncoding.DecodeString(dataStr)
-				if derr == nil {
-					p.bufferRecord(ctx, nr.AccountID, nr.Region, name, decoded)
-				}
-			}
+			records = decodeFirehoseRecords([]any{rec})
 		}
 	}
-
+	if err := p.appendAndPersistRecords(ctx, nr.AccountID, nr.Region, name, s, 1, records); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{"RecordId": randHex(16)}), nil
 }
 
@@ -450,26 +739,17 @@ func (p *Provider) PutRecordBatch(ctx context.Context, nr *model.NormalizedReque
 	if err != nil {
 		return nil, err
 	}
-	records, _ := nr.Params["Records"].([]any)
-	count := len(records)
+	rawRecords, _ := nr.Params["Records"].([]any)
+	count := len(rawRecords)
 	if count == 0 {
 		count = 1
 	}
-	s.RecordCount += count
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
-
-	// Buffer records for S3 delivery
+	var records [][]byte
 	if s.S3Bucket != "" {
-		for _, item := range records {
-			if rec, ok := item.(map[string]any); ok {
-				if dataStr, ok := rec["Data"].(string); ok {
-					decoded, derr := base64.StdEncoding.DecodeString(dataStr)
-					if derr == nil {
-						p.bufferRecord(ctx, nr.AccountID, nr.Region, name, decoded)
-					}
-				}
-			}
-		}
+		records = decodeFirehoseRecords(rawRecords)
+	}
+	if err := p.appendAndPersistRecords(ctx, nr.AccountID, nr.Region, name, s, count, records); err != nil {
+		return nil, err
 	}
 
 	requestResponses := make([]map[string]any, count)
@@ -489,7 +769,9 @@ func (p *Provider) StartDeliveryStreamEncryption(ctx context.Context, nr *model.
 		return nil, err
 	}
 	s.Encrypted = true
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
+	if err := p.saveStream(ctx, nr.AccountID, nr.Region, s); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -500,7 +782,9 @@ func (p *Provider) StopDeliveryStreamEncryption(ctx context.Context, nr *model.N
 		return nil, err
 	}
 	s.Encrypted = false
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
+	if err := p.saveStream(ctx, nr.AccountID, nr.Region, s); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -521,7 +805,9 @@ func (p *Provider) TagDeliveryStream(ctx context.Context, nr *model.NormalizedRe
 			}
 		}
 	}
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
+	if err := p.saveStream(ctx, nr.AccountID, nr.Region, s); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -538,7 +824,9 @@ func (p *Provider) UntagDeliveryStream(ctx context.Context, nr *model.Normalized
 			}
 		}
 	}
-	p.saveStream(ctx, nr.AccountID, nr.Region, s)
+	if err := p.saveStream(ctx, nr.AccountID, nr.Region, s); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 

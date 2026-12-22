@@ -161,12 +161,20 @@ func (p *Provider) sendToDestination(ctx context.Context, esm EventSourceMapping
 			p.logger.Warn("esm: SQS destination configured but no SQS sender wired", "destination", dest)
 			return
 		}
-		if err := p.sqsSender.InternalSend(sourceCtx, dest, body, nil, SQSSourceContext{
-			SourceArn:        mappingARN,
-			SourceAccount:    esm.AccountID,
-			ServicePrincipal: "lambda.amazonaws.com",
-		}); err != nil {
-			p.logger.Warn("esm: failed to send to SQS destination", "destination", dest, "err", err)
+		var sendErr error
+		if gerr := p.runTrackedEffect(sourceCtx, "esm.sendDestination.sqs", func(ectx context.Context) error {
+			sendErr = p.sqsSender.InternalSend(ectx, dest, body, nil, SQSSourceContext{
+				SourceArn:        mappingARN,
+				SourceAccount:    esm.AccountID,
+				ServicePrincipal: "lambda.amazonaws.com",
+			})
+			return nil
+		}); gerr != nil {
+			p.logger.Warn("esm: failed to send to SQS destination", "destination", dest, "err", gerr)
+			return
+		}
+		if sendErr != nil {
+			p.logger.Warn("esm: failed to send to SQS destination", "destination", dest, "err", sendErr)
 		}
 		return
 	}
@@ -175,8 +183,16 @@ func (p *Provider) sendToDestination(ctx context.Context, esm EventSourceMapping
 			p.logger.Warn("esm: SNS destination configured but no SNS publisher wired", "destination", dest)
 			return
 		}
-		if err := p.snsPublisher.InternalPublishRaw(sourceCtx, dest, body); err != nil {
-			p.logger.Warn("esm: failed to send to SNS destination", "destination", dest, "err", err)
+		var sendErr error
+		if gerr := p.runTrackedEffect(sourceCtx, "esm.sendDestination.sns", func(ectx context.Context) error {
+			sendErr = p.snsPublisher.InternalPublishRaw(ectx, dest, body)
+			return nil
+		}); gerr != nil {
+			p.logger.Warn("esm: failed to send to SNS destination", "destination", dest, "err", gerr)
+			return
+		}
+		if sendErr != nil {
+			p.logger.Warn("esm: failed to send to SNS destination", "destination", dest, "err", sendErr)
 		}
 		return
 	}

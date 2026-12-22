@@ -5,35 +5,59 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"jaiscloud/internal/virtualtime"
 )
 
 // MemoryStore is an in-memory Store.
 type MemoryStore struct {
-	mu   sync.RWMutex
-	jobs map[string]map[string]Job // projectID+"/"+location → job name → job
+	mu    sync.RWMutex
+	jobs  map[string]map[string]Job // projectID+"/"+location → job name → job
+	guard *virtualtime.EffectBoundary
 }
 
-// NewMemoryStore returns an empty in-memory store.
+// NewMemoryStore returns an empty in-memory store with no virtual-time guard.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{jobs: make(map[string]map[string]Job)}
 }
 
+// NewMemoryStoreWithEffectBoundary returns an empty in-memory store whose
+// mutating paths run through guard. A nil guard preserves default behavior.
+func NewMemoryStoreWithEffectBoundary(guard *virtualtime.EffectBoundary) *MemoryStore {
+	return &MemoryStore{jobs: make(map[string]map[string]Job), guard: guard}
+}
+
+// SetEffectBoundary attaches or clears the virtual-time guard. Call it before
+// serving concurrent traffic.
+func (s *MemoryStore) SetEffectBoundary(guard *virtualtime.EffectBoundary) {
+	s.guard = guard
+}
+
+func (s *MemoryStore) guardMutation(ctx context.Context, name string, fn func() error) error {
+	if s.guard == nil {
+		return fn()
+	}
+	return s.guard.Mutate(ctx, name, fn)
+}
+
 func jobScope(projectID, location string) string { return projectID + "/" + location }
 
-func (s *MemoryStore) CreateJob(_ context.Context, projectID, location string, j Job) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := jobScope(projectID, location)
-	if s.jobs[key] == nil {
-		s.jobs[key] = make(map[string]Job)
-	}
-	if _, ok := s.jobs[key][j.Name]; ok {
-		return ErrAlreadyExists
-	}
-	j.ProjectID = projectID
-	j.Location = location
-	s.jobs[key][j.Name] = j
-	return nil
+func (s *MemoryStore) CreateJob(ctx context.Context, projectID, location string, j Job) error {
+	return s.guardMutation(ctx, "scheduler.MemoryStore.CreateJob", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := jobScope(projectID, location)
+		if s.jobs[key] == nil {
+			s.jobs[key] = make(map[string]Job)
+		}
+		if _, ok := s.jobs[key][j.Name]; ok {
+			return ErrAlreadyExists
+		}
+		j.ProjectID = projectID
+		j.Location = location
+		s.jobs[key][j.Name] = j
+		return nil
+	})
 }
 
 func (s *MemoryStore) GetJob(_ context.Context, projectID, location, name string) (Job, error) {
@@ -46,46 +70,58 @@ func (s *MemoryStore) GetJob(_ context.Context, projectID, location, name string
 	return j, nil
 }
 
-func (s *MemoryStore) UpdateJob(_ context.Context, projectID, location string, j Job) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := jobScope(projectID, location)
-	if _, ok := s.jobs[key][j.Name]; !ok {
-		return ErrNoSuchJob
-	}
-	j.ProjectID = projectID
-	j.Location = location
-	s.jobs[key][j.Name] = j
-	return nil
+func (s *MemoryStore) UpdateJob(ctx context.Context, projectID, location string, j Job) error {
+	return s.guardMutation(ctx, "scheduler.MemoryStore.UpdateJob", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := jobScope(projectID, location)
+		if _, ok := s.jobs[key][j.Name]; !ok {
+			return ErrNoSuchJob
+		}
+		j.ProjectID = projectID
+		j.Location = location
+		s.jobs[key][j.Name] = j
+		return nil
+	})
 }
 
-func (s *MemoryStore) UpdateJobAtomic(_ context.Context, projectID, location, name string, mutate func(Job) (Job, error)) (Job, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := jobScope(projectID, location)
-	current, ok := s.jobs[key][name]
-	if !ok {
-		return Job{}, ErrNoSuchJob
-	}
-	next, err := mutate(current)
+func (s *MemoryStore) UpdateJobAtomic(ctx context.Context, projectID, location, name string, mutate func(Job) (Job, error)) (Job, error) {
+	var next Job
+	err := s.guardMutation(ctx, "scheduler.MemoryStore.UpdateJobAtomic", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := jobScope(projectID, location)
+		current, ok := s.jobs[key][name]
+		if !ok {
+			return ErrNoSuchJob
+		}
+		mutated, err := mutate(current)
+		if err != nil {
+			return err
+		}
+		mutated.ProjectID = projectID
+		mutated.Location = location
+		s.jobs[key][name] = mutated
+		next = mutated
+		return nil
+	})
 	if err != nil {
 		return Job{}, err
 	}
-	next.ProjectID = projectID
-	next.Location = location
-	s.jobs[key][name] = next
 	return next, nil
 }
 
-func (s *MemoryStore) DeleteJob(_ context.Context, projectID, location, name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := jobScope(projectID, location)
-	if _, ok := s.jobs[key][name]; !ok {
-		return ErrNoSuchJob
-	}
-	delete(s.jobs[key], name)
-	return nil
+func (s *MemoryStore) DeleteJob(ctx context.Context, projectID, location, name string) error {
+	return s.guardMutation(ctx, "scheduler.MemoryStore.DeleteJob", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := jobScope(projectID, location)
+		if _, ok := s.jobs[key][name]; !ok {
+			return ErrNoSuchJob
+		}
+		delete(s.jobs[key], name)
+		return nil
+	})
 }
 
 func (s *MemoryStore) ListJobs(_ context.Context, projectID, location string) ([]Job, error) {
@@ -143,8 +179,11 @@ func (s *MemoryStore) ListAllJobs(_ context.Context) ([]Job, error) {
 	return result, nil
 }
 
-func (s *MemoryStore) Reset(_ context.Context) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.jobs = make(map[string]map[string]Job)
+func (s *MemoryStore) Reset(ctx context.Context) {
+	_ = s.guardMutation(ctx, "scheduler.MemoryStore.Reset", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.jobs = make(map[string]map[string]Job)
+		return nil
+	})
 }

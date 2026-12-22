@@ -16,10 +16,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jaiscloud/internal/clock"
+	workflowsstore "jaiscloud/internal/gcp/store/workflows"
 	"jaiscloud/internal/gcp/workflows/expr"
+	"jaiscloud/internal/virtualtime"
 
 	"gopkg.in/yaml.v3"
 )
@@ -41,9 +44,12 @@ func (e *Error) Error() string { return e.Message }
 
 // Result is the outcome of an execution.
 type Result struct {
-	Value any    // return value (nil when Err is set)
-	Step  string // last attempted step name (for status.currentSteps)
-	Err   error  // nil on success; *ValidationError or *Error otherwise
+	Value       any    // return value (nil when Err is set)
+	Step        string // last attempted step name (for status.currentSteps)
+	Err         error  // nil on success; *ValidationError or *Error otherwise
+	Paused      bool   // true when a virtual-mode wait registered a timer
+	TimerID     string // pending virtual timer id while Paused
+	ExecutionID string // execution id (synthetic for direct virtual runs)
 }
 
 // Engine executes workflows.
@@ -51,6 +57,26 @@ type Engine struct {
 	client *http.Client
 	env    expr.Env
 	sleep  func(ctx context.Context, d time.Duration) error
+
+	// Virtual-time state. A nil vt preserves the default synchronous wall
+	// behavior. wakeMu serializes authority-driven execution transitions;
+	// timerMu guards timer/execution/guard maps.
+	wakeMu      sync.Mutex
+	timerMu     sync.Mutex
+	vt          virtualTimerClient
+	guard       *virtualtime.EffectBoundary
+	execStore   workflowsstore.Store
+	executions  map[string]*virtualExecution
+	timers      map[string]wfTimerState
+	execTimers  map[string]string
+	timerGen    map[string]uint64
+	handled     map[string]virtualtime.WakeResult
+	handledSeq  []string
+	retired     map[string]struct{}
+	retiredSeq  []string
+	results     map[string]Result
+	resultSeq   []string
+	nextExecSeq uint64
 }
 
 // Option customizes an Engine.
@@ -152,6 +178,9 @@ func (e *Engine) Execute(ctx context.Context, source string, argument any) Resul
 // ExecuteWithContext parses source and runs the main routine to completion,
 // resolving GCP built-in environment variables from wc.
 func (e *Engine) ExecuteWithContext(ctx context.Context, source string, argument any, wc WorkflowContext) Result {
+	if e.IsVirtualMode() {
+		return e.executeVirtualDirect(ctx, source, argument, wc)
+	}
 	wf, err := parseWorkflow(source)
 	if err != nil {
 		return Result{Err: err}
@@ -596,13 +625,19 @@ func (e *Engine) execTry(ctx context.Context, st step, vars map[string]any, env 
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
-			if err := e.sleep(ctx, backoff.delay(attempt-1)); err != nil {
+			if err := e.sleepFor(ctx, "retry", backoff.delay(attempt-1)); err != nil {
+				if isVirtualControlError(err) {
+					return control{}, err
+				}
 				return control{}, &Error{Message: "execution interrupted: " + err.Error(), Step: st.name}
 			}
 		}
 		c, err := e.runSteps(ctx, trySteps, vars, env, last)
 		if err == nil {
 			return c, nil // success (return/next/break/continue/ok)
+		}
+		if isVirtualControlError(err) {
+			return control{}, err
 		}
 		lastErr = err
 	}
@@ -634,20 +669,21 @@ type backoffSpec struct {
 }
 
 func (b backoffSpec) fromMap(m map[string]any) backoffSpec {
+	out := b
 	if v, ok := m["initial_delay"].(int64); ok {
-		b.initial = time.Duration(v) * time.Second
+		out.initial = time.Duration(v) * time.Second
 	} else if v, ok := m["initial_delay"].(float64); ok {
-		b.initial = time.Duration(v * float64(time.Second))
+		out.initial = time.Duration(v * float64(time.Second))
 	}
 	if v, ok := m["max_delay"].(int64); ok {
-		b.max = time.Duration(v) * time.Second
+		out.max = time.Duration(v) * time.Second
 	} else if v, ok := m["max_delay"].(float64); ok {
-		b.max = time.Duration(v * float64(time.Second))
+		out.max = time.Duration(v * float64(time.Second))
 	}
 	if v, ok := m["multiplier"].(float64); ok {
-		b.multiplier = v
+		out.multiplier = v
 	}
-	return b
+	return out
 }
 
 func (b backoffSpec) delay(attempt int) time.Duration {
@@ -702,14 +738,20 @@ func (e *Engine) execCall(ctx context.Context, st step, vars map[string]any, env
 	case "http.get", "http.post", "http.request":
 		resp, err := e.doHTTP(ctx, fn, evaluated)
 		if err != nil {
+			if isVirtualControlError(err) {
+				return control{}, err
+			}
 			return control{}, &Error{Message: err.Error(), Step: st.name}
 		}
 		result = resp
 	case "sys.log":
-		e.log(evaluated)
+		e.logFor(ctx, evaluated)
 		result = nil
 	case "sys.sleep":
 		if err := e.doSleep(ctx, evaluated); err != nil {
+			if isVirtualControlError(err) {
+				return control{}, err
+			}
 			return control{}, &Error{Message: "sys.sleep failed: " + err.Error(), Step: st.name}
 		}
 		result = nil
@@ -725,6 +767,13 @@ func (e *Engine) execCall(ctx context.Context, st step, vars map[string]any, env
 
 // doHTTP performs an http.get/post/request call and returns {body, code, headers}.
 func (e *Engine) doHTTP(ctx context.Context, fn string, args map[string]any) (map[string]any, error) {
+	if r := virtualRunFromContext(ctx); r != nil {
+		return virtualRunHTTP(r, ctx, fn, args)
+	}
+	return e.doHTTPWall(ctx, fn, args)
+}
+
+func (e *Engine) doHTTPWall(ctx context.Context, fn string, args map[string]any) (map[string]any, error) {
 	rawURL, _ := args["url"].(string)
 	if rawURL == "" {
 		return nil, fmt.Errorf("%s requires a 'url' argument", fn)
@@ -851,7 +900,7 @@ func (e *Engine) doSleep(ctx context.Context, args map[string]any) error {
 	default:
 		return fmt.Errorf("sys.sleep requires a numeric 'seconds' argument")
 	}
-	return e.sleep(ctx, time.Duration(seconds*float64(time.Second)))
+	return e.sleepFor(ctx, "sleep", time.Duration(seconds*float64(time.Second)))
 }
 
 // log implements sys.log (text + optional severity). Output goes to stderr

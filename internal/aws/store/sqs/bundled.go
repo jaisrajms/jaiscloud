@@ -5,23 +5,42 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"sync"
 	"time"
 
 	"jaiscloud/internal/aws/store/bundle"
+	"jaiscloud/internal/virtualtime"
 )
 
 // BundledSQSStore wraps LocalBundle[MemoryMessageStore] to provide per-(account,region)
 // isolation. It implements SQSMessageStore and is used in memory mode.
 type BundledSQSStore struct {
 	b *bundle.LocalBundle[MemoryMessageStore]
+
+	vtMu  sync.Mutex
+	vt    sqsVirtualTimerClient
+	guard *virtualtime.EffectBoundary
 }
 
 func NewBundledSQSStore() *BundledSQSStore {
-	return &BundledSQSStore{
-		b: bundle.NewLocal(func(_, _ string) *MemoryMessageStore {
-			return NewMemoryMessageStore()
-		}),
-	}
+	s := &BundledSQSStore{}
+	s.b = bundle.NewLocal(func(account, region string) *MemoryMessageStore {
+		st := NewMemoryMessageStore()
+		st.defaultAccount = account
+		st.defaultRegion = region
+		s.vtMu.Lock()
+		guard := s.guard
+		vt := s.vt
+		s.vtMu.Unlock()
+		if guard != nil {
+			st.SetEffectBoundary(guard)
+		}
+		if vt != nil {
+			_ = st.setVirtualTimerClientContext(context.Background(), vt)
+		}
+		return st
+	})
+	return s
 }
 
 func (s *BundledSQSStore) inner(account, region string) (*MemoryMessageStore, error) {
@@ -92,7 +111,10 @@ func (s *BundledSQSStore) SetQueueRetention(ctx context.Context, account, region
 	return st.SetQueueRetention(ctx, account, region, queueURL, retentionSecs)
 }
 
-func (s *BundledSQSStore) Reset(ctx context.Context)         { s.b.Reset(ctx) }
+func (s *BundledSQSStore) Reset(ctx context.Context) {
+	_ = s.ResetVirtualState(ctx)
+	s.b.Reset(ctx)
+}
 func (s *BundledSQSStore) ResetScope(account, region string) { s.b.ResetScope(account, region) }
 func (s *BundledSQSStore) ResetAccount(account string)       { s.b.ResetAccount(account) }
 

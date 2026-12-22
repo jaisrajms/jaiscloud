@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -280,12 +281,22 @@ func (s *Service) SetSubscriptions(p eventing.SubscriptionProvisioner) { s.subsc
 // shape and location.
 func (s *Service) SetKMSStore(k kmsstore.Store) { s.kms = k }
 
+// ResetVirtualState cancels all Cloud Functions delivery timers and clears the
+// in-memory virtual delivery state, surfacing cancellation errors.
+func (s *Service) ResetVirtualState(ctx context.Context) error {
+	if s == nil || s.deliveries == nil {
+		return nil
+	}
+	return s.deliveries.ResetVirtualState(ctx)
+}
+
 // Reset wipes the underlying store and any persisted source archives, and
 // invalidates in-flight deliveries. In-flight concurrency counts are dropped as
 // well, so a reset cannot inherit a count from an aborted invocation.
 func (s *Service) Reset(ctx context.Context) {
-	if s.deliveries != nil {
-		s.deliveries.reset()
+	if err := s.ResetVirtualState(ctx); err != nil {
+		slog.Warn("functions: reset aborted; virtual timer cancellation failed", "err", err)
+		return
 	}
 	s.gate.reset()
 	s.functions.Reset(ctx)

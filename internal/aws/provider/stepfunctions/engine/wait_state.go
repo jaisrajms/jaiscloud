@@ -7,9 +7,13 @@ import (
 
 	"jaiscloud/internal/aws/provider/stepfunctions/asl"
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/virtualtime"
 )
 
 func (e *ExecutionEngine) evalWait(ctx context.Context, state *asl.WaitState, input any) (any, error) {
+	if e.isVirtualMode() {
+		return nil, virtualtime.NewError(virtualtime.CodeIncomplete, "stepfunctions: nested Wait state in virtual mode is not supported")
+	}
 	effective := applyInputPath2(input, state.InputPath)
 
 	var waitDuration time.Duration

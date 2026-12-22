@@ -645,6 +645,105 @@ Storage model (identical semantics to the AWS binary — see the [main README](R
 
 ---
 
+## Virtual time (opt-in)
+
+Virtual time is **off by default** and requires explicit configuration. Without opt-in, `jaiscloud-gcp` uses
+real time exactly as before, makes no outbound connection to a time source, and does not expose
+`/_jaiscloud/ready` or virtual fields in `/_jaiscloud/health`/`/_jaiscloud/doctor`. Repository tests cover
+default zero-outbound behavior and golden default diagnostics (`internal/config/virtualtime_test.go`,
+`internal/gateway/virtualtime_process_test.go`). The opt-in contract is shared with `jaiscloud-aws`.
+
+When opted in, JaisCloud consumes an external virtual-time source (protocol `1.0.0`,
+[`docs/virtual-time-protocol.md`](docs/virtual-time-protocol.md)) and runs emulator-owned scheduled/time-triggered
+work through the slot/ack/quiescence lifecycle. See
+[`docs/virtual-time-integration.md`](docs/virtual-time-integration.md) for roles, workflow, and evidence
+boundaries, and [`docs/virtual-time-coverage.md`](docs/virtual-time-coverage.md) for the audited timer/clock
+inventory and no-bypass manifest. Covered GCP engines include Cloud Scheduler, Cloud Tasks, Cloud Monitoring,
+Cloud KMS, Secret Manager (REST/gRPC shared lifecycle), Pub/Sub (REST/gRPC shared expiration, plus fenced
+StreamingPull/ack tombstones), Eventarc, Cloud Functions delivery, and Workflows; AWS engines are covered under
+the shared manifest.
+
+**Opt-in configuration.** Explicit virtual-time values are conflict-fatal across CLI / env / config-file layers
+(differing values fail startup with `VirtualTimeConfigConflict`; agreeing values are accepted). Non-virtual
+settings keep normal precedence.
+
+| Setting | CLI / env | Virtual mode |
+|---|---|---|
+| Time mode | `--time-mode virtual` / `JAISCLOUD_TIME_MODE=virtual` | explicit opt-in; unknown modes fail startup; fixed/offset time and `--deterministic` are invalid with virtual mode |
+| Source URL | `--time-source-url` / `JAISCLOUD_TIME_SOURCE_URL` | required absolute `http`/`https` URL, host present, no userinfo/fragment/secret query; URL presence alone never activates virtual mode |
+| Auth | `JAISCLOUD_TIME_SOURCE_TOKEN` or `..._TOKEN_FILE`; mTLS `..._CA_FILE`, `..._CLIENT_CERT_FILE`, `..._CLIENT_KEY_FILE` | token/file mutually exclusive and files readable; non-loopback requires verified HTTPS; loopback HTTP only with `JAISCLOUD_TIME_ALLOW_INSECURE_LOOPBACK=true` |
+| World / participant | `JAISCLOUD_TIME_WORLD`, `JAISCLOUD_TIME_PARTICIPANT_ID` | world required explicitly; participant is a stable persisted UUID or explicit (explicit required with `--ephemeral`); must match source auth principal |
+| Protocol / handshake | `JAISCLOUD_TIME_PROTOCOL_VERSION` (default `1.0.0`), `--time-connect-timeout` / `JAISCLOUD_TIME_CONNECT_TIMEOUT` (default `10s`) | unsupported protocol/auth/world/participant/limits fail startup; bounded connect timeout exits non-zero |
+| Reconnect | `JAISCLOUD_TIME_RECONNECT_{BASE,MULTIPLIER,CAP,MAX_ATTEMPTS,JITTER}` | defaults 500ms base, ×2, 30s cap, 8 attempts, 0–20% jitter; bounded real-time backoff with injectable RNG in tests |
+
+Startup in virtual mode serves only a temporary status/control listener while `connecting` (no business
+traffic) and exits non-zero if attach cannot become healthy (`VirtualTimeConnectFailed`). There is **no fallback
+to real time**.
+
+**Failure and status semantics.**
+
+- States are `connecting`, `healthy_idle`, `healthy_active` (slot/advance), `degraded/reconnecting`, `lost`
+  (unrecoverable), and `incomplete` (aborted slot/quiescence failure). `GET /_jaiscloud/ready` exists only in
+  virtual mode: `200` only at healthy idle, otherwise a typed `503` envelope.
+- During a slot/advance, all cloud API business routes (including reads and lazy checks) return typed `503`
+  errors (`VirtualTimeAdvanceInProgress`/`VirtualTimeBarrierActive`/`VirtualTimeUnavailable`/`VirtualTimeIncomplete`).
+  The gRPC business interceptor applies the same state gate to cloud methods (health/reflection remain
+  available; denied methods return `UNAVAILABLE` with the typed code/message). Only `GET /_jaiscloud/health`,
+  `/_jaiscloud/ready`, `/_jaiscloud/doctor`, and `/_jaiscloud/clock` remain status-only allowlisted.
+- Clock writes (`POST /_jaiscloud/clock`), per-engine tick endpoints, and plugin clock writers are rejected in
+  virtual mode (`409 VirtualTimeManaged`; plugin `TrySetGlobalClock` gets `ErrVirtualTimeManaged`, legacy
+  `SetGlobalClock` is a no-op). `GET /_jaiscloud/clock` returns status only.
+- Lifecycle operations are participant-scoped and barrier-protected at healthy idle/quiescence: `reset`
+  (rejects scoped `?account/region/service(s)` resets, gets a new incarnation, preserves epoch/committed time/mode),
+  `import`/snapshot revert (validates sanitized `virtual-time.json` metadata, rejects past-due timers, restores
+  atomically and rolls back on failure), `export`/named snapshot create (read-only, sanitized metadata), startup
+  `state.json` metadata preflight and gated snapshot loop, and durable execution journal/session identity for
+  restart. Exported metadata never contains auth tokens, TLS material, or lease tokens. Shutdown of wall
+  engines in virtual mode stops only the virtualized background loops; real executors/network waits stay
+  real-time and bounded.
+- `GET /_jaiscloud/doctor` adds a sanitized `virtual_time` section when virtual mode is configured:
+  `m4_status` (`diagnostics-implemented`), mode, protocol version, source origin, world/participant/epoch/
+  incarnation, state/health, slot phase, held/committed/visible/current time, attached, snapshot/last-applied
+  sequence, pending timers with by-owner/by-kind counts, strictness, reconnect state, redacted failure/recovery,
+  `clock_writers` (`virtual-time-managed`), `coverage_manifest_status` (`validated_projection`),
+  `coverage_status` (`gaps_remain`), the manifest-derived `coverage_manifest` (`manifest_id`,
+  `manifest_version`, counts, virtualized components, real-time exceptions, exclusions, `residual_gaps` for
+  G-03/G-04/G-05/G-13/G-15/G-18 with `residual_gap_count: 6`, `unclassified_paths_status: "none"`,
+  `unclassified_path_count: 0`) and `real_time_exceptions`, quiescence diagnostics (`ready_for_export` matches
+  `ValidateExport` exactly and adds `export_blocked_code`/`export_blocked_reason` when blocked; boundary/tracker
+  state, fenced/quiescent, pending tasks, poisoned/untracked), plus `warnings`, `errors`, and
+  `recovery_instructions`. Repository/file paths are excluded from doctor JSON (`manifest_path`, per-entry
+  `path`, and `unclassified_paths` are omitted; status/count is reported instead). Default-mode doctor output
+  is golden-tested unchanged; M4 doctor state-matrix/default-golden/residual-gap tests are in
+  `internal/admin/virtualtime_m4_test.go`, and the projection is pinned to
+  `docs/virtual-time-guard-manifest.json` by `internal/config/virtualtime_coverage_test.go`.
+
+**Coverage and limitations.**
+
+- M2/M3 emulator timer conversion and lifecycle/security/performance work is implemented and tested;
+  `docs/virtual-time-guard-manifest.json` currently has **30 guarded packages**, **201 virtualized files**,
+  **90 exceptions** (59 guard-mutation + 31 raw-time), and **4 allowed real-time files**, with **0 unclassified**
+  scheduling paths. `tools/virtualtimecheck` and its 7 tests pass.
+- **Not implemented in JaisCloud / not claimed:** the external time source, production runtime adapter (e.g. a
+  JVM/Quartz agent), and deployment wiring are companion-owned and will be built after analyzing the `jaiswork`
+  implementation. Only the external Quartz microservice exists today; test-only contract doubles live under
+  [`tests/virtualtime/`](tests/virtualtime/README.md) (mock authority, mock JVM agent, harness). The generic deployment
+  contract and test-only Kubernetes validation kit are in
+  [`docs/virtual-time-deployment-validation.md`](docs/virtual-time-deployment-validation.md) and
+  [`tests/virtualtime/k8s/`](tests/virtualtime/k8s/README.md). No production companion/adapter compatibility is claimed.
+- **Out of scope:** external database/server clocks (`NOW()`, server TTL), native/JNI or unwrapped clock reads,
+  untracked async work, clustered/multi-instance Quartz behavior, and real network/compute/container waits
+  (these remain real time, bounded, or report `incomplete`—never fast-forwarded or silently replaced by a
+  real-clock fallback). Arbitrary non-idempotent external side effects are outside the at-least-once wake +
+  idempotent-ack guarantee.
+- **Pending M4 validation (not claimed):** the independent pre-existing Quartz service matrix (JDK/Quartz/JDBC,
+  DST/timezone cron, misfires, sync/async completion, crash/restart persistence, real-time controls),
+  Kubernetes/k3d deployment validation, emulator lifecycle/final acceptance measurements, and final
+  conformance/adversarial PASS were not run here (no `QUARTZ_DIR`/`QUARTZ_CMD` supplied; k8s validation
+  pending). See `tests/virtualtime/README.md` and `docs/virtual-time-coverage.md` §9.7.
+
+---
+
 ## CLI Reference
 
 ```bash
@@ -665,14 +764,17 @@ jaiscloud-gcp agent-guide                       # integration brief for an LLM a
 ```
 
 `start --deterministic --time <RFC3339> --time-mode frozen|offset --seed <n>` starts with a fixed clock and a
-seeded random source, the same as on the AWS binary.
+seeded random source, the same as on the AWS binary. For external source-driven virtual time
+(`--time-mode virtual`), see [Virtual time (opt-in)](#virtual-time-opt-in).
 
 ## Admin API
 
 The admin plane is served on the REST port (`8080` by default), even with `--transports=grpc`. The shared
 endpoints match the AWS binary (see the [main README](README.md#admin-api)): `/_jaiscloud/health`,
-`/_jaiscloud/doctor`, `/_jaiscloud/reset`, `/_jaiscloud/export`, `/_jaiscloud/import`, `/_jaiscloud/snapshot*`,
-`/_jaiscloud/clock`, `/_jaiscloud/park`, `/_jaiscloud/resume` and `/metrics`. GCP adds:
+`/_jaiscloud/doctor`, `/_jaiscloud/ready` (virtual mode only), `/_jaiscloud/reset`, `/_jaiscloud/export`,
+`/_jaiscloud/import`, `/_jaiscloud/snapshot*`, `/_jaiscloud/clock`, `/_jaiscloud/park`, `/_jaiscloud/resume` and
+`/metrics`; in virtual mode the clock/tick/lifecycle routes follow the state and barrier rules in
+[Virtual time (opt-in)](#virtual-time-opt-in). GCP adds:
 
 | Endpoint | Method | Description |
 |---|---|---|
@@ -701,8 +803,12 @@ a new service and `sdk/examples/gcp-audit` of a REST + gRPC audit plugin.
 jaiscloud-gcp start --plugin http://127.0.0.1:9102
 ```
 
-gRPC RPCs with no REST twin cannot be intercepted, and streaming RPCs are checked once, at stream open. The
-full guide and limits are in [docs/PLUGINS.md](docs/PLUGINS.md).
+gRPC RPCs with no REST twin cannot be intercepted, and streaming RPCs are checked once, at stream open.
+Out-of-process plugin requests disable keep-alive reuse; after a plugin restart only proven pre-delivery failures
+(dial errors or Go's exact `server closed idle connection` rejection) are retried. Generic EOF/unexpected EOF,
+connection reset, broken pipe, non-2xx responses, and protocol errors are not retried after possible delivery,
+preventing duplicate mutating effects (`internal/pluginhost/retry_test.go`). The full guide and limits are in
+[docs/PLUGINS.md](docs/PLUGINS.md).
 
 ---
 

@@ -16,6 +16,7 @@ import (
 	"jaiscloud/internal/pagination"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 )
 
 // ─── Resource types ───────────────────────────────────────────────────────────
@@ -43,6 +44,7 @@ type crawlerEntry struct {
 	LastCrawl    *crawlStatus   `json:"LastCrawl,omitempty"`
 	CreatedOn    time.Time      `json:"CreatedOn"`
 	LastUpdated  time.Time      `json:"LastUpdated"`
+	CrawlDue     time.Time      `json:"CrawlDue,omitempty"`
 }
 
 type crawlStatus struct {
@@ -102,6 +104,19 @@ func (p *GlueProvider) loadCrawler(ctx context.Context, account, region, name st
 // ─── Crawler operations ───────────────────────────────────────────────────────
 
 func (p *GlueProvider) CreateCrawler(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "catalog.GlueProvider.CreateCrawler", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.createCrawlerTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *GlueProvider) createCrawlerTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "catalog.GlueProvider.CreateCrawler"); err != nil {
+		return nil, err
+	}
 	name := strParam(nr.Params, "Name")
 	if name == "" {
 		return nil, &model.ProviderError{Code: "InvalidInput", Message: "Name is required", HTTPStatus: http.StatusBadRequest}
@@ -121,13 +136,28 @@ func (p *GlueProvider) CreateCrawler(ctx context.Context, nr *model.NormalizedRe
 		CreatedOn:    now,
 		LastUpdated:  now,
 	}
-	if err := p.saveCrawler(ctx, nr.AccountID, nr.Region, c); err != nil {
+	if err := p.mutate(ctx, "catalog.GlueProvider.CreateCrawler", func() error {
+		return p.saveCrawler(ctx, nr.AccountID, nr.Region, c)
+	}); err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
 }
 
 func (p *GlueProvider) UpdateCrawler(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "catalog.GlueProvider.UpdateCrawler", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.updateCrawlerTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *GlueProvider) updateCrawlerTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "catalog.GlueProvider.UpdateCrawler"); err != nil {
+		return nil, err
+	}
 	name := strParam(nr.Params, "Name")
 	c, err := p.loadCrawler(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
@@ -146,18 +176,71 @@ func (p *GlueProvider) UpdateCrawler(ctx context.Context, nr *model.NormalizedRe
 		c.Schedule = v
 	}
 	c.LastUpdated = clock.Now()
-	if err := p.saveCrawler(ctx, nr.AccountID, nr.Region, c); err != nil {
+	if err := p.mutate(ctx, "catalog.GlueProvider.UpdateCrawler", func() error {
+		return p.saveCrawler(ctx, nr.AccountID, nr.Region, c)
+	}); err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
 }
 
 func (p *GlueProvider) DeleteCrawler(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "Name")
-	if _, err := p.loadCrawler(ctx, nr.AccountID, nr.Region, name); err != nil {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "catalog.GlueProvider.DeleteCrawler", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.deleteCrawlerTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *GlueProvider) deleteCrawlerTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "catalog.GlueProvider.DeleteCrawler"); err != nil {
 		return nil, err
 	}
-	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtCrawler, crawlerID(name)); err != nil {
+	name := strParam(nr.Params, "Name")
+	c, err := p.loadCrawler(ctx, nr.AccountID, nr.Region, name)
+	if err != nil {
+		return nil, err
+	}
+	if !p.crawlerVirtualModeActive() {
+		if err := p.mutate(ctx, "catalog.GlueProvider.DeleteCrawler", func() error {
+			return p.resources.Delete(ctx, nr.AccountID, nr.Region, rtCrawler, crawlerID(name))
+		}); err != nil {
+			return nil, err
+		}
+		return provider.OK(map[string]any{}), nil
+	}
+	vt := p.virtualClient()
+	key := crawlerTimerKey(nr.AccountID, nr.Region, name)
+	old, hasOld := p.crawlerTimerSnapshotLocal(key)
+	if err := p.mutate(ctx, "catalog.GlueProvider.DeleteCrawler", func() error {
+		return p.resources.Delete(ctx, nr.AccountID, nr.Region, rtCrawler, crawlerID(name))
+	}); err != nil {
+		return nil, err
+	}
+	if vt != nil && hasOld {
+		if err := cancelCrawlerTimer(ctx, vt, old.timerID, 2); err != nil {
+			rerr := p.mutate(ctx, "catalog.GlueProvider.DeleteCrawler.restore", func() error {
+				return p.saveCrawler(ctx, nr.AccountID, nr.Region, c)
+			})
+			if rerr != nil {
+				return nil, fmt.Errorf("glue: cancel crawl timer: %v (restore crawler failed: %v)", err, rerr)
+			}
+			return nil, fmt.Errorf("glue: cancel crawl timer: %w", err)
+		}
+	}
+	if err := p.mutate(ctx, "catalog.GlueProvider.DeleteCrawler.commit", func() error {
+		p.vtMu.Lock()
+		if hasOld {
+			delete(p.timers, old.timerID)
+			if p.crawlerTimers[key] == old.timerID {
+				delete(p.crawlerTimers, key)
+			}
+		}
+		p.vtMu.Unlock()
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return provider.OK(map[string]any{}), nil
@@ -201,6 +284,19 @@ func (p *GlueProvider) GetCrawlers(ctx context.Context, nr *model.NormalizedRequ
 }
 
 func (p *GlueProvider) StartCrawler(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "catalog.GlueProvider.StartCrawler", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.startCrawlerTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *GlueProvider) startCrawlerTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "catalog.GlueProvider.StartCrawler"); err != nil {
+		return nil, err
+	}
 	name := strParam(nr.Params, "Name")
 	c, err := p.loadCrawler(ctx, nr.AccountID, nr.Region, name)
 	if err != nil {
@@ -210,29 +306,122 @@ func (p *GlueProvider) StartCrawler(ctx context.Context, nr *model.NormalizedReq
 		return nil, &model.ProviderError{Code: "CrawlerRunningException", Message: "Crawler is already running", HTTPStatus: http.StatusBadRequest}
 	}
 
-	c.State = "RUNNING"
-	if err := p.saveCrawler(ctx, nr.AccountID, nr.Region, c); err != nil {
-		return nil, err
+	if !p.crawlerVirtualModeActive() {
+		c.State = "RUNNING"
+		if err := p.mutate(ctx, "catalog.GlueProvider.StartCrawler", func() error {
+			return p.saveCrawler(ctx, nr.AccountID, nr.Region, c)
+		}); err != nil {
+			return nil, err
+		}
+		// Default wall mode: run the synthetic 100ms delay in a goroutine.
+		go p.runCrawlAsync(nr.AccountID, nr.Region, c.Name)
+		return provider.OK(map[string]any{}), nil
 	}
 
-	// Run async crawl in mock mode
-	go p.runCrawlAsync(nr.AccountID, nr.Region, c.Name)
+	vt := p.virtualClient()
+	key := crawlerTimerKey(nr.AccountID, nr.Region, name)
+	due := clock.Now().UTC().Add(crawlerCrawlDelay)
+	timerID := crawlerOccurrenceTimerID(nr.AccountID, nr.Region, name, due)
+	old, hasOld := p.crawlerTimerSnapshotLocal(key)
+	newSt := crawlerTimerState{
+		timerID: timerID,
+		due:     due,
+		account: nr.AccountID,
+		region:  nr.Region,
+		crawler: name,
+		key:     key,
+	}
+	reuse := hasOld && old.timerID == timerID && old.due.Equal(due)
+	registered := old
+	if vt != nil && !reuse {
+		registered, err = p.registerCrawlerTimerRPC(ctx, vt, newSt)
+		if err != nil {
+			return nil, fmt.Errorf("glue: register crawl timer: %w", err)
+		}
+	}
 
+	updated := c
+	updated.State = "RUNNING"
+	updated.CrawlDue = due
+	if err := p.mutate(ctx, "catalog.GlueProvider.StartCrawler.commit", func() error {
+		if err := p.saveCrawler(ctx, nr.AccountID, nr.Region, updated); err != nil {
+			return err
+		}
+		if vt != nil {
+			p.vtMu.Lock()
+			if p.timers == nil {
+				p.timers = make(map[string]crawlerTimerState)
+			}
+			if p.crawlerTimers == nil {
+				p.crawlerTimers = make(map[string]string)
+			}
+			if hasOld && old.timerID != registered.timerID {
+				delete(p.timers, old.timerID)
+			}
+			p.timers[registered.timerID] = registered
+			p.crawlerTimers[key] = registered.timerID
+			p.vtMu.Unlock()
+		}
+		return nil
+	}); err != nil {
+		if vt != nil && !reuse {
+			_ = cancelCrawlerTimer(ctx, vt, registered.timerID, 2)
+		}
+		return nil, err
+	}
+	if vt != nil && hasOld && old.timerID != registered.timerID {
+		if err := cancelCrawlerTimer(ctx, vt, old.timerID, 2); err != nil {
+			rerr := p.mutate(ctx, "catalog.GlueProvider.StartCrawler.rollback", func() error {
+				if serr := p.saveCrawler(ctx, nr.AccountID, nr.Region, c); serr != nil {
+					return serr
+				}
+				p.vtMu.Lock()
+				delete(p.timers, registered.timerID)
+				p.timers[old.timerID] = old
+				p.crawlerTimers[key] = old.timerID
+				p.vtMu.Unlock()
+				return nil
+			})
+			if !reuse {
+				_ = cancelCrawlerTimer(ctx, vt, registered.timerID, 2)
+			}
+			if rerr != nil {
+				return nil, fmt.Errorf("glue: replace crawl timer: %v (rollback failed: %v)", err, rerr)
+			}
+			return nil, fmt.Errorf("glue: replace crawl timer: %w", err)
+		}
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
+func (p *GlueProvider) crawlerVirtualModeActive() bool {
+	return p.virtualClient() != nil || clock.IsVirtualClockInstalled()
+}
+
 func (p *GlueProvider) StopCrawler(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name := strParam(nr.Params, "Name")
-	c, err := p.loadCrawler(ctx, nr.AccountID, nr.Region, name)
-	if err != nil {
-		return nil, err
-	}
-	if c.State != "RUNNING" {
-		return nil, &model.ProviderError{Code: "CrawlerNotRunningException", Message: "Crawler is not running", HTTPStatus: http.StatusBadRequest}
-	}
-	c.State = "STOPPING"
-	p.saveCrawler(ctx, nr.AccountID, nr.Region, c) //nolint:errcheck
-	return provider.OK(map[string]any{}), nil
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "catalog.GlueProvider.StopCrawler", func(idleCtx context.Context) error {
+		if err := p.ensureGuard(idleCtx, "catalog.GlueProvider.StopCrawler"); err != nil {
+			return err
+		}
+		name := strParam(nr.Params, "Name")
+		c, err := p.loadCrawler(idleCtx, nr.AccountID, nr.Region, name)
+		if err != nil {
+			return err
+		}
+		if c.State != "RUNNING" {
+			return &model.ProviderError{Code: "CrawlerNotRunningException", Message: "Crawler is not running", HTTPStatus: http.StatusBadRequest}
+		}
+		c.State = "STOPPING"
+		if err := p.mutate(idleCtx, "catalog.GlueProvider.StopCrawler", func() error {
+			return p.saveCrawler(idleCtx, nr.AccountID, nr.Region, c)
+		}); err != nil {
+			return err
+		}
+		resp = provider.OK(map[string]any{})
+		return nil
+	})
+	return resp, err
 }
 
 func (p *GlueProvider) GetCrawlerMetrics(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -242,59 +431,70 @@ func (p *GlueProvider) GetCrawlerMetrics(ctx context.Context, nr *model.Normaliz
 
 // ─── Async crawl ──────────────────────────────────────────────────────────────
 
+// runCrawlAsync is the default wall-mode synthetic crawl delay. Virtual mode
+// schedules authority-dispatched aws-glue timers instead and never reaches this
+// sleeping goroutine.
 func (p *GlueProvider) runCrawlAsync(account, region, crawlerName string) {
-	time.Sleep(100 * time.Millisecond)
+	// Real wall time: default-mode synthetic 100ms crawl completion delay.
+	time.Sleep(crawlerCrawlDelay)
 
 	ctx := context.Background()
+	_, _ = p.completeCrawl(ctx, account, region, crawlerName, clock.Now)
+}
+
+// completeCrawl advances a running/stopping crawler to READY with its LastCrawl
+// timestamps supplied by now (slot time in virtual wakes, wall time in default
+// mode). It is idempotent for deleted/non-running crawlers.
+func (p *GlueProvider) completeCrawl(ctx context.Context, account, region, crawlerName string, now func() time.Time) (bool, error) {
 	c, err := p.loadCrawler(ctx, account, region, crawlerName)
 	if err != nil {
-		return
+		return false, nil
+	}
+	if c.State != "RUNNING" && c.State != "STOPPING" {
+		return false, nil
 	}
 
-	startTime := clock.Now()
-
-	// If crawler was stopped before we woke up, honour it
-	if c.State == "STOPPING" {
-		c.State = "READY"
-		c.LastCrawl = &crawlStatus{
-			Status:    "SUCCEEDED",
-			StartTime: startTime,
-			EndTime:   clock.Now(),
-		}
-		p.saveCrawler(ctx, account, region, c) //nolint:errcheck
-		return
-	}
-
-	// Walk S3 targets and infer schema if object provider is available
-	op := p.getObjectProvider()
-	if op != nil && c.Targets != nil {
-		if s3Targets, ok := c.Targets["S3Targets"].([]any); ok {
-			for _, raw := range s3Targets {
-				target, ok := raw.(map[string]any)
-				if !ok {
-					continue
+	startTime := now()
+	if c.State == "RUNNING" {
+		// Walk S3 targets and infer schema if object provider is available.
+		op := p.getObjectProvider()
+		if op != nil && c.Targets != nil {
+			if s3Targets, ok := c.Targets["S3Targets"].([]any); ok {
+				for _, raw := range s3Targets {
+					target, ok := raw.(map[string]any)
+					if !ok {
+						continue
+					}
+					path, _ := target["Path"].(string)
+					if path == "" {
+						continue
+					}
+					if err := p.crawlS3Path(ctx, account, region, c, path, op, now); err != nil {
+						return false, err
+					}
 				}
-				path, _ := target["Path"].(string)
-				if path == "" {
-					continue
-				}
-				p.crawlS3Path(ctx, account, region, c, path, op)
 			}
 		}
 	}
 
 	c.State = "READY"
+	c.CrawlDue = time.Time{}
 	c.LastCrawl = &crawlStatus{
 		Status:    "SUCCEEDED",
 		StartTime: startTime,
-		EndTime:   clock.Now(),
+		EndTime:   now(),
 	}
-	p.saveCrawler(ctx, account, region, c) //nolint:errcheck
+	if err := p.mutate(ctx, "catalog.GlueProvider.crawl.commit", func() error {
+		return p.saveCrawler(ctx, account, region, c)
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // crawlS3Path walks one S3 path, infers CSV schema from the first .csv file found,
 // and upserts a catalog table.
-func (p *GlueProvider) crawlS3Path(ctx context.Context, account, region string, c crawlerEntry, s3Path string, op ObjectProviderAPI) {
+func (p *GlueProvider) crawlS3Path(ctx context.Context, account, region string, c crawlerEntry, s3Path string, op ObjectProviderAPI, now func() time.Time) error {
 	// Parse s3://bucket/prefix
 	path := strings.TrimPrefix(s3Path, "s3://")
 	idx := strings.Index(path, "/")
@@ -306,9 +506,17 @@ func (p *GlueProvider) crawlS3Path(ctx context.Context, account, region string, 
 		prefix = path[idx+1:]
 	}
 
-	keys, err := op.InternalListObjects(ctx, bucket, prefix)
-	if err != nil {
-		return
+	var keys []string
+	listErr := p.runBoundedS3Read(ctx, "list:"+bucket+"/"+prefix, func(readCtx context.Context) error {
+		var lerr error
+		keys, lerr = op.InternalListObjects(readCtx, bucket, prefix)
+		return lerr
+	})
+	if listErr != nil {
+		if virtualtime.IsCode(listErr, virtualtime.CodeIncomplete) || virtualtime.IsCode(listErr, virtualtime.CodeAdvanceInProgress) {
+			return listErr
+		}
+		return nil
 	}
 
 	// Find first CSV and infer schema
@@ -317,8 +525,16 @@ func (p *GlueProvider) crawlS3Path(ctx context.Context, account, region string, 
 		if !strings.HasSuffix(strings.ToLower(key), ".csv") {
 			continue
 		}
-		data, err := op.InternalGetObject(ctx, bucket, key)
-		if err != nil {
+		var data []byte
+		getErr := p.runBoundedS3Read(ctx, "get:"+bucket+"/"+key, func(readCtx context.Context) error {
+			var gerr error
+			data, gerr = op.InternalGetObject(readCtx, bucket, key)
+			return gerr
+		})
+		if getErr != nil {
+			if virtualtime.IsCode(getErr, virtualtime.CodeIncomplete) || virtualtime.IsCode(getErr, virtualtime.CodeAdvanceInProgress) {
+				return getErr
+			}
 			continue
 		}
 		columns = inferCSVColumns(data)
@@ -326,7 +542,7 @@ func (p *GlueProvider) crawlS3Path(ctx context.Context, account, region string, 
 	}
 
 	if c.DatabaseName == "" {
-		return
+		return nil
 	}
 
 	// Derive table name from the last non-empty segment of the path
@@ -335,7 +551,7 @@ func (p *GlueProvider) crawlS3Path(ctx context.Context, account, region string, 
 		tableName = "crawled_table"
 	}
 
-	now := clock.Now()
+	nowTime := now()
 	t := glueTable{
 		DatabaseName: c.DatabaseName,
 		Name:         tableName,
@@ -344,11 +560,13 @@ func (p *GlueProvider) crawlS3Path(ctx context.Context, account, region string, 
 			"Location": s3Path,
 			"Columns":  columns,
 		},
-		CreateTime: now,
-		UpdateTime: now,
+		CreateTime: nowTime,
+		UpdateTime: nowTime,
 	}
 	// saveTable uses upsert semantics
-	p.saveTable(ctx, account, region, t) //nolint:errcheck
+	return p.mutate(ctx, "catalog.GlueProvider.crawlS3Path.saveTable", func() error {
+		return p.saveTable(ctx, account, region, t)
+	})
 }
 
 func inferCSVColumns(data []byte) []map[string]any {

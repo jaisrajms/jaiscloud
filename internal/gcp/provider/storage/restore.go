@@ -128,6 +128,7 @@ func (p *Provider) RestoreObjectCore(ctx context.Context, bucket, object, genera
 		return gcs.ObjectMeta{}, err
 	}
 
+	var eventErrs []error
 	if prev != nil {
 		replacedEvent := "OBJECT_DELETE"
 		if versioned {
@@ -135,17 +136,21 @@ func (p *Provider) RestoreObjectCore(ctx context.Context, bucket, object, genera
 		} else if softPriorWindow == 0 {
 			_ = p.blobs.Delete(ctx, blobsNamespace, blobKey(bucket, object, prev.Generation))
 		}
-		p.publishObjectEvent(ctx, project, bucket, object, replacedEvent, *prev, prev.Updated,
-			map[string]string{"overwrittenByGeneration": meta.Generation})
+		if err := p.publishObjectEvent(ctx, project, bucket, object, replacedEvent, *prev, prev.Updated,
+			map[string]string{"overwrittenByGeneration": meta.Generation}); err != nil {
+			eventErrs = append(eventErrs, err)
+		}
 	}
-	p.publishObjectEvent(ctx, project, bucket, object, "OBJECT_FINALIZE", meta, now,
-		map[string]string{"restoredGeneration": target.Generation})
+	if err := p.publishObjectEvent(ctx, project, bucket, object, "OBJECT_FINALIZE", meta, now,
+		map[string]string{"restoredGeneration": target.Generation}); err != nil {
+		eventErrs = append(eventErrs, err)
+	}
 
 	// The soft-deleted source is NOT consumed: real GCS keeps it for the rest of
 	// its retention window, so the bucket holds the new live copy alongside the
 	// original soft-deleted one (and a second restore of the same generation
 	// creates another copy).
-	return meta, nil
+	return meta, errors.Join(eventErrs...)
 }
 
 // softDeleteWindow returns the bucket's soft delete retention window. An absent

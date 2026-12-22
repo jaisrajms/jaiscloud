@@ -35,8 +35,11 @@ import (
 	"jaiscloud/internal/gcp/timestamp"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 
 	expr "google.golang.org/genproto/googleapis/type/expr"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -88,18 +91,27 @@ type Service struct {
 	// authoritative across every StreamingPull stream on that subscription.
 	regMu sync.Mutex
 	regs  map[string]*ackRegistry
+	// guard routes service/timer/store mutations through the virtual-time
+	// effect boundary; the slot holds nil by default.
+	guard *pubsubcore.GuardSlot
 }
 
 // NewService returns a Pub/Sub gRPC service backed by the shared stores.
 // defaultProj is the config-default project used when a request carries none.
 func NewService(resources store.ResourceStore, messages pubsubstore.Messages, encryptor crypto.EnvelopeEncryptor, defaultProj string) *Service {
+	core := pubsubcore.NewService(resources, messages)
+	guard := pubsubcore.NewGuardSlot()
+	if b := core.Guard(); b != nil {
+		guard.Set(b)
+	}
 	return &Service{
 		resources:   resources,
 		messages:    messages,
 		encryptor:   encryptor,
 		defaultProj: defaultProj,
-		core:        pubsubcore.NewService(resources, messages),
+		core:        core,
 		regs:        map[string]*ackRegistry{},
+		guard:       guard,
 	}
 }
 
@@ -108,20 +120,65 @@ func NewService(resources store.ResourceStore, messages pubsubstore.Messages, en
 // for the same subscription resolve to the same instance, which is what makes
 // an ack on one stream visible to the others.
 func (s *Service) registry(sub string) *ackRegistry {
-	s.regMu.Lock()
-	defer s.regMu.Unlock()
-	if s.regs == nil {
-		s.regs = map[string]*ackRegistry{}
+	reg, err := s.registryContext(context.Background(), sub)
+	if err != nil || reg == nil {
+		reg = newAckRegistryWithHooks(sub, s.messages, s.IsVirtualMode)
+		if b := s.Guard(); b != nil {
+			reg.guard.Set(b)
+		}
+		return reg
 	}
-	r, ok := s.regs[sub]
-	if !ok {
-		r = newAckRegistry(sub, s.messages)
-		s.regs[sub] = r
-	}
-	return r
+	return reg
 }
 
-func mapError(err error) error { return grpcutil.GRPCStatus(err) }
+func (s *Service) registryContext(ctx context.Context, sub string) (*ackRegistry, error) {
+	var reg *ackRegistry
+	err := s.mutate(ctx, "pubsub.Service.registry", func() error {
+		s.regMu.Lock()
+		defer s.regMu.Unlock()
+		if s.regs == nil {
+			s.regs = map[string]*ackRegistry{}
+		}
+		r, ok := s.regs[sub]
+		if !ok {
+			r = newAckRegistryWithHooks(sub, s.messages, s.IsVirtualMode)
+			if b := s.Guard(); b != nil {
+				r.guard.Set(b)
+			}
+			s.regs[sub] = r
+		}
+		reg = r
+		return nil
+	})
+	return reg, err
+}
+
+func mapError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if vtErr, ok := err.(*virtualtime.Error); ok {
+		code := codes.Unavailable
+		switch vtErr.Code {
+		case virtualtime.CodeIncomplete, virtualtime.CodeQuiescenceIncomplete:
+			code = codes.Aborted
+		case virtualtime.CodeManaged, virtualtime.CodeBarrierActive, virtualtime.CodeAdvanceInProgress:
+			code = codes.Unavailable
+		}
+		return status.Error(code, vtErr.Error())
+	}
+	return grpcutil.GRPCStatus(err)
+}
+
+func mapErrorOnce(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := status.FromError(err); ok && status.Code(err) != codes.Unknown {
+		return err
+	}
+	return mapError(err)
+}
 
 // ─── resource-name parsing ────────────────────────────────────────────────────
 
@@ -209,6 +266,16 @@ func (s *Service) projectFromListProject(ctx context.Context, p string) string {
 // ─── Publisher ────────────────────────────────────────────────────────────────
 
 func (s *Service) CreateTopic(ctx context.Context, req *pubsubpb.Topic) (*pubsubpb.Topic, error) {
+	out, err := grpcIdleCall(ctx, s, "pubsub.Service.CreateTopic", func(txCtx context.Context) (*pubsubpb.Topic, error) {
+		return s.createTopic(txCtx, req)
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) createTopic(ctx context.Context, req *pubsubpb.Topic) (*pubsubpb.Topic, error) {
 	project, t, ok := splitTopicName(req.GetName())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid topic name", 400))
@@ -283,6 +350,16 @@ func (s *Service) ListTopics(ctx context.Context, req *pubsubpb.ListTopicsReques
 }
 
 func (s *Service) DeleteTopic(ctx context.Context, req *pubsubpb.DeleteTopicRequest) (*emptypb.Empty, error) {
+	out, err := grpcIdleCall(ctx, s, "pubsub.Service.DeleteTopic", func(txCtx context.Context) (*emptypb.Empty, error) {
+		return s.deleteTopic(txCtx, req)
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) deleteTopic(ctx context.Context, req *pubsubpb.DeleteTopicRequest) (*emptypb.Empty, error) {
 	project, t, ok := splitTopicName(req.GetTopic())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid topic name", 400))
@@ -321,79 +398,98 @@ func (s *Service) Publish(ctx context.Context, req *pubsubpb.PublishRequest) (*p
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid topic name", 400))
 	}
-	topicEntry, err := s.resources.Get(ctx, project, store.GlobalRegion, rtTopic, t)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, mapError(model.NewProviderError("NotFound", "topic not found", 404))
+	var (
+		ids         []string
+		stored      []pubsubstore.Message
+		plainData   []string
+		topicFull   string
+		pushTargets []pushTarget
+	)
+	err := s.idleOrTracked(ctx, "pubsub.Service.Publish", func(txCtx context.Context) error {
+		topicEntry, gerr := s.resources.Get(txCtx, project, store.GlobalRegion, rtTopic, t)
+		if gerr != nil {
+			if errors.Is(gerr, store.ErrNotFound) {
+				return model.NewProviderError("NotFound", "topic not found", 404)
+			}
+			return gerr
 		}
-		return nil, mapError(err)
-	}
-	kmsKeyName := ""
-	var topicMeta map[string]any
-	if json.Unmarshal(topicEntry.Data, &topicMeta) == nil {
-		kmsKeyName, _ = topicMeta["kmsKeyName"].(string)
-	}
-
-	publishTime := clock.Now()
-	ids := make([]string, 0, len(req.GetMessages()))
-	stored := make([]pubsubstore.Message, 0, len(req.GetMessages()))
-	plainData := make([]string, 0, len(req.GetMessages()))
-	for _, m := range req.GetMessages() {
-		id, err := s.messages.NextID(ctx)
-		if err != nil {
-			return nil, mapError(err)
+		kmsKeyName := ""
+		var topicMeta map[string]any
+		if json.Unmarshal(topicEntry.Data, &topicMeta) == nil {
+			kmsKeyName, _ = topicMeta["kmsKeyName"].(string)
 		}
-		// Envelope-encrypt the payload: AES-GCM with a fresh DEK, wrapping the
-		// DEK under the topic's CMEK key (or the server DEK when no key).
-		rawDEK, wrappedDEK, err := s.encryptor.Wrap(ctx, project, kmsKeyName)
-		if err != nil {
-			return nil, mapError(err)
+		publishTime := clock.Now()
+		ids = make([]string, 0, len(req.GetMessages()))
+		stored = make([]pubsubstore.Message, 0, len(req.GetMessages()))
+		plainData = make([]string, 0, len(req.GetMessages()))
+		for _, m := range req.GetMessages() {
+			id, ierr := s.messages.NextID(txCtx)
+			if ierr != nil {
+				return ierr
+			}
+			rawDEK, wrappedDEK, werr := s.encryptor.Wrap(txCtx, project, kmsKeyName)
+			if werr != nil {
+				return werr
+			}
+			ciphertext, eerr := kmsstore.EncryptData(rawDEK, m.GetData(), nil)
+			if eerr != nil {
+				return eerr
+			}
+			msg := pubsubstore.Message{
+				Topic: t, MessageID: id, Data: base64.StdEncoding.EncodeToString(ciphertext),
+				Attributes: m.GetAttributes(), PublishTime: publishTime,
+				KmsKeyName: kmsKeyName, WrappedDEK: wrappedDEK,
+			}
+			if ok := m.GetOrderingKey(); ok != "" {
+				msg.OrderingKey = ok
+			}
+			stored = append(stored, msg)
+			plainData = append(plainData, base64.StdEncoding.EncodeToString(m.GetData()))
+			ids = append(ids, id)
 		}
-		ciphertext, err := kmsstore.EncryptData(rawDEK, m.GetData(), nil)
-		if err != nil {
-			return nil, mapError(err)
-		}
-
-		msg := pubsubstore.Message{
-			Topic: t, MessageID: id, Data: base64.StdEncoding.EncodeToString(ciphertext),
-			Attributes: m.GetAttributes(), PublishTime: publishTime,
-			KmsKeyName: kmsKeyName, WrappedDEK: wrappedDEK,
-		}
-		if ok := m.GetOrderingKey(); ok != "" {
-			msg.OrderingKey = ok
-		}
-		stored = append(stored, msg)
-		plainData = append(plainData, base64.StdEncoding.EncodeToString(m.GetData()))
-		ids = append(ids, id)
-	}
-
-	// Fan out: a copy per pull subscription so every subscription receives
-	// every message with independent delivery/ack state.
-	subIDs := s.pullSubscriptionIDs(ctx, project, t)
-	for _, msg := range stored {
-		for _, sid := range subIDs {
-			copy := msg
-			copy.Subscription = sid
-			if err := s.messages.Put(ctx, copy); err != nil {
-				return nil, mapError(err)
+		// Fan out: a copy per pull subscription so every subscription receives
+		// every message with independent delivery/ack state.
+		subIDs := s.pullSubscriptionIDs(txCtx, project, t)
+		for _, msg := range stored {
+			for _, sid := range subIDs {
+				copy := msg
+				copy.Subscription = sid
+				if perr := s.messages.Put(txCtx, copy); perr != nil {
+					return perr
+				}
 			}
 		}
-	}
-
-	topicFull := topicName(project, t)
-	for i, msg := range stored {
-		s.deliverPush(ctx, project, topicFull, msg, plainData[i])
+		topicFull = topicName(project, t)
+		pushTargets = s.pushTargetsForTopic(txCtx, project, topicFull)
+		if len(pushTargets) > 0 {
+			return s.runPublishEffect(txCtx, "Service.Publish.ExternalDispatch", func(deliveryCtx context.Context) error {
+				for i, msg := range stored {
+					for _, target := range pushTargets {
+						sendPushMessage(deliveryCtx, target, msg, plainData[i])
+					}
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
 	}
 	return &pubsubpb.PublishResponse{MessageIds: ids}, nil
 }
 
-// deliverPush POSTs a message to every push subscription of the topic (SNS
-// deliverToHTTP analogue).
-func (s *Service) deliverPush(ctx context.Context, accountID, topicFull string, msg pubsubstore.Message, data string) {
+type pushTarget struct {
+	endpoint     string
+	subscription any
+}
+
+func (s *Service) pushTargetsForTopic(ctx context.Context, accountID, topicFull string) []pushTarget {
 	entries, err := s.resources.List(ctx, accountID, store.GlobalRegion, rtSubscription, "")
 	if err != nil {
-		return
+		return nil
 	}
+	var targets []pushTarget
 	for _, e := range entries {
 		var sub map[string]any
 		if json.Unmarshal(e.Data, &sub) != nil {
@@ -407,32 +503,58 @@ func (s *Service) deliverPush(ctx context.Context, accountID, topicFull string, 
 		if endpoint == "" {
 			continue
 		}
-		payload := map[string]any{
-			"message": map[string]any{
-				"messageId":   msg.MessageID,
-				"data":        data,
-				"publishTime": timestamp.Canonical(msg.PublishTime),
-			},
-			"subscription": sub["name"],
-		}
-		if len(msg.Attributes) > 0 {
-			payload["message"].(map[string]any)["attributes"] = msg.Attributes
-		}
-		body, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if resp, err := pushClient.Do(req); err == nil {
-			resp.Body.Close()
-		}
+		targets = append(targets, pushTarget{endpoint: endpoint, subscription: sub["name"]})
+	}
+	return targets
+}
+
+func sendPushMessage(ctx context.Context, target pushTarget, msg pubsubstore.Message, data string) {
+	payload := map[string]any{
+		"message": map[string]any{
+			"messageId":   msg.MessageID,
+			"data":        data,
+			"publishTime": timestamp.Canonical(msg.PublishTime),
+		},
+		"subscription": target.subscription,
+	}
+	if len(msg.Attributes) > 0 {
+		payload["message"].(map[string]any)["attributes"] = msg.Attributes
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := pushClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+// deliverPush POSTs a message to every push subscription of the topic (SNS
+// deliverToHTTP analogue).
+func (s *Service) deliverPush(ctx context.Context, accountID, topicFull string, msg pubsubstore.Message, data string) {
+	for _, target := range s.pushTargetsForTopic(ctx, accountID, topicFull) {
+		sendPushMessage(ctx, target, msg, data)
 	}
 }
 
 // ─── Subscriber ───────────────────────────────────────────────────────────────
 
 func (s *Service) CreateSubscription(ctx context.Context, req *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
+	var out *pubsubpb.Subscription
+	err := s.withIdle(ctx, "pubsub.Service.CreateSubscription", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.createSubscription(idleCtx, req)
+		return err
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) createSubscription(ctx context.Context, req *pubsubpb.Subscription) (*pubsubpb.Subscription, error) {
 	project, sub, ok := splitSubscriptionName(req.GetName())
 	if !ok || sub == "" {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid subscription name", 400))
@@ -486,8 +608,13 @@ func (s *Service) CreateSubscription(ctx context.Context, req *pubsubpb.Subscrip
 	} else {
 		meta["messageRetentionDuration"] = "604800s"
 	}
-	if ep := req.GetExpirationPolicy(); ep != nil && ep.GetTtl() != nil {
-		meta["expirationPolicy"] = map[string]any{"ttl": durationJSON(ep.GetTtl().AsDuration())}
+	if ep := req.GetExpirationPolicy(); ep != nil {
+		if ttl := ep.GetTtl(); ttl != nil {
+			meta["expirationPolicy"] = map[string]any{"ttl": durationJSON(ttl.AsDuration())}
+		} else {
+			// Explicit empty policy means never expire (matches REST create).
+			meta["expirationPolicy"] = map[string]any{}
+		}
 	} else {
 		meta["expirationPolicy"] = map[string]any{"ttl": "2678400s"}
 	}
@@ -565,10 +692,19 @@ func (s *Service) CreateSubscription(ctx context.Context, req *pubsubpb.Subscrip
 	if req.GetDetached() {
 		meta["detached"] = true
 	}
+	s.core.PrepareSubscriptionCreate(meta)
 	data, _ := json.Marshal(meta)
 	if err := s.resources.Create(ctx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: sub, Data: data}); err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
 			return nil, mapError(model.NewProviderError("AlreadyExists", "subscription already exists", 409))
+		}
+		return nil, mapError(err)
+	}
+	if err := s.core.SyncSubscriptionTimer(ctx, project, sub); err != nil {
+		if derr := s.mutate(ctx, "pubsub.Service.CreateSubscription.rollback", func() error {
+			return s.resources.Delete(ctx, project, store.GlobalRegion, rtSubscription, sub)
+		}); derr != nil {
+			return nil, mapError(errors.Join(err, fmt.Errorf("rollback subscription create: %w", derr)))
 		}
 		return nil, mapError(err)
 	}
@@ -613,26 +749,74 @@ func (s *Service) ListSubscriptions(ctx context.Context, req *pubsubpb.ListSubsc
 }
 
 func (s *Service) DeleteSubscription(ctx context.Context, req *pubsubpb.DeleteSubscriptionRequest) (*emptypb.Empty, error) {
+	var out *emptypb.Empty
+	err := s.withIdle(ctx, "pubsub.Service.DeleteSubscription", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.deleteSubscription(idleCtx, req)
+		return err
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func grpcJoinDeleteErrors(mainErr, restoreErr error) error {
+	if restoreErr == nil {
+		return mainErr
+	}
+	if mainErr == nil {
+		return restoreErr
+	}
+	return errors.Join(mainErr, restoreErr)
+}
+
+func (s *Service) deleteSubscription(ctx context.Context, req *pubsubpb.DeleteSubscriptionRequest) (*emptypb.Empty, error) {
 	project, sub, ok := splitSubscriptionName(req.GetSubscription())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid subscription name", 400))
 	}
+	if s.core.IsVirtualMode() {
+		if cerr := s.core.CancelSubscriptionTimer(ctx, project, sub); cerr != nil {
+			return nil, mapError(cerr)
+		}
+	}
+	restoreTimer := func() error {
+		if !s.core.IsVirtualMode() {
+			return nil
+		}
+		return s.core.SyncSubscriptionTimer(ctx, project, sub)
+	}
+	// Clean backlog/policy first, surface cleanup errors, and delete the
+	// subscription resource last so retry retains identity; compensation
+	// restores the timer using a fresh idempotency key.
+	msgs, lerr := s.messages.List(ctx, sub)
+	if lerr != nil {
+		return nil, mapErrorOnce(grpcJoinDeleteErrors(lerr, restoreTimer()))
+	}
+	for _, m := range msgs {
+		if derr := s.messages.Delete(ctx, sub, m.MessageID); derr != nil {
+			return nil, mapErrorOnce(grpcJoinDeleteErrors(derr, restoreTimer()))
+		}
+	}
+	if err := s.resources.Delete(ctx, project, store.GlobalRegion, rtSubscriptionPolicy, sub); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, mapErrorOnce(grpcJoinDeleteErrors(err, restoreTimer()))
+	}
 	if err := s.resources.Delete(ctx, project, store.GlobalRegion, rtSubscription, sub); err != nil {
+		restoreErr := restoreTimer()
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, mapError(model.NewProviderError("NotFound", "subscription not found", 404))
+			perr := model.NewProviderError("NotFound", "subscription not found", 404)
+			return nil, mapErrorOnce(grpcJoinDeleteErrors(perr, restoreErr))
 		}
-		return nil, mapError(err)
+		return nil, mapErrorOnce(grpcJoinDeleteErrors(err, restoreErr))
 	}
-	// The subscription owns its backlog and its IAM policy; both go with it so a
-	// same-name recreate starts empty (matching the REST adapter).
-	if msgs, err := s.messages.List(ctx, sub); err == nil {
-		for _, m := range msgs {
-			_ = s.messages.Delete(ctx, sub, m.MessageID)
-		}
-	}
-	_ = s.resources.Delete(ctx, project, store.GlobalRegion, rtSubscriptionPolicy, sub)
 	return &emptypb.Empty{}, nil
 }
+
+// longPoll is the single audited raw-time wait helper for request-bounded
+// Pub/Sub long polling (RT-03). Named to share the existing long-poll
+// real-time manifest exception.
+func longPoll() { time.Sleep(longPollInterval) }
 
 func (s *Service) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*pubsubpb.PullResponse, error) {
 	project, sub, ok := splitSubscriptionName(req.GetSubscription())
@@ -686,22 +870,59 @@ func (s *Service) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*pubsubp
 		maxMsgs = int(req.GetMaxMessages())
 	}
 
-	var msgs []pubsubstore.Message
-	if req.GetReturnImmediately() {
-		msgs, err = s.messages.Pull(ctx, sub, maxMsgs, ackDeadline, retention, clock.Now())
-	} else {
-		msgs, err = s.longPoll(ctx, sub, maxMsgs, ackDeadline, retention)
-	}
-	if err != nil {
-		return nil, mapError(err)
+	processClaimed := func(txCtx context.Context, msgs []pubsubstore.Message) ([]*pubsubpb.ReceivedMessage, error) {
+		var ferr error
+		msgs, ferr = s.filterMessagesErr(txCtx, sub, subFilter, msgs)
+		if ferr != nil {
+			return nil, ferr
+		}
+		return s.buildReceivedMessages(txCtx, project, sub, dlqTopic, maxDeliveryAttempts, hasDeadLetterPolicy, msgs)
 	}
 
-	msgs = s.filterMessages(ctx, sub, subFilter, msgs)
-	received, err := s.buildReceivedMessages(ctx, project, sub, dlqTopic, maxDeliveryAttempts, hasDeadLetterPolicy, msgs)
-	if err != nil {
-		return nil, err
+	var received []*pubsubpb.ReceivedMessage
+	if req.GetReturnImmediately() {
+		err = s.idleOrTracked(ctx, "pubsub.Service.Pull", func(txCtx context.Context) error {
+			msgs, perr := s.messages.Pull(txCtx, sub, maxMsgs, ackDeadline, retention, clock.Now())
+			if perr != nil {
+				return perr
+			}
+			var derr error
+			received, derr = processClaimed(txCtx, msgs)
+			return derr
+		})
+		if err != nil {
+			return nil, mapErrorOnce(err)
+		}
+		return &pubsubpb.PullResponse{ReceivedMessages: received}, nil
 	}
-	return &pubsubpb.PullResponse{ReceivedMessages: received}, nil
+
+	// Long-poll: the request-bounded real-time wait stays outside the guard
+	// transaction; each claim + filter/DLQ/decrypt/cleanup attempt is one
+	// atomic Idle/tracked transaction.
+	deadline := clock.RealNow().Add(longPollTimeout)
+	for {
+		claimed := false
+		err = s.idleOrTracked(ctx, "pubsub.Service.Pull.Transaction", func(txCtx context.Context) error {
+			msgs, perr := s.messages.Pull(txCtx, sub, maxMsgs, ackDeadline, retention, clock.Now())
+			if perr != nil {
+				return perr
+			}
+			if len(msgs) == 0 {
+				return nil
+			}
+			claimed = true
+			var derr error
+			received, derr = processClaimed(txCtx, msgs)
+			return derr
+		})
+		if err != nil {
+			return nil, mapErrorOnce(err)
+		}
+		if claimed || !clock.RealNow().Before(deadline) {
+			return &pubsubpb.PullResponse{ReceivedMessages: received}, nil
+		}
+		longPoll()
+	}
 }
 
 // buildReceivedMessages transcodes claimed messages into wire ReceivedMessages,
@@ -713,7 +934,9 @@ func (s *Service) buildReceivedMessages(ctx context.Context, project, queue, dlq
 		// DLQ: once delivery attempts exceed maxDeliveryAttempts, republish to
 		// the dead-letter topic and drop the original.
 		if dlqTopic != "" && maxDeliveryAttempts > 0 && m.DeliveryAttempt > maxDeliveryAttempts {
-			_ = s.messages.Delete(ctx, queue, m.MessageID)
+			if derr := s.messages.Delete(ctx, queue, m.MessageID); derr != nil {
+				return nil, mapError(derr)
+			}
 			// Real GCP forwards the message wrapped in a new one: a fresh
 			// messageId and the forward time as publishTime, with the original
 			// publish time preserved in the CloudPubSubDeadLetterSource*
@@ -728,7 +951,9 @@ func (s *Service) buildReceivedMessages(ctx context.Context, project, queue, dlq
 			fwd := pubsubstore.ForwardedMessage(m, dlqTopic, "", fwdID, clock.Now(), project, queue, m.DeliveryAttempt-1)
 			for _, sid := range s.pullSubscriptionIDs(ctx, project, dlqTopic) {
 				fwd.Subscription = sid
-				_ = s.messages.Put(ctx, fwd)
+				if perr := s.messages.Put(ctx, fwd); perr != nil {
+					return nil, mapError(perr)
+				}
 			}
 			continue
 		}
@@ -781,7 +1006,12 @@ func (s *Service) buildReceivedMessages(ctx context.Context, project, queue, dlq
 func (s *Service) longPoll(ctx context.Context, queue string, maxMsgs, ackDeadline, retention int) ([]pubsubstore.Message, error) {
 	deadline := clock.RealNow().Add(longPollTimeout)
 	for {
-		msgs, err := s.messages.Pull(ctx, queue, maxMsgs, ackDeadline, retention, clock.Now())
+		var msgs []pubsubstore.Message
+		err := s.withIdle(ctx, "pubsub.Service.longPoll.Pull", func(gctx context.Context) error {
+			var perr error
+			msgs, perr = s.messages.Pull(gctx, queue, maxMsgs, ackDeadline, retention, clock.Now())
+			return perr
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -799,6 +1029,15 @@ func (s *Service) longPoll(ctx context.Context, queue string, maxMsgs, ackDeadli
 // the same store operations as Acknowledge / ModifyAckDeadline.
 func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) error {
 	ctx := stream.Context()
+	fenceErr := func() error {
+		if b := s.Guard(); b != nil && b.Fenced() {
+			if _, ok := virtualtime.SlotTokenFromContext(ctx); !ok {
+				return virtualtime.NewError(virtualtime.CodeAdvanceInProgress,
+					"pubsub: streaming pull fenced by active virtual-time slot")
+			}
+		}
+		return nil
+	}
 
 	// The first request carries the subscription name.
 	first, err := stream.Recv()
@@ -807,6 +1046,9 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 			return nil
 		}
 		return err
+	}
+	if err := fenceErr(); err != nil {
+		return mapError(err)
 	}
 
 	project, sub, ok := splitSubscriptionName(first.GetSubscription())
@@ -841,7 +1083,14 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 	// subscription shares it, and it is reconciled against the store on a short
 	// poll interval (acktrack.go). It keeps a message acked on one stream from
 	// being redelivered on another.
-	reg := s.registry(sub)
+	var reg *ackRegistry
+	if err := s.streamIdleOrAbort(ctx, "pubsub.Service.StreamingPull.registry", func(ictx context.Context) error {
+		var rerr error
+		reg, rerr = s.registryContext(ictx, sub)
+		return rerr
+	}); err != nil {
+		return mapErrorOnce(err)
+	}
 	reg.acquire()
 	defer reg.release()
 	subFilter, _ := meta["filter"].(string)
@@ -885,12 +1134,25 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 	// request; later values are ignored.
 	flow := newStreamFlowControl(first.GetMaxOutstandingMessages(), first.GetMaxOutstandingBytes())
 
-	// Handle the initial request's control fields.
-	for _, id := range s.applyStreamAcks(ctx, sub, exactlyOnce, first) {
-		flow.release(id)
-	}
-	for _, id := range s.applyStreamModifyDeadlines(ctx, sub, exactlyOnce, first) {
-		flow.release(id)
+	// Handle the initial request's control fields under the stream fence.
+	if err := s.streamIdleOrAbort(ctx, "pubsub.Service.StreamingPull.initialAcks", func(ictx context.Context) error {
+		acked, aerr := s.applyStreamAcksTxErr(ictx, sub, exactlyOnce, first, reg)
+		if aerr != nil {
+			return aerr
+		}
+		for _, id := range acked {
+			flow.release(id)
+		}
+		nacked, merr := s.applyStreamModifyDeadlinesTxErr(ictx, sub, exactlyOnce, first, reg)
+		if merr != nil {
+			return merr
+		}
+		for _, id := range nacked {
+			flow.release(id)
+		}
+		return nil
+	}); err != nil {
+		return mapErrorOnce(err)
 	}
 
 	// recvLoop consumes subsequent requests (acks / modify-deadlines) as they
@@ -903,11 +1165,26 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 				recvErr <- err
 				return
 			}
-			for _, id := range s.applyStreamAcks(ctx, sub, exactlyOnce, r) {
-				flow.release(id)
-			}
-			for _, id := range s.applyStreamModifyDeadlines(ctx, sub, exactlyOnce, r) {
-				flow.release(id)
+			err = s.streamIdleOrAbort(ctx, "pubsub.Service.StreamingPull.recv", func(ictx context.Context) error {
+				acked, aerr := s.applyStreamAcksTxErr(ictx, sub, exactlyOnce, r, reg)
+				if aerr != nil {
+					return aerr
+				}
+				for _, id := range acked {
+					flow.release(id)
+				}
+				nacked, merr := s.applyStreamModifyDeadlinesTxErr(ictx, sub, exactlyOnce, r, reg)
+				if merr != nil {
+					return merr
+				}
+				for _, id := range nacked {
+					flow.release(id)
+				}
+				return nil
+			})
+			if err != nil {
+				recvErr <- err
+				return
 			}
 		}
 	}()
@@ -915,80 +1192,101 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 	// sendLoop streams claimed messages until the stream is closed, never
 	// claiming more than the client's declared flow-control budget allows.
 	for {
-		budget := flow.claimBudget(streamPullBatch)
-		if budget <= 0 || flow.bytesExhausted() {
-			// At the client's limit: release any messages acked out of band
-			// (another stream / unary Acknowledge) and wait for a slot.
-			if stored, err := s.messages.List(ctx, sub); err == nil {
-				flow.reconcile(stored)
-			}
-			if flow.claimBudget(1) <= 0 || flow.bytesExhausted() {
-				select {
-				case <-ctx.Done():
-					return nil
-				case err := <-recvErr:
-					if errors.Is(err, io.EOF) {
-						return nil
-					}
-					return err
-				case <-flow.wake:
-				case <-time.After(longPollInterval):
-				}
-				continue
-			}
-			budget = flow.claimBudget(streamPullBatch)
-		}
-
-		msgs, err := s.messages.Pull(ctx, sub, budget, ackDeadline, retention, clock.Now())
-		if err != nil {
+		if err := fenceErr(); err != nil {
 			return mapError(err)
 		}
-		if len(msgs) > 0 {
-			msgs = s.filterMessages(ctx, sub, subFilter, msgs)
-			// Cross-stream ack reconciliation: drop any message this stream
-			// claimed that was acknowledged on another stream (or by the unary
-			// Acknowledge RPC) between the Pull and the send. Without this the
-			// already-claimed copy would be delivered after its ack.
-			msgs = s.dropAcked(ctx, sub, reg, msgs)
-			received, err := s.buildReceivedMessages(ctx, project, sub, dlqTopic, maxDeliveryAttempts, hasDeadLetterPolicy, msgs)
-			if err != nil {
+		var sendable []*pubsubpb.ReceivedMessage
+		err := s.streamIdleOrAbort(ctx, "pubsub.Service.StreamingPull.poll", func(ictx context.Context) error {
+			budget := flow.claimBudget(streamPullBatch)
+			if budget <= 0 || flow.bytesExhausted() {
+				// At the client's limit: release any messages acked out of band
+				// (another stream / unary Acknowledge) and wait for a slot.
+				stored, lerr := s.messages.List(ictx, sub)
+				if lerr != nil {
+					return lerr
+				}
+				flow.reconcile(stored)
+				if flow.claimBudget(1) <= 0 || flow.bytesExhausted() {
+					return nil
+				}
+				budget = flow.claimBudget(streamPullBatch)
+			}
+
+			msgs, perr := s.messages.Pull(ictx, sub, budget, ackDeadline, retention, clock.Now())
+			if perr != nil {
+				return perr
+			}
+			if len(msgs) > 0 {
+				if reg.isVirtualMode() {
+					// Deterministic virtual-safe reconciliation: no wall
+					// ticker runs in virtual mode, so reconcile on the guarded
+					// poll path before deciding which claimed copies are stale
+					// tombstones (Seek-restored messages become deliverable).
+					reg.reconcile(ictx)
+				}
+				var ferr error
+				msgs, ferr = s.filterMessagesErr(ictx, sub, subFilter, msgs)
+				if ferr != nil {
+					return ferr
+				}
+				// Cross-stream ack reconciliation: drop any message this stream
+				// claimed that was acknowledged on another stream (or by the unary
+				// Acknowledge RPC) between the Pull and the send. Without this the
+				// already-claimed copy would be delivered after its ack.
+				msgs, ferr = s.dropAckedErr(ictx, sub, reg, msgs)
+				if ferr != nil {
+					return ferr
+				}
+				received, berr := s.buildReceivedMessages(ictx, project, sub, dlqTopic, maxDeliveryAttempts, hasDeadLetterPolicy, msgs)
+				if berr != nil {
+					return berr
+				}
+				sendable = make([]*pubsubpb.ReceivedMessage, 0, len(received))
+				for _, rm := range received {
+					size := proto.Size(rm.GetMessage())
+					// Let a lone oversized message through when nothing is
+					// outstanding, so it cannot stall the stream forever.
+					allowOverflow := len(sendable) == 0 && flow.outstandingCount() == 0
+					if flow.reserve(rm.GetMessage().GetMessageId(), size, allowOverflow) {
+						sendable = append(sendable, rm)
+						continue
+					}
+					// Claimed but over the byte budget: make it visible again
+					// immediately instead of stranding it until the ack deadline.
+					if q, msgID, _, ok := pubsubstore.DecodeAckID(rm.GetAckId()); ok && q == sub {
+						if nerr := s.messages.ModifyAckDeadline(ictx, sub, []string{sub + "/" + msgID}, 0, clock.Now()); nerr != nil {
+							return nerr
+						}
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return mapErrorOnce(err)
+		}
+		if len(sendable) > 0 {
+			if err := fenceErr(); err != nil {
+				return mapError(err)
+			}
+			if err := stream.Send(&pubsubpb.StreamingPullResponse{
+				ReceivedMessages:       sendable,
+				SubscriptionProperties: props,
+			}); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
 				return err
 			}
-			sendable := make([]*pubsubpb.ReceivedMessage, 0, len(received))
-			for _, rm := range received {
-				size := proto.Size(rm.GetMessage())
-				// Let a lone oversized message through when nothing is
-				// outstanding, so it cannot stall the stream forever.
-				allowOverflow := len(sendable) == 0 && flow.outstandingCount() == 0
-				if flow.reserve(rm.GetMessage().GetMessageId(), size, allowOverflow) {
-					sendable = append(sendable, rm)
-					continue
-				}
-				// Claimed but over the byte budget: make it visible again
-				// immediately instead of stranding it until the ack deadline.
-				if q, msgID, _, ok := pubsubstore.DecodeAckID(rm.GetAckId()); ok && q == sub {
-					_ = s.messages.ModifyAckDeadline(ctx, sub, []string{sub + "/" + msgID}, 0, clock.Now())
-				}
-			}
-			if len(sendable) > 0 {
-				if err := stream.Send(&pubsubpb.StreamingPullResponse{
-					ReceivedMessages:       sendable,
-					SubscriptionProperties: props,
-				}); err != nil {
-					if errors.Is(err, io.EOF) {
-						return nil
-					}
-					return err
-				}
-				continue
-			}
-			// Everything this poll claimed was over the byte budget; fall
-			// through to the wait so we don't busy-spin on re-claiming it.
+			continue
 		}
 
 		// No sendable messages: long-poll by waiting a short interval rather
 		// than busy-spinning, and stop promptly on stream close / context
 		// cancel / a freed flow-control slot.
+		if err := fenceErr(); err != nil {
+			return mapError(err)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -996,11 +1294,37 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			return err
+			return mapErrorOnce(err)
 		case <-flow.wake:
 		case <-time.After(longPollInterval):
 		}
 	}
+}
+
+// ReconcileAckTombstones deterministically reconciles every active
+// subscription's ack tombstones against the message store under the guard
+// boundary. In virtual mode this is the safe replacement for the suppressed
+// wall ticker; a slot fence rejects with VirtualTimeAdvanceInProgress.
+func (s *Service) ReconcileAckTombstones(ctx context.Context) error {
+	s.regMu.Lock()
+	regs := make([]*ackRegistry, 0, len(s.regs))
+	for _, r := range s.regs {
+		regs = append(regs, r)
+	}
+	s.regMu.Unlock()
+	var errs []error
+	for _, r := range regs {
+		if r == nil {
+			continue
+		}
+		if err := r.reconcileGuarded(ctx); err != nil {
+			if virtualtime.IsCode(err, virtualtime.CodeAdvanceInProgress) {
+				continue
+			}
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // applyStreamAcks acknowledges the ackIds in a StreamingPull request. It returns
@@ -1009,7 +1333,24 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 // in the subscription-scoped registry so another stream cannot redeliver an
 // already-claimed copy.
 func (s *Service) applyStreamAcks(ctx context.Context, queue string, eod bool, req *pubsubpb.StreamingPullRequest) []string {
-	reg := s.registry(queue)
+	var acked []string
+	_ = s.runGuarded(ctx, "pubsub.Service.applyStreamAcks", func(gctx context.Context) error {
+		reg, err := s.registryContext(gctx, queue)
+		if err != nil {
+			return err
+		}
+		acked, _ = s.applyStreamAcksTxErr(gctx, queue, eod, req, reg)
+		return nil
+	})
+	return acked
+}
+
+func (s *Service) applyStreamAcksTx(ctx context.Context, queue string, eod bool, req *pubsubpb.StreamingPullRequest, reg *ackRegistry) []string {
+	acked, _ := s.applyStreamAcksTxErr(ctx, queue, eod, req, reg)
+	return acked
+}
+
+func (s *Service) applyStreamAcksTxErr(ctx context.Context, queue string, eod bool, req *pubsubpb.StreamingPullRequest, reg *ackRegistry) ([]string, error) {
 	var byID map[string]pubsubstore.Message
 	if eod {
 		byID = s.messageIndex(ctx, queue)
@@ -1033,13 +1374,14 @@ func (s *Service) applyStreamAcks(ctx context.Context, queue string, eod bool, r
 			}
 		}
 		if err := s.messages.Acknowledge(ctx, queue, msgID); err != nil {
-			// Leave it untombstoned so a later retry can still ack it.
-			continue
+			return nil, err
 		}
-		reg.markAcked(msgID)
+		if reg != nil {
+			reg.markAckedContext(ctx, msgID)
+		}
 		acked = append(acked, msgID)
 	}
-	return acked
+	return acked, nil
 }
 
 // dropAcked removes messages a stream claimed but that were acknowledged on
@@ -1047,8 +1389,13 @@ func (s *Service) applyStreamAcks(ctx context.Context, queue string, eod bool, r
 // message that is somehow still present (a Seek restored it) is made visible
 // again so it is not stranded until its ack deadline.
 func (s *Service) dropAcked(ctx context.Context, queue string, reg *ackRegistry, msgs []pubsubstore.Message) []pubsubstore.Message {
+	kept, _ := s.dropAckedErr(ctx, queue, reg, msgs)
+	return kept
+}
+
+func (s *Service) dropAckedErr(ctx context.Context, queue string, reg *ackRegistry, msgs []pubsubstore.Message) ([]pubsubstore.Message, error) {
 	if len(msgs) == 0 {
-		return msgs
+		return msgs, nil
 	}
 	// A retained acked ordered message is present in the store but must stay
 	// acked; only a message that is present and *unacked* (restored by Seek) is
@@ -1062,21 +1409,32 @@ func (s *Service) dropAcked(ctx context.Context, queue string, reg *ackRegistry,
 			continue
 		}
 		if acked == nil {
-			acked = s.ackedIDs(ctx, queue)
+			var aerr error
+			acked, aerr = s.ackedIDsErr(ctx, queue)
+			if aerr != nil {
+				return nil, aerr
+			}
 		}
 		if !acked[m.MessageID] {
-			_ = s.messages.ModifyAckDeadline(ctx, queue, []string{queue + "/" + m.MessageID}, 0, clock.Now())
+			if merr := s.messages.ModifyAckDeadline(ctx, queue, []string{queue + "/" + m.MessageID}, 0, clock.Now()); merr != nil {
+				return nil, merr
+			}
 		}
 	}
-	return kept
+	return kept, nil
 }
 
 // ackedIDs returns the IDs of a queue's retained acked messages (keyed messages
 // ack retains; unordered acked messages are deleted and never appear).
 func (s *Service) ackedIDs(ctx context.Context, queue string) map[string]bool {
+	out, _ := s.ackedIDsErr(ctx, queue)
+	return out
+}
+
+func (s *Service) ackedIDsErr(ctx context.Context, queue string) (map[string]bool, error) {
 	msgs, err := s.messages.List(ctx, queue)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
@@ -1084,7 +1442,7 @@ func (s *Service) ackedIDs(ctx context.Context, queue string) map[string]bool {
 			out[m.MessageID] = true
 		}
 	}
-	return out
+	return out, nil
 }
 
 // applyStreamModifyDeadlines applies the parallel modifyDeadlineAckIds /
@@ -1093,6 +1451,24 @@ func (s *Service) ackedIDs(ctx context.Context, queue string) map[string]bool {
 // returned for flow-control release; a positive extension keeps the message
 // outstanding.
 func (s *Service) applyStreamModifyDeadlines(ctx context.Context, queue string, eod bool, req *pubsubpb.StreamingPullRequest) []string {
+	var nacked []string
+	_ = s.runGuarded(ctx, "pubsub.Service.applyStreamModifyDeadlines", func(gctx context.Context) error {
+		reg, err := s.registryContext(gctx, queue)
+		if err != nil {
+			return err
+		}
+		nacked, _ = s.applyStreamModifyDeadlinesTxErr(gctx, queue, eod, req, reg)
+		return nil
+	})
+	return nacked
+}
+
+func (s *Service) applyStreamModifyDeadlinesTx(ctx context.Context, queue string, eod bool, req *pubsubpb.StreamingPullRequest, reg *ackRegistry) []string {
+	nacked, _ := s.applyStreamModifyDeadlinesTxErr(ctx, queue, eod, req, reg)
+	return nacked
+}
+
+func (s *Service) applyStreamModifyDeadlinesTxErr(ctx context.Context, queue string, eod bool, req *pubsubpb.StreamingPullRequest, _ *ackRegistry) ([]string, error) {
 	ackIDs := req.GetModifyDeadlineAckIds()
 	seconds := req.GetModifyDeadlineSeconds()
 	n := len(seconds)
@@ -1118,99 +1494,121 @@ func (s *Service) applyStreamModifyDeadlines(ctx context.Context, queue string, 
 				continue
 			}
 		}
-		_ = s.messages.ModifyAckDeadline(ctx, queue, []string{queue + "/" + msgID}, int(seconds[i]), now)
+		if merr := s.messages.ModifyAckDeadline(ctx, queue, []string{queue + "/" + msgID}, int(seconds[i]), now); merr != nil {
+			return nil, merr
+		}
 		if seconds[i] <= 0 {
 			nacked = append(nacked, msgID)
 		}
 	}
-	return nacked
+	return nacked, nil
 }
 
 func (s *Service) Acknowledge(ctx context.Context, req *pubsubpb.AcknowledgeRequest) (*emptypb.Empty, error) {
-	project, sub, named := splitSubscriptionName(req.GetSubscription())
-	// Exactly-once delivery validates the ack ID's encoded version; a plain
-	// (or unresolvable) subscription keeps the lenient accept-anything path.
-	eod := named && s.subscriptionEODByName(ctx, project, sub)
-	now := clock.Now()
-	var byID map[string]pubsubstore.Message
-	if eod {
-		byID = s.messageIndex(ctx, sub)
-	}
-	var invalid []string
-	for _, a := range req.GetAckIds() {
-		queue, msgID, version, ok := pubsubstore.DecodeAckID(a)
-		if !ok {
-			continue
+	var out *emptypb.Empty
+	err := s.runGuarded(ctx, "pubsub.Service.Acknowledge", func(gctx context.Context) error {
+		project, sub, named := splitSubscriptionName(req.GetSubscription())
+		// Exactly-once delivery validates the ack ID's encoded version; a plain
+		// (or unresolvable) subscription keeps the lenient accept-anything path.
+		eod := named && s.subscriptionEODByName(gctx, project, sub)
+		now := clock.Now()
+		var byID map[string]pubsubstore.Message
+		if eod {
+			byID = s.messageIndex(gctx, sub)
 		}
-		// An ackId is valid only for the subscription that issued it. When the
-		// request names a subscription, enforce that; otherwise trust the ackId.
-		if named && queue != sub {
-			continue
-		}
-		if eod && queue == sub {
-			if m, found := byID[msgID]; found && !pubsubstore.AckIDCurrent(m, version, now) {
-				invalid = append(invalid, a)
+		var invalid []string
+		for _, a := range req.GetAckIds() {
+			queue, msgID, version, ok := pubsubstore.DecodeAckID(a)
+			if !ok {
 				continue
 			}
+			// An ackId is valid only for the subscription that issued it. When the
+			// request names a subscription, enforce that; otherwise trust the ackId.
+			if named && queue != sub {
+				continue
+			}
+			if eod && queue == sub {
+				if m, found := byID[msgID]; found && !pubsubstore.AckIDCurrent(m, version, now) {
+					invalid = append(invalid, a)
+					continue
+				}
+			}
+			if err := s.messages.Acknowledge(gctx, queue, msgID); err != nil {
+				return err
+			}
+			// Tombstone in the shared subscription registry so an active
+			// StreamingPull on the same subscription drops its claimed copy.
+			reg, rerr := s.registryContext(gctx, queue)
+			if rerr != nil {
+				return rerr
+			}
+			reg.markAckedContext(gctx, msgID)
 		}
-		if err := s.messages.Acknowledge(ctx, queue, msgID); err != nil {
-			return nil, mapError(err)
+		if len(invalid) > 0 {
+			return eodAckFailure(invalid)
 		}
-		// Tombstone in the shared subscription registry so an active
-		// StreamingPull on the same subscription drops its claimed copy.
-		s.registry(queue).markAcked(msgID)
+		out = &emptypb.Empty{}
+		return nil
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
 	}
-	if len(invalid) > 0 {
-		return nil, mapError(eodAckFailure(invalid))
-	}
-	return &emptypb.Empty{}, nil
+	return out, nil
 }
 
 func (s *Service) ModifyAckDeadline(ctx context.Context, req *pubsubpb.ModifyAckDeadlineRequest) (*emptypb.Empty, error) {
-	project, sub, ok := splitSubscriptionName(req.GetSubscription())
-	if !ok {
-		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid subscription name", 400))
-	}
-	e, err := s.resources.Get(ctx, project, store.GlobalRegion, rtSubscription, sub)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, mapError(model.NewProviderError("NotFound", "subscription not found", 404))
+	var out *emptypb.Empty
+	err := s.runGuarded(ctx, "pubsub.Service.ModifyAckDeadline", func(gctx context.Context) error {
+		project, sub, ok := splitSubscriptionName(req.GetSubscription())
+		if !ok {
+			return model.NewProviderError("InvalidArgument", "invalid subscription name", 400)
 		}
-		return nil, mapError(err)
-	}
-	eod := subscriptionEOD(e)
-	// Proto ModifyAckDeadline: valid values are 0 to 600 seconds.
-	if v := req.GetAckDeadlineSeconds(); v < 0 || v > 600 {
-		return nil, mapError(model.NewProviderError("InvalidArgument", fmt.Sprintf("ackDeadlineSeconds must be between 0 and 600 (got %d)", v), 400))
-	}
-	now := clock.Now()
-	var byID map[string]pubsubstore.Message
-	if eod {
-		byID = s.messageIndex(ctx, sub)
-	}
-	decoded := make([]string, 0, len(req.GetAckIds()))
-	var invalid []string
-	for _, id := range req.GetAckIds() {
-		queue, msgID, version, ok := pubsubstore.DecodeAckID(id)
-		// An ackId is valid only for the subscription that issued it.
-		if !ok || queue != sub {
-			continue
+		e, err := s.resources.Get(gctx, project, store.GlobalRegion, rtSubscription, sub)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return model.NewProviderError("NotFound", "subscription not found", 404)
+			}
+			return err
 		}
+		eod := subscriptionEOD(e)
+		// Proto ModifyAckDeadline: valid values are 0 to 600 seconds.
+		if v := req.GetAckDeadlineSeconds(); v < 0 || v > 600 {
+			return model.NewProviderError("InvalidArgument", fmt.Sprintf("ackDeadlineSeconds must be between 0 and 600 (got %d)", v), 400)
+		}
+		now := clock.Now()
+		var byID map[string]pubsubstore.Message
 		if eod {
-			if m, found := byID[msgID]; found && !pubsubstore.AckIDCurrent(m, version, now) {
-				invalid = append(invalid, id)
+			byID = s.messageIndex(gctx, sub)
+		}
+		decoded := make([]string, 0, len(req.GetAckIds()))
+		var invalid []string
+		for _, id := range req.GetAckIds() {
+			queue, msgID, version, ok := pubsubstore.DecodeAckID(id)
+			// An ackId is valid only for the subscription that issued it.
+			if !ok || queue != sub {
 				continue
 			}
+			if eod {
+				if m, found := byID[msgID]; found && !pubsubstore.AckIDCurrent(m, version, now) {
+					invalid = append(invalid, id)
+					continue
+				}
+			}
+			decoded = append(decoded, sub+"/"+msgID)
 		}
-		decoded = append(decoded, sub+"/"+msgID)
+		if err := s.messages.ModifyAckDeadline(gctx, sub, decoded, int(req.GetAckDeadlineSeconds()), now); err != nil {
+			return err
+		}
+		if len(invalid) > 0 {
+			return eodAckFailure(invalid)
+		}
+		out = &emptypb.Empty{}
+		return nil
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
 	}
-	if err := s.messages.ModifyAckDeadline(ctx, sub, decoded, int(req.GetAckDeadlineSeconds()), now); err != nil {
-		return nil, mapError(err)
-	}
-	if len(invalid) > 0 {
-		return nil, mapError(eodAckFailure(invalid))
-	}
-	return &emptypb.Empty{}, nil
+	return out, nil
 }
 
 // subscriptionEOD reports whether a subscription resource has exactly-once
@@ -1267,25 +1665,45 @@ func eodAckFailure(invalidAckIDs []string) *model.ProviderError {
 // subscription's filter. Filters are immutable, so a non-matching message will
 // never be delivered to this subscription and is discarded for it.
 func (s *Service) filterMessages(ctx context.Context, queue, filterExpr string, msgs []pubsubstore.Message) []pubsubstore.Message {
+	kept, _ := s.filterMessagesErr(ctx, queue, filterExpr, msgs)
+	return kept
+}
+
+func (s *Service) filterMessagesErr(ctx context.Context, queue, filterExpr string, msgs []pubsubstore.Message) ([]pubsubstore.Message, error) {
 	filter, err := pubsubfilter.Compile(filterExpr)
 	if err != nil || filter == nil {
-		return msgs
+		return msgs, nil
 	}
 	kept := make([]pubsubstore.Message, 0, len(msgs))
 	for _, m := range msgs {
 		if filter.Match(m.Attributes) {
 			kept = append(kept, m)
 		} else {
-			_ = s.messages.Delete(ctx, queue, m.MessageID)
+			if derr := s.messages.Delete(ctx, queue, m.MessageID); derr != nil {
+				return nil, derr
+			}
 		}
 	}
-	return kept
+	return kept, nil
 }
 
 // UpdateSubscription applies an update_mask to a subscription. The filter is
 // immutable (rejected even when unchanged); labels and ack_deadline_seconds are
 // supported.
 func (s *Service) UpdateSubscription(ctx context.Context, req *pubsubpb.UpdateSubscriptionRequest) (*pubsubpb.Subscription, error) {
+	var out *pubsubpb.Subscription
+	err := s.withIdle(ctx, "pubsub.Service.UpdateSubscription", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.updateSubscription(idleCtx, req)
+		return err
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) updateSubscription(ctx context.Context, req *pubsubpb.UpdateSubscriptionRequest) (*pubsubpb.Subscription, error) {
 	in := req.GetSubscription()
 	if in == nil {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "subscription is required", 400))
@@ -1308,6 +1726,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, req *pubsubpb.UpdateSu
 	if len(paths) == 0 {
 		paths = []string{"labels"}
 	}
+	expirationPolicyTouched := false
 	for _, p := range paths {
 		// retry_policy is handled before the switch: its nested field-mask
 		// leaves need per-leaf merge semantics (AIP-161), and folding the path
@@ -1376,6 +1795,7 @@ func (s *Service) UpdateSubscription(ctx context.Context, req *pubsubpb.UpdateSu
 				delete(meta, "retainAckedMessages")
 			}
 		case "expiration_policy", "expirationPolicy":
+			expirationPolicyTouched = true
 			// nil / {} / a missing ttl means "never expire": store an empty
 			// object so it stays distinguishable from an unset policy.
 			ep := in.GetExpirationPolicy()
@@ -1461,8 +1881,17 @@ func (s *Service) UpdateSubscription(ctx context.Context, req *pubsubpb.UpdateSu
 	if err := validateExactlyOncePush(metaEOD(meta), pushEndpointOf(meta)); err != nil {
 		return nil, mapError(err)
 	}
+	s.core.PrepareSubscriptionUpdate(e, meta, expirationPolicyTouched)
 	data, _ := json.Marshal(meta)
 	if err := s.resources.Update(ctx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: data}); err != nil {
+		return nil, mapError(err)
+	}
+	if err := s.core.SyncSubscriptionTimer(ctx, project, id); err != nil {
+		if rerr := s.mutate(ctx, "pubsub.Service.UpdateSubscription.rollback", func() error {
+			return s.resources.Update(ctx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: e.Data})
+		}); rerr != nil {
+			return nil, mapError(errors.Join(err, fmt.Errorf("rollback subscription update: %w", rerr)))
+		}
 		return nil, mapError(err)
 	}
 	return subToProto(meta), nil
@@ -1472,36 +1901,65 @@ func (s *Service) UpdateSubscription(ctx context.Context, req *pubsubpb.UpdateSu
 // messages, its backlog is dropped, and Pull returns FailedPrecondition. The
 // subscription resource is retained (real Pub/Sub DetachSubscription).
 func (s *Service) DetachSubscription(ctx context.Context, req *pubsubpb.DetachSubscriptionRequest) (*pubsubpb.DetachSubscriptionResponse, error) {
-	project, id, ok := splitSubscriptionName(req.GetSubscription())
-	if !ok {
-		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid subscription name", 400))
-	}
-	e, err := s.resources.Get(ctx, project, store.GlobalRegion, rtSubscription, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, mapError(model.NewProviderError("NotFound", "subscription not found", 404))
+	var out *pubsubpb.DetachSubscriptionResponse
+	err := s.idleOrTracked(ctx, "pubsub.Service.DetachSubscription", func(txCtx context.Context) error {
+		project, id, ok := splitSubscriptionName(req.GetSubscription())
+		if !ok {
+			return model.NewProviderError("InvalidArgument", "invalid subscription name", 400)
 		}
-		return nil, mapError(err)
-	}
-	var meta map[string]any
-	json.Unmarshal(e.Data, &meta)
-	meta["detached"] = true
-	data, _ := json.Marshal(meta)
-	if err := s.resources.Update(ctx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: data}); err != nil {
-		return nil, mapError(err)
-	}
-	if msgs, err := s.messages.List(ctx, id); err == nil {
+		e, err := s.resources.Get(txCtx, project, store.GlobalRegion, rtSubscription, id)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return model.NewProviderError("NotFound", "subscription not found", 404)
+			}
+			return err
+		}
+		var meta map[string]any
+		json.Unmarshal(e.Data, &meta)
+		meta["detached"] = true
+		s.core.PrepareSubscriptionUpdate(e, meta, false)
+		data, _ := json.Marshal(meta)
+		if err := s.resources.Update(txCtx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: data}); err != nil {
+			return err
+		}
+		if err := s.core.SyncSubscriptionTimer(txCtx, project, id); err != nil {
+			if rerr := s.resources.Update(txCtx, project, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: id, Data: e.Data}); rerr != nil {
+				return errors.Join(err, fmt.Errorf("rollback subscription detach: %w", rerr))
+			}
+			return err
+		}
+		msgs, lerr := s.messages.List(txCtx, id)
+		if lerr != nil {
+			return lerr
+		}
 		for _, m := range msgs {
-			_ = s.messages.Delete(ctx, id, m.MessageID)
+			if derr := s.messages.Delete(txCtx, id, m.MessageID); derr != nil {
+				return derr
+			}
 		}
+		out = &pubsubpb.DetachSubscriptionResponse{}
+		return nil
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
 	}
-	return &pubsubpb.DetachSubscriptionResponse{}, nil
+	return out, nil
 }
 
 // UpdateTopic applies an update_mask to a topic's mutable fields. Labels and
 // message_retention_duration are supported; anything else is rejected rather
 // than silently ignored (mirrors UpdateSubscription).
 func (s *Service) UpdateTopic(ctx context.Context, req *pubsubpb.UpdateTopicRequest) (*pubsubpb.Topic, error) {
+	out, err := grpcIdleCall(ctx, s, "pubsub.Service.UpdateTopic", func(txCtx context.Context) (*pubsubpb.Topic, error) {
+		return s.updateTopic(txCtx, req)
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) updateTopic(ctx context.Context, req *pubsubpb.UpdateTopicRequest) (*pubsubpb.Topic, error) {
 	in := req.GetTopic()
 	if in == nil {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "topic is required", 400))
@@ -1622,6 +2080,16 @@ type snapshotMeta = pubsubcore.SnapshotMeta
 // snapshot resource. Messages published to the topic after creation are also
 // retained by the subscription and are recovered by Seek.
 func (s *Service) CreateSnapshot(ctx context.Context, req *pubsubpb.CreateSnapshotRequest) (*pubsubpb.Snapshot, error) {
+	out, err := grpcIdleCall(ctx, s, "pubsub.Service.CreateSnapshot", func(txCtx context.Context) (*pubsubpb.Snapshot, error) {
+		return s.createSnapshot(txCtx, req)
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) createSnapshot(ctx context.Context, req *pubsubpb.CreateSnapshotRequest) (*pubsubpb.Snapshot, error) {
 	project, snap, ok := splitSnapshotName(req.GetName())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid snapshot name", 400))
@@ -1712,6 +2180,16 @@ func (s *Service) ListSnapshots(ctx context.Context, req *pubsubpb.ListSnapshots
 
 // UpdateSnapshot applies an update_mask (labels only) to a snapshot.
 func (s *Service) UpdateSnapshot(ctx context.Context, req *pubsubpb.UpdateSnapshotRequest) (*pubsubpb.Snapshot, error) {
+	out, err := grpcIdleCall(ctx, s, "pubsub.Service.UpdateSnapshot", func(txCtx context.Context) (*pubsubpb.Snapshot, error) {
+		return s.updateSnapshot(txCtx, req)
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) updateSnapshot(ctx context.Context, req *pubsubpb.UpdateSnapshotRequest) (*pubsubpb.Snapshot, error) {
 	in := req.GetSnapshot()
 	if in == nil {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "snapshot is required", 400))
@@ -1748,6 +2226,16 @@ func (s *Service) UpdateSnapshot(ctx context.Context, req *pubsubpb.UpdateSnapsh
 }
 
 func (s *Service) DeleteSnapshot(ctx context.Context, req *pubsubpb.DeleteSnapshotRequest) (*emptypb.Empty, error) {
+	out, err := grpcIdleCall(ctx, s, "pubsub.Service.DeleteSnapshot", func(txCtx context.Context) (*emptypb.Empty, error) {
+		return s.deleteSnapshot(txCtx, req)
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) deleteSnapshot(ctx context.Context, req *pubsubpb.DeleteSnapshotRequest) (*emptypb.Empty, error) {
 	project, snap, ok := splitSnapshotName(req.GetSnapshot())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid snapshot name", 400))
@@ -1878,6 +2366,16 @@ func (s *Service) GetIamPolicy(ctx context.Context, req *iampb.GetIamPolicyReque
 }
 
 func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyRequest) (*iampb.Policy, error) {
+	out, err := grpcIdleCall(ctx, s, "pubsub.Service.SetIamPolicy", func(txCtx context.Context) (*iampb.Policy, error) {
+		return s.setIamPolicy(txCtx, req)
+	})
+	if err != nil {
+		return nil, mapErrorOnce(err)
+	}
+	return out, nil
+}
+
+func (s *Service) setIamPolicy(ctx context.Context, req *iampb.SetIamPolicyRequest) (*iampb.Policy, error) {
 	project, rt, id, ok := s.parseIamResource(req.GetResource())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid resource name", 400))

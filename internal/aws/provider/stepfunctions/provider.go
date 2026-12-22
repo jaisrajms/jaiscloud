@@ -3,12 +3,15 @@
 package stepfunctions
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 
 	"jaiscloud/internal/aws/provider/stepfunctions/asl"
 	"jaiscloud/internal/aws/provider/stepfunctions/engine"
@@ -18,6 +21,7 @@ import (
 	"jaiscloud/internal/logstream"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
+	"jaiscloud/internal/virtualtime"
 )
 
 var nameRe = regexp.MustCompile(`^[0-9A-Za-z_-]+$`)
@@ -29,6 +33,11 @@ type Provider struct {
 	// persist is nil unless the provider is attached to a ResourceStore. It
 	// owns the DSN-mode durability path (see persist.go).
 	persist *sfnPersistence
+
+	// Virtual-time integration state. Inert (nil) in default mode.
+	vtMu  sync.Mutex
+	guard *virtualtime.EffectBoundary
+	vt    *virtualtime.Client
 }
 
 // Option is a functional option for the Provider.
@@ -50,15 +59,236 @@ func New(store *sfnstore.MemoryStepFunctionsStore, opts ...Option) *Provider {
 // SetEngine attaches the execution engine after construction (used in main.go
 // to break the registry→engine→registry circular dependency).
 func (p *Provider) SetEngine(eng *engine.ExecutionEngine) {
-	p.engine = eng
-	if p.logIngestor != nil {
-		p.engine.SetLogsIngestor(p.logIngestor)
+	p.vtMu.Lock()
+	guard := p.guard
+	vt := p.vt
+	p.vtMu.Unlock()
+	_ = p.mutate(context.Background(), "stepfunctions.Provider.SetEngine", func() error {
+		p.engine = eng
+		return nil
+	})
+	if p.engine != nil {
+		if p.logIngestor != nil {
+			p.engine.SetLogsIngestor(p.logIngestor)
+		}
+		if guard != nil {
+			p.engine.SetEffectBoundary(guard)
+		}
+		p.engine.SetPersistenceFlush(p.flushPersistenceTx)
+		if vt != nil {
+			if err := p.engine.SetVirtualTimerContext(context.Background(), vt); err != nil {
+				slog.Warn("stepfunctions: attach pending virtual timer rejected", "err", err)
+			}
+		}
 	}
+	if p.persist != nil && vt != nil {
+		p.persist.SetVirtualMode(true)
+	}
+}
+
+// SetEffectBoundary attaches or clears the virtual-time guard for provider and
+// engine internal state. A nil boundary preserves default behavior.
+func (p *Provider) SetEffectBoundary(boundary *virtualtime.EffectBoundary) {
+	p.vtMu.Lock()
+	p.guard = boundary
+	eng := p.engine
+	p.vtMu.Unlock()
+	if eng != nil {
+		eng.SetEffectBoundary(boundary)
+	}
+}
+
+// SetVirtualTimer attaches or clears the virtual-time timer client. Passing nil
+// restores default wall-clock behavior.
+func (p *Provider) SetVirtualTimer(client *virtualtime.Client) {
+	if err := p.SetVirtualTimerContext(context.Background(), client); err != nil {
+		slog.Warn("stepfunctions: configure virtual timer rejected", "err", err)
+	}
+}
+
+// SetVirtualTimerContext is the context-aware attach/reattach API used by
+// integration wiring. It forwards to the execution engine and updates the
+// provider/persistence virtual-mode flag only after the engine accepts it.
+func (p *Provider) SetVirtualTimerContext(ctx context.Context, client *virtualtime.Client) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p.vtMu.Lock()
+	eng := p.engine
+	p.vtMu.Unlock()
+	if eng != nil {
+		if err := eng.SetVirtualTimerContext(ctx, client); err != nil {
+			return err
+		}
+	}
+	if err := p.mutate(ctx, "stepfunctions.Provider.SetVirtualTimer", func() error {
+		p.vtMu.Lock()
+		p.vt = client
+		if client != nil && p.guard == nil {
+			if b := client.Boundary(); b != nil {
+				p.guard = b
+				if eng != nil {
+					eng.SetEffectBoundary(b)
+				}
+			}
+		}
+		p.vtMu.Unlock()
+		return nil
+	}); err != nil {
+		return err
+	}
+	if p.persist != nil {
+		p.persist.SetVirtualMode(client != nil)
+	}
+	return nil
+}
+
+// ReconcileVirtualTimers reconciles execution timers for running executions.
+func (p *Provider) ReconcileVirtualTimers(ctx context.Context) error {
+	p.vtMu.Lock()
+	eng := p.engine
+	p.vtMu.Unlock()
+	if eng == nil {
+		return nil
+	}
+	return eng.ReconcileVirtualTimers(ctx)
+}
+
+// HandleVirtualWake dispatches one authority wake to the execution engine.
+func (p *Provider) HandleVirtualWake(ctx context.Context, wake virtualtime.WakeEvent) (virtualtime.WakeResult, error) {
+	p.vtMu.Lock()
+	eng := p.engine
+	p.vtMu.Unlock()
+	if eng == nil {
+		return virtualtime.WakeResult{
+			Result: virtualtime.AckIncomplete,
+			Error: &virtualtime.AckError{
+				Code:    string(virtualtime.CodeIncomplete),
+				Message: "stepfunctions execution engine is not configured",
+			},
+		}, nil
+	}
+	return eng.HandleVirtualWake(ctx, wake)
+}
+
+// SetJitterSource forwards a deterministic virtual retry-jitter source.
+func (p *Provider) SetJitterSource(fn func() float64) {
+	p.vtMu.Lock()
+	eng := p.engine
+	p.vtMu.Unlock()
+	if eng != nil {
+		eng.SetJitterSource(fn)
+	}
+}
+
+// SetVirtualJitter forwards a deterministic virtual retry-jitter source.
+func (p *Provider) SetVirtualJitter(fn func() float64) { p.SetJitterSource(fn) }
+
+func (p *Provider) mutate(ctx context.Context, name string, fn func() error) error {
+	if p.guard == nil {
+		if b := p.currentBoundary(); b != nil {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			return b.Mutate(ctx, name, fn)
+		}
+		return fn()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return p.guard.Mutate(ctx, name, fn)
+}
+
+func (p *Provider) effect(ctx context.Context, name string, fn func() error) error {
+	if p.guard == nil {
+		if b := p.currentBoundary(); b != nil {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			return b.Effect(ctx, name, fn)
+		}
+		return fn()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return p.guard.Effect(ctx, name, fn)
+}
+
+func (p *Provider) currentBoundary() *virtualtime.EffectBoundary {
+	p.vtMu.Lock()
+	g := p.guard
+	eng := p.engine
+	p.vtMu.Unlock()
+	if g != nil {
+		return g
+	}
+	if eng != nil {
+		if b := eng.EffectBoundary(); b != nil {
+			return b
+		}
+	}
+	return nil
+}
+
+func (p *Provider) withIdle(ctx context.Context, name string, fn func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b := p.currentBoundary()
+	if b == nil {
+		return fn(ctx)
+	}
+	return b.Idle(ctx, name, fn)
+}
+
+func (p *Provider) withIdleOrGuard(ctx context.Context, name string, fn func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := virtualtime.SlotTokenFromContext(ctx); !ok {
+		if b := p.currentBoundary(); b != nil && !b.Fenced() {
+			return b.Idle(ctx, name, fn)
+		}
+	}
+	return fn(ctx)
+}
+
+func (p *Provider) ensureGuard(ctx context.Context, name string) error {
+	return p.mutate(ctx, name, func() error { return nil })
+}
+
+func (p *Provider) withHandlerTx(ctx context.Context, name string, fn func(context.Context) (*model.ProviderResponse, error)) (*model.ProviderResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var resp *model.ProviderResponse
+	var ferr error
+	txErr := p.withIdleOrGuard(ctx, name, func(txCtx context.Context) error {
+		if err := p.mutate(txCtx, name, func() error {
+			resp, ferr = fn(txCtx)
+			return ferr
+		}); err != nil {
+			return err
+		}
+		return p.flushPersistenceTx(txCtx)
+	})
+	if ferr != nil {
+		return resp, ferr
+	}
+	if txErr != nil {
+		return nil, txErr
+	}
+	return resp, nil
 }
 
 // SetLogsIngestor wires a CloudWatch Logs ingestor for execution log forwarding.
 func (p *Provider) SetLogsIngestor(ingestor engine.LogIngestor) {
-	p.logIngestor = ingestor
+	_ = p.mutate(context.Background(), "stepfunctions.Provider.SetLogsIngestor", func() error {
+		p.logIngestor = ingestor
+		return nil
+	})
 	if p.engine != nil {
 		p.engine.SetLogsIngestor(ingestor)
 	}
@@ -134,6 +364,13 @@ func (p *Provider) baseRoutes() map[string]provider.HandlerFunc {
 // ─── State Machine CRUD ───────────────────────────────────────────────────────
 
 func (p *Provider) CreateStateMachine(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.CreateStateMachine", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.createStateMachineImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) createStateMachineImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["name"].(string)
 	if !validateName(name) {
 		return nil, sfnErr("InvalidName", fmt.Sprintf("Invalid name: '%s'", name), 400)
@@ -200,6 +437,13 @@ func (p *Provider) DescribeStateMachine(ctx context.Context, nr *model.Normalize
 }
 
 func (p *Provider) UpdateStateMachine(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.UpdateStateMachine", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.updateStateMachineImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) updateStateMachineImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["stateMachineArn"].(string)
 	def, _ := nr.Params["definition"].(string)
 	roleARN, _ := nr.Params["roleArn"].(string)
@@ -231,6 +475,13 @@ func (p *Provider) UpdateStateMachine(ctx context.Context, nr *model.NormalizedR
 }
 
 func (p *Provider) DeleteStateMachine(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.DeleteStateMachine", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.deleteStateMachineImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) deleteStateMachineImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["stateMachineArn"].(string)
 	if err := p.store.DeleteStateMachine(arn); err != nil {
 		return nil, storeErr(err)
@@ -311,6 +562,7 @@ func (p *Provider) ValidateStateMachineDefinition(ctx context.Context, nr *model
 // ─── Executions ───────────────────────────────────────────────────────────────
 
 func (p *Provider) StartExecution(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	p.ensureLoaded(ctx, nr)
 	smARN, _ := nr.Params["stateMachineArn"].(string)
 	sm, err := p.store.GetStateMachine(smARN)
 	if err != nil {
@@ -340,27 +592,57 @@ func (p *Provider) StartExecution(ctx context.Context, nr *model.NormalizedReque
 	t := clock.Now()
 
 	if p.engine != nil {
-		// Engine mode: start RUNNING, engine will finalize
-		exec := &sfnstore.Execution{
-			Name:            execName,
-			ARN:             execARN,
-			StateMachineARN: smARN,
-			Status:          sfnstore.ExecutionStatusRunning,
-			StartDate:       t,
-			Input:           input,
-			InputDetails:    map[string]any{"included": true},
-			TraceHeader:     traceHeader,
-			History:         []sfnstore.HistoryEvent{},
-		}
-		if err := p.store.StartExecution(exec); err != nil {
-			return nil, storeErr(err)
-		}
-
 		def, parseErr := asl.Parse(sm.Definition)
 		if parseErr != nil {
 			return nil, sfnErr("InvalidDefinition", parseErr.Error(), 400)
 		}
-		p.engine.Start(execARN, def, input)
+		run := func(runCtx context.Context) error {
+			virtual := p.engine.IsVirtual()
+			var snap *bytes.Buffer
+			if virtual {
+				snap = &bytes.Buffer{}
+				if err := p.store.Snapshot(runCtx, snap); err != nil {
+					return err
+				}
+			}
+			exec := &sfnstore.Execution{
+				Name:            execName,
+				ARN:             execARN,
+				StateMachineARN: smARN,
+				Status:          sfnstore.ExecutionStatusRunning,
+				StartDate:       t,
+				Input:           input,
+				InputDetails:    map[string]any{"included": true},
+				TraceHeader:     traceHeader,
+				History:         []sfnstore.HistoryEvent{},
+			}
+			if err := p.mutate(runCtx, "stepfunctions.Provider.StartExecution.store", func() error {
+				return p.store.StartExecution(exec)
+			}); err != nil {
+				return err
+			}
+			if err := p.engine.StartWithContext(runCtx, execARN, def, input); err != nil {
+				if snap != nil {
+					_ = p.mutate(runCtx, "stepfunctions.Provider.StartExecution.rollback", func() error {
+						return p.store.Restore(runCtx, bytes.NewReader(snap.Bytes()))
+					})
+				}
+				return err
+			}
+			return nil
+		}
+		if p.engine.IsVirtual() {
+			if err := p.withIdleOrGuard(ctx, "stepfunctions.Provider.StartExecution", func(idleCtx context.Context) error {
+				if err := p.mutate(idleCtx, "stepfunctions.Provider.StartExecution.preflight", func() error { return nil }); err != nil {
+					return err
+				}
+				return run(idleCtx)
+			}); err != nil {
+				return nil, err
+			}
+		} else if err := run(ctx); err != nil {
+			return nil, err
+		}
 	} else {
 		// Memory Mode: instant SUCCEEDED
 		stopTime := t
@@ -437,14 +719,25 @@ func (p *Provider) StartSyncExecution(ctx context.Context, nr *model.NormalizedR
 }
 
 func (p *Provider) StopExecution(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.StopExecution", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.stopExecutionImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) stopExecutionImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	execARN, _ := nr.Params["executionArn"].(string)
 	errMsg, _ := nr.Params["error"].(string)
 	cause, _ := nr.Params["cause"].(string)
 
 	if p.engine != nil {
-		p.engine.Stop(execARN, errMsg, cause)
+		if err := p.engine.StopContext(ctx, execARN, errMsg, cause); err != nil {
+			return nil, err
+		}
 	} else {
-		if err := p.store.StopExecution(execARN, errMsg, cause); err != nil {
+		if err := p.mutate(ctx, "stepfunctions.Provider.StopExecution", func() error {
+			return p.store.StopExecution(execARN, errMsg, cause)
+		}); err != nil {
 			return nil, storeErr(err)
 		}
 	}
@@ -556,6 +849,13 @@ func (p *Provider) RedriveExecution(ctx context.Context, nr *model.NormalizedReq
 // ─── Versions ─────────────────────────────────────────────────────────────────
 
 func (p *Provider) PublishStateMachineVersion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.PublishStateMachineVersion", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.publishStateMachineVersionImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) publishStateMachineVersionImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	smARN, _ := nr.Params["stateMachineArn"].(string)
 	description, _ := nr.Params["description"].(string)
 	revisionID, _ := nr.Params["revisionId"].(string)
@@ -572,6 +872,13 @@ func (p *Provider) PublishStateMachineVersion(ctx context.Context, nr *model.Nor
 }
 
 func (p *Provider) DeleteStateMachineVersion(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.DeleteStateMachineVersion", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.deleteStateMachineVersionImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) deleteStateMachineVersionImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	versionARN, _ := nr.Params["stateMachineVersionArn"].(string)
 	if err := p.store.DeleteVersion(versionARN); err != nil {
 		return nil, storeErr(err)
@@ -609,6 +916,13 @@ func (p *Provider) DescribeStateMachineForExecution(ctx context.Context, nr *mod
 // ─── Aliases ─────────────────────────────────────────────────────────────────
 
 func (p *Provider) CreateStateMachineAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.CreateStateMachineAlias", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.createStateMachineAliasImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) createStateMachineAliasImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["name"].(string)
 	description, _ := nr.Params["description"].(string)
 	routing := parseRoutingConfig(nr.Params["routingConfiguration"])
@@ -634,6 +948,13 @@ func (p *Provider) CreateStateMachineAlias(ctx context.Context, nr *model.Normal
 }
 
 func (p *Provider) UpdateStateMachineAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.UpdateStateMachineAlias", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.updateStateMachineAliasImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) updateStateMachineAliasImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	aliasARN, _ := nr.Params["stateMachineAliasArn"].(string)
 	description, _ := nr.Params["description"].(string)
 	routing := parseRoutingConfig(nr.Params["routingConfiguration"])
@@ -648,6 +969,13 @@ func (p *Provider) UpdateStateMachineAlias(ctx context.Context, nr *model.Normal
 }
 
 func (p *Provider) DeleteStateMachineAlias(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.DeleteStateMachineAlias", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.deleteStateMachineAliasImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) deleteStateMachineAliasImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	aliasARN, _ := nr.Params["stateMachineAliasArn"].(string)
 	if err := p.store.DeleteAlias(aliasARN); err != nil {
 		return nil, storeErr(err)
@@ -678,6 +1006,13 @@ func (p *Provider) ListStateMachineAliases(ctx context.Context, nr *model.Normal
 // ─── Activities ───────────────────────────────────────────────────────────────
 
 func (p *Provider) CreateActivity(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.CreateActivity", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.createActivityImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) createActivityImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["name"].(string)
 	if !validateName(name) {
 		return nil, sfnErr("InvalidName", fmt.Sprintf("Invalid activity name: '%s'", name), 400)
@@ -702,6 +1037,13 @@ func (p *Provider) CreateActivity(ctx context.Context, nr *model.NormalizedReque
 }
 
 func (p *Provider) DeleteActivity(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.DeleteActivity", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.deleteActivityImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) deleteActivityImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["activityArn"].(string)
 	if err := p.store.DeleteActivity(arn); err != nil {
 		return nil, storeErr(err)
@@ -774,10 +1116,20 @@ func (p *Provider) ResolveTaskTokenARN(token string) (string, error) {
 }
 
 func (p *Provider) SendTaskSuccess(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.SendTaskSuccess", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.sendTaskSuccessImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) sendTaskSuccessImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	token, _ := nr.Params["taskToken"].(string)
 	output, _ := nr.Params["output"].(string)
 	if p.engine != nil {
-		if err := p.engine.SendTaskSuccess(token, output); err != nil {
+		if err := p.engine.SendTaskSuccessContext(ctx, token, output); err != nil {
+			if virtualtime.IsCode(err, virtualtime.CodeIncomplete) || virtualtime.IsCode(err, virtualtime.CodeAdvanceInProgress) {
+				return nil, err
+			}
 			return nil, sfnErr("TaskDoesNotExist", err.Error(), 400)
 		}
 	}
@@ -785,11 +1137,21 @@ func (p *Provider) SendTaskSuccess(ctx context.Context, nr *model.NormalizedRequ
 }
 
 func (p *Provider) SendTaskFailure(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.SendTaskFailure", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.sendTaskFailureImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) sendTaskFailureImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	token, _ := nr.Params["taskToken"].(string)
 	errCode, _ := nr.Params["error"].(string)
 	cause, _ := nr.Params["cause"].(string)
 	if p.engine != nil {
-		if err := p.engine.SendTaskFailure(token, errCode, cause); err != nil {
+		if err := p.engine.SendTaskFailureContext(ctx, token, errCode, cause); err != nil {
+			if virtualtime.IsCode(err, virtualtime.CodeIncomplete) || virtualtime.IsCode(err, virtualtime.CodeAdvanceInProgress) {
+				return nil, err
+			}
 			return nil, sfnErr("TaskDoesNotExist", err.Error(), 400)
 		}
 	}
@@ -803,6 +1165,13 @@ func (p *Provider) SendTaskHeartbeat(ctx context.Context, nr *model.NormalizedRe
 // ─── Tags ─────────────────────────────────────────────────────────────────────
 
 func (p *Provider) TagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.TagResource", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.tagResourceImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) tagResourceImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["resourceArn"].(string)
 	tags := parseTags(nr.Params["tags"], "key", "value")
 	if err := p.store.AddTags(arn, tags); err != nil {
@@ -812,6 +1181,13 @@ func (p *Provider) TagResource(ctx context.Context, nr *model.NormalizedRequest)
 }
 
 func (p *Provider) UntagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return p.withHandlerTx(ctx, "stepfunctions.Provider.UntagResource", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		p.ensureLoaded(txCtx, nr)
+		return p.untagResourceImpl(txCtx, nr)
+	})
+}
+
+func (p *Provider) untagResourceImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	arn, _ := nr.Params["resourceArn"].(string)
 	var keys []string
 	if ks, ok := nr.Params["tagKeys"].([]any); ok {

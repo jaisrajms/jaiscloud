@@ -15,6 +15,9 @@ func (e *ExecutionEngine) evalParallelWithRetry(ctx context.Context, state *asl.
 }
 
 func (e *ExecutionEngine) evalParallel(ctx context.Context, state *asl.ParallelState, input any) (any, error) {
+	if e.isVirtualMode() {
+		return e.evalVirtualParallel(ctx, state, input)
+	}
 	effective := applyInputPath2(input, state.InputPath)
 
 	var branchInput any = effective

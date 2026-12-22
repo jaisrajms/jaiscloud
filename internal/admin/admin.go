@@ -6,12 +6,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"jaiscloud/internal/persistence/snapshot"
 	"jaiscloud/internal/persistence/version"
 	"jaiscloud/internal/snapshottypes"
+	"jaiscloud/internal/virtualtime"
 )
 
 // Resetter is an alias for the canonical snapshottypes.Resetter.
@@ -29,6 +32,23 @@ type Resetter = snapshottypes.Resetter
 
 // Snapshotter is an alias for the canonical snapshottypes.Snapshotter.
 type Snapshotter = snapshottypes.Snapshotter
+
+// ContextResetter is the optional error-returning reset extension. Admin reset
+// prefers it when present and propagates its error.
+type ContextResetter interface {
+	ResetContext(ctx context.Context) error
+}
+
+// ErrorResetter is an alternative optional error-returning reset extension.
+type ErrorResetter interface {
+	ResetWithError(ctx context.Context) error
+}
+
+// VirtualStateResetter is implemented by virtual-time engines that can cancel
+// their tracked authority timers and clear local timer/wake state on reset.
+type VirtualStateResetter interface {
+	ResetVirtualState(ctx context.Context) error
+}
 
 // ScopedResetter is implemented by stores that support per-account/region wipes.
 type ScopedResetter interface {
@@ -71,6 +91,10 @@ type SnapshotEnvelope struct {
 	DefaultRegion string                     `json:"default_region,omitempty"`
 	AccountID     string                     `json:"account_id,omitempty"`
 	Stores        map[string]json.RawMessage `json:"stores"`
+	// VirtualTime carries non-secret virtual-time lifecycle metadata in the
+	// legacy plain-JSON import format. Tar exports carry it as a separate
+	// virtual-time.json entry.
+	VirtualTime *virtualtime.VirtualTimeMetadata `json:"virtual_time,omitempty"`
 }
 
 // HandlerMeta carries identity fields injected into every export envelope.
@@ -127,6 +151,7 @@ type Handler struct {
 	parkers               []Parker
 	resumers              []Resumer
 	snapshotters          map[string]Snapshotter
+	virtualStateResetters map[string]func(context.Context) error
 	postRestoreHooks      []PostRestoreHook
 	lambdaCode            LambdaCodeFetcher
 	firehoseFlusher       FirehoseFlusher
@@ -136,6 +161,7 @@ type Handler struct {
 	kekFingerprint        string
 	dataDir               string
 	exportSoftLimit       int64
+	exportTempFile        func() (*os.File, error)
 	barrier               *snapshot.Barrier
 	clockMode             string // "real" | "fixed" | "offset"; "" means real
 	ttlSweeper            TTLSweeper
@@ -147,12 +173,14 @@ type Handler struct {
 	throttle              ThrottleController
 	doctorSections        map[string]func() any
 	projectLister         ProjectLister
+	virtual               *VirtualTimeIntegration // non-nil only in explicit virtual-time mode
 }
 
 func NewHandler() *Handler {
 	return &Handler{
-		snapshotters:    make(map[string]Snapshotter),
-		exportSoftLimit: exportSoftLimitDefault,
+		snapshotters:          make(map[string]Snapshotter),
+		virtualStateResetters: make(map[string]func(context.Context) error),
+		exportSoftLimit:       exportSoftLimitDefault,
 	}
 }
 
@@ -276,6 +304,135 @@ func (h *Handler) RegisterResumer(r Resumer) {
 	h.resumers = append(h.resumers, r)
 }
 
+// RegisterVirtualStateResetter registers a named virtual-engine state reset
+// hook. Hooks are invoked on every full local reset/import rollback and their
+// errors are propagated; clearing tracked virtual timers must not be silently
+// swallowed.
+func (h *Handler) RegisterVirtualStateResetter(name string, fn func(context.Context) error) {
+	if name == "" || fn == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.virtualStateResetters == nil {
+		h.virtualStateResetters = make(map[string]func(context.Context) error)
+	}
+	h.virtualStateResetters[name] = fn
+}
+
+// VirtualStateResetFunc adapts a value that optionally implements
+// ResetVirtualState(ctx) error into a hook function. It returns nil when the
+// value does not expose the hook, so binaries can register hooks generically
+// while engine authors add methods incrementally.
+func VirtualStateResetFunc(v any) func(context.Context) error {
+	if v == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func:
+		if rv.IsNil() {
+			return nil
+		}
+	}
+	r, ok := v.(interface {
+		ResetVirtualState(context.Context) error
+	})
+	if !ok {
+		return nil
+	}
+	return r.ResetVirtualState
+}
+
+func (h *Handler) snapshotVirtualStateResetters() map[string]func(context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make(map[string]func(context.Context) error, len(h.virtualStateResetters))
+	for name, fn := range h.virtualStateResetters {
+		out[name] = fn
+	}
+	return out
+}
+
+func resetOneResetter(ctx context.Context, rs Resetter) error {
+	if rs == nil {
+		return nil
+	}
+	// Prefer one error-returning reset path per engine. An error-capable reset
+	// method is authoritative and must not be duplicated by legacy void Reset.
+	if er, ok := rs.(interface {
+		ResetContext(context.Context) error
+	}); ok {
+		return er.ResetContext(ctx)
+	}
+	if er, ok := rs.(interface {
+		ResetWithError(context.Context) error
+	}); ok {
+		return er.ResetWithError(ctx)
+	}
+	// Engines that expose ResetVirtualState are reset through that
+	// error-returning path first. Only after it succeeds do we run the legacy
+	// void Reset for its remaining store/cache cleanup; a virtual cancellation
+	// failure therefore aborts the reset instead of being masked by a second
+	// successful call.
+	if vr, ok := rs.(interface {
+		ResetVirtualState(context.Context) error
+	}); ok {
+		if err := vr.ResetVirtualState(ctx); err != nil {
+			return err
+		}
+		rs.Reset(ctx)
+		return nil
+	}
+	rs.Reset(ctx)
+	return nil
+}
+
+func (h *Handler) resetVirtualStateHooks(ctx context.Context, hooks map[string]func(context.Context) error) error {
+	names := make([]string, 0, len(hooks))
+	for name := range hooks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var errs []error
+	for _, name := range names {
+		if err := hooks[name](ctx); err != nil {
+			errs = append(errs, fmt.Errorf("virtual reset hook %s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (h *Handler) clearVirtualEngineState(ctx context.Context, resetters []Resetter, vhooks map[string]func(context.Context) error) error {
+	var errs []error
+	for _, rs := range resetters {
+		if vr, ok := rs.(interface {
+			ResetVirtualState(context.Context) error
+		}); ok {
+			if err := vr.ResetVirtualState(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("virtual reset state %T: %w", rs, err))
+			}
+		}
+	}
+	if err := h.resetVirtualStateHooks(ctx, vhooks); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (h *Handler) resetAllLocal(ctx context.Context, resetters []Resetter, vhooks map[string]func(context.Context) error) error {
+	var errs []error
+	for _, rs := range resetters {
+		if err := resetOneResetter(ctx, rs); err != nil {
+			errs = append(errs, fmt.Errorf("reset %T: %w", rs, err))
+		}
+	}
+	if err := h.resetVirtualStateHooks(ctx, vhooks); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
 // RegisterSnapshotter adds a named store for export/import.
 func (h *Handler) RegisterSnapshotter(name string, s Snapshotter) {
 	h.mu.Lock()
@@ -298,11 +455,28 @@ func (h *Handler) Snapshotters() map[string]Snapshotter {
 // Health handles GET /_jaiscloud/health.
 func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	if vt := h.VirtualTime(); vt.Enabled() {
+		st := vt.Status()
+		json.NewEncoder(w).Encode(map[string]any{
+			"status":             "ok",
+			"virtual_time_state": string(st.State),
+			"virtual_time": map[string]any{
+				"mode":       "virtual",
+				"state":      string(st.State),
+				"slot_phase": string(st.SlotPhase),
+			},
+		})
+		return
+	}
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
 // SetClock handles POST /_jaiscloud/clock — replaces the global clock.
 func (h *Handler) SetClock(w http.ResponseWriter, r *http.Request) {
+	if vt := h.VirtualTime(); vt.Enabled() {
+		WriteVirtualTimeError(w, vt.Owner().CheckClockWrite())
+		return
+	}
 	var req struct {
 		Mode string    `json:"mode"`
 		Time time.Time `json:"time"`
@@ -338,13 +512,23 @@ func (h *Handler) SetClock(w http.ResponseWriter, r *http.Request) {
 
 // GetClock handles GET /_jaiscloud/clock — returns current clock state.
 func (h *Handler) GetClock(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if vt := h.VirtualTime(); vt.Enabled() {
+		st := vt.Status()
+		json.NewEncoder(w).Encode(map[string]any{
+			"mode":       "virtual",
+			"state":      string(st.State),
+			"slot_phase": string(st.SlotPhase),
+			"time":       st.HeldTime.UTC().Format(time.RFC3339Nano),
+		})
+		return
+	}
 	h.mu.Lock()
 	mode := h.clockMode
 	h.mu.Unlock()
 	if mode == "" {
 		mode = "real"
 	}
-	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"mode": mode,
 		"time": clock.Now().Format(time.RFC3339Nano),
@@ -398,6 +582,9 @@ func (h *Handler) Doctor(w http.ResponseWriter, r *http.Request) {
 	for name, fn := range sections {
 		resp[name] = fn()
 	}
+	if vt := h.VirtualTime(); vt.Enabled() {
+		resp["virtual_time"] = vt.DoctorInfo()
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
@@ -420,6 +607,54 @@ func (h *Handler) Reset(w http.ResponseWriter, r *http.Request) {
 	serviceParam := r.URL.Query().Get("service")
 	servicesParam := r.URL.Query().Get("services")
 
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := vt.ValidateReset(r.Context()); err != nil {
+			WriteVirtualTimeError(w, err)
+			return
+		}
+		// Participant-scoped reset in virtual mode cannot partially wipe an
+		// account/service without leaving other local resources' timers
+		// inconsistent, and must never cancel other participants' timers.
+		if account != "" || region != "" || serviceParam != "" || servicesParam != "" {
+			WriteVirtualTimeError(w, virtualtime.NewError(virtualtime.CodeManaged,
+				"scoped reset is not supported in virtual-time mode; reset is participant-scoped"))
+			return
+		}
+		h.mu.Lock()
+		resetters := make([]Resetter, len(h.resetters))
+		copy(resetters, h.resetters)
+		barrier := h.barrier
+		h.mu.Unlock()
+		vhooks := h.snapshotVirtualStateResetters()
+		if barrier != nil {
+			release, err := barrier.WriteBegin(r.Context())
+			if err != nil {
+				WriteVirtualTimeError(w, &virtualtime.Error{
+					Code:      virtualtime.CodeUnavailable,
+					Message:   "reset: acquire barrier: " + err.Error(),
+					Retryable: true,
+					Status:    http.StatusServiceUnavailable,
+				})
+				return
+			}
+			defer release()
+		}
+		if err := vt.RunReset(r.Context(), func(actx context.Context) error {
+			if err := h.resetAllLocal(actx, resetters, vhooks); err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
+			WriteVirtualTimeError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]string{"status": "reset"}); err != nil {
+			slog.Warn("admin: reset encode failed", "err", err)
+		}
+		return
+	}
+
 	h.mu.Lock()
 	resetters := make([]Resetter, len(h.resetters))
 	copy(resetters, h.resetters)
@@ -429,6 +664,7 @@ func (h *Handler) Reset(w http.ResponseWriter, r *http.Request) {
 	}
 	barrier := h.barrier
 	h.mu.Unlock()
+	vhooks := h.snapshotVirtualStateResetters()
 
 	// Acquire write lock so all in-flight cloud requests complete before reset.
 	if barrier != nil {
@@ -481,26 +717,53 @@ func (h *Handler) Reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for _, rs := range resetters {
-		if account == "" {
-			rs.Reset(ctx)
-			continue
+	if account == "" {
+		if err := h.resetAllLocal(ctx, resetters, vhooks); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":   "reset_failed",
+				"message": err.Error(),
+			})
+			return
 		}
-		if sr, ok := rs.(ScopedResetter); ok {
-			if region != "" {
-				sr.ResetScope(account, region)
+	} else {
+		for _, rs := range resetters {
+			if sr, ok := rs.(ScopedResetter); ok {
+				if region != "" {
+					sr.ResetScope(account, region)
+				} else {
+					sr.ResetAccount(account)
+				}
 			} else {
-				sr.ResetAccount(account)
+				// Non-scoped resetter: over-wipe (acceptable — no per-account state).
+				if err := resetOneResetter(ctx, rs); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error":   "reset_failed",
+						"message": err.Error(),
+					})
+					return
+				}
 			}
-		} else {
-			// Non-scoped resetter: over-wipe (acceptable — no per-account state).
-			rs.Reset(ctx)
+		}
+		if err := h.resetVirtualStateHooks(ctx, vhooks); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":   "reset_failed",
+				"message": err.Error(),
+			})
+			return
 		}
 	}
-	clock.SetGlobalClock(clock.RealClock{})
-	h.mu.Lock()
-	h.clockMode = "real"
-	h.mu.Unlock()
+	if !h.VirtualEnabled() {
+		clock.SetGlobalClock(clock.RealClock{})
+		h.mu.Lock()
+		h.clockMode = "real"
+		h.mu.Unlock()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]string{"status": "reset"}); err != nil {
 		slog.Warn("admin: reset encode failed", "err", err)
@@ -539,6 +802,9 @@ func sortedServiceNames(m map[string]ServiceResetFunc) []string {
 // broker/revision workloads terminated). Data, PVCs, namespaces and records are
 // kept. It is idempotent: a second call parks an already-parked engine.
 func (h *Handler) Park(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	// One lifecycle transition at a time; a client disconnect must not cancel a
 	// teardown halfway, so the hooks run on a detached, bounded context.
 	h.lifecycleMu.Lock()
@@ -570,6 +836,9 @@ func (h *Handler) Park(w http.ResponseWriter, r *http.Request) {
 // Resume handles POST /_jaiscloud/resume — runs every registered engine hook to
 // recreate the compute Park terminated. It is idempotent.
 func (h *Handler) Resume(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	h.lifecycleMu.Lock()
 	defer h.lifecycleMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Minute)
@@ -628,6 +897,12 @@ func (cw *countingWriter) Write(p []byte) (int, error) {
 //   - envelope.json  — schema-v3 envelope with all store snapshots
 //   - blobs/<path>   — blob data from the registered blobStore (if any)
 func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := vt.ValidateExport(r.Context()); err != nil {
+			WriteVirtualTimeError(w, err)
+			return
+		}
+	}
 	h.mu.Lock()
 	snapshots := make(map[string]Snapshotter, len(h.snapshotters))
 	for name, s := range h.snapshotters {
@@ -639,6 +914,7 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 	metadataOnly := r.URL.Query().Get("metadata_only") == "true"
 	kekFP := h.kekFingerprint
 	softLimit := h.exportSoftLimit
+	exportTempFile := h.exportTempFile
 	barrier := h.barrier
 	h.mu.Unlock()
 
@@ -691,10 +967,27 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cw := &countingWriter{ResponseWriter: w}
-	w.Header().Set("Content-Type", "application/gzip")
-
-	gz := gzip.NewWriter(cw)
+	// Spool the complete archive to a temporary file before writing any
+	// response headers or status. Metadata, blob, data-plane, or disk-write
+	// failures therefore fail closed with a clean error instead of a partial
+	// 200 tar stream, while large exports avoid an unbounded memory buffer.
+	var tmp *os.File
+	if exportTempFile != nil {
+		tmp, err = exportTempFile()
+	} else {
+		tmp, err = os.CreateTemp("", "jaiscloud-export-*.tar.gz")
+	}
+	if err != nil {
+		http.Error(w, "export create temp archive: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	fail := func(msg string) {
+		_ = tmp.Close()
+		http.Error(w, msg, http.StatusInternalServerError)
+	}
+	gz := gzip.NewWriter(tmp)
 	tw := tar.NewWriter(gz)
 
 	// Write envelope.json as the first entry.
@@ -705,40 +998,77 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 		Mode:     0600,
 	}
 	if err := tw.WriteHeader(hdr); err != nil {
-		slog.Warn("admin: export write envelope header", "err", err)
+		fail("export write envelope header: " + err.Error())
 		return
 	}
 	if _, err := tw.Write(envJSON); err != nil {
-		slog.Warn("admin: export write envelope body", "err", err)
+		fail("export write envelope body: " + err.Error())
 		return
+	}
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := h.writeVirtualTimeMetadataEntry(tw); err != nil {
+			_ = tmp.Close()
+			var ve *virtualtime.Error
+			if errors.As(err, &ve) {
+				WriteVirtualTimeError(w, ve)
+			} else {
+				http.Error(w, "export write virtual-time metadata: "+err.Error(), http.StatusInternalServerError)
+			}
+			return
+		}
 	}
 
 	// Write blob data if a blobStore is registered.
 	if blobStore != nil {
 		if err := blobStore.CreateSnapshot(r.Context(), tw); err != nil {
-			slog.Warn("admin: export write blobs", "err", err)
+			fail("export write blobs: " + err.Error())
 			return
 		}
 	}
 	for _, c := range dataPlanes {
 		if err := c.CreateSnapshot(r.Context(), tw, metadataOnly); err != nil {
-			slog.Warn("admin: export write dataplane", "component", c.Name(), "err", err)
+			fail("export write dataplane " + c.Name() + ": " + err.Error())
 			return
 		}
 	}
 
 	if err := tw.Close(); err != nil {
-		slog.Warn("admin: export tar close", "err", err)
+		fail("export tar close: " + err.Error())
 		return
 	}
 	if err := gz.Close(); err != nil {
-		slog.Warn("admin: export gzip close", "err", err)
+		fail("export gzip close: " + err.Error())
 		return
 	}
-
-	if softLimit > 0 && cw.n > softLimit {
+	if err := tmp.Sync(); err != nil {
+		fail("export sync temp archive: " + err.Error())
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		http.Error(w, "export close temp archive: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	info, err := os.Stat(tmpName)
+	if err != nil {
+		http.Error(w, "export stat temp archive: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	size := info.Size()
+	if softLimit > 0 && size > softLimit {
 		slog.Warn("admin: export size exceeds soft limit",
-			"bytes", cw.n, "limit", softLimit)
+			"bytes", size, "limit", softLimit)
+	}
+	src, err := os.Open(tmpName)
+	if err != nil {
+		http.Error(w, "export open temp archive: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer src.Close()
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, src); err != nil {
+		slog.Warn("admin: export write response failed", "err", err)
 	}
 }
 
@@ -756,6 +1086,12 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 // preserving the snapshot's instance ID; it also blocks imports of snapshots
 // containing KMS key material (which would be undecryptable under a new ID).
 func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := vt.ValidateImport(r.Context()); err != nil {
+			WriteVirtualTimeError(w, err)
+			return
+		}
+	}
 	dryRun := r.URL.Query().Get("dry_run") == "true"
 
 	body, err := io.ReadAll(r.Body)
@@ -774,6 +1110,7 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 	var envSchemaVersion int
 	var stagedDir string
 	var stagedComponents []string
+	var virtualTimeMeta *virtualtime.VirtualTimeMetadata
 	if isTarball {
 		var parsed version.Envelope
 		parsed, stores, blobData, stagedDir, stagedComponents, err = h.parseTarball(body)
@@ -783,6 +1120,11 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 		}
 		if stagedDir != "" {
 			defer os.RemoveAll(stagedDir)
+		}
+		virtualTimeMeta, err = parseVirtualTimeMetadataFromTar(body)
+		if err != nil {
+			http.Error(w, "parse virtual-time metadata: "+err.Error(), http.StatusBadRequest)
+			return
 		}
 		envCloud = parsed.Cloud
 		envInstanceID = parsed.InstanceID
@@ -799,6 +1141,7 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 		envCloud = env.Cloud
 		envInstanceID = env.InstanceID
 		envSchemaVersion = env.SchemaVersion
+		virtualTimeMeta = env.VirtualTime
 	}
 
 	metadataOnly := r.URL.Query().Get("metadata_only") == "true"
@@ -868,6 +1211,13 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 				"error":   "kek_mismatch",
 				"message": err.Error(),
 			})
+			return
+		}
+	}
+
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := vt.ValidateImportMetadata(r.Context(), virtualTimeMeta, virtualTimeMeta != nil); err != nil {
+			WriteVirtualTimeError(w, err)
 			return
 		}
 	}
@@ -977,15 +1327,40 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// ?reset_first=true clears all state before improting (analogous to snapshot revert).
 	resetFirst := r.URL.Query().Get("reset_first") == "true"
+	if vt := h.VirtualTime(); vt.Enabled() {
+		h.mu.Lock()
+		resetters := make([]Resetter, len(h.resetters))
+		copy(resetters, h.resetters)
+		hooks := make([]PostRestoreHook, len(h.postRestoreHooks))
+		copy(hooks, h.postRestoreHooks)
+		blobStore := h.blobStore
+		h.mu.Unlock()
+		h.finishVirtualImport(w, r, vt, virtualImportParams{
+			stores:       stores,
+			meta:         virtualTimeMeta,
+			blobData:     blobData,
+			stagedDir:    stagedDir,
+			dpComponents: dpComponents,
+			snapshotters: snapshotters,
+			resetters:    resetters,
+			hooks:        hooks,
+			blobStore:    blobStore,
+			resetFirst:   resetFirst,
+			metadataOnly: metadataOnly,
+			vhooks:       h.snapshotVirtualStateResetters(),
+		})
+		return
+	}
+	// ?reset_first=true clears all state before improting (analogous to snapshot revert).
 	if resetFirst {
 		h.mu.Lock()
 		resetters := make([]Resetter, len(h.resetters))
 		copy(resetters, h.resetters)
 		h.mu.Unlock()
-		for _, rs := range resetters {
-			rs.Reset(r.Context())
+		if err := h.resetAllLocal(r.Context(), resetters, h.snapshotVirtualStateResetters()); err != nil {
+			http.Error(w, "reset failed: "+err.Error(), http.StatusInternalServerError)
+			return
 		}
 	}
 
@@ -1084,10 +1459,12 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	clock.SetGlobalClock(clock.RealClock{})
-	h.mu.Lock()
-	h.clockMode = "real"
-	h.mu.Unlock()
+	if !h.VirtualEnabled() {
+		clock.SetGlobalClock(clock.RealClock{})
+		h.mu.Lock()
+		h.clockMode = "real"
+		h.mu.Unlock()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]any{
 		"status":               "imported",

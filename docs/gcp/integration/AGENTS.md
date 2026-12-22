@@ -16,7 +16,11 @@ point at the source repository.
 ## Finding this guide
 
 - **Repo checkout**: this file, [`../../gcp/README.md`](../README.md),
-  [`llms.txt`](../../../llms.txt), or the root `AGENTS.md` pointer.
+  [`llms.txt`](../../../llms.txt), or the root `AGENTS.md` pointer. Virtual-time
+  configuration, status semantics, and evidence boundaries are in
+  [`docs/virtual-time-integration.md`](../../virtual-time-integration.md),
+  [`docs/virtual-time-coverage.md`](../../virtual-time-coverage.md), and the
+  frozen [`docs/virtual-time-protocol.md`](../../virtual-time-protocol.md).
 - **Binary or image**: `jaiscloud-<cloud> --help` lists `agent-guide`;
   `jaiscloud-<cloud> --help-agent` prints the brief; the image carries
   `docker inspect -f '{{index .Config.Labels "dev.jaiscloud.agent-guide"}}'`.
@@ -486,5 +490,5 @@ different namespaces still need distinct IDs if they share a store.
 | resets (destructive, scoped) | `--reset` (AWS) / `--gcp-reset` (GCP) |
 | namespace boundary | preflight `rbac.*` (`admissionPolicy`, `policyMatchesSA`, effective `auth can-i`); `GATE_ALLOW_RBAC=1 KUBE_CONTEXT=<ctx> make test-rbac-isolation-k8s` (server-side dry runs, K8s >= 1.30) |
 | gates | `make check-deploy-images`, `make check-integration-contract`, `make test-integration-preflight`, `make test-istio-smoke`, `ALLOW_RESET=1 make test-dual-substrate-k8s`, `GATE_ALLOW_LIFECYCLE=1 make test-lifecycle-k8s`, `make gcp-ci-preflight` |
-| emulator state API | `GET /_jaiscloud/health`, `GET /_jaiscloud/doctor`, `POST /_jaiscloud/reset`, `GET /_jaiscloud/export`, `POST /_jaiscloud/import`, `POST /_jaiscloud/clock` |
+| emulator state API | `GET /_jaiscloud/health`, `GET /_jaiscloud/doctor` (virtual mode adds sanitized `virtual_time` with `m4_status`, runtime state, `clock_writers`, `coverage_status`, `coverage_manifest`, `real_time_exceptions`, quiescence, warnings/errors, and recovery instructions), `GET /_jaiscloud/ready` (virtual mode only), `POST /_jaiscloud/reset`, `GET /_jaiscloud/export`, `POST /_jaiscloud/import`, `POST /_jaiscloud/clock` |
 | emulator lifecycle API | `POST /_jaiscloud/park`, `POST /_jaiscloud/resume` (engine hooks; called by `deploy.sh --park`/`--resume`) |

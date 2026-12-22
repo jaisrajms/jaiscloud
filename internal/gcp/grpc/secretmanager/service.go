@@ -8,6 +8,7 @@ package secretmanager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"strconv"
 	"strings"
@@ -17,7 +18,6 @@ import (
 	iampb "cloud.google.com/go/iam/apiv1/iampb"
 	secretmanagerpb "cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 
-	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/crypto"
 	grpcutil "jaiscloud/internal/gcp/grpc"
 	"jaiscloud/internal/gcp/iamauth"
@@ -64,64 +64,100 @@ type Service struct {
 	lifecycleDone   chan struct{}
 	lifecycleSeen   map[string]struct{}
 	sweepInterval   time.Duration
+	lifecycle       *secretmanagersvc.LifecycleEngine
+	guard           *secretmanagersvc.GuardSlot
+	wiringMu        sync.RWMutex
 }
 
 // NewService returns a Secret Manager gRPC service backed by the shared stores.
 // defaultProj is the config-default project used when a request carries none.
 const defaultSweepInterval = time.Second
 
-func NewService(secrets secretmanagerstore.Store, resources store.ResourceStore, encryptor crypto.EnvelopeEncryptor, defaultProj string) *Service {
+func newServiceBase(secrets secretmanagerstore.Store, resources store.ResourceStore, encryptor crypto.EnvelopeEncryptor, defaultProj string) *Service {
 	return &Service{
 		secrets:       secrets,
 		resources:     resources,
 		encryptor:     encryptor,
 		defaultProj:   defaultProj,
+		guard:         secretmanagersvc.NewGuardSlot(),
 		lifecycleSeen: map[string]struct{}{},
 		sweepInterval: defaultSweepInterval,
 	}
 }
 
+func NewService(secrets secretmanagerstore.Store, resources store.ResourceStore, encryptor crypto.EnvelopeEncryptor, defaultProj string) *Service {
+	s := newServiceBase(secrets, resources, encryptor, defaultProj)
+	s.lifecycle = secretmanagersvc.SharedLifecycleEngineWithID(secrets, "grpc", s.lifecycleHooks(), s.hasPublisher)
+	if defaultProj != "" {
+		_ = s.engine().TrackProjectContext(context.Background(), defaultProj)
+	}
+	return s
+}
+
+// NewServiceWithLifecycleEngine constructs a gRPC service bound to an
+// explicitly shared lifecycle timer engine.
+func NewServiceWithLifecycleEngine(secrets secretmanagerstore.Store, resources store.ResourceStore, encryptor crypto.EnvelopeEncryptor, defaultProj string, engine *secretmanagersvc.LifecycleEngine) *Service {
+	s := newServiceBase(secrets, resources, encryptor, defaultProj)
+	if engine == nil {
+		s.lifecycle = secretmanagersvc.SharedLifecycleEngineWithID(secrets, "grpc", s.lifecycleHooks(), s.hasPublisher)
+	} else {
+		s.lifecycle = engine
+		engine.RegisterHooks("grpc", s.lifecycleHooks(), s.hasPublisher)
+	}
+	if defaultProj != "" {
+		_ = s.engine().TrackProjectContext(context.Background(), defaultProj)
+	}
+	return s
+}
+
 // SetSweepInterval overrides the background lifecycle cadence (tests use a
 // short interval; a non-positive value restores the default).
 func (s *Service) SetSweepInterval(d time.Duration) {
-	s.lifecycleMu.Lock()
-	defer s.lifecycleMu.Unlock()
-	if d <= 0 {
-		d = defaultSweepInterval
-	}
-	s.sweepInterval = d
+	_ = s.mutate(context.Background(), "secretmanager.Service.SetSweepInterval", func() error {
+		s.lifecycleMu.Lock()
+		defer s.lifecycleMu.Unlock()
+		if d <= 0 {
+			d = defaultSweepInterval
+		}
+		s.sweepInterval = d
+		return nil
+	})
 }
 
 // TrackProject registers a project for the proactive lifecycle sweep.
 func (s *Service) TrackProject(project string) {
-	if project == "" {
-		return
-	}
-	s.lifecycleMu.Lock()
-	if s.lifecycleSeen == nil {
-		s.lifecycleSeen = map[string]struct{}{}
-	}
-	s.lifecycleSeen[project] = struct{}{}
-	s.lifecycleMu.Unlock()
+	s.trackProjectCtx(context.Background(), project)
 }
 
 // Start launches the non-blocking lifecycle sweep. It is a no-op if already
 // running; Stop (or the supplied context ending) shuts it down.
 func (s *Service) Start(ctx context.Context) {
-	s.lifecycleMu.Lock()
-	if s.lifecycleCancel != nil {
-		s.lifecycleMu.Unlock()
+	if s.virtualLifecycle() {
 		return
 	}
-	interval := s.sweepInterval
-	if interval <= 0 {
-		interval = defaultSweepInterval
+	var runCtx context.Context
+	var cancel context.CancelFunc
+	var done chan struct{}
+	var interval time.Duration
+	err := s.mutate(context.Background(), "secretmanager.Service.Start", func() error {
+		s.lifecycleMu.Lock()
+		if s.lifecycleCancel != nil {
+			s.lifecycleMu.Unlock()
+			return errors.New("secretmanager lifecycle already running")
+		}
+		interval = s.sweepInterval
+		if interval <= 0 {
+			interval = defaultSweepInterval
+		}
+		runCtx, cancel = context.WithCancel(ctx)
+		done = make(chan struct{})
+		s.lifecycleCancel, s.lifecycleDone = cancel, done
+		s.lifecycleMu.Unlock()
+		return nil
+	})
+	if err != nil {
+		return
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	s.lifecycleCancel, s.lifecycleDone = cancel, done
-	s.lifecycleMu.Unlock()
-
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
@@ -139,10 +175,15 @@ func (s *Service) Start(ctx context.Context) {
 
 // Stop halts the lifecycle sweep and waits for the current tick to finish.
 func (s *Service) Stop() {
-	s.lifecycleMu.Lock()
-	cancel, done := s.lifecycleCancel, s.lifecycleDone
-	s.lifecycleCancel, s.lifecycleDone = nil, nil
-	s.lifecycleMu.Unlock()
+	var cancel context.CancelFunc
+	var done chan struct{}
+	_ = s.mutate(context.Background(), "secretmanager.Service.Stop", func() error {
+		s.lifecycleMu.Lock()
+		cancel, done = s.lifecycleCancel, s.lifecycleDone
+		s.lifecycleCancel, s.lifecycleDone = nil, nil
+		s.lifecycleMu.Unlock()
+		return nil
+	})
 	if cancel == nil {
 		return
 	}
@@ -169,7 +210,7 @@ func (s *Service) sweepLifecycle(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		now := clock.Now()
+		now := s.now()
 		for _, sec := range secrets {
 			if secretmanagersvc.Expired(sec, now) {
 				_ = s.expireSecret(ctx, project, sec.ID)
@@ -177,7 +218,7 @@ func (s *Service) sweepLifecycle(ctx context.Context) {
 			}
 			if sec.Rotation != nil && sec.Rotation.NextRotationTime != "" {
 				if next, err := time.Parse(time.RFC3339Nano, sec.Rotation.NextRotationTime); err == nil && !now.Before(next) {
-					s.maybeRotate(ctx, project, sec.ID, sec)
+					_, _ = s.maybeRotate(ctx, project, sec.ID, sec)
 				}
 			}
 			versions, err := s.secrets.ListVersions(ctx, project, sec.ID)
@@ -186,7 +227,7 @@ func (s *Service) sweepLifecycle(ctx context.Context) {
 			}
 			for _, v := range versions {
 				if secretmanagersvc.ScheduledDestroyDue(v, now) {
-					s.finalizeScheduledDestroy(ctx, project, sec.ID, v)
+					_, _ = s.finalizeScheduledDestroy(ctx, project, sec.ID, v)
 				}
 			}
 		}
@@ -195,7 +236,14 @@ func (s *Service) sweepLifecycle(ctx context.Context) {
 
 // SetEventPublisher wires the Pub/Sub publisher used to deliver a secret's
 // event notifications, mirroring the REST provider's setter.
-func (s *Service) SetEventPublisher(pub secretmanagersvc.Publisher) { s.publisher = pub }
+func (s *Service) SetEventPublisher(pub secretmanagersvc.Publisher) {
+	_ = s.mutate(context.Background(), "secretmanager.Service.SetEventPublisher", func() error {
+		s.lifecycleMu.Lock()
+		s.publisher = pub
+		s.lifecycleMu.Unlock()
+		return nil
+	})
+}
 
 func mapError(err error) error { return grpcutil.GRPCStatus(err) }
 
@@ -285,14 +333,14 @@ func (s *Service) projectFromParent(ctx context.Context, p string) string {
 
 func (s *Service) ListSecrets(ctx context.Context, req *secretmanagerpb.ListSecretsRequest) (*secretmanagerpb.ListSecretsResponse, error) {
 	project := s.projectFromParent(ctx, req.GetParent())
-	s.TrackProject(project)
+	s.trackProjectCtx(ctx, project)
 	secrets, err := s.secrets.ListSecrets(ctx, project)
 	if err != nil {
 		return nil, mapError(err)
 	}
 	// Sweep every secret whose expiration has passed before filtering/paging,
 	// so an expired secret is neither counted nor returned (DC70).
-	now := clock.Now()
+	now := s.now()
 	live := secrets[:0]
 	for _, sec := range secrets {
 		if secretmanagersvc.Expired(sec, now) {
@@ -356,8 +404,18 @@ func (s *Service) ListSecrets(ctx context.Context, req *secretmanagerpb.ListSecr
 }
 
 func (s *Service) CreateSecret(ctx context.Context, req *secretmanagerpb.CreateSecretRequest) (*secretmanagerpb.Secret, error) {
+	var out *secretmanagerpb.Secret
+	err := s.withIdle(ctx, "secretmanager.Service.CreateSecret", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.createSecret(idleCtx, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) createSecret(ctx context.Context, req *secretmanagerpb.CreateSecretRequest) (*secretmanagerpb.Secret, error) {
 	project := s.projectFromParent(ctx, req.GetParent())
-	s.TrackProject(project)
+	s.trackProjectCtx(ctx, project)
 	location := secretmanagersvc.ParentLocation(req.GetParent())
 	id := req.GetSecretId()
 	proto := req.GetSecret()
@@ -369,7 +427,7 @@ func (s *Service) CreateSecret(ctx context.Context, req *secretmanagerpb.CreateS
 	}
 	key := secretmanagersvc.ParentKey(req.GetParent(), id)
 
-	now := clock.Now()
+	now := s.now()
 	sec := secretmanagerstore.Secret{
 		ID:         key,
 		CreateTime: now,
@@ -439,7 +497,7 @@ func (s *Service) CreateSecret(ctx context.Context, req *secretmanagerpb.CreateS
 	if err := secretmanagersvc.ValidateTopics(sec.Topics); err != nil {
 		return nil, mapError(err)
 	}
-	if err := secretmanagersvc.ValidateRotation(sec.Rotation, sec.Topics, clock.Now(), true); err != nil {
+	if err := secretmanagersvc.ValidateRotation(sec.Rotation, sec.Topics, s.now(), true); err != nil {
 		return nil, mapError(err)
 	}
 
@@ -449,8 +507,16 @@ func (s *Service) CreateSecret(ctx context.Context, req *secretmanagerpb.CreateS
 		}
 		return nil, mapError(err)
 	}
+	if err := s.engine().SyncSecretTimers(ctx, project, sec); err != nil {
+		if derr := s.mutate(ctx, "secretmanager.Service.CreateSecret.rollback", func() error {
+			return s.secrets.DeleteSecret(ctx, project, key)
+		}); derr != nil {
+			return nil, mapError(errors.Join(err, fmt.Errorf("rollback secret create: %w", derr)))
+		}
+		return nil, mapError(err)
+	}
 	if len(sec.Topics) > 0 {
-		secretmanagersvc.NotifyTopicConfigured(ctx, s.publisher, project, sec.Topics)
+		s.notifyTopicConfigured(ctx, project, sec.Topics)
 	}
 	s.notifySecret(ctx, project, key, secretmanagersvc.EventSecretCreate, sec)
 	return secretToProto(project, sec), nil
@@ -461,24 +527,37 @@ func (s *Service) GetSecret(ctx context.Context, req *secretmanagerpb.GetSecretR
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid resource name", 400))
 	}
-	s.TrackProject(project)
+	s.trackProjectCtx(ctx, project)
 	sec, err := s.secrets.GetSecret(ctx, project, id)
 	if err != nil {
 		return nil, mapSecretErr(err)
 	}
 	// A secret past its expireTime is already deleted in real GCP; the emulator
 	// has no background worker, so a read performs the expiry sweep (DC70).
-	if secretmanagersvc.Expired(sec, clock.Now()) {
+	if secretmanagersvc.Expired(sec, s.now()) {
 		if err := s.expireSecret(ctx, project, id); err != nil {
 			return nil, mapError(err)
 		}
 		return nil, mapSecretErr(secretmanagerstore.ErrNoSuchSecret)
 	}
-	sec = s.maybeRotate(ctx, project, id, sec)
+	sec, err = s.maybeRotate(ctx, project, id, sec)
+	if err != nil {
+		return nil, mapError(err)
+	}
 	return secretToProto(project, sec), nil
 }
 
 func (s *Service) UpdateSecret(ctx context.Context, req *secretmanagerpb.UpdateSecretRequest) (*secretmanagerpb.Secret, error) {
+	var out *secretmanagerpb.Secret
+	err := s.withIdle(ctx, "secretmanager.Service.UpdateSecret", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.updateSecret(idleCtx, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) updateSecret(ctx context.Context, req *secretmanagerpb.UpdateSecretRequest) (*secretmanagerpb.Secret, error) {
 	proto := req.GetSecret()
 	if proto == nil {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "secret is required", 400))
@@ -553,7 +632,7 @@ func (s *Service) UpdateSecret(ctx context.Context, req *secretmanagerpb.UpdateS
 	// a maskless update applies only a list the client actually populated,
 	// mirroring the labels/annotations presence rule above.
 	topicsTouched := selected("topics") && (topicsSet || !applyAll)
-	now := clock.Now()
+	now := s.now()
 
 	// versionDestroyTtl and the expireTime/ttl oneof. The mask is a whitelist:
 	// only a named field is read, so a labels-only update carrying a stale
@@ -591,6 +670,13 @@ func (s *Service) UpdateSecret(ctx context.Context, req *secretmanagerpb.UpdateS
 	}
 	expirationClear := hasPaths && (fields["expire_time"] || fields["ttl"]) && !expireSet
 
+	var previous secretmanagerstore.Secret
+	hadPrevious := false
+	if s.virtualLifecycle() {
+		if prev, perr := s.secrets.GetSecret(ctx, project, id); perr == nil {
+			previous, hadPrevious = prev, true
+		}
+	}
 	// UpdateSecretAtomic reads, merges, and writes under one lock, so a
 	// concurrent AddVersion's NextVersion() counter advance can't land
 	// between our read and our write and get silently rolled back by it.
@@ -679,14 +765,34 @@ func (s *Service) UpdateSecret(ctx context.Context, req *secretmanagerpb.UpdateS
 	if err != nil {
 		return nil, mapSecretErr(err)
 	}
+	if err := s.engine().SyncSecretTimers(ctx, project, updated); err != nil {
+		if hadPrevious {
+			if _, rerr := s.secrets.UpdateSecretAtomic(ctx, project, id, func(secretmanagerstore.Secret) (secretmanagerstore.Secret, error) {
+				return previous, nil
+			}); rerr != nil {
+				return nil, mapError(errors.Join(err, fmt.Errorf("rollback secret update: %w", rerr)))
+			}
+		}
+		return nil, mapError(err)
+	}
 	if topicsTouched && len(updated.Topics) > 0 {
-		secretmanagersvc.NotifyTopicConfigured(ctx, s.publisher, project, updated.Topics)
+		s.notifyTopicConfigured(ctx, project, updated.Topics)
 	}
 	s.notifySecret(ctx, project, id, secretmanagersvc.EventSecretUpdate, updated)
 	return secretToProto(project, updated), nil
 }
 
 func (s *Service) DeleteSecret(ctx context.Context, req *secretmanagerpb.DeleteSecretRequest) (*emptypb.Empty, error) {
+	var out *emptypb.Empty
+	err := s.withIdle(ctx, "secretmanager.Service.DeleteSecret", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.deleteSecret(idleCtx, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) deleteSecret(ctx context.Context, req *secretmanagerpb.DeleteSecretRequest) (*emptypb.Empty, error) {
 	project, id, _, ok := splitSecretResource(req.GetName())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid resource name", 400))
@@ -695,6 +801,11 @@ func (s *Service) DeleteSecret(ctx context.Context, req *secretmanagerpb.DeleteS
 	// a user delete answers the documented 404.
 	if err := s.rejectExpired(ctx, project, id); err != nil {
 		return nil, err
+	}
+	if s.virtualLifecycle() {
+		if cerr := s.engine().CancelSecretTimers(ctx, project, id); cerr != nil {
+			return nil, mapError(cerr)
+		}
 	}
 	// The documented `etag` precondition (same contract as the REST provider),
 	// checked inside the store's atomic delete so a concurrent update cannot
@@ -708,6 +819,9 @@ func (s *Service) DeleteSecret(ctx context.Context, req *secretmanagerpb.DeleteS
 		return nil
 	})
 	if err != nil {
+		if s.virtualLifecycle() {
+			_ = s.engine().SyncSecretAndVersions(ctx, project, id)
+		}
 		return nil, mapSecretErr(err)
 	}
 	// SECRET_DELETE carries the metadata as it was before the delete.
@@ -716,6 +830,16 @@ func (s *Service) DeleteSecret(ctx context.Context, req *secretmanagerpb.DeleteS
 }
 
 func (s *Service) AddSecretVersion(ctx context.Context, req *secretmanagerpb.AddSecretVersionRequest) (*secretmanagerpb.SecretVersion, error) {
+	var out *secretmanagerpb.SecretVersion
+	err := s.withIdle(ctx, "secretmanager.Service.AddSecretVersion", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.addSecretVersion(idleCtx, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) addSecretVersion(ctx context.Context, req *secretmanagerpb.AddSecretVersionRequest) (*secretmanagerpb.SecretVersion, error) {
 	project, id, _, ok := splitSecretResource(req.GetParent())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid parent resource name", 400))
@@ -753,7 +877,7 @@ func (s *Service) AddSecretVersion(ctx context.Context, req *secretmanagerpb.Add
 
 	stv := secretmanagerstore.Version{
 		SecretID: id, VersionID: version, State: "ENABLED",
-		CreateTime: clock.Now(), Data: wrap.Data,
+		CreateTime: s.now(), Data: wrap.Data,
 		KmsKeyName: wrap.KmsKeyName, WrappedDEK: wrap.WrappedDEK,
 		ReplicaDEKs: wrap.ReplicaDEKs,
 	}
@@ -781,7 +905,10 @@ func (s *Service) AccessSecretVersion(ctx context.Context, req *secretmanagerpb.
 	if err != nil {
 		return nil, mapVersionErr(err)
 	}
-	v = s.finalizeScheduledDestroy(ctx, project, secret, v)
+	v, err = s.finalizeScheduledDestroy(ctx, project, secret, v)
+	if err != nil {
+		return nil, mapError(err)
+	}
 	if v.State != "ENABLED" {
 		return nil, mapError(model.NewProviderError("FailedPrecondition", "secret version "+v.VersionID+" is "+v.State+", not ENABLED", 400).WithStatus("FAILED_PRECONDITION"))
 	}
@@ -817,7 +944,10 @@ func (s *Service) GetSecretVersion(ctx context.Context, req *secretmanagerpb.Get
 	if err != nil {
 		return nil, mapVersionErr(err)
 	}
-	v = s.finalizeScheduledDestroy(ctx, project, secret, v)
+	v, err = s.finalizeScheduledDestroy(ctx, project, secret, v)
+	if err != nil {
+		return nil, mapError(err)
+	}
 	repl, err := secretmanagersvc.ParentReplication(ctx, s.secrets, project, secret)
 	if err != nil {
 		return nil, mapSecretErr(err)
@@ -864,7 +994,11 @@ func (s *Service) ListSecretVersions(ctx context.Context, req *secretmanagerpb.L
 	// Apply any delayed destruction that came due since the last read, so the
 	// list (and its state filter) sees the DESTROYED version (DC70).
 	for i := range versions {
-		versions[i] = s.finalizeScheduledDestroy(ctx, project, id, versions[i])
+		var ferr error
+		versions[i], ferr = s.finalizeScheduledDestroy(ctx, project, id, versions[i])
+		if ferr != nil {
+			return nil, mapError(ferr)
+		}
 	}
 	parentReplication, err := secretmanagersvc.ParentReplication(ctx, s.secrets, project, id)
 	if err != nil {
@@ -910,6 +1044,16 @@ func (s *Service) DestroySecretVersion(ctx context.Context, req *secretmanagerpb
 // to a secret version. etag is the optional documented precondition: a mismatch
 // fails the transition with ABORTED.
 func (s *Service) setVersionState(ctx context.Context, name, state, etag string) (*secretmanagerpb.SecretVersion, error) {
+	var out *secretmanagerpb.SecretVersion
+	err := s.withIdle(ctx, "secretmanager.Service.setVersionState", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.setVersionStateTx(idleCtx, name, state, etag)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) setVersionStateTx(ctx context.Context, name, state, etag string) (*secretmanagerpb.SecretVersion, error) {
 	project, secret, version, ok := splitSecretResource(name)
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid resource name", 400))
@@ -929,10 +1073,19 @@ func (s *Service) setVersionState(ctx context.Context, name, state, etag string)
 			destroyDelay = d
 		}
 	}
+	var previousVersion secretmanagerstore.Version
+	havePreviousVersion := false
 	// Apply a delayed destruction that already came due, so enable/disable see
 	// the terminal DESTROYED state instead of resurrecting a destroyed version.
 	if cur, gerr := s.secrets.GetVersion(ctx, project, secret, version); gerr == nil {
-		s.finalizeScheduledDestroy(ctx, project, secret, cur)
+		if _, ferr := s.finalizeScheduledDestroy(ctx, project, secret, cur); ferr != nil {
+			return nil, mapError(ferr)
+		}
+		if s.virtualLifecycle() {
+			if fresh, ferr := s.secrets.GetVersion(ctx, project, secret, version); ferr == nil {
+				previousVersion, havePreviousVersion = fresh, true
+			}
+		}
 	}
 	var scheduled, noop bool
 	// The etag precondition and the transition run inside one atomic store
@@ -946,7 +1099,7 @@ func (s *Service) setVersionState(ctx context.Context, name, state, etag string)
 		if v.State == "DESTROYED" {
 			return secretmanagerstore.Version{}, model.NewProviderError("FailedPrecondition", "secret version "+v.VersionID+" is DESTROYED", 400).WithStatus("FAILED_PRECONDITION")
 		}
-		now := clock.Now()
+		now := s.now()
 		if state == "DESTROYED" {
 			// A second destroy of an already-scheduled version keeps its instant
 			// and publishes nothing.
@@ -976,6 +1129,17 @@ func (s *Service) setVersionState(ctx context.Context, name, state, etag string)
 	if err != nil {
 		return nil, mapVersionErr(err)
 	}
+	if err := s.engine().SyncVersionTimer(ctx, project, secret, v); err != nil {
+		if havePreviousVersion {
+			if _, rerr := s.secrets.UpdateVersionIf(ctx, project, secret, version, func(secretmanagerstore.Version) (secretmanagerstore.Version, error) {
+				return previousVersion, nil
+			}); rerr != nil {
+				return nil, mapError(errors.Join(err, fmt.Errorf("rollback secret version state: %w", rerr)))
+			}
+			_ = s.engine().SyncVersionTimer(ctx, project, secret, previousVersion)
+		}
+		return nil, mapError(err)
+	}
 	repl, err := secretmanagersvc.ParentReplication(ctx, s.secrets, project, secret)
 	if err != nil {
 		return nil, mapSecretErr(err)
@@ -995,11 +1159,20 @@ func (s *Service) setVersionState(ctx context.Context, name, state, etag string)
 // SECRET_DELETE with deleteType EXPIRATION and the metadata as it was before
 // the delete. A secret that is not due (or is already gone) is left alone.
 func (s *Service) expireSecret(ctx context.Context, project, id string) error {
-	expired, deleted, err := secretmanagersvc.ExpireSecretIfDue(ctx, s.secrets, project, id)
+	var expired secretmanagerstore.Secret
+	var deleted bool
+	err := s.mutate(ctx, "secretmanager.Service.expireSecret", func() error {
+		var xerr error
+		expired, deleted, xerr = secretmanagersvc.ExpireSecretIfDue(ctx, s.secrets, project, id)
+		return xerr
+	})
 	if err != nil || !deleted {
 		return err
 	}
 	s.notifySecretDelete(ctx, project, id, expired, secretmanagersvc.DeleteTypeExpiration)
+	if cerr := s.engine().CancelSecretTimers(ctx, project, id); cerr != nil {
+		return cerr
+	}
 	return nil
 }
 
@@ -1007,9 +1180,9 @@ func (s *Service) expireSecret(ctx context.Context, project, id string) error {
 // to operate on, returning the documented NotFound once it has expired. A
 // missing secret is left for the handler's own lookup to report.
 func (s *Service) rejectExpired(ctx context.Context, project, id string) error {
-	s.TrackProject(project)
+	s.trackProjectCtx(ctx, project)
 	sec, err := s.secrets.GetSecret(ctx, project, id)
-	if err != nil || !secretmanagersvc.Expired(sec, clock.Now()) {
+	if err != nil || !secretmanagersvc.Expired(sec, s.now()) {
 		return nil
 	}
 	if err := s.expireSecret(ctx, project, id); err != nil {
@@ -1028,15 +1201,27 @@ func (s *Service) rejectExpired(ctx context.Context, project, id string) error {
 // REST provider) and publishes SECRET_VERSION_DESTROY when this call performed
 // it. The background sweep applies it without traffic; every version read also
 // applies it so the access gate is strict before the next tick.
-func (s *Service) finalizeScheduledDestroy(ctx context.Context, project, secretID string, v secretmanagerstore.Version) secretmanagerstore.Version {
-	updated, destroyed := secretmanagersvc.FinalizeScheduledDestroy(ctx, s.secrets, project, secretID, v)
-	if destroyed && s.publisher != nil {
-		if parent, perr := s.secrets.GetSecret(ctx, project, secretID); perr == nil {
-			s.notifyVersion(ctx, project, parent, secretmanagersvc.EventSecretVersionDestroy,
-				versionToProto(project, updated, parent.ReplicationPolicy()))
+func (s *Service) finalizeScheduledDestroy(ctx context.Context, project, secretID string, v secretmanagerstore.Version) (secretmanagerstore.Version, error) {
+	var updated secretmanagerstore.Version
+	var destroyed bool
+	if err := s.mutate(ctx, "secretmanager.Service.finalizeScheduledDestroy", func() error {
+		updated, destroyed = secretmanagersvc.FinalizeScheduledDestroy(ctx, s.secrets, project, secretID, v)
+		return nil
+	}); err != nil {
+		return v, err
+	}
+	if destroyed {
+		if s.publisher != nil {
+			if parent, perr := s.secrets.GetSecret(ctx, project, secretID); perr == nil {
+				s.notifyVersion(ctx, project, parent, secretmanagersvc.EventSecretVersionDestroy,
+					versionToProto(project, updated, parent.ReplicationPolicy()))
+			}
+		}
+		if serr := s.engine().SyncVersionTimer(ctx, project, secretID, updated); serr != nil {
+			return updated, serr
 		}
 	}
-	return updated
+	return updated, nil
 }
 
 // ─── Cloud SQL managed rotation ──────────────────────────────────────────────
@@ -1064,6 +1249,16 @@ func managedRotationErr(msg string) error {
 // The emulator has no Cloud SQL data plane, so the password is not applied to a
 // database user (GA7-D1).
 func (s *Service) EnableManagedRotation(ctx context.Context, req *secretmanagerpb.EnableManagedRotationRequest) (*secretmanagerpb.SecretVersion, error) {
+	var out *secretmanagerpb.SecretVersion
+	err := s.withIdle(ctx, "secretmanager.Service.EnableManagedRotation", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.enableManagedRotation(idleCtx, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) enableManagedRotation(ctx context.Context, req *secretmanagerpb.EnableManagedRotationRequest) (*secretmanagerpb.SecretVersion, error) {
 	project, id, _, ok := splitSecretResource(req.GetParent())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid parent resource name", 400))
@@ -1110,6 +1305,16 @@ func (s *Service) EnableManagedRotation(ctx context.Context, req *secretmanagerp
 // version. Without a Cloud SQL data plane the password is not applied to the
 // linked database user (GA7-D1).
 func (s *Service) RotateSecret(ctx context.Context, req *secretmanagerpb.RotateSecretRequest) (*secretmanagerpb.SecretVersion, error) {
+	var out *secretmanagerpb.SecretVersion
+	err := s.withIdle(ctx, "secretmanager.Service.RotateSecret", func(idleCtx context.Context) error {
+		var err error
+		out, err = s.rotateSecret(idleCtx, req)
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) rotateSecret(ctx context.Context, req *secretmanagerpb.RotateSecretRequest) (*secretmanagerpb.SecretVersion, error) {
 	project, id, _, ok := splitSecretResource(req.GetParent())
 	if !ok {
 		return nil, mapError(model.NewProviderError("InvalidArgument", "invalid parent resource name", 400))
@@ -1176,7 +1381,7 @@ func (s *Service) appendManagedVersion(ctx context.Context, project, id string, 
 	}
 	stv := secretmanagerstore.Version{
 		SecretID: id, VersionID: strconv.Itoa(ver), State: "ENABLED",
-		CreateTime: clock.Now(), Data: wrap.Data,
+		CreateTime: s.now(), Data: wrap.Data,
 		KmsKeyName: wrap.KmsKeyName, WrappedDEK: wrap.WrappedDEK,
 		ReplicaDEKs: wrap.ReplicaDEKs,
 	}
@@ -1197,47 +1402,35 @@ func (s *Service) appendManagedVersion(ctx context.Context, project, id string, 
 // SecretVersion (only *managed* rotation adds versions, see RotateSecret). The
 // proactive sweep advances due schedules (mirroring the REST provider); reads
 // still perform the same check before the next tick (DC71).
-func (s *Service) maybeRotate(ctx context.Context, account, id string, sec secretmanagerstore.Secret) secretmanagerstore.Secret {
+func (s *Service) maybeRotate(ctx context.Context, account, id string, sec secretmanagerstore.Secret) (secretmanagerstore.Secret, error) {
 	if sec.Rotation == nil || sec.Rotation.NextRotationTime == "" {
-		return sec
+		return sec, nil
 	}
 	next, err := time.Parse(time.RFC3339Nano, sec.Rotation.NextRotationTime)
-	if err != nil || clock.Now().Before(next) {
-		return sec
+	if err != nil || s.now().Before(next) {
+		return sec, nil
 	}
-	// Everything that matters — whether rotation is STILL due and the schedule
-	// advance — is re-done from a fresh read inside UpdateSecretAtomic's locked
-	// section (mirroring the REST provider), so a concurrent Update/AddVersion/
-	// maybeRotate cannot interleave. The caller's snapshot is used only for the
-	// cheap up-front due check above.
-	updated, err := s.secrets.UpdateSecretAtomic(ctx, account, id, func(cur secretmanagerstore.Secret) (secretmanagerstore.Secret, error) {
-		if cur.Rotation == nil || cur.Rotation.NextRotationTime == "" {
-			return secretmanagerstore.Secret{}, errSkipRotation
-		}
-		next, err := time.Parse(time.RFC3339Nano, cur.Rotation.NextRotationTime)
-		if err != nil || clock.Now().Before(next) {
-			return secretmanagerstore.Secret{}, errSkipRotation
-		}
-		if cur.Rotation.RotationPeriod != "" {
-			if d, err := time.ParseDuration(cur.Rotation.RotationPeriod); err == nil {
-				rotation := *cur.Rotation
-				rotation.NextRotationTime = timestamp.Canonical(clock.Now().Add(d))
-				cur.Rotation = &rotation
-			}
-		}
-		return cur, nil
+	var updated secretmanagerstore.Secret
+	var rotated bool
+	err = s.mutate(ctx, "secretmanager.Service.maybeRotate", func() error {
+		var rerr error
+		updated, rotated, rerr = secretmanagersvc.RotateSecretIfDue(ctx, s.secrets, account, id)
+		return rerr
 	})
 	if err != nil {
-		// errSkipRotation or a store error: re-read so the response (and the
-		// etag, which covers nextRotationTime) reflects the stored state rather
-		// than this caller's possibly stale snapshot.
-		if fresh, gerr := s.secrets.GetSecret(ctx, account, id); gerr == nil {
-			return fresh
+		return sec, err
+	}
+	if !rotated {
+		if updated.ID != "" {
+			return updated, nil
 		}
-		return sec
+		return sec, nil
 	}
 	s.notifySecret(ctx, account, id, secretmanagersvc.EventSecretRotate, updated)
-	return updated
+	if serr := s.engine().SyncSecretTimers(ctx, account, updated); serr != nil {
+		return updated, serr
+	}
+	return updated, nil
 }
 
 // ─── IAM (google.iam.v1.IAMPolicy over secrets) ───────────────────────────────
@@ -1680,8 +1873,21 @@ func (s *Service) notifySecret(ctx context.Context, project, id, eventType strin
 	if err != nil {
 		return
 	}
-	secretmanagersvc.Notify(ctx, s.publisher, project, sec.Topics, data,
-		secretmanagersvc.SecretEventAttributes(eventType, secretName(project, id), clock.Now()))
+	_ = s.effect(ctx, "secretmanager.Service.notifySecret", func() error {
+		secretmanagersvc.Notify(ctx, s.publisher, project, sec.Topics, data,
+			secretmanagersvc.SecretEventAttributes(eventType, secretName(project, id), s.now()))
+		return nil
+	})
+}
+
+func (s *Service) notifyTopicConfigured(ctx context.Context, project string, topics []string) {
+	if s.publisher == nil || len(topics) == 0 {
+		return
+	}
+	_ = s.effect(ctx, "secretmanager.Service.notifyTopicConfigured", func() error {
+		secretmanagersvc.NotifyTopicConfigured(ctx, s.publisher, project, topics)
+		return nil
+	})
 }
 
 // notifySecretDelete publishes SECRET_DELETE (REQUESTED for a user delete,
@@ -1695,8 +1901,11 @@ func (s *Service) notifySecretDelete(ctx context.Context, project, id string, se
 	if err != nil {
 		return
 	}
-	secretmanagersvc.Notify(ctx, s.publisher, project, sec.Topics, data,
-		secretmanagersvc.DeleteEventAttributes(secretName(project, id), deleteType, clock.Now()))
+	_ = s.effect(ctx, "secretmanager.Service.notifySecretDelete", func() error {
+		secretmanagersvc.Notify(ctx, s.publisher, project, sec.Topics, data,
+			secretmanagersvc.DeleteEventAttributes(secretName(project, id), deleteType, s.now()))
+		return nil
+	})
 }
 
 // notifyVersion publishes a version-scoped event to the parent secret's topics,
@@ -1709,6 +1918,9 @@ func (s *Service) notifyVersion(ctx context.Context, project string, parent secr
 	if err != nil {
 		return
 	}
-	secretmanagersvc.Notify(ctx, s.publisher, project, parent.Topics, data,
-		secretmanagersvc.VersionEventAttributes(eventType, secretName(project, parent.ID), v.GetName(), clock.Now()))
+	_ = s.effect(ctx, "secretmanager.Service.notifyVersion", func() error {
+		secretmanagersvc.Notify(ctx, s.publisher, project, parent.Topics, data,
+			secretmanagersvc.VersionEventAttributes(eventType, secretName(project, parent.ID), v.GetName(), s.now()))
+		return nil
+	})
 }

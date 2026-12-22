@@ -28,6 +28,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ import (
 	workflowsstore "jaiscloud/internal/gcp/store/workflows"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 
 	"github.com/google/uuid"
 )
@@ -87,6 +89,24 @@ type Service struct {
 	// deliveryRetryBase is the first backoff step for a retried delivery.
 	// Zero means the 100ms default; tests lower it so a retry sequence is fast.
 	deliveryRetryBase time.Duration
+
+	// Virtual-time state. A nil vt preserves default wall-clock delivery.
+	// wakeMu serializes authority-dispatched wakes; timerMu guards timer and
+	// guard state so DispatchEvent and wake execution can overlap safely.
+	wakeMu            sync.Mutex
+	timerMu           sync.Mutex
+	vt                virtualTimerClient
+	guard             *virtualtime.EffectBoundary
+	timers            map[string]eventarcTimerState
+	timerGen          map[string]uint64
+	handled           map[string]virtualtime.WakeResult
+	handledSeq        []string
+	retired           map[string]struct{}
+	retiredSeq        []string
+	nextDeliverySeq   uint64
+	pendingDispatches []deliverySpec
+	acceptedKeys      map[string]struct{}
+	acceptedSeq       []string
 }
 
 // NewService returns an Eventarc core backed by the given stores. Outbound
@@ -105,25 +125,51 @@ func NewService(s eventarcstore.Store, resources store.ResourceStore, workflows 
 // Resources exposes the shared resource store for transport-layer policy validation.
 func (s *Service) Resources() store.ResourceStore { return s.resources }
 
-func (s *Service) SetFunctionExister(f FunctionExister) { s.functions = f }
+func (s *Service) SetFunctionExister(f FunctionExister) {
+	_ = s.mutate(context.Background(), "eventarc.Service.SetFunctionExister", func() error {
+		s.functions = f
+		return nil
+	})
+}
 
 // SetServiceAccountExister wires the IAM service-account existence check used
 // to validate Trigger.serviceAccount. A nil exister (the default) skips the
 // check.
-func (s *Service) SetServiceAccountExister(e ServiceAccountExister) { s.serviceAccounts = e }
+func (s *Service) SetServiceAccountExister(e ServiceAccountExister) {
+	_ = s.mutate(context.Background(), "eventarc.Service.SetServiceAccountExister", func() error {
+		s.serviceAccounts = e
+		return nil
+	})
+}
 
 // SetCloudRunInvoker wires the Cloud Run delivery seam used by a
 // destination.cloudRun trigger. A nil invoker (the default) logs-and-drops
 // cloudRun deliveries, matching a destination the emulator cannot reach.
-func (s *Service) SetCloudRunInvoker(inv CloudRunInvoker) { s.cloudRun = inv }
+func (s *Service) SetCloudRunInvoker(inv CloudRunInvoker) {
+	_ = s.mutate(context.Background(), "eventarc.Service.SetCloudRunInvoker", func() error {
+		s.cloudRun = inv
+		return nil
+	})
+}
 
 // SetSubscriptionProvisioner wires the Pub/Sub provisioner that creates the
 // transport subscription backing an Eventarc trigger (its dead-letter surface).
 // A nil provisioner (the default) skips subscription provisioning.
-func (s *Service) SetSubscriptionProvisioner(p eventing.SubscriptionProvisioner) { s.subscriptions = p }
+func (s *Service) SetSubscriptionProvisioner(p eventing.SubscriptionProvisioner) {
+	_ = s.mutate(context.Background(), "eventarc.Service.SetSubscriptionProvisioner", func() error {
+		s.subscriptions = p
+		return nil
+	})
+}
 
-// Reset wipes the store.
-func (s *Service) Reset(ctx context.Context) { s.store.Reset(ctx) }
+// Reset wipes the store and virtual timer state.
+func (s *Service) Reset(ctx context.Context) {
+	if err := s.ResetVirtualState(ctx); err != nil {
+		slog.Warn("eventarc: reset aborted; virtual timer cancellation failed", "err", err)
+		return
+	}
+	s.store.Reset(ctx)
+}
 
 // --- config decoding helpers ---
 

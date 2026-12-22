@@ -24,6 +24,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"jaiscloud/internal/clock"
@@ -33,6 +34,7 @@ import (
 	kmsstore "jaiscloud/internal/gcp/store/kms"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 )
 
 // Resource-type strings for KMS IAM policies plus the RetiredResource /
@@ -51,12 +53,33 @@ type Service struct {
 	resources      store.ResourceStore
 	defaultProject string
 	iamEnforcement bool
+
+	// Virtual-time timer engine state. Zero values mean wall/lazy mode (nil
+	// client, empty maps).
+	wakeMu   sync.Mutex
+	timerMu  sync.Mutex
+	vt       virtualTimerClient
+	timers   map[string]kmsTimerState
+	slots    map[string]string
+	timerGen map[string]uint64
+	guard    *virtualtime.EffectBoundary
+
+	projectMu sync.Mutex
+	projects  map[string]struct{}
 }
 
 // NewService returns a KMS core backed by the shared stores. defaultProject is
 // the configured project used when a transport hands the core no project.
 func NewService(keys kmsstore.Store, resources store.ResourceStore, defaultProject string) *Service {
-	return &Service{keys: keys, resources: resources, defaultProject: defaultProject}
+	s := &Service{
+		keys: keys, resources: resources, defaultProject: defaultProject,
+		timers: make(map[string]kmsTimerState), slots: make(map[string]string),
+		timerGen: make(map[string]uint64), projects: make(map[string]struct{}),
+	}
+	if defaultProject != "" {
+		s.projects[defaultProject] = struct{}{}
+	}
+	return s
 }
 
 // DefaultProject returns the configured default project.
@@ -65,7 +88,12 @@ func (s *Service) DefaultProject() string { return s.defaultProject }
 // SetIAMEnforcement switches crypto-operation authorization from the legacy
 // default-permissive key-policy shortcut to the central evaluator. Default-off
 // behavior is unchanged.
-func (s *Service) SetIAMEnforcement(enabled bool) { s.iamEnforcement = enabled }
+func (s *Service) SetIAMEnforcement(enabled bool) {
+	_ = s.mutate(context.Background(), "kms.Service.SetIAMEnforcement", func() error {
+		s.iamEnforcement = enabled
+		return nil
+	})
+}
 
 // Resources exposes the underlying resource store for policy validation by
 // transport adapters.
@@ -226,16 +254,44 @@ func versionNotEnabledErr(version, state string) error {
 
 // ─── Shared helpers ───────────────────────────────────────────────────────────
 
-// PromoteDestroyed lazily applies elapsed destruction windows before a key's
-// versions are observed (Cloud KMS transitions DESTROY_SCHEDULED to DESTROYED
-// automatically; the emulator has no scheduler).
-func (s *Service) PromoteDestroyed(ctx context.Context, project, location, kr, key string) {
-	kmsstore.PromoteDestroyedIfDue(ctx, s.keys, project, location, kr, key, clock.Now())
+// PromoteDestroyed applies elapsed destruction windows before a key's versions
+// are observed (Cloud KMS transitions DESTROY_SCHEDULED to DESTROYED
+// automatically). Lazy reads remain guarded through the store boundary.
+func (s *Service) PromoteDestroyed(ctx context.Context, project, location, kr, key string) error {
+	now := s.serviceNow()
+	versions, err := s.keys.ListVersions(ctx, project, location, kr, key)
+	if err != nil {
+		// Missing key/ring is reported by the caller's own lookup; preserve the
+		// previous best-effort lazy behavior for store read failures.
+		return nil
+	}
+	due := false
+	for _, v := range versions {
+		if v.State == "DESTROY_SCHEDULED" && !v.DestroyTime.IsZero() && !now.Before(v.DestroyTime) {
+			due = true
+			break
+		}
+	}
+	if !due {
+		return nil
+	}
+	n, err := s.keys.PromoteDestroyed(ctx, project, location, kr, key, now)
+	if err != nil {
+		return err
+	}
+	if n > 0 && s.virtualClient() != nil {
+		if serr := s.syncKeyTimers(ctx, project, location, kr, key); serr != nil {
+			return serr
+		}
+	}
+	return nil
 }
 
 // requireVersionEnabled rejects a version that is not ENABLED.
 func (s *Service) requireVersionEnabled(ctx context.Context, project, location, kr, key, version string) error {
-	s.PromoteDestroyed(ctx, project, location, kr, key)
+	if err := s.PromoteDestroyed(ctx, project, location, kr, key); err != nil {
+		return err
+	}
 	v, err := s.keys.GetVersion(ctx, project, location, kr, key, version)
 	if err != nil {
 		return versionErr(err)

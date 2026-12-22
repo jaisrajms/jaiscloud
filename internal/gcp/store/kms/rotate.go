@@ -33,21 +33,37 @@ var rotateMu sync.Mutex
 // non-primary version behind. Reads never fail on this; the version is simply
 // addressable and unused.
 func RotateIfDue(ctx context.Context, s Store, projectID, location, keyRingID, id string, now time.Time) string {
+	version, err := RotateIfDueChecked(ctx, s, projectID, location, keyRingID, id, now)
+	if err != nil {
+		slog.Warn("kms: lazy rotation failed", "key", id, "err", err)
+		return ""
+	}
+	return version
+}
+
+func rotationDue(ck CryptoKey, now time.Time) bool {
+	return ck.RotationPeriod > 0 && !ck.NextRotationTime.IsZero() && !now.Before(ck.NextRotationTime)
+}
+
+// RotateIfDueChecked is RotateIfDue with error reporting for virtual-time
+// callers: guarded store rejection (untracked mutation during a slot fence) is
+// returned instead of being swallowed, so a lazy read cannot silently bypass
+// the barrier or fail to rotate. Missing keys remain a no-op ("").
+func RotateIfDueChecked(ctx context.Context, s Store, projectID, location, keyRingID, id string, now time.Time) (string, error) {
 	ck, err := s.GetCryptoKey(ctx, projectID, location, keyRingID, id)
 	if err != nil || !rotationDue(ck, now) {
-		return ""
+		return "", nil
 	}
 	rotateMu.Lock()
 	defer rotateMu.Unlock()
 	// Re-read under the lock so concurrent readers cannot double-rotate.
 	ck, err = s.GetCryptoKey(ctx, projectID, location, keyRingID, id)
 	if err != nil || !rotationDue(ck, now) {
-		return ""
+		return "", nil
 	}
 	version, err := s.CreateVersion(ctx, projectID, location, keyRingID, id, Version{CreateTime: now, Algorithm: ck.Algorithm})
 	if err != nil {
-		slog.Warn("kms: lazy rotation failed", "key", id, "err", err)
-		return ""
+		return "", err
 	}
 	if _, err := s.UpdateCryptoKeyAtomic(ctx, projectID, location, keyRingID, id, func(cur CryptoKey) (CryptoKey, error) {
 		if !rotationDue(cur, now) {
@@ -57,12 +73,7 @@ func RotateIfDue(ctx context.Context, s Store, projectID, location, keyRingID, i
 		cur.NextRotationTime = now.Add(cur.RotationPeriod)
 		return cur, nil
 	}); err != nil {
-		slog.Warn("kms: lazy rotation failed", "key", id, "err", err)
-		return ""
+		return "", err
 	}
-	return version
-}
-
-func rotationDue(ck CryptoKey, now time.Time) bool {
-	return ck.RotationPeriod > 0 && !ck.NextRotationTime.IsZero() && !now.Before(ck.NextRotationTime)
+	return version, nil
 }

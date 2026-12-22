@@ -2,6 +2,7 @@ package lambda
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -25,6 +26,12 @@ type InternalInvoker interface {
 // RawInvoker is the interface used by providers that need fire-and-forget Lambda invocation.
 type RawInvoker interface {
 	InternalInvokeRaw(ctx context.Context, funcARNorName string, payload []byte) error
+}
+
+// RawSyncInvoker is the interface used by providers that need a Lambda
+// invocation to finish (RequestResponse) before they continue.
+type RawSyncInvoker interface {
+	InternalInvokeRawSync(ctx context.Context, funcARNorName string, payload []byte) error
 }
 
 // functionReference is a parsed Lambda target reference: bare name, partial ARN,
@@ -89,7 +96,9 @@ func (p *FunctionProvider) InternalInvoke(ctx context.Context, funcARNorName str
 	}
 	account, region := resolveScopeFromFunctionARN(cfg.FunctionArn, fref.Account, fref.Region)
 	if invocationType == "Event" {
-		p.enqueueAsyncInvocation(ctx, cfg, fref.Name, fref.Qualifier, account, region, payload)
+		if err := p.enqueueAsyncInvocation(ctx, cfg, fref.Name, fref.Qualifier, account, region, payload); err != nil {
+			return nil, err
+		}
 		return &InvokeResult{StatusCode: 202}, nil
 	}
 	result, err := p.invokeConfig(ctx, cfg, version, account, region, payload)
@@ -101,7 +110,7 @@ func (p *FunctionProvider) InternalInvoke(ctx context.Context, funcARNorName str
 
 // enqueueAsyncInvocation queues an async invocation preserving the target
 // qualifier so the worker resolves the same version/alias as a direct invoke.
-func (p *FunctionProvider) enqueueAsyncInvocation(ctx context.Context, cfg functionConfig, name, qualifier, account, region string, payload []byte) {
+func (p *FunctionProvider) enqueueAsyncInvocation(ctx context.Context, cfg functionConfig, name, qualifier, account, region string, payload []byte) error {
 	maxAttempts := defaultMaxAttempts
 	var dlqARN string
 	var successARN string
@@ -135,7 +144,7 @@ func (p *FunctionProvider) enqueueAsyncInvocation(ctx context.Context, cfg funct
 		break
 	}
 
-	p.asyncQueue.Enqueue(asyncInvokeJob{
+	if err := p.asyncQueue.enqueueContext(ctx, asyncInvokeJob{
 		funcARN:       qualifiedFunctionARN(cfg, name, qualifier, account, region),
 		payload:       payload,
 		maxAttempts:   maxAttempts,
@@ -143,7 +152,12 @@ func (p *FunctionProvider) enqueueAsyncInvocation(ctx context.Context, cfg funct
 		createdAt:     clock.Now(),
 		maxAgeSeconds: maxAge,
 		successARN:    successARN,
-	})
+	}); err != nil {
+		// Fail closed: the async invocation was not durably scheduled as a
+		// virtual timer, so the caller must not receive a 202 accepted response.
+		return model.NewProviderError("ServiceException", "failed to enqueue async invocation: "+err.Error(), 503)
+	}
+	return nil
 }
 
 func stripFunctionARNQualifier(arnStr string) string {
@@ -202,6 +216,20 @@ func nameAccountRegionFromARN(nameOrARN string) (name, account, region string) {
 func (p *FunctionProvider) InternalInvokeRaw(ctx context.Context, funcARNorName string, payload []byte) error {
 	_, err := p.InternalInvoke(ctx, funcARNorName, payload, "Event")
 	return err
+}
+
+// InternalInvokeRawSync invokes a Lambda function synchronously
+// (RequestResponse) and waits for the handler to finish. A function error is
+// returned as an error.
+func (p *FunctionProvider) InternalInvokeRawSync(ctx context.Context, funcARNorName string, payload []byte) error {
+	res, err := p.InternalInvoke(ctx, funcARNorName, payload, "RequestResponse")
+	if err != nil {
+		return err
+	}
+	if res != nil && res.FunctionError != "" {
+		return errors.New(res.FunctionError)
+	}
+	return nil
 }
 
 // invokeConfig executes the given functionConfig with the provided payload and returns an InvokeResult.

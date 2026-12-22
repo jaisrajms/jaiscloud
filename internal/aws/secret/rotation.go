@@ -3,6 +3,7 @@ package secret
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -22,6 +23,15 @@ func (p *SecretProvider) SetInvoker(inv RotationInvoker) { p.invoker = inv }
 // Called in a goroutine from RotateSecret when RotationLambdaARN is set and
 // RotateImmediately is true.
 func (p *SecretProvider) runRotationLambda(ctx context.Context, secretID, secretARN, pendingVersionID, lambdaARN string) {
+	if err := p.runRotationLambdaErr(ctx, secretID, secretARN, pendingVersionID, lambdaARN); err != nil {
+		slog.Warn("secretsmanager: rotation step failed", "secret", secretID, "err", err)
+	}
+}
+
+func (p *SecretProvider) runRotationLambdaErr(ctx context.Context, secretID, secretARN, pendingVersionID, lambdaARN string) error {
+	if p.invoker == nil {
+		return nil
+	}
 	account, region := "", ""
 	if parts := strings.SplitN(secretARN, ":", 6); len(parts) == 6 {
 		region, account = parts[3], parts[4]
@@ -35,8 +45,8 @@ func (p *SecretProvider) runRotationLambda(ctx context.Context, secretID, secret
 			"ClientRequestToken": pendingVersionID,
 		})
 		if err := p.invoker.InternalInvokeRaw(srcCtx, lambdaARN, payload); err != nil {
-			slog.Warn("secretsmanager: rotation step failed", "step", step, "secret", secretID, "err", err)
-			return
+			return fmt.Errorf("step %s: %w", step, err)
 		}
 	}
+	return nil
 }

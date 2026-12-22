@@ -41,6 +41,10 @@ type KeyEntry struct {
 	RotationEnabled bool
 	// RotationPeriodInDays is the rotation period (0 = use default 365).
 	RotationPeriodInDays int
+	// LastRotatedDate is the last automatic/on-demand rotation instant.
+	LastRotatedDate time.Time
+	// NextRotationDate is the next scheduled automatic rotation instant.
+	NextRotationDate time.Time
 	// PreviousKeyMaterials holds encrypted previous symmetric key materials for key rotation.
 	// Decrypt tries each in order after the current material fails.
 	PreviousKeyMaterials [][]byte
@@ -48,6 +52,8 @@ type KeyEntry struct {
 	Policy string
 	// CreatedAt is the UTC creation timestamp.
 	CreatedAt time.Time
+	// UpdatedAt is the last committed business-time update timestamp.
+	UpdatedAt time.Time
 }
 
 // AliasEntry maps an alias name to a key ID.

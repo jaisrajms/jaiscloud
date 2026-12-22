@@ -21,6 +21,7 @@ package secretmanager
 import (
 	"context"
 	"errors"
+	"time"
 
 	"jaiscloud/internal/clock"
 	secretmanagerstore "jaiscloud/internal/gcp/store/secretmanager"
@@ -40,7 +41,13 @@ var (
 // SECRET_DELETE. A secret that is not due, or is already gone, reports
 // deleted=false and no error.
 func ExpireSecretIfDue(ctx context.Context, secrets secretmanagerstore.Store, account, id string) (secretmanagerstore.Secret, bool, error) {
-	now := clock.Now()
+	return ExpireSecretIfDueAt(ctx, secrets, account, id, clock.Now())
+}
+
+// ExpireSecretIfDueAt is ExpireSecretIfDue evaluated at an explicit instant.
+// It is used by virtual-mode wakes/reconcile to apply overdue transitions at
+// the slot or committed time rather than wall time.
+func ExpireSecretIfDueAt(ctx context.Context, secrets secretmanagerstore.Store, account, id string, now time.Time) (secretmanagerstore.Secret, bool, error) {
 	var expired secretmanagerstore.Secret
 	err := secrets.DeleteSecretIf(ctx, account, id, func(sec secretmanagerstore.Secret) error {
 		if !Expired(sec, now) {
@@ -64,11 +71,17 @@ func ExpireSecretIfDue(ctx context.Context, secrets secretmanagerstore.Store, ac
 // SECRET_VERSION_DESTROY message); a version that is not due is returned
 // unchanged.
 func FinalizeScheduledDestroy(ctx context.Context, secrets secretmanagerstore.Store, account, secretID string, v secretmanagerstore.Version) (updated secretmanagerstore.Version, destroyed bool) {
-	if !ScheduledDestroyDue(v, clock.Now()) {
+	return FinalizeScheduledDestroyAt(ctx, secrets, account, secretID, v, clock.Now())
+}
+
+// FinalizeScheduledDestroyAt is FinalizeScheduledDestroy evaluated at an
+// explicit instant (slot or committed time in virtual mode).
+func FinalizeScheduledDestroyAt(ctx context.Context, secrets secretmanagerstore.Store, account, secretID string, v secretmanagerstore.Version, now time.Time) (updated secretmanagerstore.Version, destroyed bool) {
+	if !ScheduledDestroyDue(v, now) {
 		return v, false
 	}
 	out, err := secrets.UpdateVersionIf(ctx, account, secretID, v.VersionID, func(cur secretmanagerstore.Version) (secretmanagerstore.Version, error) {
-		if !ScheduledDestroyDue(cur, clock.Now()) {
+		if !ScheduledDestroyDue(cur, now) {
 			return secretmanagerstore.Version{}, errScheduledDestroyNotDue
 		}
 		cur.State = "DESTROYED"

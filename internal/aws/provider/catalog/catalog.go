@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"jaiscloud/internal/aws/catalogstore"
@@ -17,6 +18,7 @@ import (
 	"jaiscloud/internal/pagination"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 )
 
 // GlueProvider handles all Glue Data Catalog operations.
@@ -24,10 +26,27 @@ type GlueProvider struct {
 	resources      store.ResourceStore
 	objectProvider ObjectProviderAPI
 	sparkExecutor  SparkExecutorAPI
+
+	// Virtual-time state for crawler completion timers. All fields are
+	// zero/nil in default wall mode.
+	vtMu          sync.Mutex
+	vt            *virtualtime.Client
+	guard         *virtualtime.EffectBoundary
+	timers        map[string]crawlerTimerState
+	crawlerTimers map[string]string
+	handled       map[string]virtualtime.WakeResult
+	handledSeq    []string
+	timerGen      uint64
+	wakeMu        sync.Mutex
 }
 
 func New(resources store.ResourceStore) *GlueProvider {
-	return &GlueProvider{resources: resources}
+	return &GlueProvider{
+		resources:     resources,
+		timers:        make(map[string]crawlerTimerState),
+		crawlerTimers: make(map[string]string),
+		handled:       make(map[string]virtualtime.WakeResult),
+	}
 }
 
 func (p *GlueProvider) Routes() map[string]provider.HandlerFunc {

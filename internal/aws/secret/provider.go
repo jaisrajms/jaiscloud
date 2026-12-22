@@ -10,13 +10,14 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/aws/authz"
-	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
+	"jaiscloud/internal/virtualtime"
 )
 
 const sfxAlpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -44,12 +45,29 @@ type SecretProvider struct {
 	store   SecretStore
 	kms     model.KeyEncryptor // nil → NoopKeyEncryptor behaviour
 	invoker RotationInvoker    // nil → rotation Lambda not invoked
+
+	// Virtual-time state. Nil/zero in default mode.
+	vtMu         sync.Mutex
+	vt           *virtualtime.Client
+	guard        *virtualtime.EffectBoundary
+	timers       map[string]secretTimerState
+	secretTimers map[string]string
+	handled      map[string]virtualtime.WakeResult
+	handledSeq   []string
+	timerGen     uint64
+	wakeMu       sync.Mutex
 }
 
 // New constructs a SecretProvider.
 // kms may be nil, in which case secret values are stored unencrypted (dev/memory mode).
 func New(store SecretStore, kms model.KeyEncryptor) *SecretProvider {
-	return &SecretProvider{store: store, kms: kms}
+	return &SecretProvider{
+		store:        store,
+		kms:          kms,
+		timers:       make(map[string]secretTimerState),
+		secretTimers: make(map[string]string),
+		handled:      make(map[string]virtualtime.WakeResult),
+	}
 }
 
 // Routes returns all SecretsManager handler registrations.
@@ -81,6 +99,9 @@ func (p *SecretProvider) Routes() map[string]provider.HandlerFunc {
 // ─── Secret lifecycle ─────────────────────────────────────────────────────────
 
 func (p *SecretProvider) CreateSecret(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.CreateSecret"); err != nil {
+		return nil, err
+	}
 	name, _ := nr.Params["Name"].(string)
 	if name == "" {
 		return nil, model.NewProviderError("ValidationException", "Name is required", 400)
@@ -181,6 +202,9 @@ func (p *SecretProvider) DescribeSecret(ctx context.Context, nr *model.Normalize
 }
 
 func (p *SecretProvider) UpdateSecret(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.UpdateSecret"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -303,6 +327,16 @@ func (p *SecretProvider) UpdateSecret(ctx context.Context, nr *model.NormalizedR
 }
 
 func (p *SecretProvider) DeleteSecret(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "secret.SecretProvider.DeleteSecret", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.deleteSecretTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *SecretProvider) deleteSecretTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -328,24 +362,107 @@ func (p *SecretProvider) DeleteSecret(ctx context.Context, nr *model.NormalizedR
 				"RecoveryWindowInDays value must be between 7 and 30 days (inclusive).", 400)
 		}
 	}
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.DeleteSecret"); err != nil {
+		return nil, err
+	}
 
 	secretARN := secretEntryARN(e, nr)
+	now := secretRequestNow(nr)
 
 	if forceDelete {
-		if err := p.store.DeleteSecret(ctx, e.SecretID); err != nil {
+		vt := p.virtualClient()
+		var canceledDel, canceledRot secretTimerState
+		hasDel, hasRot := false, false
+		if vt != nil {
+			if st, ok := p.secretTimerSnapshotLocal(e.SecretID, secretTimerKindDel); ok {
+				if err := cancelSecretTimer(ctx, vt, st.timerID, 2); err != nil {
+					return nil, fmt.Errorf("sm: cancel deletion timer: %w", err)
+				}
+				canceledDel, hasDel = st, true
+			}
+			if st, ok := p.secretTimerSnapshotLocal(e.SecretID, secretTimerKindRot); ok {
+				if err := cancelSecretTimer(ctx, vt, st.timerID, 2); err != nil {
+					if hasDel {
+						_ = p.restoreSecretTimer(ctx, vt, canceledDel)
+					}
+					return nil, fmt.Errorf("sm: cancel rotation timer: %w", err)
+				}
+				canceledRot, hasRot = st, true
+			}
+		}
+		if err := p.mutate(ctx, "secret.SecretProvider.DeleteSecret.force", func() error {
+			return p.store.DeleteSecret(ctx, e.SecretID)
+		}); err != nil {
+			if vt != nil {
+				if hasDel {
+					_ = p.restoreSecretTimer(ctx, vt, canceledDel)
+				}
+				if hasRot {
+					_ = p.restoreSecretTimer(ctx, vt, canceledRot)
+				}
+			}
 			return nil, fmt.Errorf("sm: force delete: %w", err)
+		}
+		if vt != nil {
+			if hasDel {
+				_ = p.removeSecretTimerLocal(ctx, e.SecretID, secretTimerKindDel, canceledDel.timerID)
+			}
+			if hasRot {
+				_ = p.removeSecretTimerLocal(ctx, e.SecretID, secretTimerKindRot, canceledRot.timerID)
+			}
 		}
 		return provider.OK(map[string]any{
 			"ARN":          secretARN,
 			"Name":         e.Name,
-			"DeletionDate": nr.Clock.Now().Unix(),
+			"DeletionDate": now.Unix(),
 		}), nil
 	}
 
-	deletionDate := nr.Clock.Now().Add(time.Duration(recoveryDays) * 24 * time.Hour)
-	e.DeletedAt = &deletionDate
-	if err := p.store.UpdateSecret(ctx, e); err != nil {
-		return nil, fmt.Errorf("sm: soft delete: %w", err)
+	deletionDate := now.Add(time.Duration(recoveryDays) * 24 * time.Hour)
+	updated := e
+	updated.DeletedAt = &deletionDate
+	if vt := p.virtualClient(); vt != nil {
+		oldRot, hasRot := p.secretTimerSnapshotLocal(e.SecretID, secretTimerKindRot)
+		due := deletionDate.UTC()
+		timerID := secretOccurrenceTimerID(secretTimerKindDel, e.SecretID, due)
+		newSt := secretTimerState{timerID: timerID, due: due, secretID: e.SecretID, kind: secretTimerKindDel, accountID: e.AccountID, region: e.Region}
+		registered, err := p.registerSecretTimerRPC(ctx, vt, newSt)
+		if err != nil {
+			return nil, fmt.Errorf("sm: register deletion timer: %w", err)
+		}
+		if hasRot {
+			if err := cancelSecretTimer(ctx, vt, oldRot.timerID, 2); err != nil {
+				_ = cancelSecretTimer(ctx, vt, registered.timerID, 2)
+				return nil, fmt.Errorf("sm: cancel rotation timer: %w", err)
+			}
+		}
+		if err := p.mutate(ctx, "secret.SecretProvider.DeleteSecret", func() error {
+			return p.store.UpdateSecret(ctx, updated)
+		}); err != nil {
+			_ = cancelSecretTimer(ctx, vt, registered.timerID, 2)
+			if hasRot {
+				_ = p.restoreSecretTimer(ctx, vt, oldRot)
+			}
+			return nil, fmt.Errorf("sm: soft delete: %w", err)
+		}
+		if err := p.recordSecretTimerLocal(ctx, registered, ""); err != nil {
+			_ = cancelSecretTimer(ctx, vt, registered.timerID, 2)
+			if hasRot {
+				_ = p.restoreSecretTimer(ctx, vt, oldRot)
+			}
+			return nil, err
+		}
+		if hasRot {
+			if err := p.removeSecretTimerLocal(ctx, e.SecretID, secretTimerKindRot, oldRot.timerID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := p.mutate(ctx, "secret.SecretProvider.DeleteSecret", func() error {
+			return p.store.UpdateSecret(ctx, updated)
+		}); err != nil {
+			return nil, fmt.Errorf("sm: soft delete: %w", err)
+		}
 	}
 	return provider.OK(map[string]any{
 		"ARN":          secretARN,
@@ -355,6 +472,16 @@ func (p *SecretProvider) DeleteSecret(ctx context.Context, nr *model.NormalizedR
 }
 
 func (p *SecretProvider) RestoreSecret(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "secret.SecretProvider.RestoreSecret", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.restoreSecretTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *SecretProvider) restoreSecretTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -362,14 +489,89 @@ func (p *SecretProvider) RestoreSecret(ctx context.Context, nr *model.Normalized
 	if e.DeletedAt == nil {
 		return nil, model.NewProviderError("InvalidRequestException", "secret is not scheduled for deletion", 400)
 	}
-	e.DeletedAt = nil
-	if err := p.store.UpdateSecret(ctx, e); err != nil {
-		return nil, fmt.Errorf("sm: restore secret: %w", err)
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.RestoreSecret"); err != nil {
+		return nil, err
 	}
-	secretARN := secretEntryARN(e, nr)
+	updated := e
+	updated.DeletedAt = nil
+	if vt := p.virtualClient(); vt != nil {
+		now := secretRequestNow(nr)
+		oldDel, hasDel := p.secretTimerSnapshotLocal(e.SecretID, secretTimerKindDel)
+		var rotSt secretTimerState
+		hasNewRot := false
+		if secretRotationScheduled(updated) {
+			var due time.Time
+			if updated.NextRotationDate != nil && !updated.NextRotationDate.IsZero() {
+				due = updated.NextRotationDate.UTC()
+			} else {
+				base := updated.CreatedAt
+				if updated.LastRotatedDate != nil && !updated.LastRotatedDate.IsZero() {
+					base = *updated.LastRotatedDate
+				}
+				if base.IsZero() {
+					base = now
+				}
+				due = base.Add(time.Duration(updated.AutoRotateAfterDays) * 24 * time.Hour)
+				n := due
+				updated.NextRotationDate = &n
+			}
+			if due.Before(now) {
+				due = now
+			}
+			timerID := secretOccurrenceTimerID(secretTimerKindRot, e.SecretID, due)
+			rotSt = secretTimerState{timerID: timerID, due: due, secretID: e.SecretID, kind: secretTimerKindRot, accountID: e.AccountID, region: e.Region}
+			registered, err := p.registerSecretTimerRPC(ctx, vt, rotSt)
+			if err != nil {
+				return nil, fmt.Errorf("sm: register rotation timer: %w", err)
+			}
+			rotSt = registered
+			hasNewRot = true
+		}
+		if hasDel {
+			if err := cancelSecretTimer(ctx, vt, oldDel.timerID, 2); err != nil {
+				if hasNewRot {
+					_ = cancelSecretTimer(ctx, vt, rotSt.timerID, 2)
+				}
+				return nil, fmt.Errorf("sm: cancel deletion timer: %w", err)
+			}
+		}
+		if err := p.mutate(ctx, "secret.SecretProvider.RestoreSecret", func() error {
+			return p.store.UpdateSecret(ctx, updated)
+		}); err != nil {
+			if hasNewRot {
+				_ = cancelSecretTimer(ctx, vt, rotSt.timerID, 2)
+			}
+			if hasDel {
+				_ = p.restoreSecretTimer(ctx, vt, oldDel)
+			}
+			return nil, fmt.Errorf("sm: restore secret: %w", err)
+		}
+		if hasDel {
+			if err := p.removeSecretTimerLocal(ctx, e.SecretID, secretTimerKindDel, oldDel.timerID); err != nil {
+				return nil, err
+			}
+		}
+		if hasNewRot {
+			oldRot, hasOldRot := p.secretTimerSnapshotLocal(e.SecretID, secretTimerKindRot)
+			oldID := ""
+			if hasOldRot {
+				oldID = oldRot.timerID
+			}
+			if err := p.recordSecretTimerLocal(ctx, rotSt, oldID); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if err := p.mutate(ctx, "secret.SecretProvider.RestoreSecret", func() error {
+			return p.store.UpdateSecret(ctx, updated)
+		}); err != nil {
+			return nil, fmt.Errorf("sm: restore secret: %w", err)
+		}
+	}
+	secretARN := secretEntryARN(updated, nr)
 	return provider.OK(map[string]any{
 		"ARN":  secretARN,
-		"Name": e.Name,
+		"Name": updated.Name,
 	}), nil
 }
 
@@ -377,6 +579,29 @@ func (p *SecretProvider) ListSecrets(ctx context.Context, nr *model.NormalizedRe
 	secrets, err := p.store.ListSecrets(ctx, nr.AccountID)
 	if err != nil {
 		return nil, fmt.Errorf("sm: list secrets: %w", err)
+	}
+	now := secretRequestNow(nr)
+	changed := false
+	for _, e := range secrets {
+		if e.DeletedAt != nil && !now.Before(*e.DeletedAt) {
+			if _, ferr := p.finalizeSecretDeletion(ctx, e.SecretID, now); ferr != nil {
+				return nil, fmt.Errorf("sm: finalize scheduled deletion: %w", ferr)
+			}
+			changed = true
+			continue
+		}
+		if secretRotationScheduled(e) && e.NextRotationDate != nil && !now.Before(*e.NextRotationDate) {
+			if rerr := p.rotateSecretIfDue(ctx, e.SecretID, now); rerr != nil {
+				return nil, fmt.Errorf("sm: rotate secret: %w", rerr)
+			}
+			changed = true
+		}
+	}
+	if changed {
+		secrets, err = p.store.ListSecrets(ctx, nr.AccountID)
+		if err != nil {
+			return nil, fmt.Errorf("sm: list secrets: %w", err)
+		}
 	}
 	items := make([]map[string]any, 0, len(secrets))
 	for _, e := range secrets {
@@ -388,6 +613,9 @@ func (p *SecretProvider) ListSecrets(ctx context.Context, nr *model.NormalizedRe
 // ─── Secret values ────────────────────────────────────────────────────────────
 
 func (p *SecretProvider) PutSecretValue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.PutSecretValue"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -439,6 +667,9 @@ func (p *SecretProvider) PutSecretValue(ctx context.Context, nr *model.Normalize
 }
 
 func (p *SecretProvider) GetSecretValue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.GetSecretValue"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -519,6 +750,9 @@ func (p *SecretProvider) ListSecretVersionIds(ctx context.Context, nr *model.Nor
 // ─── Tags ─────────────────────────────────────────────────────────────────────
 
 func (p *SecretProvider) TagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.TagResource"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -537,6 +771,9 @@ func (p *SecretProvider) TagResource(ctx context.Context, nr *model.NormalizedRe
 }
 
 func (p *SecretProvider) UntagResource(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.UntagResource"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -555,14 +792,29 @@ func (p *SecretProvider) UntagResource(ctx context.Context, nr *model.Normalized
 // ─── Rotation ─────────────────────────────────────────────────────────────────
 
 func (p *SecretProvider) RotateSecret(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "secret.SecretProvider.RotateSecret", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.rotateSecretTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *SecretProvider) rotateSecretTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.RotateSecret"); err != nil {
+		return nil, err
+	}
+	now := secretRequestNow(nr)
+	updated := e
 
 	// Persist RotationLambdaARN and RotationRules if provided.
 	if lambdaARN, ok := nr.Params["RotationLambdaARN"].(string); ok && lambdaARN != "" {
-		e.RotationLambdaARN = lambdaARN
+		updated.RotationLambdaARN = lambdaARN
 	}
 	if rules, ok := nr.Params["RotationRules"].(map[string]any); ok {
 		if d, ok := rules["AutomaticallyAfterDays"].(float64); ok {
@@ -571,8 +823,13 @@ func (p *SecretProvider) RotateSecret(ctx context.Context, nr *model.NormalizedR
 				return nil, model.NewProviderError("InvalidParameterException",
 					"AutomaticallyAfterDays must be between 1 and 1000", 400)
 			}
-			e.AutoRotateAfterDays = days
+			updated.AutoRotateAfterDays = days
 		}
+	}
+	if updated.AutoRotateAfterDays > 0 {
+		updated.RotationEnabled = true
+		next := now.Add(time.Duration(updated.AutoRotateAfterDays) * 24 * time.Hour)
+		updated.NextRotationDate = &next
 	}
 
 	// Check for an in-progress rotation (AWSPENDING not also AWSCURRENT).
@@ -592,85 +849,185 @@ func (p *SecretProvider) RotateSecret(ctx context.Context, nr *model.NormalizedR
 		return nil, model.NewProviderError("InvalidRequestException", "no current version to rotate", 400)
 	}
 
-	pendingVersionID := newID()
-	rotatedKeyID := currentV.KMSKeyID
-	if rotatedKeyID == "" {
-		rotatedKeyID = e.KMSKeyID
-	}
-	if err := p.store.PutVersion(ctx, VersionEntry{
-		SecretID:     e.SecretID,
-		VersionID:    pendingVersionID,
-		SecretBinary: currentV.SecretBinary,
-		KMSKeyID:     rotatedKeyID,
-		IsBinary:     currentV.IsBinary,
-		Stages:       []string{"AWSPENDING"},
-	}); err != nil {
-		return nil, fmt.Errorf("sm: put pending version: %w", err)
-	}
-
-	// rotateImmediately defaults to true.
 	rotateNow := true
 	if v, ok := nr.Params["RotateImmediately"].(bool); ok {
 		rotateNow = v
 	}
 	if rotateNow {
-		// Promote AWSPENDING → AWSCURRENT (PutVersion demotes old AWSCURRENT to AWSPREVIOUS).
+		updated.LastRotatedDate = &now
+	}
+
+	pendingVersionID := newID()
+	rotatedKeyID := currentV.KMSKeyID
+	if rotatedKeyID == "" {
+		rotatedKeyID = updated.KMSKeyID
+	}
+
+	vt := p.virtualClient()
+	var registered secretTimerState
+	var oldRot secretTimerState
+	hasOldRot := false
+	hasNewTimer := false
+	if vt != nil && secretRotationScheduled(updated) && updated.NextRotationDate != nil {
+		oldRot, hasOldRot = p.secretTimerSnapshotLocal(e.SecretID, secretTimerKindRot)
+		due := updated.NextRotationDate.UTC()
+		timerID := secretOccurrenceTimerID(secretTimerKindRot, e.SecretID, due)
+		newSt := secretTimerState{timerID: timerID, due: due, secretID: e.SecretID, kind: secretTimerKindRot, accountID: e.AccountID, region: e.Region}
+		if hasOldRot && oldRot.timerID == newSt.timerID && oldRot.due.Equal(newSt.due) {
+			registered = oldRot
+		} else {
+			registered, err = p.registerSecretTimerRPC(ctx, vt, newSt)
+			if err != nil {
+				return nil, fmt.Errorf("sm: register rotation timer: %w", err)
+			}
+			hasNewTimer = true
+			if hasOldRot {
+				if err := cancelSecretTimer(ctx, vt, oldRot.timerID, 2); err != nil {
+					_ = cancelSecretTimer(ctx, vt, registered.timerID, 2)
+					return nil, fmt.Errorf("sm: cancel old rotation timer: %w", err)
+				}
+			}
+		}
+	}
+	rollbackTimers := func() {
+		if vt == nil {
+			return
+		}
+		if hasNewTimer {
+			_ = cancelSecretTimer(ctx, vt, registered.timerID, 2)
+		}
+		if hasOldRot {
+			_ = p.restoreSecretTimer(ctx, vt, oldRot)
+		}
+	}
+
+	if err := p.mutate(ctx, "secret.SecretProvider.RotateSecret", func() error {
 		if err := p.store.PutVersion(ctx, VersionEntry{
 			SecretID:     e.SecretID,
 			VersionID:    pendingVersionID,
 			SecretBinary: currentV.SecretBinary,
 			KMSKeyID:     rotatedKeyID,
 			IsBinary:     currentV.IsBinary,
-			Stages:       []string{"AWSCURRENT"},
+			Stages:       []string{"AWSPENDING"},
 		}); err != nil {
-			return nil, fmt.Errorf("sm: promote pending version: %w", err)
+			return fmt.Errorf("sm: put pending version: %w", err)
 		}
-		now := clock.Now()
-		e.LastRotatedDate = &now
+		if rotateNow {
+			if err := p.store.PutVersion(ctx, VersionEntry{
+				SecretID:     e.SecretID,
+				VersionID:    pendingVersionID,
+				SecretBinary: currentV.SecretBinary,
+				KMSKeyID:     rotatedKeyID,
+				IsBinary:     currentV.IsBinary,
+				Stages:       []string{"AWSCURRENT"},
+			}); err != nil {
+				return fmt.Errorf("sm: promote pending version: %w", err)
+			}
+		}
+		if err := p.store.UpdateSecret(ctx, updated); err != nil {
+			return fmt.Errorf("sm: update secret rotation fields: %w", err)
+		}
+		return nil
+	}); err != nil {
+		rollbackTimers()
+		return nil, err
+	}
+	if vt != nil && secretRotationScheduled(updated) && updated.NextRotationDate != nil {
+		oldID := ""
+		if hasOldRot || hasNewTimer {
+			if hasOldRot {
+				oldID = oldRot.timerID
+			}
+		}
+		if err := p.recordSecretTimerLocal(ctx, registered, oldID); err != nil {
+			rollbackTimers()
+			return nil, err
+		}
 	}
 
-	if err := p.store.UpdateSecret(ctx, e); err != nil {
-		return nil, fmt.Errorf("sm: update secret rotation fields: %w", err)
-	}
+	secretARN := secretEntryARN(updated, nr)
 
-	secretARN := secretEntryARN(e, nr)
-
-	// Invoke rotation Lambda asynchronously when wired and rotating now.
-	if rotateNow && e.RotationLambdaARN != "" && p.invoker != nil {
-		go p.runRotationLambda(context.WithoutCancel(ctx), e.SecretID, secretARN, pendingVersionID, e.RotationLambdaARN)
+	// Invoke rotation Lambda when wired and rotating now. In virtual mode the
+	// invocation is synchronous and tracked; default wall mode keeps the async
+	// goroutine behavior.
+	if rotateNow && updated.RotationLambdaARN != "" && p.invoker != nil {
+		if vt != nil {
+			if lerr := p.invokeRotationLambdaTracked(ctx, updated.SecretID, secretARN, updated.RotationLambdaARN); lerr != nil {
+				slog.Warn("secretsmanager: rotation step failed", "secret", updated.SecretID, "err", lerr)
+			}
+		} else {
+			go p.runRotationLambda(context.WithoutCancel(ctx), updated.SecretID, secretARN, pendingVersionID, updated.RotationLambdaARN)
+		}
 	}
 
 	return provider.OK(map[string]any{
 		"ARN":       secretARN,
-		"Name":      e.Name,
+		"Name":      updated.Name,
 		"VersionId": pendingVersionID,
 	}), nil
 }
 
 func (p *SecretProvider) CancelRotateSecret(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdleOrGuard(ctx, "secret.SecretProvider.CancelRotateSecret", func(idleCtx context.Context) error {
+		var rerr error
+		resp, rerr = p.cancelRotateSecretTx(idleCtx, nr)
+		return rerr
+	})
+	return resp, err
+}
+
+func (p *SecretProvider) cancelRotateSecretTx(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
 	}
-
-	// Remove AWSPENDING stage from any version that has it but not AWSCURRENT.
-	versions, _ := p.store.ListVersions(ctx, e.SecretID)
-	for _, v := range versions {
-		if containsStageSlice(v.Stages, "AWSPENDING") && !containsStageSlice(v.Stages, "AWSCURRENT") {
-			newStages := removeStageSlice(v.Stages, "AWSPENDING")
-			_ = p.store.UpdateVersionStages(ctx, e.SecretID, v.VersionID, newStages)
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.CancelRotateSecret"); err != nil {
+		return nil, err
+	}
+	updated := e
+	updated.RotationLambdaARN = ""
+	updated.RotationEnabled = false
+	updated.NextRotationDate = nil
+	vt := p.virtualClient()
+	var oldRot secretTimerState
+	hasOldRot := false
+	if vt != nil {
+		oldRot, hasOldRot = p.secretTimerSnapshotLocal(e.SecretID, secretTimerKindRot)
+		if hasOldRot {
+			if err := cancelSecretTimer(ctx, vt, oldRot.timerID, 2); err != nil {
+				return nil, fmt.Errorf("sm: cancel rotation timer: %w", err)
+			}
+		}
+	}
+	if err := p.mutate(ctx, "secret.SecretProvider.CancelRotateSecret", func() error {
+		// Remove AWSPENDING stage from any version that has it but not AWSCURRENT.
+		versions, _ := p.store.ListVersions(ctx, e.SecretID)
+		for _, v := range versions {
+			if containsStageSlice(v.Stages, "AWSPENDING") && !containsStageSlice(v.Stages, "AWSCURRENT") {
+				newStages := removeStageSlice(v.Stages, "AWSPENDING")
+				if err := p.store.UpdateVersionStages(ctx, e.SecretID, v.VersionID, newStages); err != nil {
+					return err
+				}
+			}
+		}
+		return p.store.UpdateSecret(ctx, updated)
+	}); err != nil {
+		if vt != nil && hasOldRot {
+			_ = p.restoreSecretTimer(ctx, vt, oldRot)
+		}
+		return nil, fmt.Errorf("sm: cancel rotation: %w", err)
+	}
+	if vt != nil && hasOldRot {
+		if err := p.removeSecretTimerLocal(ctx, e.SecretID, secretTimerKindRot, oldRot.timerID); err != nil {
+			return nil, err
 		}
 	}
 
-	e.RotationLambdaARN = ""
-	if err := p.store.UpdateSecret(ctx, e); err != nil {
-		return nil, fmt.Errorf("sm: cancel rotation: %w", err)
-	}
-
-	secretARN := secretEntryARN(e, nr)
+	secretARN := secretEntryARN(updated, nr)
 	return provider.OK(map[string]any{
 		"ARN":  secretARN,
-		"Name": e.Name,
+		"Name": updated.Name,
 	}), nil
 }
 
@@ -692,6 +1049,9 @@ func (p *SecretProvider) GetResourcePolicy(ctx context.Context, nr *model.Normal
 }
 
 func (p *SecretProvider) PutResourcePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.PutResourcePolicy"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -708,6 +1068,9 @@ func (p *SecretProvider) PutResourcePolicy(ctx context.Context, nr *model.Normal
 }
 
 func (p *SecretProvider) DeleteResourcePolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.DeleteResourcePolicy"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err
@@ -735,7 +1098,7 @@ func (p *SecretProvider) resolveSecret(ctx context.Context, nr *model.Normalized
 	// then the ARN name segment.
 	e, err := p.store.GetSecret(ctx, id)
 	if err == nil {
-		return e, nil
+		return p.resolveFreshSecret(ctx, e, secretRequestNow(nr))
 	}
 	if !errors.Is(err, ErrSecretNotFound) {
 		return SecretEntry{}, fmt.Errorf("sm: resolve secret: %w", err)
@@ -752,7 +1115,7 @@ func (p *SecretProvider) resolveSecret(ctx context.Context, nr *model.Normalized
 							continue
 						}
 						if candidate.arnName() == arnName || candidate.Name == arnName {
-							return candidate, nil
+							return p.resolveFreshSecret(ctx, candidate, secretRequestNow(nr))
 						}
 					}
 				}
@@ -762,7 +1125,7 @@ func (p *SecretProvider) resolveSecret(ctx context.Context, nr *model.Normalized
 	name, ok := secretNameFromReference(id, nr)
 	if ok {
 		if e, err = p.store.GetSecretByName(ctx, nr.AccountID, nr.Region, name); err == nil {
-			return e, nil
+			return p.resolveFreshSecret(ctx, e, secretRequestNow(nr))
 		}
 		// The full ARN carries the random suffix; match it against the stored
 		// ARN name (name-XXXXXX), which is what AWS returns from CreateSecret.
@@ -772,7 +1135,7 @@ func (p *SecretProvider) resolveSecret(ctx context.Context, nr *model.Normalized
 		}
 		for _, candidate := range entries {
 			if candidate.arnName() == name {
-				return candidate, nil
+				return p.resolveFreshSecret(ctx, candidate, secretRequestNow(nr))
 			}
 		}
 	}
@@ -826,6 +1189,9 @@ func (p *SecretProvider) putValueWithStages(ctx context.Context, nr *model.Norma
 }
 
 func (p *SecretProvider) UpdateSecretVersionStage(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	if err := p.ensureGuard(ctx, "secret.SecretProvider.UpdateSecretVersionStage"); err != nil {
+		return nil, err
+	}
 	e, err := p.resolveSecret(ctx, nr)
 	if err != nil {
 		return nil, err

@@ -31,6 +31,9 @@ const AgentGuideContractAPIVersion = "jaiscloud.dev/integration/v1"
 //go:embed docs/aws/iam-enforcement.md
 //go:embed DEVELOPER_GUIDE.md
 //go:embed docs/gcp/ci.md
+//go:embed docs/virtual-time-protocol.md
+//go:embed docs/virtual-time-integration.md
+//go:embed docs/virtual-time-coverage.md
 //go:embed all:docs/gcp/integration
 //go:embed all:deploy/k8s
 //go:embed all:deploy/ci
@@ -113,6 +116,20 @@ A. No Kubernetes: run the emulator
   deterministic: --deterministic --time 2026-01-01T00:00:00Z --seed 1
   persistence: --dsn postgres://...:5432/%s --blob-dir /tmp/blobs (one database per cloud)
 %s
+Virtual time (opt-in; default off)
+  enable:    --time-mode virtual --time-source-url https://... --time-world <id> --time-participant-id <id>
+             env: JAISCLOUD_TIME_MODE=virtual JAISCLOUD_TIME_SOURCE_URL=... JAISCLOUD_TIME_WORLD=... JAISCLOUD_TIME_PARTICIPANT_ID=...
+  security:  token via JAISCLOUD_TIME_SOURCE_TOKEN or JAISCLOUD_TIME_SOURCE_TOKEN_FILE, or mTLS via
+             JAISCLOUD_TIME_SOURCE_CA_FILE / JAISCLOUD_TIME_SOURCE_CLIENT_CERT_FILE / JAISCLOUD_TIME_SOURCE_CLIENT_KEY_FILE;
+             plain HTTP only for loopback with JAISCLOUD_TIME_ALLOW_INSECURE_LOOPBACK=true; URL alone never enables virtual mode
+  default:   real time unchanged, zero outbound time-source connections, no /_jaiscloud/ready or virtual doctor fields
+  status:    /_jaiscloud/ready (virtual-only; 200 at healthy idle, typed 503 otherwise), /_jaiscloud/health,
+             /_jaiscloud/doctor (sanitized virtual_time state/health/coverage/quiescence/warnings/recovery; no secrets),
+             /_jaiscloud/clock (read-only in virtual mode; clock writes and tick endpoints return VirtualTimeManaged)
+  lifecycle: reset/import/export/snapshot are participant-scoped and require healthy idle/quiescence; no real-time fallback
+  docs:      docs/virtual-time-protocol.md (frozen v1.0.0), docs/virtual-time-integration.md (workflow + limitations),
+             docs/virtual-time-coverage.md (coverage manifest); external time source, runtime adapter and deployment
+             wiring are companion-owned and not implemented in JaisCloud
 B. Existing Kubernetes cluster
   %s agent-guide --emit ./kit && cd kit
 %s
@@ -134,7 +151,8 @@ Do not
   - remove the jaiscloud-namespace-isolation admission policy (it is the namespace boundary; K8s >= 1.30)
 
 The kit has the full docs: docs/gcp/integration/{AGENTS.md,topology.md,contract.yaml},
-docs/gcp/ci.md, llms.txt. Read AGENTS.md first; act on deploy.sh --check --json, not on guesses.
+docs/gcp/ci.md, docs/virtual-time-{protocol,integration,coverage}.md, llms.txt.
+Read AGENTS.md first; act on deploy.sh --check --json, not on guesses.
 `, label, binary, version, commit, date, AgentGuideContractAPIVersion,
 		binary, binary, workload,
 		workload, runPorts, image, runArgs, firstPort(isGCP),

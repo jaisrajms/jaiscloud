@@ -2,6 +2,7 @@ package pluginhost
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"time"
@@ -53,14 +54,79 @@ func (p *plugin) guardLocal(what string, fn func()) {
 	fn()
 }
 
-func (p *plugin) notifyLocal(ctx context.Context, event string) {
-	if l, ok := p.local.(sdk.LifecycleListener); ok {
-		p.guardLocal("lifecycle "+event, func() { l.OnLifecycle(ctx, event) })
+func (p *plugin) guardLocalErr(what string, fn func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("plugin panic", "plugin", p.name, "during", what, "panic", r, "stack", string(debug.Stack()))
+			err = fmt.Errorf("plugin %s panicked during %s: %v", p.name, what, r)
+		}
+	}()
+	return fn()
+}
+
+func (p *plugin) notifyLocalErr(ctx context.Context, event string) error {
+	if l, ok := p.local.(interface {
+		OnLifecycleContext(context.Context, string) error
+	}); ok {
+		if err := p.guardLocalErr("lifecycle "+event, func() error { return l.OnLifecycleContext(ctx, event) }); err != nil {
+			slog.Warn("plugin lifecycle notification failed", "plugin", p.name, "event", event, "err", err)
+			return err
+		}
+		return nil
 	}
+	if l, ok := p.local.(interface {
+		OnLifecycleError(context.Context, string) error
+	}); ok {
+		if err := p.guardLocalErr("lifecycle "+event, func() error { return l.OnLifecycleError(ctx, event) }); err != nil {
+			slog.Warn("plugin lifecycle notification failed", "plugin", p.name, "event", event, "err", err)
+			return err
+		}
+		return nil
+	}
+	if l, ok := p.local.(sdk.LifecycleListener); ok {
+		if err := p.guardLocalErr("lifecycle "+event, func() error { l.OnLifecycle(ctx, event); return nil }); err != nil {
+			slog.Warn("plugin lifecycle notification failed", "plugin", p.name, "event", event, "err", err)
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *plugin) notifyLocal(ctx context.Context, event string) {
+	_ = p.notifyLocalErr(ctx, event)
+}
+
+func (p *plugin) resetLocalErr(ctx context.Context) error {
+	if p.stateful == nil {
+		return nil
+	}
+	if r, ok := p.stateful.(interface {
+		ResetContext(context.Context) error
+	}); ok {
+		err := p.guardLocalErr("reset", func() error { return r.ResetContext(ctx) })
+		if err != nil {
+			slog.Warn("plugin reset failed", "plugin", p.name, "err", err)
+		}
+		return err
+	}
+	if r, ok := p.stateful.(interface {
+		ResetWithError(context.Context) error
+	}); ok {
+		err := p.guardLocalErr("reset", func() error { return r.ResetWithError(ctx) })
+		if err != nil {
+			slog.Warn("plugin reset failed", "plugin", p.name, "err", err)
+		}
+		return err
+	}
+	if err := p.guardLocalErr("reset", func() error { p.stateful.Reset(ctx); return nil }); err != nil {
+		slog.Warn("plugin reset failed", "plugin", p.name, "err", err)
+		return err
+	}
+	return nil
 }
 
 func (p *plugin) resetLocal(ctx context.Context) {
-	p.guardLocal("reset", func() { p.stateful.Reset(ctx) })
+	_ = p.resetLocalErr(ctx)
 }
 
 func (p *plugin) shutdownLocal(ctx context.Context) {

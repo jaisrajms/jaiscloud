@@ -6,10 +6,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
-	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/policy"
 	kmsstore "jaiscloud/internal/gcp/store/kms"
 	"jaiscloud/internal/store"
@@ -180,7 +180,7 @@ func (s *Service) CreateImportJob(ctx context.Context, project, location, kr, id
 	if err != nil {
 		return ImportJob{}, internal("wrapping key protection failed")
 	}
-	now := clock.Now()
+	now := s.serviceNow()
 	ij := ImportJob{
 		Name:              ImportJobName(project, location, kr, id),
 		ImportMethod:      in.ImportMethod,
@@ -201,9 +201,26 @@ func (s *Service) CreateImportJob(ctx context.Context, project, location, kr, id
 		ij.PublicKeyPEM = pemStr
 	}
 	data, _ := json.Marshal(ij)
-	if err := s.resources.Upsert(ctx, project, store.GlobalRegion, store.ResourceEntry{
-		Type: rtImportJob, ID: importJobID(location, kr, id), Data: data,
-	}); err != nil {
+	err = s.withIdle(ctx, "kms.Service.CreateImportJob", func(idleCtx context.Context) error {
+		if uerr := s.mutate(idleCtx, "kms.Service.CreateImportJob.upsert", func() error {
+			return s.resources.Upsert(idleCtx, project, store.GlobalRegion, store.ResourceEntry{
+				Type: rtImportJob, ID: importJobID(location, kr, id), Data: data,
+			})
+		}); uerr != nil {
+			return uerr
+		}
+		_ = s.recordProject(idleCtx, project)
+		if s.virtualClient() != nil {
+			if serr := s.syncImportJobTimer(idleCtx, project, ij); serr != nil {
+				if derr := s.resources.Delete(idleCtx, project, store.GlobalRegion, rtImportJob, importJobID(location, kr, id)); derr != nil {
+					return errors.Join(serr, fmt.Errorf("rollback import job create: %w", derr))
+				}
+				return serr
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return ImportJob{}, err
 	}
 	return ij, nil
@@ -211,6 +228,7 @@ func (s *Service) CreateImportJob(ctx context.Context, project, location, kr, id
 
 // GetImportJob returns an import job, marking it EXPIRED once its window passed.
 func (s *Service) GetImportJob(ctx context.Context, project, location, kr, id string) (ImportJob, error) {
+	s.TrackProject(project)
 	e, err := s.resources.Get(ctx, project, store.GlobalRegion, rtImportJob, importJobID(location, kr, id))
 	if err != nil {
 		return ImportJob{}, notFound("import job not found")
@@ -219,31 +237,50 @@ func (s *Service) GetImportJob(ctx context.Context, project, location, kr, id st
 	if err := json.Unmarshal(e.Data, &ij); err != nil {
 		return ImportJob{}, err
 	}
-	if ij.State == "ACTIVE" && !ij.ExpireTime.IsZero() && clock.Now().After(ij.ExpireTime) {
-		ij.State = "EXPIRED"
-	}
-	return ij, nil
+	return s.expireImportJobIfDue(ctx, project, ij)
 }
 
 // ListImportJobs lists a key ring's import jobs.
 func (s *Service) ListImportJobs(ctx context.Context, project, location, kr string) ([]ImportJob, error) {
+	s.TrackProject(project)
 	entries, err := s.resources.List(ctx, project, store.GlobalRegion, rtImportJob, location+"/"+kr+"/")
 	if err != nil {
 		return nil, err
 	}
-	now := clock.Now()
 	out := make([]ImportJob, 0, len(entries))
 	for _, e := range entries {
 		var ij ImportJob
 		if err := json.Unmarshal(e.Data, &ij); err != nil {
 			continue
 		}
-		if ij.State == "ACTIVE" && !ij.ExpireTime.IsZero() && now.After(ij.ExpireTime) {
-			ij.State = "EXPIRED"
+		ij, err = s.expireImportJobIfDue(ctx, project, ij)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, ij)
 	}
 	return out, nil
+}
+
+// expireImportJobIfDue persists EXPIRED when an ACTIVE import job has reached
+// its ExpireTime. The mutation and timer cancellation are guarded; a fenced
+// untracked read is rejected rather than mutating outside the boundary.
+func (s *Service) expireImportJobIfDue(ctx context.Context, project string, ij ImportJob) (ImportJob, error) {
+	if ij.State != "ACTIVE" || ij.ExpireTime.IsZero() || s.serviceNow().Before(ij.ExpireTime) {
+		return ij, nil
+	}
+	ij.State = "EXPIRED"
+	if err := s.mutate(ctx, "kms.Service.ImportJobExpire", func() error {
+		return s.storeImportJobRaw(ctx, project, ij)
+	}); err != nil {
+		return ImportJob{}, err
+	}
+	if s.virtualClient() != nil {
+		if serr := s.syncImportJobTimer(ctx, project, ij); serr != nil {
+			return ImportJob{}, serr
+		}
+	}
+	return ij, nil
 }
 
 // ImportVersionRequest carries the fields of ImportCryptoKeyVersion (and the
@@ -388,7 +425,7 @@ func (s *Service) createImportedVersion(ctx context.Context, project, location, 
 	if err != nil {
 		return kmsstore.Version{}, err
 	}
-	now := clock.Now()
+	now := s.serviceNow()
 	v := kmsstore.Version{
 		State:                  "ENABLED",
 		Algorithm:              in.Algorithm,

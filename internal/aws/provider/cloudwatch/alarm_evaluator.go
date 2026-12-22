@@ -3,60 +3,132 @@ package cloudwatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 )
 
 // alarmEvaluator is a background worker that periodically evaluates metric alarms.
 type alarmEvaluator struct {
 	p    *Provider
 	tick time.Duration
+
+	stateMu sync.Mutex
+	wakeMu  sync.Mutex
+
+	// Virtual-time state (nil/empty in default wall-clock mode).
+	vt             virtualTimerClient
+	guard          *virtualtime.EffectBoundary
+	guardDerived   bool
+	timers         map[string]virtualTimerState
+	currentTimerID string
+	nextDue        time.Time
+	timerGen       uint64
+	handled        map[string]virtualtime.WakeResult
+	handledSeq     []string
+	changed        chan struct{}
 }
 
 // Evaluator returns a workers.Worker that evaluates metric alarms every 30s.
 func (p *Provider) Evaluator() *alarmEvaluator {
-	return &alarmEvaluator{p: p, tick: 30 * time.Second}
+	return &alarmEvaluator{
+		p:       p,
+		tick:    30 * time.Second,
+		timers:  make(map[string]virtualTimerState),
+		handled: make(map[string]virtualtime.WakeResult),
+		changed: make(chan struct{}, 1),
+	}
 }
 
-// Run implements workers.Worker — blocks until ctx is cancelled.
+// Run implements workers.Worker — blocks until ctx is cancelled. In virtual
+// mode it returns without creating a wall-clock ticker; evaluation passes run
+// only when the authority dispatches a wake to HandleVirtualWake.
 func (e *alarmEvaluator) Run(ctx context.Context) {
-	t := time.NewTicker(e.tick)
+	if e.virtualClient() != nil {
+		return
+	}
+	t := time.NewTicker(e.effectiveTick())
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-e.changed:
+			if e.virtualClient() != nil {
+				return
+			}
 		case <-t.C:
+			if e.virtualClient() != nil {
+				return
+			}
 			e.evaluateAll(ctx)
 		}
 	}
 }
 
 // EvaluateAll is the exported entry point for tests that want to trigger
-// alarm evaluation synchronously without waiting for the ticker.
+// alarm evaluation synchronously without waiting for the ticker. In virtual
+// mode it is a no-op: evaluation passes run only through authority-dispatched
+// wakes so direct/admin ticks cannot mutate alarms or fire actions outside a
+// tracked slot. Default wall-clock behavior is unchanged.
 func (e *alarmEvaluator) EvaluateAll(ctx context.Context) {
+	if e.virtualClient() != nil {
+		return
+	}
 	e.evaluateAll(ctx)
 }
 
+// TickNow is an alias for EvaluateAll used by the admin tick endpoint and
+// deterministic tests. It is a virtual-mode no-op for the same reason.
+func (e *alarmEvaluator) TickNow(ctx context.Context) {
+	e.EvaluateAll(ctx)
+}
+
 func (e *alarmEvaluator) evaluateAll(ctx context.Context) {
+	_ = e.evaluateAllAt(ctx, clock.Now())
+}
+
+func (e *alarmEvaluator) evaluateAllAt(ctx context.Context, now time.Time) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := e.ensureGuard(ctx, "cloudwatch.AlarmEvaluator.EvaluateAll"); err != nil {
+		return err
+	}
 	entries, err := e.p.resources.List(ctx, "", "", "cloudwatch_alarm", "")
 	if err != nil {
-		return
+		return err
 	}
+	var errs []error
 	for _, entry := range entries {
 		var alarm map[string]any
 		if err := json.Unmarshal(entry.Data, &alarm); err != nil {
 			continue
 		}
-		e.evaluateAlarm(ctx, alarm, entry, entry.Account, entry.Region)
+		if err := e.evaluateAlarmAt(ctx, alarm, entry, entry.Account, entry.Region, now); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 func (e *alarmEvaluator) evaluateAlarm(ctx context.Context, alarm map[string]any, entry store.ResourceEntry, account, region string) {
+	_ = e.evaluateAlarmAt(ctx, alarm, entry, account, region, clock.Now())
+}
+
+func (e *alarmEvaluator) evaluateAlarmAt(ctx context.Context, alarm map[string]any, entry store.ResourceEntry, account, region string, now time.Time) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := e.ensureGuard(ctx, "cloudwatch.AlarmEvaluator.evaluateAlarm"); err != nil {
+		return err
+	}
 	name, _ := alarm["AlarmName"].(string)
 	ns, _ := alarm["Namespace"].(string)
 	metricName, _ := alarm["MetricName"].(string)
@@ -74,11 +146,10 @@ func (e *alarmEvaluator) evaluateAlarm(ctx context.Context, alarm map[string]any
 	}
 
 	if ns == "" || metricName == "" || statistic == "" || comparison == "" {
-		return
+		return nil
 	}
 
 	window := time.Duration(periodSecs*evalPeriods) * time.Second
-	now := clock.Now()
 	startTime := now.Add(-window)
 
 	e.p.mu.Lock()
@@ -87,8 +158,7 @@ func (e *alarmEvaluator) evaluateAlarm(ctx context.Context, alarm map[string]any
 	ring, ok := e.p.metrics[key]
 	if !ok {
 		e.p.mu.Unlock()
-		e.transitionState(ctx, name, alarm, entry, account, region, "INSUFFICIENT_DATA")
-		return
+		return e.transitionStateAt(ctx, name, alarm, entry, account, region, "INSUFFICIENT_DATA", now)
 	}
 
 	// Collect datapoints within the window.
@@ -104,8 +174,7 @@ func (e *alarmEvaluator) evaluateAlarm(ctx context.Context, alarm map[string]any
 	e.p.mu.Unlock()
 
 	if len(vals) == 0 {
-		e.transitionState(ctx, name, alarm, entry, account, region, "INSUFFICIENT_DATA")
-		return
+		return e.transitionStateAt(ctx, name, alarm, entry, account, region, "INSUFFICIENT_DATA", now)
 	}
 
 	// Compute the requested statistic.
@@ -119,17 +188,24 @@ func (e *alarmEvaluator) evaluateAlarm(ctx context.Context, alarm map[string]any
 		newState = "OK"
 	}
 
-	e.transitionState(ctx, name, alarm, entry, account, region, newState)
+	return e.transitionStateAt(ctx, name, alarm, entry, account, region, newState, now)
 }
 
 func (e *alarmEvaluator) transitionState(ctx context.Context, name string, alarm map[string]any, entry store.ResourceEntry, account, region, newState string) {
+	_ = e.transitionStateAt(ctx, name, alarm, entry, account, region, newState, clock.Now())
+}
+
+func (e *alarmEvaluator) transitionStateAt(ctx context.Context, name string, alarm map[string]any, entry store.ResourceEntry, account, region, newState string, now time.Time) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	current, _ := alarm["StateValue"].(string)
 	if current == newState {
-		return
+		return nil
 	}
 
 	slog.Debug("cloudwatch: alarm state transition", "alarm", name, "old", current, "new", newState)
-	now := clock.Now()
+	now = now.UTC()
 	alarm["StateValue"] = newState
 	alarm["StateUpdatedTimestamp"] = now.Format(time.RFC3339)
 
@@ -146,20 +222,50 @@ func (e *alarmEvaluator) transitionState(ctx context.Context, name string, alarm
 
 	data, err := json.Marshal(alarm)
 	if err != nil {
-		return
+		return err
 	}
-	if err := e.p.resources.Update(ctx, account, region, store.ResourceEntry{Type: "cloudwatch_alarm", ID: entry.ID, Data: data}); err != nil {
-		slog.Warn("cloudwatch: failed to persist alarm state", "alarm", name, "err", err)
-		return
+	trackedActions := e.usesTrackedActions()
+	if trackedActions {
+		// Fail before persisting when configured SNS actions cannot settle
+		// synchronously in a tracked virtual-mode wake.
+		if err := e.p.validateTrackedAlarmActions(alarm, newState); err != nil {
+			return err
+		}
+	}
+	persistErr := e.mutate(ctx, "cloudwatch.AlarmEvaluator.transitionState", func() error {
+		if err := e.p.resources.Update(ctx, account, region, store.ResourceEntry{Type: "cloudwatch_alarm", ID: entry.ID, Data: data}); err != nil {
+			slog.Warn("cloudwatch: failed to persist alarm state", "alarm", name, "err", err)
+			return err
+		}
+		// Record alarm history entry for this state transition.
+		e.p.writeAlarmHistory(ctx, account, region, name, "MetricAlarm", "StateUpdate",
+			fmt.Sprintf("Alarm updated from %s to %s", current, newState),
+			map[string]any{"version": "1.0", "oldState": map[string]any{"stateValue": current}, "newState": map[string]any{"stateValue": newState, "stateReason": reason}},
+			now)
+		return nil
+	})
+	if persistErr != nil {
+		return persistErr
 	}
 
-	// Record alarm history entry for this state transition.
-	e.p.writeAlarmHistory(ctx, account, region, name, "MetricAlarm", "StateUpdate",
-		fmt.Sprintf("Alarm updated from %s to %s", current, newState),
-		map[string]any{"version": "1.0", "oldState": map[string]any{"stateValue": current}, "newState": map[string]any{"stateValue": newState, "stateReason": reason}},
-		now)
-
+	if trackedActions {
+		return e.effect(ctx, "cloudwatch.AlarmEvaluator.actions", func() error {
+			return e.runBoundedActions(ctx, "alarm-actions", func(deliveryCtx context.Context) error {
+				return e.p.fireAlarmActionsSync(deliveryCtx, alarm, newState, now)
+			})
+		})
+	}
 	go e.p.fireAlarmActions(ctx, alarm, newState)
+	return nil
+}
+
+func (e *alarmEvaluator) usesTrackedActions() bool {
+	if e.currentBoundary() != nil {
+		return true
+	}
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	return e.vt != nil
 }
 
 // computeStat computes the requested CloudWatch statistic over a slice of values.

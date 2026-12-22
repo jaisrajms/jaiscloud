@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jaiscloud"
@@ -163,6 +164,7 @@ import (
 	"jaiscloud/internal/snapshottypes"
 	"jaiscloud/internal/store"
 	coreui "jaiscloud/internal/ui"
+	"jaiscloud/internal/virtualtime"
 
 	cloudtaskspb "cloud.google.com/go/cloudtasks/apiv2/cloudtaskspb"
 	containerpb "cloud.google.com/go/container/apiv1/containerpb"
@@ -246,6 +248,10 @@ func startCmd() *cobra.Command {
 		Short: "Start the emulator",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bindFlags(cmd)
+			if err := loadConfigFile(cmd); err != nil {
+				return err
+			}
+			recordVirtualCLIFlags(cmd)
 
 			cfg, err := config.Load(model.CloudGCP)
 			if err != nil {
@@ -268,7 +274,33 @@ func startCmd() *cobra.Command {
 			// apply to that raw URL. The REST transport derives it per request; the
 			// gRPC transport uses this origin.
 			functionsUploadBase := functionsUploadOrigin(cfg.Port)
-			clock.SetGlobalClock(cfg.Clock)
+			var vt *config.VirtualTimeRuntime
+			var vtIntegration *admin.VirtualTimeIntegration
+			if cfg.VirtualTimeEnabled() {
+				vt, err = config.NewVirtualTimeRuntime(cfg)
+				if err != nil {
+					return err
+				}
+				vtIntegration = admin.NewVirtualTimeIntegration(vt.Owner, vt.Client, vt.Config)
+				vtIntegration.SetSessionRecorder(func(epoch, incarnation string) error {
+					return vt.PersistSessionIdentity(epoch, incarnation)
+				})
+				controlAdmin := admin.NewHandler()
+				controlAdmin.SetMeta(admin.HandlerMeta{Cloud: "gcp", Version: version})
+				controlAdmin.SetVirtualTime(vtIntegration)
+				control, err := gateway.StartVirtualControlServer(cfg, controlAdmin)
+				if err != nil {
+					return err
+				}
+				connectErr := vt.Connect(context.Background())
+				control.Stop()
+				if connectErr != nil {
+					return connectErr
+				}
+				slog.Info("virtual time enabled", "world", vt.Config.WorldID, "participant", vt.Config.ParticipantID, "source", vt.Config.SanitizedOrigin(), "state", vt.Owner.State())
+			} else {
+				clock.SetGlobalClock(cfg.Clock)
+			}
 
 			// Resolve which wire transports to expose. Only the selected
 			// listeners/routes are started, so a REST-only or gRPC-only user
@@ -375,6 +407,31 @@ func startCmd() *cobra.Command {
 			// and the gRPC adapter, so the two transports cannot drift.
 			kmsCore := kmscore.NewService(stores.keys, stores.resources, cfg.ProjectID)
 			kmsCore.SetIAMEnforcement(cfg.GCPIAMEnforcement)
+			kmsVTEngine := kmsCore
+			kmsWiring := config.NewVirtualEngineWiring("gcp-kms")
+			kmsProjects := append([]string{cfg.ProjectID}, cfg.ExtraAccounts...)
+			setKMSBoundaries := func(b *virtualtime.EffectBoundary) {
+				if b == nil {
+					return
+				}
+				// Track configured projects before installing the guard so
+				// restored keys/import jobs are visible to ReconcileVirtualTimers.
+				// kmsCore.SetEffectBoundary propagates the boundary to stores.keys.
+				for _, p := range kmsProjects {
+					if p != "" {
+						kmsCore.TrackProject(p)
+					}
+				}
+				kmsCore.SetEffectBoundary(b)
+			}
+			if vt != nil {
+				if err := vt.RegisterWakeHandler("gcp-kms", kmsCore.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Cloud KMS wake handler: %w", err)
+				}
+				if err := kmsWiring.AttachAtHealthyIdle(ctx, vt, kmsVTEngine, setKMSBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud KMS timers: %w", err)
+				}
+			}
 			kmsP := restkms.New(kmsCore)
 			iamP := iamprovider.New(stores.resources)
 			// IAM Service Account Credentials (iamcredentials) shares its key
@@ -537,6 +594,31 @@ func startCmd() *cobra.Command {
 				// the Eventarc core exists.
 				functionsCore.SetSubscriptions(pubsubSeam)
 			}
+			// Cloud Functions event-delivery timers. The delivery engine is only
+			// constructed when Cloud Functions is enabled.
+			var (
+				functionsWiring        *config.VirtualEngineWiring
+				functionsVTEngine      *functionscore.Service
+				setFunctionsBoundaries func(*virtualtime.EffectBoundary)
+			)
+			if functionsCore != nil {
+				functionsVTEngine = functionsCore
+				functionsWiring = config.NewVirtualEngineWiring("gcp-cloud-functions")
+				setFunctionsBoundaries = func(b *virtualtime.EffectBoundary) {
+					if b == nil {
+						return
+					}
+					functionsVTEngine.SetEffectBoundary(b)
+				}
+				if vt != nil {
+					if err := vt.RegisterWakeHandler("gcp-cloud-functions", functionsVTEngine.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register Cloud Functions wake handler: %w", err)
+					}
+					if err := functionsWiring.AttachAtHealthyIdle(ctx, vt, functionsVTEngine, setFunctionsBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Cloud Functions delivery timers: %w", err)
+					}
+				}
+			}
 
 			workflowsEngine := workflowengine.New()
 			// Cloud Workflows' transport-neutral core is shared by the REST
@@ -553,6 +635,24 @@ func startCmd() *cobra.Command {
 			// against one store and one engine and cannot drift.
 			workflowExecutionsCore := workflowexecutionscore.NewService(stores.workflows, workflowsEngine)
 			workflowExecutionsP := restworkflowexecutions.NewProvider(workflowExecutionsCore, cfg.ProjectID)
+			// Cloud Workflows' execution engine is shared by /workflows and the
+			// workflowexecutions service, so wiring it once covers both.
+			workflowsVTEngine := workflowsEngine
+			workflowsWiring := config.NewVirtualEngineWiring("gcp-workflows")
+			setWorkflowsBoundaries := func(b *virtualtime.EffectBoundary) {
+				if b == nil {
+					return
+				}
+				workflowsVTEngine.SetEffectBoundary(b)
+			}
+			if vt != nil {
+				if err := vt.RegisterWakeHandler("gcp-workflows", workflowsVTEngine.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Cloud Workflows wake handler: %w", err)
+				}
+				if err := workflowsWiring.AttachAtHealthyIdle(ctx, vt, workflowsVTEngine, setWorkflowsBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud Workflows executions: %w", err)
+				}
+			}
 
 			// Dataproc Metastore's transport-neutral core is shared by the REST
 			// provider and the gRPC adapter below, so both transports run against
@@ -785,6 +885,11 @@ func startCmd() *cobra.Command {
 			// and the gRPC adapter below, so both transports run against one
 			// store and cannot drift. The core is only built when eventarc is
 			// enabled.
+			var (
+				eventarcWiring        *config.VirtualEngineWiring
+				eventarcVTEngine      *eventarccore.Service
+				setEventarcBoundaries func(*virtualtime.EffectBoundary)
+			)
 			var eventarcCore *eventarccore.Service
 			if serviceEnabled("eventarc") {
 				eventarcCore = eventarccore.NewService(stores.eventarc, stores.resources, stores.workflows)
@@ -795,6 +900,23 @@ func startCmd() *cobra.Command {
 				// A trigger's serviceAccount is resolved against the IAM
 				// service-account store (FC4-2).
 				eventarcCore.SetServiceAccountExister(serviceaccount.Exister{Resources: stores.resources})
+				// Eventarc delivery retry timers.
+				eventarcVTEngine = eventarcCore
+				eventarcWiring = config.NewVirtualEngineWiring("gcp-eventarc")
+				setEventarcBoundaries = func(b *virtualtime.EffectBoundary) {
+					if b == nil {
+						return
+					}
+					eventarcVTEngine.SetEffectBoundary(b)
+				}
+				if vt != nil {
+					if err := vt.RegisterWakeHandler("gcp-eventarc", eventarcVTEngine.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register Eventarc wake handler: %w", err)
+					}
+					if err := eventarcWiring.AttachAtHealthyIdle(ctx, vt, eventarcVTEngine, setEventarcBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Eventarc delivery timers: %w", err)
+					}
+				}
 			}
 			// Eventarc validates destination.cloudFunction against the functions
 			// core, and the functions delivery engine consults Eventarc triggers
@@ -1035,6 +1157,73 @@ func startCmd() *cobra.Command {
 			// delivery reuses the Pub/Sub provider's fan-out path.
 			schedulerCore := schedulercore.NewService(stores.scheduler)
 			schedulerEngine := schedulercore.NewEngine(stores.scheduler, schedulercore.NewRunner(schedulerPubSubPublisher{provider: pubsubSeam}))
+			var schedulerVTMu sync.Mutex
+			schedulerVirtualWired := false
+			schedulerVirtualReconciled := false
+			schedulerVirtualPending := false
+			// wireSchedulerVirtual installs the guarded store/engine boundary and
+			// reconciles authority timers for pre-existing enabled jobs. It is
+			// only ever called at healthy idle with no slot fence bound, because
+			// the engine/store mutation paths use context.Background and would
+			// poison an active-slot tracker if invoked under a fence.
+			wireSchedulerVirtual := func(wctx context.Context, client *virtualtime.Client) error {
+				schedulerVTMu.Lock()
+				defer schedulerVTMu.Unlock()
+				if client == nil {
+					return nil
+				}
+				if guardSetter, ok := stores.scheduler.(interface {
+					SetEffectBoundary(*virtualtime.EffectBoundary)
+				}); ok {
+					guardSetter.SetEffectBoundary(client.Boundary())
+				}
+				if !schedulerVirtualWired {
+					if err := schedulerEngine.SetVirtualTimerContext(wctx, client); err != nil {
+						schedulerVirtualPending = true
+						return err
+					}
+					schedulerVirtualWired = true
+				}
+				if err := schedulerEngine.ReconcileVirtualTimers(wctx); err != nil {
+					schedulerVirtualPending = true
+					return err
+				}
+				schedulerVirtualReconciled = true
+				schedulerVirtualPending = false
+				return nil
+			}
+			schedulerNeedsDeferredWiring := func() bool {
+				schedulerVTMu.Lock()
+				defer schedulerVTMu.Unlock()
+				return schedulerVirtualPending || !schedulerVirtualWired || !schedulerVirtualReconciled
+			}
+			schedulerDeferredError := func(err error) bool {
+				return virtualtime.IsCode(err, virtualtime.CodeAdvanceInProgress)
+			}
+			if vt != nil {
+				if err := vt.RegisterWakeHandler("gcp-cloud-scheduler", schedulerEngine.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Cloud Scheduler wake handler: %w", err)
+				}
+				if vt.MutationsAllowedAtIdle() {
+					if err := wireSchedulerVirtual(ctx, vt.Client); err != nil {
+						if !schedulerDeferredError(err) {
+							return fmt.Errorf("virtual time: reconcile Cloud Scheduler timers: %w", err)
+						}
+						// A slot fence raced in between the idle check and the
+						// guarded engine mutation; defer to the retry loop.
+						slog.Info("virtual time: Cloud Scheduler wiring deferred by active slot fence", "err", err)
+						schedulerVTMu.Lock()
+						schedulerVirtualPending = true
+						schedulerVTMu.Unlock()
+					}
+				} else {
+					// Attach snapshot carried an active slot fence. Defer timer
+					// attachment/reconciliation until the owner is healthy idle.
+					schedulerVTMu.Lock()
+					schedulerVirtualPending = true
+					schedulerVTMu.Unlock()
+				}
+			}
 			schedulerCore.SetEngine(schedulerEngine)
 			schedulerP := restscheduler.NewProvider(schedulerCore)
 
@@ -1047,6 +1236,26 @@ func startCmd() *cobra.Command {
 			// forces a synchronous attempt.
 			tasksCore := taskscore.NewService(stores.tasks, stores.resources)
 			tasksEngine := taskscore.NewEngine(stores.tasks, taskscore.NewRunner())
+			tasksWiring := config.NewVirtualEngineWiring("gcp-cloud-tasks")
+			setTasksBoundaries := func(b *virtualtime.EffectBoundary) {
+				if b == nil {
+					return
+				}
+				if guardSetter, ok := any(stores.tasks).(interface {
+					SetEffectBoundary(*virtualtime.EffectBoundary)
+				}); ok {
+					guardSetter.SetEffectBoundary(b)
+				}
+				tasksEngine.SetEffectBoundary(b)
+			}
+			if vt != nil {
+				if err := vt.RegisterWakeHandler("gcp-cloud-tasks", tasksEngine.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Cloud Tasks wake handler: %w", err)
+				}
+				if err := tasksWiring.AttachAtHealthyIdle(ctx, vt, tasksEngine, setTasksBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud Tasks timers: %w", err)
+				}
+			}
 			tasksCore.SetEngine(tasksEngine)
 			tasksP := resttasks.NewProvider(tasksCore, cfg.ProjectID)
 
@@ -1180,6 +1389,9 @@ func startCmd() *cobra.Command {
 				grpcAuthn := iamauth.NewGRPCAuthorizer(authService, iamRegistry, credentialVerifier, authMode, iamEnv)
 				grpcOpts = append(grpcOpts, grpcserver.AuthServerOptions(grpcAuthn)...)
 			}
+			if vt != nil && transports.GRPC() {
+				grpcOpts = append(grpcOpts, gateway.VirtualTimeGRPCOptions(vt.Owner)...)
+			}
 
 			// gRPC transport shares the SAME Firestore provider Service as the
 			// REST adapter, so both transports use one transaction read-set
@@ -1188,8 +1400,105 @@ func startCmd() *cobra.Command {
 			firestoreGRPC := grpcfirestore.NewService(firestoreP.Service, cfg.ProjectID)
 			firestoreAdminGRPC := grpcfirestoreadmin.NewService(firestoreP.Service, cfg.ProjectID)
 			pubsubGRPC := grpcpubsub.NewService(stores.resources, stores.messages, crypto.NewEnvelopeEncryptor(stores.keys), cfg.ProjectID)
+			// Pub/Sub REST provider and gRPC service share one expiration timer
+			// engine over the shared stores, but each transport owns its own
+			// effect boundary (the gRPC service also fences its streaming-pull ack
+			// tombstones). Wire both transports to the virtual client and boundary,
+			// register one canonical wake handler (REST provider), and reconcile
+			// expired subscriptions after restore.
+			pubsubRESTVTEngine := pubsubP
+			pubsubGRPCVTEngine := pubsubGRPC
+			pubsubWiring := config.NewVirtualEngineWiring("gcp-pubsub")
+			pubsubGRPCWiring := config.NewVirtualEngineWiring("gcp-pubsub-grpc")
+			var pubsubBoundariesMu sync.Mutex
+			pubsubBoundariesSet := false
+			pubsubProjects := append([]string{cfg.ProjectID}, cfg.ExtraAccounts...)
+			setPubsubBoundaries := func(b *virtualtime.EffectBoundary) {
+				if b == nil {
+					return
+				}
+				pubsubBoundariesMu.Lock()
+				defer pubsubBoundariesMu.Unlock()
+				if pubsubBoundariesSet {
+					return
+				}
+				for _, p := range pubsubProjects {
+					if p != "" {
+						pubsubP.TrackProject(p)
+						pubsubGRPC.TrackProject(p)
+					}
+				}
+				pubsubP.SetEffectBoundary(b)
+				pubsubGRPC.SetEffectBoundary(b)
+				if setter, ok := any(stores.messages).(interface {
+					SetEffectBoundary(*virtualtime.EffectBoundary)
+				}); ok {
+					setter.SetEffectBoundary(b)
+				}
+				pubsubBoundariesSet = true
+			}
+			if vt != nil {
+				if err := vt.RegisterWakeHandler("gcp-pubsub", pubsubP.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Pub/Sub wake handler: %w", err)
+				}
+				if err := pubsubWiring.AttachAtHealthyIdle(ctx, vt, pubsubRESTVTEngine, setPubsubBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Pub/Sub timers: %w", err)
+				}
+				if pubsubGRPC != nil {
+					if err := pubsubGRPCWiring.AttachAtHealthyIdle(ctx, vt, pubsubGRPCVTEngine, setPubsubBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Pub/Sub gRPC timers: %w", err)
+					}
+				}
+			}
 			secretGRPC := grpcsecretmanager.NewService(stores.secrets, stores.resources, crypto.NewEnvelopeEncryptor(stores.keys), cfg.ProjectID)
 			secretGRPC.SetEventPublisher(pubsubSeam)
+			// Secret Manager REST provider and gRPC service each own a lifecycle
+			// engine over the same store with identical deterministic timer ids and
+			// owner (gcp-secretmanager). Wire both so CRUD through either transport
+			// syncs timers, but register one canonical wake handler (REST provider);
+			// duplicate startup registrations are idempotent on the authority.
+			secretRESTVTEngine := secretP
+			secretGRPCVTEngine := secretGRPC
+			secretPWiring := config.NewVirtualEngineWiring("gcp-secretmanager-rest")
+			secretGRPCWiring := config.NewVirtualEngineWiring("gcp-secretmanager-grpc")
+			var secretBoundariesMu sync.Mutex
+			secretBoundariesSet := false
+			secretProjects := append([]string{cfg.ProjectID}, cfg.ExtraAccounts...)
+			setSecretManagerBoundaries := func(b *virtualtime.EffectBoundary) {
+				if b == nil {
+					return
+				}
+				secretBoundariesMu.Lock()
+				defer secretBoundariesMu.Unlock()
+				if secretBoundariesSet {
+					return
+				}
+				for _, p := range secretProjects {
+					if p != "" {
+						secretP.TrackProject(p)
+						secretGRPC.TrackProject(p)
+					}
+				}
+				secretP.SetEffectBoundary(b)
+				secretGRPC.SetEffectBoundary(b)
+				if setter, ok := any(stores.secrets).(interface {
+					SetEffectBoundary(*virtualtime.EffectBoundary)
+				}); ok {
+					setter.SetEffectBoundary(b)
+				}
+				secretBoundariesSet = true
+			}
+			if vt != nil {
+				if err := vt.RegisterWakeHandler("gcp-secretmanager", secretP.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Secret Manager wake handler: %w", err)
+				}
+				if err := secretPWiring.AttachAtHealthyIdle(ctx, vt, secretRESTVTEngine, setSecretManagerBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Secret Manager REST timers: %w", err)
+				}
+				if err := secretGRPCWiring.AttachAtHealthyIdle(ctx, vt, secretGRPCVTEngine, setSecretManagerBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Secret Manager gRPC timers: %w", err)
+				}
+			}
 			kmsGRPC := grpckms.NewService(kmsCore, cfg.ProjectID)
 			loggingGRPC := grpclogging.NewService(loggingCore, cfg.ProjectID)
 			loggingConfigGRPC := grpclogging.NewConfigService(loggingCore, cfg.ProjectID)
@@ -1201,6 +1510,26 @@ func startCmd() *cobra.Command {
 			monitoringEval := grpcmonitoring.NewEvaluator(stores.monitoring, pubsubNotificationPublisher{
 				provider: pubsubSeam,
 			})
+			monitoringWiring := config.NewVirtualEngineWiring("gcp-cloud-monitoring")
+			setMonitoringBoundaries := func(b *virtualtime.EffectBoundary) {
+				if b == nil {
+					return
+				}
+				if guardSetter, ok := any(stores.monitoring).(interface {
+					SetEffectBoundary(*virtualtime.EffectBoundary)
+				}); ok {
+					guardSetter.SetEffectBoundary(b)
+				}
+				monitoringEval.SetEffectBoundary(b)
+			}
+			if vt != nil {
+				if err := vt.RegisterWakeHandler("gcp-cloud-monitoring", monitoringEval.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Cloud Monitoring wake handler: %w", err)
+				}
+				if err := monitoringWiring.AttachAtHealthyIdle(ctx, vt, monitoringEval, setMonitoringBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud Monitoring alert policies: %w", err)
+				}
+			}
 			storageGRPC := grpcstorage.NewService(stores.objects, stores.resources, storageP, cfg.ProjectID)
 			datastoreGRPC := grpcdatastore.NewService(datastoreCore, cfg.ProjectID)
 			workflowExecutionsGRPC := grpcworkflowexecutions.NewService(workflowExecutionsCore, cfg.ProjectID)
@@ -1453,6 +1782,9 @@ func startCmd() *cobra.Command {
 			}
 
 			adminHandler := admin.NewHandler()
+			if vtIntegration != nil {
+				adminHandler.SetVirtualTime(vtIntegration)
+			}
 			// Project discovery on the admin plane: the same configured ∪
 			// registered ∪ observed snapshot the console reads, so a shell or CI
 			// job can ask which project a workload actually used.
@@ -1552,6 +1884,24 @@ func startCmd() *cobra.Command {
 					return fmt.Errorf("gcp iam seed admin: %w", err)
 				}
 			}
+			eventarcVTReset := eventarcCore
+			workflowsVTReset := workflowsEngine
+			pubsubVTReset := pubsubP
+			pubsubGRPCVTReset := pubsubGRPC
+			kmsVTReset := kmsCore
+			secretVTReset := secretP
+			secretGRPCVTReset := secretGRPC
+			monitoringVTReset := monitoringEval
+			dataprocVTReset := dataprocCore
+			adminHandler.RegisterVirtualStateResetter("eventarc", admin.VirtualStateResetFunc(eventarcVTReset))
+			adminHandler.RegisterVirtualStateResetter("workflows", admin.VirtualStateResetFunc(workflowsVTReset))
+			adminHandler.RegisterVirtualStateResetter("pubsub", admin.VirtualStateResetFunc(pubsubVTReset))
+			adminHandler.RegisterVirtualStateResetter("pubsub-grpc", admin.VirtualStateResetFunc(pubsubGRPCVTReset))
+			adminHandler.RegisterVirtualStateResetter("kms", admin.VirtualStateResetFunc(kmsVTReset))
+			adminHandler.RegisterVirtualStateResetter("secretmanager", admin.VirtualStateResetFunc(secretVTReset))
+			adminHandler.RegisterVirtualStateResetter("secretmanager-grpc", admin.VirtualStateResetFunc(secretGRPCVTReset))
+			adminHandler.RegisterVirtualStateResetter("monitoring", admin.VirtualStateResetFunc(monitoringVTReset))
+			adminHandler.RegisterVirtualStateResetter("dataproc", admin.VirtualStateResetFunc(dataprocVTReset))
 			adminHandler.RegisterResetter(stores.blobs)
 			adminHandler.RegisterResetter(storageP)
 			adminHandler.RegisterResetter(storageGRPC)
@@ -1733,20 +2083,31 @@ func startCmd() *cobra.Command {
 
 				stateFile := filepath.Join(dataDir, "state.json")
 				if stateData, readErr := os.ReadFile(stateFile); readErr == nil {
-					var env snapversion.Envelope
+					var env snapshot.StateEnvelope
 					if parseErr := json.Unmarshal(stateData, &env); parseErr != nil {
+						if vt != nil {
+							return fmt.Errorf("startup: state.json parse failed in virtual mode: %w", parseErr)
+						}
 						slog.Warn("startup: state.json parse failed; starting fresh", "err", parseErr)
 					} else if versionErr := snapversion.CheckSnapshotVersion(env.SchemaVersion); versionErr != nil {
 						return fmt.Errorf("startup: state.json version check failed: %w\nRun with --fresh-start to wipe state", versionErr)
 					} else if env.Cloud != "" && env.Cloud != string(cfg.Cloud) {
 						return fmt.Errorf("startup: state.json cloud mismatch: stored=%q running=%q", env.Cloud, cfg.Cloud)
 					} else {
+						if vt != nil && vtIntegration != nil {
+							if err := vtIntegration.ValidateStateMetadata(ctx, env.VirtualTime); err != nil {
+								return fmt.Errorf("startup: state.json virtual-time restore preflight failed: %w", err)
+							}
+						}
 						for name, s := range loopStores {
 							data, ok := env.Stores[name]
 							if !ok {
 								continue
 							}
 							if restoreErr := s.Restore(ctx, bytes.NewReader(data)); restoreErr != nil {
+								if vt != nil {
+									return fmt.Errorf("startup: restore store %s in virtual mode: %w", name, restoreErr)
+								}
 								slog.Warn("startup: restore store failed; skipping", "store", name, "err", restoreErr)
 							}
 						}
@@ -1771,11 +2132,72 @@ func startCmd() *cobra.Command {
 					Clock:       cfg.Clock,
 					SaveTimeout: 10 * time.Second,
 				}
+				if vtIntegration != nil {
+					loopCfg.Virtual = vtIntegration.SnapshotPolicy()
+				}
 				loop := snapshot.NewSnapshotLoop(loopCfg)
 				loopCtx, loopCancel := context.WithCancel(ctx)
 				loop.Start(loopCtx)
 				prevCleanup := cleanup
 				cleanup = func() { loopCancel(); loop.Stop(); prevCleanup() }
+			}
+			// Reconcile pre-existing/restored Cloud Scheduler jobs, Cloud Tasks,
+			// and Cloud Monitoring alert policies after the default memory state
+			// restore (and for Postgres-backed stores too). M0 virtual
+			// import/snapshot revert fail closed, so state.json is the only
+			// restore path that can introduce restored work here.
+			if vt != nil {
+				if vt.MutationsAllowedAtIdle() {
+					if err := wireSchedulerVirtual(ctx, vt.Client); err != nil {
+						if !schedulerDeferredError(err) {
+							return fmt.Errorf("virtual time: reconcile Cloud Scheduler timers after restore: %w", err)
+						}
+						slog.Info("virtual time: Cloud Scheduler post-restore wiring deferred by active slot fence", "err", err)
+						schedulerVTMu.Lock()
+						schedulerVirtualPending = true
+						schedulerVTMu.Unlock()
+					}
+				} else {
+					schedulerVTMu.Lock()
+					schedulerVirtualPending = true
+					schedulerVTMu.Unlock()
+				}
+				if err := tasksWiring.AttachAtHealthyIdle(ctx, vt, tasksEngine, setTasksBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud Tasks after restore: %w", err)
+				}
+				if err := monitoringWiring.AttachAtHealthyIdle(ctx, vt, monitoringEval, setMonitoringBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud Monitoring alert policies after restore: %w", err)
+				}
+				if err := kmsWiring.AttachAtHealthyIdle(ctx, vt, kmsVTEngine, setKMSBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud KMS timers after restore: %w", err)
+				}
+				if err := secretPWiring.AttachAtHealthyIdle(ctx, vt, secretRESTVTEngine, setSecretManagerBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Secret Manager REST timers after restore: %w", err)
+				}
+				if err := secretGRPCWiring.AttachAtHealthyIdle(ctx, vt, secretGRPCVTEngine, setSecretManagerBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Secret Manager gRPC timers after restore: %w", err)
+				}
+				if err := pubsubWiring.AttachAtHealthyIdle(ctx, vt, pubsubRESTVTEngine, setPubsubBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Pub/Sub timers after restore: %w", err)
+				}
+				if pubsubGRPC != nil {
+					if err := pubsubGRPCWiring.AttachAtHealthyIdle(ctx, vt, pubsubGRPCVTEngine, setPubsubBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Pub/Sub gRPC timers after restore: %w", err)
+					}
+				}
+				if functionsWiring != nil {
+					if err := functionsWiring.AttachAtHealthyIdle(ctx, vt, functionsVTEngine, setFunctionsBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Cloud Functions delivery timers after restore: %w", err)
+					}
+				}
+				if eventarcWiring != nil {
+					if err := eventarcWiring.AttachAtHealthyIdle(ctx, vt, eventarcVTEngine, setEventarcBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Eventarc delivery timers after restore: %w", err)
+					}
+				}
+				if err := workflowsWiring.AttachAtHealthyIdle(ctx, vt, workflowsVTEngine, setWorkflowsBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Cloud Workflows executions after restore: %w", err)
+				}
 			}
 			// Deferred before cleanup, so it runs after it: plugins stop after the
 			// workers that may still call them.
@@ -1809,30 +2231,36 @@ func startCmd() *cobra.Command {
 			// exposed on either transport (REST or gRPC), since alert policies
 			// can be managed over either.
 			evalCtx, evalCancel := context.WithCancel(ctx)
-			if serviceEnabled("monitoring") {
+			if serviceEnabled("monitoring") && vt == nil {
 				go monitoringEval.Run(evalCtx)
 			}
 			defer evalCancel()
 
 			// Cloud Scheduler cron engine: fires due httpTarget/pubsubTarget
-			// jobs on the virtual clock. Stopped cleanly on shutdown.
-			if serviceEnabled("scheduler") {
+			// jobs on the virtual clock. Stopped cleanly on shutdown. In
+			// virtual-time mode the authority's slot wake stream drives the
+			// engine, so the wall-clock ticker loop is not started.
+			if serviceEnabled("scheduler") && vt == nil {
 				schedulerCtx, schedulerCancel := context.WithCancel(ctx)
 				go schedulerEngine.Run(schedulerCtx)
 				defer schedulerCancel()
 			}
 
 			// Cloud Tasks dispatch engine: delivers due httpRequest tasks on the
-			// virtual clock. Stopped cleanly on shutdown.
-			if serviceEnabled("tasks") {
+			// virtual clock. Stopped cleanly on shutdown. In virtual-time mode
+			// the authority's slot wake stream drives dispatch, so the wall-clock
+			// ticker loop is not started.
+			if serviceEnabled("tasks") && vt == nil {
 				tasksCtx, tasksCancel := context.WithCancel(ctx)
 				go tasksEngine.Run(tasksCtx)
 				defer tasksCancel()
 			}
 
 			// Cloud Functions event-trigger delivery workers. Stopped cleanly on
-			// shutdown; before this point dispatch runs inline.
-			if functionsCore != nil {
+			// shutdown; before this point dispatch runs inline. In virtual-time
+			// mode authority-dispatched wakes drive delivery, so the wall workers
+			// are not started.
+			if functionsCore != nil && vt == nil {
 				deliverCtx, deliverCancel := context.WithCancel(ctx)
 				functionsCore.Start(deliverCtx)
 				defer deliverCancel()
@@ -1842,7 +2270,7 @@ func startCmd() *cobra.Command {
 			// expiration and delayed destruction) run without client reads. Both
 			// transports share the store, so either transport's worker makes
 			// progress; the atomic transitions prevent double notifications.
-			if secretP != nil && secretGRPC != nil {
+			if secretP != nil && secretGRPC != nil && vt == nil {
 				secretCtx, secretCancel := context.WithCancel(ctx)
 				secretP.TrackProject(cfg.ProjectID)
 				secretGRPC.TrackProject(cfg.ProjectID)
@@ -1974,6 +2402,158 @@ func startCmd() *cobra.Command {
 				}
 			}
 
+			if vt != nil {
+				streamCtx, streamCancel := context.WithCancel(context.Background())
+				defer streamCancel()
+				if kmsWiring.NeedsWiring() {
+					go func() {
+						attempts, err := kmsWiring.ReconcileDeferred(streamCtx, vt, kmsVTEngine, setKMSBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Cloud KMS reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Cloud KMS virtual timers reconciled", "attempts", attempts)
+						}
+					}()
+				}
+				if secretPWiring.NeedsWiring() {
+					go func() {
+						attempts, err := secretPWiring.ReconcileDeferred(streamCtx, vt, secretRESTVTEngine, setSecretManagerBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Secret Manager REST reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Secret Manager REST virtual timers reconciled", "attempts", attempts)
+						}
+					}()
+				}
+				if secretGRPCWiring.NeedsWiring() {
+					go func() {
+						attempts, err := secretGRPCWiring.ReconcileDeferred(streamCtx, vt, secretGRPCVTEngine, setSecretManagerBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Secret Manager gRPC reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Secret Manager gRPC virtual timers reconciled", "attempts", attempts)
+						}
+					}()
+				}
+				if pubsubWiring.NeedsWiring() || (pubsubGRPC != nil && pubsubGRPCWiring.NeedsWiring()) {
+					go func() {
+						// The REST provider and gRPC service share one expiration
+						// engine, so reconcile the transports sequentially.
+						if pubsubWiring.NeedsWiring() {
+							attempts, err := pubsubWiring.ReconcileDeferred(streamCtx, vt, pubsubRESTVTEngine, setPubsubBoundaries)
+							if err != nil && streamCtx.Err() == nil {
+								slog.Error("virtual time: deferred Pub/Sub reconciliation stopped",
+									"err", err, "state", vt.Owner.State(), "attempts", attempts)
+							} else if err == nil {
+								slog.Info("virtual time: Pub/Sub virtual timers reconciled", "attempts", attempts)
+							}
+						}
+						if pubsubGRPC != nil && pubsubGRPCWiring.NeedsWiring() {
+							attempts, err := pubsubGRPCWiring.ReconcileDeferred(streamCtx, vt, pubsubGRPCVTEngine, setPubsubBoundaries)
+							if err != nil && streamCtx.Err() == nil {
+								slog.Error("virtual time: deferred Pub/Sub gRPC reconciliation stopped",
+									"err", err, "state", vt.Owner.State(), "attempts", attempts)
+							} else if err == nil {
+								slog.Info("virtual time: Pub/Sub gRPC virtual timers reconciled", "attempts", attempts)
+							}
+						}
+					}()
+				}
+				if schedulerNeedsDeferredWiring() {
+					go func() {
+						attempt := 0
+						err := vt.RunIdleMutationWithRetry(streamCtx, func(rctx context.Context, client *virtualtime.Client) error {
+							attempt++
+							werr := wireSchedulerVirtual(rctx, client)
+							if werr != nil {
+								if schedulerDeferredError(werr) {
+									slog.Info("virtual time: deferred Cloud Scheduler wiring retrying after slot fence",
+										"attempt", attempt, "err", werr)
+								} else {
+									slog.Error("virtual time: deferred Cloud Scheduler wiring attempt failed",
+										"attempt", attempt, "err", werr)
+								}
+							}
+							return werr
+						})
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Cloud Scheduler reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempt)
+						} else if err == nil {
+							slog.Info("virtual time: Cloud Scheduler virtual timers reconciled",
+								"attempts", attempt)
+						}
+					}()
+				}
+				if tasksWiring.NeedsWiring() {
+					go func() {
+						attempts, err := tasksWiring.ReconcileDeferred(streamCtx, vt, tasksEngine, setTasksBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Cloud Tasks reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Cloud Tasks virtual timers reconciled",
+								"attempts", attempts)
+						}
+					}()
+				}
+				if monitoringWiring.NeedsWiring() {
+					go func() {
+						attempts, err := monitoringWiring.ReconcileDeferred(streamCtx, vt, monitoringEval, setMonitoringBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Cloud Monitoring reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Cloud Monitoring virtual timers reconciled",
+								"attempts", attempts)
+						}
+					}()
+				}
+				if functionsWiring != nil && functionsWiring.NeedsWiring() {
+					go func() {
+						attempts, err := functionsWiring.ReconcileDeferred(streamCtx, vt, functionsVTEngine, setFunctionsBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Cloud Functions reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Cloud Functions virtual timers reconciled",
+								"attempts", attempts)
+						}
+					}()
+				}
+				if eventarcWiring != nil && eventarcWiring.NeedsWiring() {
+					go func() {
+						attempts, err := eventarcWiring.ReconcileDeferred(streamCtx, vt, eventarcVTEngine, setEventarcBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Eventarc reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Eventarc virtual timers reconciled",
+								"attempts", attempts)
+						}
+					}()
+				}
+				if workflowsWiring.NeedsWiring() {
+					go func() {
+						attempts, err := workflowsWiring.ReconcileDeferred(streamCtx, vt, workflowsVTEngine, setWorkflowsBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred Cloud Workflows reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: Cloud Workflows virtual timers reconciled",
+								"attempts", attempts)
+						}
+					}()
+				}
+				go func() {
+					if err := vt.RunStream(streamCtx); err != nil && streamCtx.Err() == nil {
+						slog.Error("virtual time stream stopped", "err", err, "state", vt.Owner.State())
+					}
+				}()
+			}
 			return srv.ListenAndServe()
 		},
 	}
@@ -1989,7 +2569,22 @@ func startCmd() *cobra.Command {
 	cmd.Flags().Bool("deterministic", false, "Enable deterministic mode")
 	cmd.Flags().Int64("seed", 0, "Random seed (requires --deterministic)")
 	cmd.Flags().String("time", "", "Base time RFC3339 (requires --deterministic)")
-	cmd.Flags().String("time-mode", "offset", "Time mode: frozen or offset")
+	cmd.Flags().String("time-mode", "offset", "Time mode: real, fixed, offset, or virtual")
+	cmd.Flags().String("config", "", "Configuration file (YAML, JSON, or TOML)")
+	cmd.Flags().String("time-source-url", "", "Virtual-time source base URL (requires --time-mode virtual). Env var: JAISCLOUD_TIME_SOURCE_URL")
+	cmd.Flags().String("time-world", "", "Virtual-time world id (requires --time-mode virtual). Env var: JAISCLOUD_TIME_WORLD")
+	cmd.Flags().String("time-participant-id", "", "Virtual-time participant id (persisted in non-ephemeral data dir). Env var: JAISCLOUD_TIME_PARTICIPANT_ID")
+	cmd.Flags().String("time-protocol-version", "", "Virtual-time protocol version (default 1.0.0). Env var: JAISCLOUD_TIME_PROTOCOL_VERSION")
+	cmd.Flags().String("time-connect-timeout", "", "Bounded initial virtual-time connect timeout (default 10s). Env var: JAISCLOUD_TIME_CONNECT_TIMEOUT")
+	cmd.Flags().Bool("time-allow-insecure-loopback", false, "Allow plain HTTP to a loopback virtual-time source (explicit opt-in). Env var: JAISCLOUD_TIME_ALLOW_INSECURE_LOOPBACK")
+	cmd.Flags().String("time-source-ca-file", "", "CA bundle file for the virtual-time source. Env var: JAISCLOUD_TIME_SOURCE_CA_FILE")
+	cmd.Flags().String("time-source-client-cert-file", "", "mTLS client certificate file for the virtual-time source. Env var: JAISCLOUD_TIME_SOURCE_CLIENT_CERT_FILE")
+	cmd.Flags().String("time-source-client-key-file", "", "mTLS client key file for the virtual-time source. Env var: JAISCLOUD_TIME_SOURCE_CLIENT_KEY_FILE")
+	cmd.Flags().String("time-reconnect-base", "", "Virtual-time reconnect base delay (default 500ms). Env var: JAISCLOUD_TIME_RECONNECT_BASE")
+	cmd.Flags().String("time-reconnect-multiplier", "", "Virtual-time reconnect backoff multiplier (default 2). Env var: JAISCLOUD_TIME_RECONNECT_MULTIPLIER")
+	cmd.Flags().String("time-reconnect-cap", "", "Virtual-time reconnect delay cap (default 30s). Env var: JAISCLOUD_TIME_RECONNECT_CAP")
+	cmd.Flags().String("time-reconnect-max-attempts", "", "Virtual-time reconnect attempt cap (default 8). Env var: JAISCLOUD_TIME_RECONNECT_MAX_ATTEMPTS")
+	cmd.Flags().String("time-reconnect-jitter", "", "Virtual-time reconnect jitter fraction (default 0.20). Env var: JAISCLOUD_TIME_RECONNECT_JITTER")
 	cmd.Flags().String("blob-dir", "", "Directory for GCS blob bytes (persistent mode only)")
 	cmd.Flags().Bool("gcp-metadata", false, "Enable the GCP metadata-server emulator")
 	cmd.Flags().Bool("gcp-validate-credentials", false, `Verify GCP bearer credentials and reject invalid or disabled ones (authentication only).
@@ -2080,6 +2675,20 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("seed", cmd.Flags().Lookup("seed"))
 	viper.BindPFlag("time", cmd.Flags().Lookup("time"))
 	viper.BindPFlag("time_mode", cmd.Flags().Lookup("time-mode"))
+	viper.BindPFlag("time_source_url", cmd.Flags().Lookup("time-source-url"))
+	viper.BindPFlag("time_world", cmd.Flags().Lookup("time-world"))
+	viper.BindPFlag("time_participant_id", cmd.Flags().Lookup("time-participant-id"))
+	viper.BindPFlag("time_protocol_version", cmd.Flags().Lookup("time-protocol-version"))
+	viper.BindPFlag("time_connect_timeout", cmd.Flags().Lookup("time-connect-timeout"))
+	viper.BindPFlag("time_allow_insecure_loopback", cmd.Flags().Lookup("time-allow-insecure-loopback"))
+	viper.BindPFlag("time_source_ca_file", cmd.Flags().Lookup("time-source-ca-file"))
+	viper.BindPFlag("time_source_client_cert_file", cmd.Flags().Lookup("time-source-client-cert-file"))
+	viper.BindPFlag("time_source_client_key_file", cmd.Flags().Lookup("time-source-client-key-file"))
+	viper.BindPFlag("time_reconnect_base", cmd.Flags().Lookup("time-reconnect-base"))
+	viper.BindPFlag("time_reconnect_multiplier", cmd.Flags().Lookup("time-reconnect-multiplier"))
+	viper.BindPFlag("time_reconnect_cap", cmd.Flags().Lookup("time-reconnect-cap"))
+	viper.BindPFlag("time_reconnect_max_attempts", cmd.Flags().Lookup("time-reconnect-max-attempts"))
+	viper.BindPFlag("time_reconnect_jitter", cmd.Flags().Lookup("time-reconnect-jitter"))
 	viper.BindPFlag("blob_dir", cmd.Flags().Lookup("blob-dir"))
 	viper.BindPFlag("gcp_metadata_enabled", cmd.Flags().Lookup("gcp-metadata"))
 	viper.BindPFlag("gcp_validate_credentials", cmd.Flags().Lookup("gcp-validate-credentials"))
@@ -2103,6 +2712,50 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("alloydb_pgdata", cmd.Flags().Lookup("alloydb-pgdata"))
 	viper.BindPFlag("docker_socket", cmd.Flags().Lookup("docker-socket"))
 	viper.BindPFlag("executor_mode", cmd.Flags().Lookup("executor-mode"))
+}
+
+// loadConfigFile loads an explicit --config file into viper before config.Load.
+func loadConfigFile(cmd *cobra.Command) error {
+	path, err := cmd.Flags().GetString("config")
+	if err != nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	viper.SetConfigFile(path)
+	if err := viper.ReadInConfig(); err != nil {
+		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	return nil
+}
+
+// recordVirtualCLIFlags records explicitly changed virtual-time flags so the
+// config layer can reject conflicting explicit layers.
+func recordVirtualCLIFlags(cmd *cobra.Command) {
+	pairs := map[string]string{
+		"time_mode":                    "time-mode",
+		"time":                         "time",
+		"time_source_url":              "time-source-url",
+		"time_world":                   "time-world",
+		"time_participant_id":          "time-participant-id",
+		"time_protocol_version":        "time-protocol-version",
+		"time_connect_timeout":         "time-connect-timeout",
+		"time_allow_insecure_loopback": "time-allow-insecure-loopback",
+		"time_source_ca_file":          "time-source-ca-file",
+		"time_source_client_cert_file": "time-source-client-cert-file",
+		"time_source_client_key_file":  "time-source-client-key-file",
+		"time_reconnect_base":          "time-reconnect-base",
+		"time_reconnect_multiplier":    "time-reconnect-multiplier",
+		"time_reconnect_cap":           "time-reconnect-cap",
+		"time_reconnect_max_attempts":  "time-reconnect-max-attempts",
+		"time_reconnect_jitter":        "time-reconnect-jitter",
+	}
+	vals := map[string]string{}
+	for key, flagName := range pairs {
+		f := cmd.Flags().Lookup(flagName)
+		if f != nil && f.Changed {
+			vals[key] = f.Value.String()
+		}
+	}
+	config.SetCLIExplicitValues(vals)
 }
 
 // pubsubNotificationPublisher adapts the emulator's Pub/Sub publish path to the

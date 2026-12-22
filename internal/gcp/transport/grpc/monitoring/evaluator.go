@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	monitoringpb "cloud.google.com/go/monitoring/apiv3/v2/monitoringpb"
@@ -15,6 +16,7 @@ import (
 	"jaiscloud/internal/clock"
 	core "jaiscloud/internal/gcp/service/monitoring"
 	monitoringstore "jaiscloud/internal/gcp/store/monitoring"
+	"jaiscloud/internal/virtualtime"
 
 	"github.com/google/uuid"
 )
@@ -40,6 +42,19 @@ type Evaluator struct {
 	projects  func() []string
 	tick      time.Duration
 	log       *slog.Logger
+
+	// Virtual-time integration. The zero values preserve default wall-clock
+	// behavior: nil vt means Run's wall ticker and TickNow work unchanged,
+	// and nil guard means evaluator state mutations are unguarded.
+	wakeMu               sync.Mutex
+	timerMu              sync.Mutex
+	vt                   virtualTimerClient
+	timers               map[string]virtualTimerState
+	activeTimerID        string
+	timerGen             uint64
+	lastEvaluatedDue     time.Time
+	lastEvaluatedTimerID string
+	guard                *virtualtime.EffectBoundary
 }
 
 // Option configures an Evaluator.
@@ -78,6 +93,7 @@ func NewEvaluator(store monitoringstore.Store, pub Publisher, opts ...Option) *E
 		publisher: pub,
 		tick:      30 * time.Second,
 		log:       slog.Default(),
+		timers:    make(map[string]virtualTimerState),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -90,8 +106,13 @@ func NewEvaluator(store monitoringstore.Store, pub Publisher, opts ...Option) *E
 // transition", not an error.
 var errIncidentNotOpen = errors.New("incident not open")
 
-// Run blocks until ctx is cancelled, evaluating every tick.
+// Run blocks until ctx is cancelled, evaluating every tick. In virtual-time
+// mode the authority drives every evaluation through HandleVirtualWake; there
+// is no wall-clock ticker.
 func (e *Evaluator) Run(ctx context.Context) {
+	if e.isVirtualMode() {
+		return
+	}
 	t := time.NewTicker(e.tick)
 	defer t.Stop()
 	for {
@@ -107,30 +128,85 @@ func (e *Evaluator) Run(ctx context.Context) {
 // EvaluateAll evaluates every enabled alert policy in every known project once.
 // It is the synchronous entry point used by tests and by Run's ticker.
 func (e *Evaluator) EvaluateAll(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := e.evaluateAllTracked(ctx); err != nil {
+		e.log.Warn("monitoring evaluator: evaluation failed", "err", err)
+	}
+}
+
+// evaluateAllTracked runs one complete evaluation pass through the guarded
+// effect boundary. With a nil guard (default mode) it is a direct call; while
+// a virtual-time slot fence is active an untracked call is rejected and poisons
+// the slot before any incident/notification mutation occurs.
+func (e *Evaluator) evaluateAllTracked(ctx context.Context) error {
+	return e.effect(ctx, "monitoring.evaluateAll", func() error {
+		return e.evaluateAll(ctx)
+	})
+}
+
+func (e *Evaluator) evaluateAll(ctx context.Context) error {
 	projects, err := e.listProjects(ctx)
 	if err != nil {
 		e.log.Warn("monitoring evaluator: list projects failed", "err", err)
-		return
+		return err
 	}
+	var errs []error
 	for _, project := range projects {
 		policies, err := e.store.ListAlertPolicies(ctx, project)
 		if err != nil {
 			e.log.Warn("monitoring evaluator: list policies failed", "project", project, "err", err)
+			errs = append(errs, err)
 			continue
 		}
 		for _, p := range policies {
 			if p.Enabled != nil && !*p.Enabled {
 				continue
 			}
-			e.evaluatePolicy(ctx, project, p)
+			if err := e.evaluatePolicy(ctx, project, p); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // TickNow evaluates every enabled alert policy once. It is the deterministic
 // trigger behind POST /_jaiscloud/monitoring-tick, so a caller does not wait for
-// the 30s wall-clock ticker (mirrors the scheduler/tasks tick hooks).
-func (e *Evaluator) TickNow(ctx context.Context) { e.EvaluateAll(ctx) }
+// the 30s wall-clock ticker (mirrors the scheduler/tasks tick hooks). In
+// virtual-time mode it is a no-op; work executes only through authority wakes.
+func (e *Evaluator) TickNow(ctx context.Context) {
+	if e.isVirtualMode() {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.EvaluateAll(ctx)
+}
+
+// evaluationTimeKey injects the authoritative slot time into a wake evaluation
+// context. Default (non-virtual) evaluation has no value and uses clock.Now().
+type evaluationTimeKey struct{}
+
+func withEvaluationTime(ctx context.Context, t time.Time) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, evaluationTimeKey{}, t.UTC())
+}
+
+// evalNow returns the wake's slot time when evaluating inside a virtual wake,
+// otherwise the process business clock. Both paths are UTC.
+func (e *Evaluator) evalNow(ctx context.Context) time.Time {
+	if ctx != nil {
+		if t, ok := ctx.Value(evaluationTimeKey{}).(time.Time); ok && !t.IsZero() {
+			return t.UTC()
+		}
+	}
+	return clock.Now().UTC()
+}
 
 func (e *Evaluator) listProjects(ctx context.Context) ([]string, error) {
 	if e.projects != nil {
@@ -139,9 +215,9 @@ func (e *Evaluator) listProjects(ctx context.Context) ([]string, error) {
 	return e.store.ListProjects(ctx)
 }
 
-func (e *Evaluator) evaluatePolicy(ctx context.Context, project string, p monitoringstore.AlertPolicy) {
+func (e *Evaluator) evaluatePolicy(ctx context.Context, project string, p monitoringstore.AlertPolicy) error {
 	firing, conditionName, reason := e.evaluateConditions(ctx, project, p)
-	e.reconcile(ctx, project, p, firing, conditionName, reason)
+	return e.reconcile(ctx, project, p, firing, conditionName, reason)
 }
 
 // evaluateConditions combines the policy's conditions. AND and
@@ -271,7 +347,7 @@ func (e *Evaluator) evaluateThreshold(ctx context.Context, project string, p mon
 	cmp := mt.GetComparison()
 	threshold := mt.GetThresholdValue()
 
-	now := clock.Now()
+	now := e.evalNow(ctx)
 	if duration <= alignment {
 		return e.evalWindow(matching, now.Add(-alignment), now, reducer, cmp, threshold, triggerCount, triggerPercent)
 	}
@@ -328,7 +404,7 @@ func (e *Evaluator) evaluateAbsent(ctx context.Context, project string, p monito
 		return false, "condition_absent without a duration"
 	}
 
-	now := clock.Now()
+	now := e.evalNow(ctx)
 	start := now.Add(-duration)
 	absent := 0
 	for _, ts := range matching {
@@ -579,142 +655,168 @@ func (f metricFilter) match(ts monitoringstore.TimeSeries) bool {
 
 // ─── incidents + delivery ─────────────────────────────────────────────────────
 
-func (e *Evaluator) reconcile(ctx context.Context, project string, p monitoringstore.AlertPolicy, firing bool, conditionName, reason string) {
+func (e *Evaluator) reconcile(ctx context.Context, project string, p monitoringstore.AlertPolicy, firing bool, conditionName, reason string) error {
 	if firing {
-		e.openIncident(ctx, project, p, conditionName, reason)
-		return
+		return e.openIncident(ctx, project, p, conditionName, reason)
 	}
-	e.closeIncident(ctx, project, p, reason)
+	return e.closeIncident(ctx, project, p, reason)
 }
 
-func (e *Evaluator) openIncident(ctx context.Context, project string, p monitoringstore.AlertPolicy, conditionName, reason string) {
-	if _, err := e.store.FindOpenIncident(ctx, project, p.ID); err == nil {
-		return // already open
-	} else if !errors.Is(err, monitoringstore.ErrIncidentNotFound) {
-		e.log.Warn("monitoring evaluator: find open incident failed", "project", project, "policy", p.ID, "err", err)
-		return
-	}
-
-	now := clock.Now()
-	inc := monitoringstore.Incident{
-		ID:            uuid.NewString(),
-		ProjectID:     project,
-		PolicyID:      p.ID,
-		ConditionName: conditionName,
-		State:         monitoringstore.IncidentOpen,
-		StartedAt:     now,
-		Reason:        reason,
-	}
-	if err := e.store.CreateIncident(ctx, inc); err != nil {
-		if !errors.Is(err, monitoringstore.ErrIncidentExists) {
-			e.log.Warn("monitoring evaluator: create incident failed", "project", project, "policy", p.ID, "err", err)
+func (e *Evaluator) openIncident(ctx context.Context, project string, p monitoringstore.AlertPolicy, conditionName, reason string) error {
+	return e.effect(ctx, "monitoring.incident.open", func() error {
+		if _, err := e.store.FindOpenIncident(ctx, project, p.ID); err == nil {
+			return nil // already open
+		} else if !errors.Is(err, monitoringstore.ErrIncidentNotFound) {
+			e.log.Warn("monitoring evaluator: find open incident failed", "project", project, "policy", p.ID, "err", err)
+			return err
 		}
-		return
-	}
-	e.log.Info("monitoring: incident opened",
-		"project", project, "policy", p.ID, "policyName", p.DisplayName, "incident", inc.ID, "reason", reason)
 
-	notifs := e.deliver(ctx, project, p, inc, "OPEN", reason)
-	if len(notifs) > 0 {
-		_, _ = e.store.UpdateIncidentAtomic(ctx, project, inc.ID, func(cur monitoringstore.Incident) (monitoringstore.Incident, error) {
-			cur.Notifications = append(cur.Notifications, notifs...)
-			return cur, nil
-		})
-	}
-}
-
-func (e *Evaluator) closeIncident(ctx context.Context, project string, p monitoringstore.AlertPolicy, reason string) {
-	open, err := e.store.FindOpenIncident(ctx, project, p.ID)
-	if err != nil {
-		return
-	}
-	now := clock.Now()
-	closed, err := e.store.UpdateIncidentAtomic(ctx, project, open.ID, func(cur monitoringstore.Incident) (monitoringstore.Incident, error) {
-		if cur.State != monitoringstore.IncidentOpen {
-			return cur, errIncidentNotOpen
+		now := e.evalNow(ctx)
+		inc := monitoringstore.Incident{
+			ID:            uuid.NewString(),
+			ProjectID:     project,
+			PolicyID:      p.ID,
+			ConditionName: conditionName,
+			State:         monitoringstore.IncidentOpen,
+			StartedAt:     now,
+			Reason:        reason,
 		}
-		cur.State = monitoringstore.IncidentClosed
-		cur.EndedAt = now
-		cur.Reason = "resolved: " + reason
-		return cur, nil
+		if err := e.store.CreateIncident(ctx, inc); err != nil {
+			if !errors.Is(err, monitoringstore.ErrIncidentExists) {
+				e.log.Warn("monitoring evaluator: create incident failed", "project", project, "policy", p.ID, "err", err)
+				return err
+			}
+			return nil
+		}
+		e.log.Info("monitoring: incident opened",
+			"project", project, "policy", p.ID, "policyName", p.DisplayName, "incident", inc.ID, "reason", reason)
+
+		notifs, err := e.deliver(ctx, project, p, inc, "OPEN", reason)
+		if err != nil {
+			return err
+		}
+		if len(notifs) > 0 {
+			if _, err := e.store.UpdateIncidentAtomic(ctx, project, inc.ID, func(cur monitoringstore.Incident) (monitoringstore.Incident, error) {
+				cur.Notifications = append(cur.Notifications, notifs...)
+				return cur, nil
+			}); err != nil {
+				e.log.Warn("monitoring evaluator: append incident notifications failed", "project", project, "policy", p.ID, "err", err)
+				return err
+			}
+		}
+		return nil
 	})
-	if err != nil {
-		if !errors.Is(err, errIncidentNotOpen) {
-			e.log.Warn("monitoring evaluator: close incident failed", "project", project, "policy", p.ID, "err", err)
-		}
-		return
-	}
-	e.log.Info("monitoring: incident closed",
-		"project", project, "policy", p.ID, "policyName", p.DisplayName, "incident", closed.ID, "reason", closed.Reason)
+}
 
-	notifs := e.deliver(ctx, project, p, closed, "CLOSED", closed.Reason)
-	if len(notifs) > 0 {
-		_, _ = e.store.UpdateIncidentAtomic(ctx, project, closed.ID, func(cur monitoringstore.Incident) (monitoringstore.Incident, error) {
-			cur.Notifications = append(cur.Notifications, notifs...)
+func (e *Evaluator) closeIncident(ctx context.Context, project string, p monitoringstore.AlertPolicy, reason string) error {
+	return e.effect(ctx, "monitoring.incident.close", func() error {
+		open, err := e.store.FindOpenIncident(ctx, project, p.ID)
+		if err != nil {
+			return nil
+		}
+		now := e.evalNow(ctx)
+		closed, err := e.store.UpdateIncidentAtomic(ctx, project, open.ID, func(cur monitoringstore.Incident) (monitoringstore.Incident, error) {
+			if cur.State != monitoringstore.IncidentOpen {
+				return cur, errIncidentNotOpen
+			}
+			cur.State = monitoringstore.IncidentClosed
+			cur.EndedAt = now
+			cur.Reason = "resolved: " + reason
 			return cur, nil
 		})
-	}
+		if err != nil {
+			if !errors.Is(err, errIncidentNotOpen) {
+				e.log.Warn("monitoring evaluator: close incident failed", "project", project, "policy", p.ID, "err", err)
+				return err
+			}
+			return nil
+		}
+		e.log.Info("monitoring: incident closed",
+			"project", project, "policy", p.ID, "policyName", p.DisplayName, "incident", closed.ID, "reason", closed.Reason)
+
+		notifs, err := e.deliver(ctx, project, p, closed, "CLOSED", closed.Reason)
+		if err != nil {
+			return err
+		}
+		if len(notifs) > 0 {
+			if _, err := e.store.UpdateIncidentAtomic(ctx, project, closed.ID, func(cur monitoringstore.Incident) (monitoringstore.Incident, error) {
+				cur.Notifications = append(cur.Notifications, notifs...)
+				return cur, nil
+			}); err != nil {
+				e.log.Warn("monitoring evaluator: append incident notifications failed", "project", project, "policy", p.ID, "err", err)
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // deliver resolves each notification channel on the policy and attempts a
 // delivery. Only "pubsub" channels are actually published (to the channel's
 // labels.topic via the injected Publisher); email/webhook/sms are recorded on
 // the incident and slog'd but not sent, and every outcome is recorded.
-func (e *Evaluator) deliver(ctx context.Context, project string, p monitoringstore.AlertPolicy, inc monitoringstore.Incident, state, reason string) []monitoringstore.IncidentNotification {
+func (e *Evaluator) deliver(ctx context.Context, project string, p monitoringstore.AlertPolicy, inc monitoringstore.Incident, state, reason string) ([]monitoringstore.IncidentNotification, error) {
 	if len(p.NotificationChannels) == 0 {
-		return nil
+		return nil, nil
 	}
-	now := clock.Now()
-	out := make([]monitoringstore.IncidentNotification, 0, len(p.NotificationChannels))
-	for _, name := range p.NotificationChannels {
-		cp, id, ok := core.SplitNotificationChannelName(name)
-		if !ok {
-			out = append(out, monitoringstore.IncidentNotification{ChannelName: name, Status: "skipped", Detail: "invalid channel name", DeliveredAt: now})
-			continue
-		}
-		ch, err := e.store.GetNotificationChannel(ctx, cp, id)
-		if err != nil {
-			e.log.Warn("monitoring evaluator: notification channel not found", "project", cp, "channel", id, "err", err)
-			out = append(out, monitoringstore.IncidentNotification{ChannelName: name, Status: "skipped", Detail: "channel not found", DeliveredAt: now})
-			continue
-		}
-		if ch.Enabled != nil && !*ch.Enabled {
-			out = append(out, monitoringstore.IncidentNotification{ChannelName: name, ChannelType: ch.Type, Status: "skipped", Detail: "channel disabled", DeliveredAt: now})
-			continue
-		}
+	var out []monitoringstore.IncidentNotification
+	err := e.effect(ctx, "monitoring.notification.deliver", func() error {
+		now := e.evalNow(ctx)
+		out = make([]monitoringstore.IncidentNotification, 0, len(p.NotificationChannels))
+		for _, name := range p.NotificationChannels {
+			cp, id, ok := core.SplitNotificationChannelName(name)
+			if !ok {
+				out = append(out, monitoringstore.IncidentNotification{ChannelName: name, Status: "skipped", Detail: "invalid channel name", DeliveredAt: now})
+				continue
+			}
+			ch, err := e.store.GetNotificationChannel(ctx, cp, id)
+			if err != nil {
+				e.log.Warn("monitoring evaluator: notification channel not found", "project", cp, "channel", id, "err", err)
+				out = append(out, monitoringstore.IncidentNotification{ChannelName: name, Status: "skipped", Detail: "channel not found", DeliveredAt: now})
+				continue
+			}
+			if ch.Enabled != nil && !*ch.Enabled {
+				out = append(out, monitoringstore.IncidentNotification{ChannelName: name, ChannelType: ch.Type, Status: "skipped", Detail: "channel disabled", DeliveredAt: now})
+				continue
+			}
 
-		n := monitoringstore.IncidentNotification{ChannelName: name, ChannelType: ch.Type, DeliveredAt: now}
-		switch ch.Type {
-		case "pubsub":
-			topic := ch.Labels["topic"]
-			if topic == "" {
-				n.Status, n.Detail = "skipped", "pubsub channel has no labels.topic"
-				break
+			n := monitoringstore.IncidentNotification{ChannelName: name, ChannelType: ch.Type, DeliveredAt: now}
+			switch ch.Type {
+			case "pubsub":
+				topic := ch.Labels["topic"]
+				if topic == "" {
+					n.Status, n.Detail = "skipped", "pubsub channel has no labels.topic"
+					break
+				}
+				if e.publisher == nil {
+					n.Status, n.Detail = "skipped", "no pubsub publisher wired"
+					break
+				}
+				payload := notificationPayload(project, p, inc, state, reason)
+				if err := e.publisher.Publish(ctx, topic, payload); err != nil {
+					e.log.Warn("monitoring evaluator: pubsub notification failed", "project", project, "topic", topic, "err", err)
+					n.Status, n.Detail = "failed", err.Error()
+					break
+				}
+				n.Status = "delivered"
+				e.log.Info("monitoring: notification delivered",
+					"project", project, "policy", p.ID, "incident", inc.ID, "topic", topic, "state", state)
+			case "email", "webhook", "sms":
+				n.Status, n.Detail = "recorded", "recorded but not sent by the emulator"
+				e.log.Info("monitoring: notification recorded (not sent by emulator)",
+					"project", project, "policy", p.ID, "incident", inc.ID, "type", ch.Type, "state", state)
+			default:
+				n.Status, n.Detail = "skipped", "unsupported channel type "+ch.Type
+				e.log.Warn("monitoring evaluator: unsupported notification channel type", "type", ch.Type)
 			}
-			if e.publisher == nil {
-				n.Status, n.Detail = "skipped", "no pubsub publisher wired"
-				break
-			}
-			payload := notificationPayload(project, p, inc, state, reason)
-			if err := e.publisher.Publish(ctx, topic, payload); err != nil {
-				e.log.Warn("monitoring evaluator: pubsub notification failed", "project", project, "topic", topic, "err", err)
-				n.Status, n.Detail = "failed", err.Error()
-				break
-			}
-			n.Status = "delivered"
-			e.log.Info("monitoring: notification delivered",
-				"project", project, "policy", p.ID, "incident", inc.ID, "topic", topic, "state", state)
-		case "email", "webhook", "sms":
-			n.Status, n.Detail = "recorded", "recorded but not sent by the emulator"
-			e.log.Info("monitoring: notification recorded (not sent by emulator)",
-				"project", project, "policy", p.ID, "incident", inc.ID, "type", ch.Type, "state", state)
-		default:
-			n.Status, n.Detail = "skipped", "unsupported channel type "+ch.Type
-			e.log.Warn("monitoring evaluator: unsupported notification channel type", "type", ch.Type)
+			out = append(out, n)
 		}
-		out = append(out, n)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out
+	return out, nil
 }
 
 // notificationPayload renders the Cloud Monitoring Pub/Sub notification packet,

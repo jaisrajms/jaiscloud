@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/persistence/version"
 	"jaiscloud/internal/snapshottypes"
+	"jaiscloud/internal/virtualtime"
 )
 
 // SnapshotLoopConfig holds the configuration for the periodic snapshot loop.
@@ -25,6 +27,35 @@ type SnapshotLoopConfig struct {
 	Interval    time.Duration
 	Clock       clock.Clock
 	SaveTimeout time.Duration // default 10s if zero
+
+	// Virtual, when non-nil, gates periodic snapshots on virtual-time
+	// healthy-idle/quiescence, runs saves inside the virtual effect-boundary
+	// idle fence, annotates state.json with non-secret virtual-time metadata,
+	// and validates that metadata on startup restore.
+	Virtual *VirtualTimeSnapshotPolicy
+}
+
+// VirtualTimeSnapshotPolicy hooks the snapshot loop into virtual-time mode.
+type VirtualTimeSnapshotPolicy struct {
+	// WithIdle runs fn inside the virtual-time effect-boundary idle
+	// transaction so a slot cannot bind mid-snapshot.
+	WithIdle func(ctx context.Context, fn func(context.Context) error) error
+	// CanSnapshot rejects saves in non-healthy-idle/quiescent states.
+	CanSnapshot func(ctx context.Context) error
+	// Metadata returns the sanitized virtual-time metadata to embed in
+	// state.json.
+	Metadata func(ctx context.Context) (json.RawMessage, error)
+	// ValidateMetadata validates restored state.json metadata against the
+	// current world/participant/epoch/committed instant and source preflight.
+	ValidateMetadata func(ctx context.Context, raw json.RawMessage) error
+}
+
+// StateEnvelope is state.json's top-level shape: the schema envelope plus an
+// optional virtual-time metadata section. Default mode emits no virtual_time
+// field, preserving the existing file shape.
+type StateEnvelope struct {
+	version.Envelope
+	VirtualTime json.RawMessage `json:"virtual_time,omitempty"`
 }
 
 // SnapshotLoop periodically persists all registered store state to
@@ -147,36 +178,66 @@ func (loop *SnapshotLoop) periodicSave(ctx context.Context) error {
 		defer release()
 	}
 
-	return loop.doSave(ctx)
+	err := loop.doSave(ctx)
+	if err != nil && loop.cfg.Virtual != nil {
+		var ve *virtualtime.Error
+		if errors.As(err, &ve) {
+			// A slot fence or non-healthy virtual state suppresses this tick
+			// rather than snapshotting mid-slot.
+			slog.Debug("snapshot loop: skipping periodic save during virtual-time lifecycle state", "code", ve.Code)
+			return nil
+		}
+	}
+	return err
 }
 
 // doSave snapshots all stores and writes state.json atomically.
 // Callers must check DataDir and hold any necessary barrier lock before calling.
 func (loop *SnapshotLoop) doSave(ctx context.Context) error {
-	// Snapshot all stores.
-	stores := make(map[string]json.RawMessage, len(loop.cfg.Stores))
-	for name, s := range loop.cfg.Stores {
-		var buf bytes.Buffer
-		if err := s.Snapshot(ctx, &buf); err != nil {
-			return fmt.Errorf("snapshot loop: snapshot %s: %w", name, err)
+	run := func(sctx context.Context) error {
+		if v := loop.cfg.Virtual; v != nil && v.CanSnapshot != nil {
+			if err := v.CanSnapshot(sctx); err != nil {
+				return err
+			}
 		}
-		stores[name] = json.RawMessage(buf.Bytes())
-	}
+		// Snapshot all stores.
+		stores := make(map[string]json.RawMessage, len(loop.cfg.Stores))
+		for name, s := range loop.cfg.Stores {
+			var buf bytes.Buffer
+			if err := s.Snapshot(sctx, &buf); err != nil {
+				return fmt.Errorf("snapshot loop: snapshot %s: %w", name, err)
+			}
+			stores[name] = json.RawMessage(buf.Bytes())
+		}
 
-	env := version.Envelope{
-		SchemaVersion: version.CodeSnapshotVersion,
-		CreatedAt:     clock.RealNow(),
-		Stores:        stores,
-	}
-	data, err := json.Marshal(env)
-	if err != nil {
-		return fmt.Errorf("snapshot loop: marshal: %w", err)
-	}
+		env := StateEnvelope{
+			Envelope: version.Envelope{
+				SchemaVersion: version.CodeSnapshotVersion,
+				CreatedAt:     clock.RealNow(),
+				Stores:        stores,
+			},
+		}
+		if v := loop.cfg.Virtual; v != nil && v.Metadata != nil {
+			meta, err := v.Metadata(sctx)
+			if err != nil {
+				return fmt.Errorf("snapshot loop: virtual-time metadata: %w", err)
+			}
+			env.VirtualTime = meta
+		}
+		data, err := json.Marshal(env)
+		if err != nil {
+			return fmt.Errorf("snapshot loop: marshal: %w", err)
+		}
 
-	dst := loop.cfg.DataDir + "/state.json"
-	if err := WriteAtomic(dst, data); err != nil {
-		return fmt.Errorf("snapshot loop: write %s: %w", dst, err)
+		dst := loop.cfg.DataDir + "/state.json"
+		if err := WriteAtomic(dst, data); err != nil {
+			return fmt.Errorf("snapshot loop: write %s: %w", dst, err)
+		}
+		slog.Info("snapshot loop: state saved", "path", dst, "stores", len(stores), "virtual_time", env.VirtualTime != nil)
+		return nil
 	}
-	slog.Info("snapshot loop: state saved", "path", dst, "stores", len(stores))
-	return nil
+	if v := loop.cfg.Virtual; v != nil && v.WithIdle != nil {
+		return v.WithIdle(ctx, run)
+	}
+	return run(ctx)
 }

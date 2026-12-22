@@ -22,6 +22,7 @@ import (
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 )
 
 // QueueProvider implements all SQS operations.
@@ -38,6 +39,17 @@ type QueueProvider struct {
 	// allowBareQueueName accepts a bare queue name in QueueUrl parameters.
 	// AWS requires a queue URL; this is an opt-in emulator convenience.
 	allowBareQueueName bool
+
+	// Virtual-time timer/guard state for message move tasks and the lazy queue
+	// lifecycle timers forwarded to the message store.
+	guard *virtualtime.EffectBoundary
+
+	vtMu       sync.Mutex
+	vt         queueVirtualTimerClient
+	timers     map[string]queueMoveTimerState
+	handled    map[string]virtualtime.WakeResult
+	handledSeq []string
+	moveWakeMu sync.Mutex
 }
 
 func New(resources store.ResourceStore, messages sqsstore.SQSMessageStore, bus *events.EventBus) *QueueProvider {
@@ -47,20 +59,32 @@ func New(resources store.ResourceStore, messages sqsstore.SQSMessageStore, bus *
 		bus:           bus,
 		waiters:       NewWaiters(),
 		recentDeletes: make(map[string]time.Time),
+		timers:        make(map[string]queueMoveTimerState),
+		handled:       make(map[string]virtualtime.WakeResult),
 	}
 }
 
 // SetAllowBareQueueName enables accepting a bare queue name in QueueUrl
 // parameters. AWS requires a queue URL, so this is opt-in.
-func (p *QueueProvider) SetAllowBareQueueName(v bool) { p.allowBareQueueName = v }
+func (p *QueueProvider) SetAllowBareQueueName(v bool) {
+	_ = p.guardMutation(context.Background(), "sqs.QueueProvider.SetAllowBareQueueName", func() error {
+		p.allowBareQueueName = v
+		return nil
+	})
+}
 
 // Reset clears in-memory waiter state; satisfies admin.Resetter.
 func (p *QueueProvider) Reset(ctx context.Context) {
+	if err := p.ResetVirtualState(ctx); err != nil {
+		return
+	}
 	p.waiters.Reset(ctx)
-	resetMoveTasks()
-	p.rdMu.Lock()
-	p.recentDeletes = make(map[string]time.Time)
-	p.rdMu.Unlock()
+	_ = p.guardMutation(ctx, "sqs.QueueProvider.Reset", func() error {
+		p.rdMu.Lock()
+		p.recentDeletes = make(map[string]time.Time)
+		p.rdMu.Unlock()
+		return nil
+	})
 }
 
 // Routes returns the provider's route map for registration in the Registry.
@@ -131,7 +155,7 @@ func validateQueueAttrs(attrs map[string]string) error {
 	return nil
 }
 
-func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) createQueueImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, ok := stringParam(nr.Params, "QueueName")
 	if !ok || name == "" {
 		return nil, model.NewProviderError("InvalidParameter", "QueueName is required", 400)
@@ -145,16 +169,25 @@ func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedReq
 	}
 
 	// §1.5.7: QueueDeletedRecently gate — AWS blocks re-creation for 60s.
-	p.rdMu.Lock()
-	if deletedAt, ok := p.recentDeletes[name]; ok {
-		if clock.Now().Sub(deletedAt) < 60*time.Second {
-			p.rdMu.Unlock()
-			return nil, model.NewProviderError("QueueDeletedRecently",
-				"You must wait 60 seconds after deleting a queue before you can create another with the same name.", 400)
+	recentlyDeleted := false
+	if err := p.guardMutation(ctx, "sqs.QueueProvider.CreateQueue.recentlyDeleted", func() error {
+		p.rdMu.Lock()
+		defer p.rdMu.Unlock()
+		if deletedAt, ok := p.recentDeletes[name]; ok {
+			if clock.Now().Sub(deletedAt) < 60*time.Second {
+				recentlyDeleted = true
+				return nil
+			}
+			delete(p.recentDeletes, name)
 		}
-		delete(p.recentDeletes, name)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	p.rdMu.Unlock()
+	if recentlyDeleted {
+		return nil, model.NewProviderError("QueueDeletedRecently",
+			"You must wait 60 seconds after deleting a queue before you can create another with the same name.", 400)
+	}
 
 	attrs := attrsParam(nr.Params, "Attributes")
 
@@ -239,13 +272,16 @@ func (p *QueueProvider) CreateQueue(ctx context.Context, nr *model.NormalizedReq
 	}
 
 	if retSecs, err := strconv.Atoi(attrOrDefault(attrs, "MessageRetentionPeriod", "345600")); err == nil {
-		p.messages.SetQueueRetention(ctx, nr.AccountID, nr.Region, queueURL, retSecs)
+		if err := p.messages.SetQueueRetention(ctx, nr.AccountID, nr.Region, queueURL, retSecs); err != nil {
+			_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, "sqs_queues", queueURL)
+			return nil, err
+		}
 	}
 
 	return provider.OK(map[string]any{"QueueUrl": publicQueueURL(nr, nr.AccountID, name)}), nil
 }
 
-func (p *QueueProvider) DeleteQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) deleteQueueImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, ok := stringParam(nr.Params, "QueueUrl")
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
@@ -261,12 +297,22 @@ func (p *QueueProvider) DeleteQueue(ctx context.Context, nr *model.NormalizedReq
 		}
 		return nil, err
 	}
-	p.messages.Purge(ctx, entry.Account, entry.Region, queueURL)
+	if err := p.messages.Purge(ctx, entry.Account, entry.Region, queueURL); err != nil {
+		// Restore the queue resource if message/timer purge fails so the queue
+		// and its timers never diverge.
+		_ = p.resources.Upsert(ctx, entry.Account, entry.Region, entry)
+		return nil, err
+	}
 	// Record deletion for QueueDeletedRecently gate.
 	queueName := queueNameFromID(queueURL)
-	p.rdMu.Lock()
-	p.recentDeletes[queueName] = clock.Now()
-	p.rdMu.Unlock()
+	if err := p.guardMutation(ctx, "sqs.QueueProvider.DeleteQueue.recentlyDeleted", func() error {
+		p.rdMu.Lock()
+		p.recentDeletes[queueName] = clock.Now()
+		p.rdMu.Unlock()
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -370,7 +416,7 @@ func (p *QueueProvider) GetQueueAttributes(ctx context.Context, nr *model.Normal
 	return provider.OK(map[string]any{"Attributes": attrs}), nil
 }
 
-func (p *QueueProvider) SetQueueAttributes(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) setQueueAttributesImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, ok := stringParam(nr.Params, "QueueUrl")
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
@@ -394,6 +440,8 @@ func (p *QueueProvider) SetQueueAttributes(ctx context.Context, nr *model.Normal
 	state["Attributes"] = existing
 	state["LastModifiedTimestamp"] = strconv.FormatInt(clock.Now().Unix(), 10)
 
+	oldEntry := entry
+	oldEntry.Data = append(json.RawMessage(nil), entry.Data...)
 	data, _ := json.Marshal(state)
 	entry.Data = data
 	if err := p.resources.Update(ctx, entry.Account, entry.Region, entry); err != nil {
@@ -402,7 +450,12 @@ func (p *QueueProvider) SetQueueAttributes(ctx context.Context, nr *model.Normal
 
 	if rp, ok := newAttrs["MessageRetentionPeriod"]; ok {
 		if retSecs, err := strconv.Atoi(rp); err == nil {
-			p.messages.SetQueueRetention(ctx, entry.Account, entry.Region, queueURL, retSecs)
+			if err := p.messages.SetQueueRetention(ctx, entry.Account, entry.Region, queueURL, retSecs); err != nil {
+				if rerr := p.resources.Upsert(ctx, entry.Account, entry.Region, oldEntry); rerr != nil {
+					return nil, fmt.Errorf("%w (rollback queue attributes: %v)", err, rerr)
+				}
+				return nil, err
+			}
 		}
 	}
 
@@ -416,7 +469,7 @@ func QueueURL(port int, account, name string) string {
 	return fmt.Sprintf("http://localhost:%d/%s/%s", port, account, name)
 }
 
-func (p *QueueProvider) SendMessage(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) sendMessageImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	if nr.Origin == model.OriginInternal {
 		return p.sendMessageInternal(ctx, nr)
 	}
@@ -530,7 +583,7 @@ func (p *QueueProvider) SendMessage(ctx context.Context, nr *model.NormalizedReq
 	return provider.OK(resp), nil
 }
 
-func (p *QueueProvider) ReceiveMessage(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) receiveMessageImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, ok := stringParam(nr.Params, "QueueUrl")
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
@@ -655,7 +708,7 @@ func (p *QueueProvider) ReceiveMessage(ctx context.Context, nr *model.Normalized
 	return provider.OK(map[string]any{"Messages": wireMessages}), nil
 }
 
-func (p *QueueProvider) DeleteMessage(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) deleteMessageImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
 	receiptHandle, _ := stringParam(nr.Params, "ReceiptHandle")
 	entry, err := p.resolveQueue(ctx, nr, queueURL)
@@ -669,7 +722,7 @@ func (p *QueueProvider) DeleteMessage(ctx context.Context, nr *model.NormalizedR
 	return provider.OK(map[string]any{}), nil
 }
 
-func (p *QueueProvider) ChangeMessageVisibility(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) changeMessageVisibilityImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
 	receiptHandle, _ := stringParam(nr.Params, "ReceiptHandle")
 	timeout := 0
@@ -686,7 +739,7 @@ func (p *QueueProvider) ChangeMessageVisibility(ctx context.Context, nr *model.N
 	return provider.OK(map[string]any{}), nil
 }
 
-func (p *QueueProvider) PurgeQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) purgeQueueImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, ok := stringParam(nr.Params, "QueueUrl")
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
@@ -701,7 +754,7 @@ func (p *QueueProvider) PurgeQueue(ctx context.Context, nr *model.NormalizedRequ
 
 // ─── Batch Operations ─────────────────────────────────────────────────────────
 
-func (p *QueueProvider) SendMessageBatch(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) sendMessageBatchImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, ok := stringParam(nr.Params, "QueueUrl")
 	if !ok {
 		return nil, model.NewProviderError("InvalidParameter", "QueueUrl is required", 400)
@@ -860,7 +913,7 @@ func validBatchEntryID(id string) bool {
 	return id != "" && batchEntryIDRegexp.MatchString(id)
 }
 
-func (p *QueueProvider) DeleteMessageBatch(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) deleteMessageBatchImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
 	queue, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
@@ -911,7 +964,7 @@ func (p *QueueProvider) DeleteMessageBatch(ctx context.Context, nr *model.Normal
 	return provider.OK(map[string]any{"Successful": successful, "Failed": failed}), nil
 }
 
-func (p *QueueProvider) ChangeMessageVisibilityBatch(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) changeMessageVisibilityBatchImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
 	queue, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
@@ -961,7 +1014,7 @@ func (p *QueueProvider) ChangeMessageVisibilityBatch(ctx context.Context, nr *mo
 
 // ─── Tags ─────────────────────────────────────────────────────────────────────
 
-func (p *QueueProvider) TagQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) tagQueueImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
 	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {
@@ -980,7 +1033,7 @@ func (p *QueueProvider) TagQueue(ctx context.Context, nr *model.NormalizedReques
 	return provider.OK(map[string]any{}), p.resources.Update(ctx, entry.Account, entry.Region, entry)
 }
 
-func (p *QueueProvider) UntagQueue(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) untagQueueImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	queueURL, _ := stringParam(nr.Params, "QueueUrl")
 	entry, err := p.resolveQueue(ctx, nr, queueURL)
 	if err != nil {

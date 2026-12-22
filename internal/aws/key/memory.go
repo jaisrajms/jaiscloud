@@ -6,6 +6,9 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"jaiscloud/internal/clock"
+	"jaiscloud/internal/virtualtime"
 )
 
 // MemoryKeyStore is an in-process KeyStore used in memory mode.
@@ -16,6 +19,22 @@ type MemoryKeyStore struct {
 	aliases map[string]AliasEntry
 	grants  map[string]GrantEntry
 	dek     []byte // raw blob
+	guard   *virtualtime.EffectBoundary
+}
+
+// SetEffectBoundary attaches or clears the optional virtual-time guard.
+func (s *MemoryKeyStore) SetEffectBoundary(guard *virtualtime.EffectBoundary) {
+	s.guard = guard
+}
+
+func (s *MemoryKeyStore) guardMutation(ctx context.Context, name string, fn func() error) error {
+	if s.guard == nil {
+		return fn()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.guard.Mutate(ctx, name, fn)
 }
 
 func NewMemoryKeyStore() *MemoryKeyStore {
@@ -26,14 +45,23 @@ func NewMemoryKeyStore() *MemoryKeyStore {
 	}
 }
 
-func (s *MemoryKeyStore) CreateKey(_ context.Context, e KeyEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.keys[e.KeyID]; ok {
-		return ErrAlreadyExists
-	}
-	s.keys[e.KeyID] = e
-	return nil
+func (s *MemoryKeyStore) CreateKey(ctx context.Context, e KeyEntry) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.CreateKey", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.keys[e.KeyID]; ok {
+			return ErrAlreadyExists
+		}
+		now := clock.Now().UTC()
+		if e.CreatedAt.IsZero() {
+			e.CreatedAt = now
+		}
+		if e.UpdatedAt.IsZero() {
+			e.UpdatedAt = now
+		}
+		s.keys[e.KeyID] = e
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) GetKey(_ context.Context, keyID string) (KeyEntry, error) {
@@ -46,35 +74,40 @@ func (s *MemoryKeyStore) GetKey(_ context.Context, keyID string) (KeyEntry, erro
 	return e, nil
 }
 
-func (s *MemoryKeyStore) UpdateKey(_ context.Context, e KeyEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.keys[e.KeyID]; !ok {
-		return ErrKeyNotFound
-	}
-	s.keys[e.KeyID] = e
-	return nil
+func (s *MemoryKeyStore) UpdateKey(ctx context.Context, e KeyEntry) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.UpdateKey", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.keys[e.KeyID]; !ok {
+			return ErrKeyNotFound
+		}
+		e.UpdatedAt = clock.Now().UTC()
+		s.keys[e.KeyID] = e
+		return nil
+	})
 }
 
-func (s *MemoryKeyStore) DeleteKey(_ context.Context, keyID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.keys[keyID]; !ok {
-		return ErrKeyNotFound
-	}
-	delete(s.keys, keyID)
-	// cascade aliases and grants
-	for name, a := range s.aliases {
-		if a.TargetKeyID == keyID {
-			delete(s.aliases, name)
+func (s *MemoryKeyStore) DeleteKey(ctx context.Context, keyID string) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.DeleteKey", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.keys[keyID]; !ok {
+			return ErrKeyNotFound
 		}
-	}
-	for id, g := range s.grants {
-		if g.KeyID == keyID {
-			delete(s.grants, id)
+		delete(s.keys, keyID)
+		// cascade aliases and grants
+		for name, a := range s.aliases {
+			if a.TargetKeyID == keyID {
+				delete(s.aliases, name)
+			}
 		}
-	}
-	return nil
+		for id, g := range s.grants {
+			if g.KeyID == keyID {
+				delete(s.grants, id)
+			}
+		}
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) ListKeys(_ context.Context, accountID, region string) ([]KeyEntry, error) {
@@ -97,15 +130,17 @@ func aliasStoreKey(accountID, region, aliasName string) string {
 	return accountID + "::" + region + "::" + aliasName
 }
 
-func (s *MemoryKeyStore) CreateAlias(_ context.Context, e AliasEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := aliasStoreKey(e.AccountID, e.Region, e.AliasName)
-	if _, ok := s.aliases[key]; ok {
-		return ErrAlreadyExists
-	}
-	s.aliases[key] = e
-	return nil
+func (s *MemoryKeyStore) CreateAlias(ctx context.Context, e AliasEntry) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.CreateAlias", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := aliasStoreKey(e.AccountID, e.Region, e.AliasName)
+		if _, ok := s.aliases[key]; ok {
+			return ErrAlreadyExists
+		}
+		s.aliases[key] = e
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) GetAlias(_ context.Context, accountID, region, name string) (AliasEntry, error) {
@@ -118,15 +153,17 @@ func (s *MemoryKeyStore) GetAlias(_ context.Context, accountID, region, name str
 	return e, nil
 }
 
-func (s *MemoryKeyStore) DeleteAlias(_ context.Context, accountID, region, name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := aliasStoreKey(accountID, region, name)
-	if _, ok := s.aliases[key]; !ok {
-		return ErrAliasNotFound
-	}
-	delete(s.aliases, key)
-	return nil
+func (s *MemoryKeyStore) DeleteAlias(ctx context.Context, accountID, region, name string) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.DeleteAlias", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := aliasStoreKey(accountID, region, name)
+		if _, ok := s.aliases[key]; !ok {
+			return ErrAliasNotFound
+		}
+		delete(s.aliases, key)
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) ListAliases(_ context.Context, accountID, region, keyID string) ([]AliasEntry, error) {
@@ -144,14 +181,16 @@ func (s *MemoryKeyStore) ListAliases(_ context.Context, accountID, region, keyID
 	return out, nil
 }
 
-func (s *MemoryKeyStore) CreateGrant(_ context.Context, e GrantEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.grants[e.GrantID]; ok {
-		return ErrAlreadyExists
-	}
-	s.grants[e.GrantID] = e
-	return nil
+func (s *MemoryKeyStore) CreateGrant(ctx context.Context, e GrantEntry) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.CreateGrant", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.grants[e.GrantID]; ok {
+			return ErrAlreadyExists
+		}
+		s.grants[e.GrantID] = e
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) GetGrant(_ context.Context, grantID string) (GrantEntry, error) {
@@ -175,14 +214,16 @@ func (s *MemoryKeyStore) GetGrantByToken(_ context.Context, token string) (Grant
 	return GrantEntry{}, ErrGrantNotFound
 }
 
-func (s *MemoryKeyStore) RevokeGrant(_ context.Context, grantID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.grants[grantID]; !ok {
-		return ErrGrantNotFound
-	}
-	delete(s.grants, grantID)
-	return nil
+func (s *MemoryKeyStore) RevokeGrant(ctx context.Context, grantID string) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.RevokeGrant", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.grants[grantID]; !ok {
+			return ErrGrantNotFound
+		}
+		delete(s.grants, grantID)
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) ListGrants(_ context.Context, keyID string) ([]GrantEntry, error) {
@@ -208,21 +249,26 @@ func (s *MemoryKeyStore) LoadDEK(_ context.Context) ([]byte, error) {
 	return cp, nil
 }
 
-func (s *MemoryKeyStore) StoreDEK(_ context.Context, blob []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.dek = make([]byte, len(blob))
-	copy(s.dek, blob)
-	return nil
+func (s *MemoryKeyStore) StoreDEK(ctx context.Context, blob []byte) error {
+	return s.guardMutation(ctx, "key.MemoryKeyStore.StoreDEK", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.dek = make([]byte, len(blob))
+		copy(s.dek, blob)
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) Reset(ctx context.Context) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.keys = make(map[string]KeyEntry)
-	s.aliases = make(map[string]AliasEntry)
-	s.grants = make(map[string]GrantEntry)
-	s.dek = nil
+	_ = s.guardMutation(ctx, "key.MemoryKeyStore.Reset", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.keys = make(map[string]KeyEntry)
+		s.aliases = make(map[string]AliasEntry)
+		s.grants = make(map[string]GrantEntry)
+		s.dek = nil
+		return nil
+	})
 }
 
 func (s *MemoryKeyStore) IsEmpty(_ context.Context) (bool, error) {
@@ -248,7 +294,7 @@ func (s *MemoryKeyStore) Snapshot(_ context.Context, w io.Writer) error {
 	return json.NewEncoder(w).Encode(snap)
 }
 
-func (s *MemoryKeyStore) Restore(_ context.Context, r io.Reader) error {
+func (s *MemoryKeyStore) Restore(ctx context.Context, r io.Reader) error {
 	var snap struct {
 		Keys    map[string]KeyEntry   `json:"keys"`
 		Aliases map[string]AliasEntry `json:"aliases"`
@@ -258,29 +304,31 @@ func (s *MemoryKeyStore) Restore(_ context.Context, r io.Reader) error {
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if snap.Keys != nil {
-		s.keys = snap.Keys
-	}
-	if snap.Aliases != nil {
-		// Accept snapshots written before aliases were scoped by account and
-		// region: those were keyed by alias name alone.
-		migrated := make(map[string]AliasEntry, len(snap.Aliases))
-		for k, a := range snap.Aliases {
-			if strings.Contains(k, "::") {
-				migrated[k] = a
-				continue
-			}
-			migrated[aliasStoreKey(a.AccountID, a.Region, a.AliasName)] = a
+	return s.guardMutation(ctx, "key.MemoryKeyStore.Restore", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if snap.Keys != nil {
+			s.keys = snap.Keys
 		}
-		s.aliases = migrated
-	}
-	if snap.Grants != nil {
-		s.grants = snap.Grants
-	}
-	if snap.DEK != nil {
-		s.dek = snap.DEK
-	}
-	return nil
+		if snap.Aliases != nil {
+			// Accept snapshots written before aliases were scoped by account and
+			// region: those were keyed by alias name alone.
+			migrated := make(map[string]AliasEntry, len(snap.Aliases))
+			for k, a := range snap.Aliases {
+				if strings.Contains(k, "::") {
+					migrated[k] = a
+					continue
+				}
+				migrated[aliasStoreKey(a.AccountID, a.Region, a.AliasName)] = a
+			}
+			s.aliases = migrated
+		}
+		if snap.Grants != nil {
+			s.grants = snap.Grants
+		}
+		if snap.DEK != nil {
+			s.dek = snap.DEK
+		}
+		return nil
+	})
 }

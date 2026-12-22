@@ -44,6 +44,9 @@ func (h *Handler) RegisterProjectLister(l ProjectLister) {
 // unauthenticated admin plane so a shell or CI job can ask "which project did
 // the workload use?".
 func (h *Handler) Projects(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	h.mu.Lock()
 	lister := h.projectLister
 	h.mu.Unlock()

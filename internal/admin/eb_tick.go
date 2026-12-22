@@ -22,6 +22,9 @@ func (h *Handler) RegisterEBScheduler(s EBSchedulerTicker) {
 // EBTickHandler handles POST /_jaiscloud/eb-tick.
 // Synchronously evaluates all pending EventBridge rules against clock.Now().
 func (h *Handler) EBTickHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualTick(w) {
+		return
+	}
 	h.mu.Lock()
 	sched := h.ebScheduler
 	h.mu.Unlock()

@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"jaiscloud/internal/clock"
+	pubsubcore "jaiscloud/internal/gcp/service/pubsub"
 	pubsubstore "jaiscloud/internal/gcp/store/pubsub"
+	"jaiscloud/internal/virtualtime"
 )
 
 // ackReconcileInterval is how often a subscription's ack state is reconciled
@@ -21,6 +23,14 @@ const ackReconcileInterval = 250 * time.Millisecond
 // memory on a long-lived, high-throughput stream.
 const ackTombstoneTTL = time.Minute
 
+// RT-04 real-time exception: the ack-tombstone reconciler below is
+// process-local bookkeeping (in-memory tombstones only, never persisted
+// emulated resources). Its 250ms ticker and ackTombstoneTTL use real time in
+// default mode. In virtual mode the ticker is suppressed/skipped and a slot
+// fence suppresses reconciliation entirely (or serializes it as an idle
+// transaction before BindSlot); reconciliation never performs persisted
+// business mutations, only read-only store List plus local tombstone pruning.
+//
 // ackRegistry is the subscription-scoped authority for post-ack delivery state,
 // shared by every StreamingPull stream on a subscription (and fed by the unary
 // Acknowledge RPC). The message store deletes a message when it is acked, but a
@@ -61,39 +71,65 @@ type ackRegistry struct {
 	sub      string
 	messages pubsubstore.Messages
 
+	// guard routes tombstone map mutations through the virtual-time effect
+	// boundary; nil-equivalent GuardSlot preserves default behavior.
+	guard       *pubsubcore.GuardSlot
+	virtualMode func() bool
+
 	mu      sync.Mutex
 	acked   map[string]time.Time // messageID -> wall time the tombstone was set
 	refs    int                  // active StreamingPull streams
+	running bool                 // reconcile loop goroutine active/stopping
 	stop    chan struct{}
 	stopped chan struct{}
 }
 
 func newAckRegistry(sub string, messages pubsubstore.Messages) *ackRegistry {
+	return newAckRegistryWithHooks(sub, messages, nil)
+}
+
+func newAckRegistryWithHooks(sub string, messages pubsubstore.Messages, virtualMode func() bool) *ackRegistry {
 	return &ackRegistry{
-		sub:      sub,
-		messages: messages,
-		acked:    map[string]time.Time{},
+		sub:         sub,
+		messages:    messages,
+		guard:       pubsubcore.NewGuardSlot(),
+		virtualMode: virtualMode,
+		acked:       map[string]time.Time{},
 	}
 }
 
+func (r *ackRegistry) isVirtualMode() bool {
+	return r != nil && r.virtualMode != nil && r.virtualMode()
+}
+
 // acquire registers an active stream. The first stream starts the reconcile
-// loop; the last one stops it.
+// loop; the last one stops it. Start/stop are serialized so a rapid
+// release/acquire cannot overlap two loops.
 func (r *ackRegistry) acquire() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.refs++
-	if r.refs == 1 {
-		r.stop = make(chan struct{})
-		r.stopped = make(chan struct{})
-		go r.loop(r.stop, r.stopped)
+	for {
+		r.mu.Lock()
+		if r.refs == 0 && r.running && r.stopped != nil {
+			stopped := r.stopped
+			r.mu.Unlock()
+			<-stopped
+			continue
+		}
+		r.refs++
+		if r.refs == 1 && !r.isVirtualMode() {
+			r.running = true
+			r.stop = make(chan struct{})
+			r.stopped = make(chan struct{})
+			go r.loop(r.stop, r.stopped)
+		}
+		r.mu.Unlock()
+		return
 	}
 }
 
 // release deregisters an active stream and stops the reconcile loop only when
-// the last stream leaves. The stop channel is captured and nil'd under the lock
-// so only the final release ever closes it (closing on an intermediate release
-// would stop the loop while other streams are still live, then panic on the
-// next close).
+// the last stream leaves. The stop channel is closed under the lock (so only
+// the final release can close it) and the loop is waited on outside the lock
+// before another loop can start.
 func (r *ackRegistry) release() {
 	r.mu.Lock()
 	if r.refs == 0 {
@@ -101,14 +137,23 @@ func (r *ackRegistry) release() {
 		return
 	}
 	r.refs--
-	var stop chan struct{}
+	var stop, stopped chan struct{}
 	if r.refs == 0 {
 		stop = r.stop
+		stopped = r.stopped
 		r.stop = nil
+		if stop != nil {
+			close(stop)
+		}
 	}
 	r.mu.Unlock()
-	if stop != nil {
-		close(stop)
+	if stopped != nil {
+		<-stopped
+		r.mu.Lock()
+		if r.stopped == stopped {
+			r.running = false
+		}
+		r.mu.Unlock()
 	}
 }
 
@@ -122,11 +167,18 @@ func (r *ackRegistry) release() {
 // unary Pull+Acknowledge workload (the reconcile loop is only running while
 // streams are active, so it could not prune it either).
 func (r *ackRegistry) markAcked(messageID string) {
-	r.mu.Lock()
-	if r.refs > 0 {
-		r.acked[messageID] = clock.RealNow()
-	}
-	r.mu.Unlock()
+	r.markAckedContext(context.Background(), messageID)
+}
+
+func (r *ackRegistry) markAckedContext(ctx context.Context, messageID string) {
+	_ = r.guard.Mutate(ctx, "pubsub.ackRegistry.markAcked", func() error {
+		r.mu.Lock()
+		if r.refs > 0 {
+			r.acked[messageID] = clock.RealNow()
+		}
+		r.mu.Unlock()
+		return nil
+	})
 }
 
 // isAcked reports whether messageID has already been acknowledged on this
@@ -139,6 +191,10 @@ func (r *ackRegistry) isAcked(messageID string) bool {
 }
 
 // loop reconciles the ack state against the store until the last stream leaves.
+// The ticker is the RT-04 process-local real-time exception and only exists in
+// default (non-virtual) mode: acquire never starts it when virtual mode is
+// active. In virtual mode deterministic poll-triggered guarded reconciliation in
+// StreamingPull clears tombstones for Seek-restored messages.
 func (r *ackRegistry) loop(stop, stopped chan struct{}) {
 	defer close(stopped)
 	t := time.NewTicker(ackReconcileInterval)
@@ -148,11 +204,30 @@ func (r *ackRegistry) loop(stop, stopped chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
+			if r.isVirtualMode() {
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), longPollTimeout)
-			r.reconcile(ctx)
+			_ = r.reconcileGuarded(ctx)
 			cancel()
 		}
 	}
+}
+
+func (r *ackRegistry) reconcileGuarded(ctx context.Context) error {
+	b := r.guard.Get()
+	if b == nil {
+		r.reconcile(ctx)
+		return nil
+	}
+	if _, ok := virtualtime.SlotTokenFromContext(ctx); ok {
+		r.reconcile(ctx)
+		return nil
+	}
+	return b.Idle(ctx, "pubsub.ackRegistry.reconcile", func(idleCtx context.Context) error {
+		r.reconcile(idleCtx)
+		return nil
+	})
 }
 
 // reconcile aligns the tombstone set with the authoritative store:
@@ -165,6 +240,11 @@ func (r *ackRegistry) loop(stop, stopped chan struct{}) {
 // the normal state after an ack, and the stream fast path already applies the
 // deletion to the store.
 func (r *ackRegistry) reconcile(ctx context.Context) {
+	if b := r.guard.Get(); b != nil && b.Fenced() {
+		if _, ok := virtualtime.SlotTokenFromContext(ctx); !ok {
+			return
+		}
+	}
 	live, err := r.messages.List(ctx, r.sub)
 	if err != nil {
 		return
@@ -174,24 +254,27 @@ func (r *ackRegistry) reconcile(ctx context.Context) {
 		present[m.MessageID] = m
 	}
 	now := clock.RealNow()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for id, at := range r.acked {
-		if m, ok := present[id]; ok {
-			// A retained acked ordered message stays acked: keep its tombstone
-			// so no stream redelivers it. Any other present message was restored
-			// (Seek to a snapshot/time) and is deliverable again, so its stale
-			// tombstone is dropped.
-			if m.Acked {
+	_ = r.guard.Mutate(ctx, "pubsub.ackRegistry.reconcile", func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for id, at := range r.acked {
+			if m, ok := present[id]; ok {
+				// A retained acked ordered message stays acked: keep its tombstone
+				// so no stream redelivers it. Any other present message was restored
+				// (Seek to a snapshot/time) and is deliverable again, so its stale
+				// tombstone is dropped.
+				if m.Acked {
+					continue
+				}
+				delete(r.acked, id)
 				continue
 			}
-			delete(r.acked, id)
-			continue
+			if now.Sub(at) > ackTombstoneTTL {
+				delete(r.acked, id)
+			}
 		}
-		if now.Sub(at) > ackTombstoneTTL {
-			delete(r.acked, id)
-		}
-	}
+		return nil
+	})
 }
 
 // ackCount returns the number of live tombstones (test/diagnostics helper).

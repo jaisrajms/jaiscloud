@@ -53,14 +53,21 @@ type Provider struct {
 	encryptor  crypto.EnvelopeEncryptor
 	dispatcher eventing.Dispatcher // event-trigger delivery; nil = disabled
 	core       *pubsubcore.Service // seek + push-config (shared with the gRPC transport)
+	guard      *pubsubcore.GuardSlot
 }
 
 func New(resources store.ResourceStore, messages pubsubstore.Messages, encryptor crypto.EnvelopeEncryptor) *Provider {
+	core := pubsubcore.NewService(resources, messages)
+	guard := pubsubcore.NewGuardSlot()
+	if b := core.Guard(); b != nil {
+		guard.Set(b)
+	}
 	return &Provider{
 		resources: resources,
 		messages:  messages,
 		encryptor: encryptor,
-		core:      pubsubcore.NewService(resources, messages),
+		core:      core,
+		guard:     guard,
 	}
 }
 
@@ -109,6 +116,12 @@ func resourceName(nr *model.NormalizedRequest) (string, error) {
 }
 
 func (p *Provider) TopicCreate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return providerIdleCall(ctx, p, "pubsub.Provider.TopicCreate", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		return p.topicCreate(txCtx, nr)
+	})
+}
+
+func (p *Provider) topicCreate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err
@@ -179,6 +192,12 @@ func (p *Provider) TopicDelete(ctx context.Context, nr *model.NormalizedRequest)
 // each subscription whose topic was deleted has its topic set to the
 // "_deleted-topic_" sentinel. A missing topic reports store.ErrNotFound.
 func (p *Provider) deleteTopic(ctx context.Context, account, t string) error {
+	return p.idleOrTracked(ctx, "pubsub.Provider.deleteTopic", func(txCtx context.Context) error {
+		return p.deleteTopicTx(txCtx, account, t)
+	})
+}
+
+func (p *Provider) deleteTopicTx(ctx context.Context, account, t string) error {
 	if err := p.resources.Delete(ctx, account, store.GlobalRegion, rtTopic, t); err != nil {
 		return err
 	}
@@ -207,32 +226,49 @@ func (p *Provider) deleteTopic(ctx context.Context, account, t string) error {
 // receiving messages (its backlog is dropped) and Pull returns
 // FailedPrecondition. The subscription itself is retained.
 func (p *Provider) SubscriptionDetach(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	name, err := resourceName(nr)
-	if err != nil {
-		return nil, err
-	}
-	s := strings.TrimPrefix(name, "subscriptions/")
-	e, err := p.resources.Get(ctx, nr.AccountID, store.GlobalRegion, rtSubscription, s)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, model.NewProviderError("NotFound", "subscription not found", 404)
+	var resp *model.ProviderResponse
+	err := p.idleOrTracked(ctx, "pubsub.Provider.SubscriptionDetach", func(txCtx context.Context) error {
+		name, err := resourceName(nr)
+		if err != nil {
+			return err
 		}
-		return nil, err
-	}
-	var meta map[string]any
-	json.Unmarshal(e.Data, &meta)
-	meta["detached"] = true
-	data, _ := json.Marshal(meta)
-	if err := p.resources.Update(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: s, Data: data}); err != nil {
-		return nil, err
-	}
-	// Drop the backlog: a detached subscription receives no further messages.
-	if msgs, err := p.messages.List(ctx, s); err == nil {
+		s := strings.TrimPrefix(name, "subscriptions/")
+		e, err := p.resources.Get(txCtx, nr.AccountID, store.GlobalRegion, rtSubscription, s)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return model.NewProviderError("NotFound", "subscription not found", 404)
+			}
+			return err
+		}
+		var meta map[string]any
+		json.Unmarshal(e.Data, &meta)
+		meta["detached"] = true
+		p.core.PrepareSubscriptionUpdate(e, meta, false)
+		data, _ := json.Marshal(meta)
+		if err := p.resources.Update(txCtx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: s, Data: data}); err != nil {
+			return err
+		}
+		if err := p.core.SyncSubscriptionTimer(txCtx, nr.AccountID, s); err != nil {
+			rollbackErr := p.resources.Update(txCtx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: s, Data: e.Data})
+			if rollbackErr != nil {
+				return errors.Join(err, fmt.Errorf("rollback subscription detach: %w", rollbackErr))
+			}
+			return err
+		}
+		// Drop the backlog: a detached subscription receives no further messages.
+		msgs, lerr := p.messages.List(txCtx, s)
+		if lerr != nil {
+			return lerr
+		}
 		for _, m := range msgs {
-			_ = p.messages.Delete(ctx, s, m.MessageID)
+			if derr := p.messages.Delete(txCtx, s, m.MessageID); derr != nil {
+				return derr
+			}
 		}
-	}
-	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
+		resp = &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}
+		return nil
+	})
+	return resp, err
 }
 
 func (p *Provider) TopicList(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -268,20 +304,6 @@ func (p *Provider) TopicPublish(ctx context.Context, nr *model.NormalizedRequest
 		return nil, err
 	}
 	t := strings.TrimPrefix(name, "topics/")
-	topicEntry, err := p.resources.Get(ctx, nr.AccountID, store.GlobalRegion, rtTopic, t)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, model.NewProviderError("NotFound", "topic not found", 404)
-		}
-		return nil, err
-	}
-	// Resolve the topic's CMEK key (empty → server DEK via Wrap).
-	kmsKeyName := ""
-	var topicMeta map[string]any
-	if json.Unmarshal(topicEntry.Data, &topicMeta) == nil {
-		kmsKeyName, _ = topicMeta["kmsKeyName"].(string)
-	}
-
 	body, _ := nr.Params["body"].(map[string]any)
 	msgs, _ := body["messages"].([]any)
 	if len(msgs) == 0 {
@@ -289,81 +311,106 @@ func (p *Provider) TopicPublish(ctx context.Context, nr *model.NormalizedRequest
 		return nil, model.NewProviderError("InvalidRequest",
 			"The value for message_count is too small. You passed 0; it must be at least 1.", 400)
 	}
-	ids := make([]string, 0, len(msgs))
-	stored := make([]pubsubstore.Message, 0, len(msgs))
-	plainData := make([]string, 0, len(msgs))
-	plainBytes := make([][]byte, 0, len(msgs))
-	publishTime := clock.Now()
-	for _, m := range msgs {
-		mm, _ := m.(map[string]any)
-		id, err := p.messages.NextID(ctx)
-		if err != nil {
-			return nil, err
-		}
-		data, _ := mm["data"].(string)
 
-		// Envelope-encrypt the message payload: base64(data) → AES-GCM with a
-		// fresh DEK, wrapping the DEK under the topic's CMEK key (or the server
-		// DEK when no key is configured).
-		rawDEK, wrappedDEK, err := p.encryptor.Wrap(ctx, nr.AccountID, kmsKeyName)
-		if err != nil {
-			return nil, err
+	var (
+		ids         []string
+		stored      []pubsubstore.Message
+		plainData   []string
+		plainBytes  [][]byte
+		topicFull   string
+		pushTargets []pushTarget
+	)
+	err = p.idleOrTracked(ctx, "pubsub.Provider.TopicPublish", func(txCtx context.Context) error {
+		topicEntry, gerr := p.resources.Get(txCtx, nr.AccountID, store.GlobalRegion, rtTopic, t)
+		if gerr != nil {
+			if errors.Is(gerr, store.ErrNotFound) {
+				return model.NewProviderError("NotFound", "topic not found", 404)
+			}
+			return gerr
 		}
-		plain, err := base64.StdEncoding.DecodeString(data)
-		if err != nil {
-			plain = []byte(data)
+		// Resolve the topic's CMEK key (empty → server DEK via Wrap).
+		kmsKeyName := ""
+		var topicMeta map[string]any
+		if json.Unmarshal(topicEntry.Data, &topicMeta) == nil {
+			kmsKeyName, _ = topicMeta["kmsKeyName"].(string)
 		}
-		ciphertext, err := kmsstore.EncryptData(rawDEK, plain, nil)
-		if err != nil {
-			return nil, err
+		ids = make([]string, 0, len(msgs))
+		stored = make([]pubsubstore.Message, 0, len(msgs))
+		plainData = make([]string, 0, len(msgs))
+		plainBytes = make([][]byte, 0, len(msgs))
+		publishTime := clock.Now()
+		for _, m := range msgs {
+			mm, _ := m.(map[string]any)
+			id, ierr := p.messages.NextID(txCtx)
+			if ierr != nil {
+				return ierr
+			}
+			data, _ := mm["data"].(string)
+			rawDEK, wrappedDEK, werr := p.encryptor.Wrap(txCtx, nr.AccountID, kmsKeyName)
+			if werr != nil {
+				return werr
+			}
+			plain, derr := base64.StdEncoding.DecodeString(data)
+			if derr != nil {
+				plain = []byte(data)
+			}
+			ciphertext, eerr := kmsstore.EncryptData(rawDEK, plain, nil)
+			if eerr != nil {
+				return eerr
+			}
+			attrs := map[string]string{}
+			if a, ok := mm["attributes"].(map[string]any); ok {
+				for k, v := range a {
+					if sv, ok := v.(string); ok {
+						attrs[k] = sv
+					}
+				}
+			}
+			msg := pubsubstore.Message{
+				Topic: t, MessageID: id, Data: base64.StdEncoding.EncodeToString(ciphertext),
+				Attributes: attrs, PublishTime: publishTime,
+				KmsKeyName: kmsKeyName, WrappedDEK: wrappedDEK,
+			}
+			if ok, _ := mm["orderingKey"].(string); ok != "" {
+				msg.OrderingKey = ok
+			}
+			stored = append(stored, msg)
+			plainData = append(plainData, data)
+			plainBytes = append(plainBytes, plain)
+			ids = append(ids, id)
 		}
-
-		attrs := map[string]string{}
-		if a, ok := mm["attributes"].(map[string]any); ok {
-			for k, v := range a {
-				if s, ok := v.(string); ok {
-					attrs[k] = s
+		// Fan out: Pub/Sub delivers a copy to every pull subscription of the
+		// topic, so each subscription has an independent delivery/ack state.
+		subIDs := p.pullSubscriptionIDs(txCtx, nr.AccountID, t)
+		for _, msg := range stored {
+			for _, sid := range subIDs {
+				copy := msg
+				copy.Subscription = sid
+				if perr := p.messages.Put(txCtx, copy); perr != nil {
+					return perr
 				}
 			}
 		}
-		msg := pubsubstore.Message{
-			Topic: t, MessageID: id, Data: base64.StdEncoding.EncodeToString(ciphertext),
-			Attributes: attrs, PublishTime: publishTime,
-			KmsKeyName: kmsKeyName, WrappedDEK: wrappedDEK,
+		topicFull = nr.ResourceID("pubsub-topic", t)
+		pushTargets = p.pushTargetsForTopic(txCtx, nr.AccountID, topicFull)
+		dispatch := nr.GetMeta(NoDispatchMeta) == "" && p.dispatcher != nil
+		if len(pushTargets) > 0 || dispatch {
+			return p.runPublishEffect(txCtx, "Provider.TopicPublish.ExternalDispatch", func(deliveryCtx context.Context) error {
+				for i, msg := range stored {
+					for _, target := range pushTargets {
+						sendPushMessage(deliveryCtx, target, msg, plainData[i])
+					}
+				}
+				if dispatch {
+					return p.dispatchTopicEvents(deliveryCtx, nr.AccountID, topicFull, stored, plainBytes)
+				}
+				return nil
+			})
 		}
-		if ok, _ := mm["orderingKey"].(string); ok != "" {
-			msg.OrderingKey = ok
-		}
-		stored = append(stored, msg)
-		plainData = append(plainData, data)
-		plainBytes = append(plainBytes, plain)
-		ids = append(ids, id)
-	}
-
-	// Fan out: Pub/Sub delivers a copy to every pull subscription of the topic,
-	// so each subscription has an independent delivery/ack state.
-	subIDs := p.pullSubscriptionIDs(ctx, nr.AccountID, t)
-	for _, msg := range stored {
-		for _, sid := range subIDs {
-			copy := msg
-			copy.Subscription = sid
-			if err := p.messages.Put(ctx, copy); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	// Push subscriptions: deliver each message to the push endpoint with the
-	// plaintext payload (the stored Data is ciphertext).
-	topicFull := nr.ResourceID("pubsub-topic", t)
-	for i, msg := range stored {
-		p.deliverPush(ctx, nr.AccountID, topicFull, msg, plainData[i])
-	}
-	// A dead-letter forward (seams.PubSub.PublishDeadLetter) sets NoDispatchMeta so
-	// it cannot re-enter the delivery engine: a function subscribed to its own
-	// dead-letter topic would otherwise recurse.
-	if nr.GetMeta(NoDispatchMeta) == "" {
-		p.dispatchTopicEvents(ctx, nr.AccountID, topicFull, stored, plainBytes)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return provider.OK(map[string]any{"messageIds": ids}), nil
 }
@@ -371,17 +418,20 @@ func (p *Provider) TopicPublish(ctx context.Context, nr *model.NormalizedRequest
 // dispatchTopicEvents hands each published message to the Cloud Functions
 // event-delivery engine so a function whose eventTrigger subscribes to the topic
 // receives it. payloads holds the decoded (plaintext) message bytes indexed to
-// match msgs. No-op when no dispatcher is wired.
-func (p *Provider) dispatchTopicEvents(ctx context.Context, project, topicFull string, msgs []pubsubstore.Message, payloads [][]byte) {
+// match msgs. It attempts every message even if an earlier dispatch fails and
+// returns the joined failure to the publish caller. No-op when no dispatcher is
+// wired.
+func (p *Provider) dispatchTopicEvents(ctx context.Context, project, topicFull string, msgs []pubsubstore.Message, payloads [][]byte) error {
 	if p.dispatcher == nil {
-		return
+		return nil
 	}
+	var errs []error
 	for i, m := range msgs {
 		var data []byte
 		if i < len(payloads) {
 			data = payloads[i]
 		}
-		p.dispatcher.DispatchEvent(ctx, eventing.Event{
+		if err := eventing.DispatchEventErr(ctx, p.dispatcher, eventing.Event{
 			Project:    project,
 			EventType:  eventing.TypePubSubPublish,
 			Resource:   topicFull,
@@ -390,8 +440,11 @@ func (p *Provider) dispatchTopicEvents(ctx context.Context, project, topicFull s
 			Data:       data,
 			Attributes: m.Attributes,
 			OccurredAt: m.PublishTime,
-		})
+		}); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 // PublishEvent publishes one message (plaintext bytes + string attributes) to a
@@ -419,61 +472,72 @@ func (p *Provider) publishMessage(ctx context.Context, accountID, topicName stri
 	if project == "" {
 		project = accountID
 	}
-	topicEntry, err := p.resources.Get(ctx, project, store.GlobalRegion, rtTopic, t)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return "", model.NewProviderError("NotFound", "topic not found", 404)
+	var (
+		id          string
+		msg         pubsubstore.Message
+		topicFull   string
+		pushTargets []pushTarget
+	)
+	err := p.idleOrTracked(ctx, "pubsub.Provider.publishMessage", func(txCtx context.Context) error {
+		topicEntry, gerr := p.resources.Get(txCtx, project, store.GlobalRegion, rtTopic, t)
+		if gerr != nil {
+			if errors.Is(gerr, store.ErrNotFound) {
+				return model.NewProviderError("NotFound", "topic not found", 404)
+			}
+			return gerr
 		}
-		return "", err
-	}
-	kmsKeyName := ""
-	var topicMeta map[string]any
-	if json.Unmarshal(topicEntry.Data, &topicMeta) == nil {
-		kmsKeyName, _ = topicMeta["kmsKeyName"].(string)
-	}
-
-	id, err := p.messages.NextID(ctx)
-	if err != nil {
-		return "", err
-	}
-	rawDEK, wrappedDEK, err := p.encryptor.Wrap(ctx, project, kmsKeyName)
-	if err != nil {
-		return "", err
-	}
-	ciphertext, err := kmsstore.EncryptData(rawDEK, data, nil)
-	if err != nil {
-		return "", err
-	}
-	msg := pubsubstore.Message{
-		Topic:       t,
-		MessageID:   id,
-		Data:        base64.StdEncoding.EncodeToString(ciphertext),
-		Attributes:  attributes,
-		PublishTime: clock.Now(),
-		KmsKeyName:  kmsKeyName,
-		WrappedDEK:  wrappedDEK,
-	}
-	// Fan out: one copy per pull subscription, each with independent delivery.
-	for _, sid := range p.pullSubscriptionIDs(ctx, project, t) {
-		copy := msg
-		copy.Subscription = sid
-		if err := p.messages.Put(ctx, copy); err != nil {
-			return "", err
+		kmsKeyName := ""
+		var topicMeta map[string]any
+		if json.Unmarshal(topicEntry.Data, &topicMeta) == nil {
+			kmsKeyName, _ = topicMeta["kmsKeyName"].(string)
 		}
-	}
-	topicFull := resource.ResourceID(project)("pubsub-topic", t)
-	p.deliverPush(ctx, project, topicFull, msg, base64.StdEncoding.EncodeToString(data))
-	if dispatch && p.dispatcher != nil {
-		p.dispatcher.DispatchEvent(ctx, eventing.Event{
-			Project:    project,
-			EventType:  eventing.TypePubSubPublish,
-			Resource:   topicFull,
-			EventID:    id,
-			Source:     eventing.SourcePubSub,
-			Data:       data,
-			Attributes: attributes,
-			OccurredAt: msg.PublishTime,
-		})
+		var ierr error
+		id, ierr = p.messages.NextID(txCtx)
+		if ierr != nil {
+			return ierr
+		}
+		rawDEK, wrappedDEK, werr := p.encryptor.Wrap(txCtx, project, kmsKeyName)
+		if werr != nil {
+			return werr
+		}
+		ciphertext, eerr := kmsstore.EncryptData(rawDEK, data, nil)
+		if eerr != nil {
+			return eerr
+		}
+		msg = pubsubstore.Message{
+			Topic:       t,
+			MessageID:   id,
+			Data:        base64.StdEncoding.EncodeToString(ciphertext),
+			Attributes:  attributes,
+			PublishTime: clock.Now(),
+			KmsKeyName:  kmsKeyName,
+			WrappedDEK:  wrappedDEK,
+		}
+		for _, sid := range p.pullSubscriptionIDs(txCtx, project, t) {
+			copy := msg
+			copy.Subscription = sid
+			if perr := p.messages.Put(txCtx, copy); perr != nil {
+				return perr
+			}
+		}
+		topicFull = resource.ResourceID(project)("pubsub-topic", t)
+		pushTargets = p.pushTargetsForTopic(txCtx, project, topicFull)
+		doDispatch := dispatch && p.dispatcher != nil
+		if len(pushTargets) > 0 || doDispatch {
+			return p.runPublishEffect(txCtx, "Provider.publishMessage.ExternalDispatch", func(deliveryCtx context.Context) error {
+				for _, target := range pushTargets {
+					sendPushMessage(deliveryCtx, target, msg, base64.StdEncoding.EncodeToString(data))
+				}
+				if doDispatch {
+					return p.dispatchTopicEvents(deliveryCtx, project, topicFull, []pubsubstore.Message{msg}, [][]byte{data})
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	return id, nil
 }
@@ -515,13 +579,17 @@ func (p *Provider) TopicExists(ctx context.Context, accountID, topicName string)
 	return true, nil
 }
 
-// deliverPush POSTs a message to every push subscription of the topic (SNS
-// deliverToHTTP analogue).
-func (p *Provider) deliverPush(ctx context.Context, accountID, topicFull string, msg pubsubstore.Message, data string) {
+type pushTarget struct {
+	endpoint     string
+	subscription any
+}
+
+func (p *Provider) pushTargetsForTopic(ctx context.Context, accountID, topicFull string) []pushTarget {
 	entries, err := p.resources.List(ctx, accountID, store.GlobalRegion, rtSubscription, "")
 	if err != nil {
-		return
+		return nil
 	}
+	var targets []pushTarget
 	for _, e := range entries {
 		var sub map[string]any
 		if json.Unmarshal(e.Data, &sub) != nil {
@@ -535,30 +603,53 @@ func (p *Provider) deliverPush(ctx context.Context, accountID, topicFull string,
 		if endpoint == "" {
 			continue
 		}
-		payload := map[string]any{
-			"message": map[string]any{
-				"messageId":   msg.MessageID,
-				"data":        data,
-				"publishTime": timestamp.Canonical(msg.PublishTime),
-			},
-			"subscription": sub["name"],
-		}
-		if len(msg.Attributes) > 0 {
-			payload["message"].(map[string]any)["attributes"] = msg.Attributes
-		}
-		body, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if resp, err := pushClient.Do(req); err == nil {
-			resp.Body.Close()
-		}
+		targets = append(targets, pushTarget{endpoint: endpoint, subscription: sub["name"]})
+	}
+	return targets
+}
+
+func sendPushMessage(ctx context.Context, target pushTarget, msg pubsubstore.Message, data string) {
+	payload := map[string]any{
+		"message": map[string]any{
+			"messageId":   msg.MessageID,
+			"data":        data,
+			"publishTime": timestamp.Canonical(msg.PublishTime),
+		},
+		"subscription": target.subscription,
+	}
+	if len(msg.Attributes) > 0 {
+		payload["message"].(map[string]any)["attributes"] = msg.Attributes
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := pushClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+// deliverPush POSTs a message to every push subscription of the topic (SNS
+// deliverToHTTP analogue).
+func (p *Provider) deliverPush(ctx context.Context, accountID, topicFull string, msg pubsubstore.Message, data string) {
+	for _, target := range p.pushTargetsForTopic(ctx, accountID, topicFull) {
+		sendPushMessage(ctx, target, msg, data)
 	}
 }
 
 func (p *Provider) SubscriptionCreate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdle(ctx, "pubsub.Provider.SubscriptionCreate", func(idleCtx context.Context) error {
+		var err error
+		resp, err = p.subscriptionCreate(idleCtx, nr)
+		return err
+	})
+	return resp, err
+}
+
+func (p *Provider) subscriptionCreate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err
@@ -690,6 +781,7 @@ func (p *Provider) SubscriptionCreate(ctx context.Context, nr *model.NormalizedR
 	if labels := stringMap(body, "labels"); len(labels) > 0 {
 		meta["labels"] = labels
 	}
+	p.core.PrepareSubscriptionCreate(meta)
 	data, _ := json.Marshal(meta)
 	if err := p.resources.Create(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: s, Data: data}); err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
@@ -697,7 +789,15 @@ func (p *Provider) SubscriptionCreate(ctx context.Context, nr *model.NormalizedR
 		}
 		return nil, err
 	}
-	return provider.OK(meta), nil
+	if err := p.core.SyncSubscriptionTimer(ctx, nr.AccountID, s); err != nil {
+		if derr := p.mutate(ctx, "pubsub.Provider.SubscriptionCreate.rollback", func() error {
+			return p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, rtSubscription, s)
+		}); derr != nil {
+			return nil, errors.Join(err, fmt.Errorf("rollback subscription create: %w", derr))
+		}
+		return nil, err
+	}
+	return provider.OK(pubsubcore.StripInternalMeta(meta)), nil
 }
 
 func (p *Provider) SubscriptionGet(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -715,26 +815,63 @@ func (p *Provider) SubscriptionGet(ctx context.Context, nr *model.NormalizedRequ
 	}
 	var m map[string]any
 	json.Unmarshal(e.Data, &m)
-	return provider.OK(m), nil
+	return provider.OK(pubsubcore.StripInternalMeta(m)), nil
 }
 
 func (p *Provider) SubscriptionDelete(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdle(ctx, "pubsub.Provider.SubscriptionDelete", func(idleCtx context.Context) error {
+		var err error
+		resp, err = p.subscriptionDelete(idleCtx, nr)
+		return err
+	})
+	return resp, err
+}
+
+func joinDeleteErrors(mainErr, restoreErr error) error {
+	if restoreErr == nil {
+		return mainErr
+	}
+	if mainErr == nil {
+		return restoreErr
+	}
+	return errors.Join(mainErr, restoreErr)
+}
+
+func (p *Provider) subscriptionDelete(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err
 	}
 	s := strings.TrimPrefix(name, "subscriptions/")
-	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, rtSubscription, s); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, model.NewProviderError("NotFound", "subscription not found", 404)
+	if p.core.IsVirtualMode() {
+		if cerr := p.core.CancelSubscriptionTimer(ctx, nr.AccountID, s); cerr != nil {
+			return nil, cerr
 		}
-		return nil, err
 	}
-	// A subscription owns its message backlog and its IAM policy: real Pub/Sub
-	// discards the backlog with the subscription, so a same-name recreate
-	// starts empty instead of resurrecting undelivered messages.
-	_ = p.purgeSubscriptionBacklog(ctx, nr.AccountID, s)
-	_ = p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, rtSubscriptionPolicy, s)
+	restoreTimer := func() error {
+		if !p.core.IsVirtualMode() {
+			return nil
+		}
+		return p.core.SyncSubscriptionTimer(ctx, nr.AccountID, s)
+	}
+	// A subscription owns its message backlog and its IAM policy: clean them
+	// first and delete the subscription resource last so a failure keeps the
+	// identity retryable and compensation restores the canceled timer.
+	if err := p.purgeSubscriptionBacklog(ctx, nr.AccountID, s); err != nil {
+		return nil, joinDeleteErrors(err, restoreTimer())
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, rtSubscriptionPolicy, s); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, joinDeleteErrors(err, restoreTimer())
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, store.GlobalRegion, rtSubscription, s); err != nil {
+		restoreErr := restoreTimer()
+		if errors.Is(err, store.ErrNotFound) {
+			perr := model.NewProviderError("NotFound", "subscription not found", 404)
+			return nil, joinDeleteErrors(perr, restoreErr)
+		}
+		return nil, joinDeleteErrors(err, restoreErr)
+	}
 	return &model.ProviderResponse{HTTPStatus: 200, Data: map[string]any{}}, nil
 }
 
@@ -765,7 +902,7 @@ func (p *Provider) SubscriptionList(ctx context.Context, nr *model.NormalizedReq
 	for _, e := range page {
 		var m map[string]any
 		if json.Unmarshal(e.Data, &m) == nil {
-			items = append(items, m)
+			items = append(items, pubsubcore.StripInternalMeta(m))
 		}
 	}
 	resp := map[string]any{"subscriptions": items}
@@ -774,6 +911,11 @@ func (p *Provider) SubscriptionList(ctx context.Context, nr *model.NormalizedReq
 	}
 	return provider.OK(resp), nil
 }
+
+// longPoll is the single audited raw-time wait helper for request-bounded
+// Pub/Sub long polling (RT-02/RT-03). Named to share the existing long-poll
+// real-time manifest exception.
+func longPoll() { time.Sleep(longPollInterval) }
 
 func (p *Provider) SubscriptionPull(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
@@ -844,80 +986,126 @@ func (p *Provider) SubscriptionPull(ctx context.Context, nr *model.NormalizedReq
 	body, _ := nr.Params["body"].(map[string]any)
 	ri, _ := body["returnImmediately"].(bool)
 
-	var msgs []pubsubstore.Message
+	// processClaimed runs entirely inside the same Idle/tracked transaction as
+	// the claim so slot fencing cannot interleave between claim and
+	// filter/DLQ/decrypt/cleanup mutations.
+	processClaimed := func(txCtx context.Context, msgs []pubsubstore.Message) ([]any, error) {
+		received := make([]any, 0, len(msgs))
+		for _, m := range msgs {
+			// Filtering: a message that does not match the subscription's filter is
+			// dropped for this subscription (filters are immutable).
+			if filter != nil && !filter.Match(m.Attributes) {
+				if derr := p.messages.Delete(txCtx, s, m.MessageID); derr != nil {
+					return nil, derr
+				}
+				continue
+			}
+			// DLQ: once delivery attempts exceed maxDeliveryAttempts, republish to the
+			// dead-letter topic and drop the original (mirrors SQS checkDLQ, strictly
+			// greater threshold).
+			if dlqTopic != "" && maxDeliveryAttempts > 0 && m.DeliveryAttempt > maxDeliveryAttempts {
+				if derr := p.messages.Delete(txCtx, s, m.MessageID); derr != nil {
+					return nil, derr
+				}
+				// Real GCP forwards the message wrapped in a new one: a fresh
+				// messageId and the forward time as publishTime, with the original
+				// publish time preserved in the CloudPubSubDeadLetterSource*
+				// attributes. DeliveryAttempt was incremented by this
+				// (non-delivering) claim, so the delivery count actually made to the
+				// source subscription is one less — the configured
+				// maxDeliveryAttempts, which is what real GCP reports.
+				fwdID, ferr := p.messages.NextID(txCtx)
+				if ferr != nil {
+					return nil, ferr
+				}
+				fwd := pubsubstore.ForwardedMessage(m, dlqTopic, "", fwdID, clock.Now(), nr.AccountID, s, m.DeliveryAttempt-1)
+				for _, sid := range p.pullSubscriptionIDs(txCtx, nr.AccountID, dlqTopic) {
+					fwd.Subscription = sid
+					if perr := p.messages.Put(txCtx, fwd); perr != nil {
+						return nil, perr
+					}
+				}
+				continue
+			}
+
+			// Decrypt the stored ciphertext back to the plaintext base64 payload.
+			rawDEK, uerr := p.encryptor.Unwrap(txCtx, nr.AccountID, m.KmsKeyName, m.WrappedDEK)
+			if uerr != nil {
+				return nil, uerr
+			}
+			ciphertext, berr := base64.StdEncoding.DecodeString(m.Data)
+			if berr != nil {
+				return nil, berr
+			}
+			plain, derr := kmsstore.DecryptData(rawDEK, ciphertext, nil)
+			if derr != nil {
+				return nil, derr
+			}
+			data := base64.StdEncoding.EncodeToString(plain)
+
+			msg := map[string]any{
+				"messageId":   m.MessageID,
+				"data":        data,
+				"publishTime": timestamp.Canonical(m.PublishTime),
+			}
+			if len(m.Attributes) > 0 {
+				msg["attributes"] = m.Attributes
+			}
+			if m.OrderingKey != "" {
+				msg["orderingKey"] = m.OrderingKey
+			}
+			received = append(received, map[string]any{
+				"ackId":           pubsubstore.EncodeAckID(s, m.MessageID, m.DeliveryVersion),
+				"message":         msg,
+				"deliveryAttempt": deliveryAttempt(m.DeliveryAttempt, hasDeadLetterPolicy),
+			})
+		}
+		return received, nil
+	}
+
+	received := make([]any, 0)
 	if ri {
-		msgs, err = p.messages.Pull(ctx, s, maxMsgs, ackDeadline, retention, clock.Now())
-	} else {
-		msgs, err = p.longPoll(ctx, s, maxMsgs, ackDeadline, retention)
-	}
-	if err != nil {
-		return nil, err
-	}
-	received := make([]any, 0, len(msgs))
-	for _, m := range msgs {
-		// Filtering: a message that does not match the subscription's filter is
-		// dropped for this subscription (filters are immutable).
-		if filter != nil && !filter.Match(m.Attributes) {
-			_ = p.messages.Delete(ctx, s, m.MessageID)
-			continue
-		}
-		// DLQ: once delivery attempts exceed maxDeliveryAttempts, republish to the
-		// dead-letter topic and drop the original (mirrors SQS checkDLQ, strictly
-		// greater threshold).
-		if dlqTopic != "" && maxDeliveryAttempts > 0 && m.DeliveryAttempt > maxDeliveryAttempts {
-			_ = p.messages.Delete(ctx, s, m.MessageID)
-			// Real GCP forwards the message wrapped in a new one: a fresh
-			// messageId and the forward time as publishTime, with the original
-			// publish time preserved in the CloudPubSubDeadLetterSource*
-			// attributes. DeliveryAttempt was incremented by this
-			// (non-delivering) claim, so the delivery count actually made to the
-			// source subscription is one less — the configured
-			// maxDeliveryAttempts, which is what real GCP reports.
-			fwdID, err := p.messages.NextID(ctx)
-			if err != nil {
-				return nil, err
+		err = p.idleOrTracked(ctx, "pubsub.Provider.SubscriptionPull", func(txCtx context.Context) error {
+			msgs, perr := p.messages.Pull(txCtx, s, maxMsgs, ackDeadline, retention, clock.Now())
+			if perr != nil {
+				return perr
 			}
-			fwd := pubsubstore.ForwardedMessage(m, dlqTopic, "", fwdID, clock.Now(), nr.AccountID, s, m.DeliveryAttempt-1)
-			for _, sid := range p.pullSubscriptionIDs(ctx, nr.AccountID, dlqTopic) {
-				fwd.Subscription = sid
-				_ = p.messages.Put(ctx, fwd)
-			}
-			continue
-		}
-
-		// Decrypt the stored ciphertext back to the plaintext base64 payload.
-		rawDEK, err := p.encryptor.Unwrap(ctx, nr.AccountID, m.KmsKeyName, m.WrappedDEK)
-		if err != nil {
-			return nil, err
-		}
-		ciphertext, err := base64.StdEncoding.DecodeString(m.Data)
-		if err != nil {
-			return nil, err
-		}
-		plain, err := kmsstore.DecryptData(rawDEK, ciphertext, nil)
-		if err != nil {
-			return nil, err
-		}
-		data := base64.StdEncoding.EncodeToString(plain)
-
-		msg := map[string]any{
-			"messageId":   m.MessageID,
-			"data":        data,
-			"publishTime": timestamp.Canonical(m.PublishTime),
-		}
-		if len(m.Attributes) > 0 {
-			msg["attributes"] = m.Attributes
-		}
-		if m.OrderingKey != "" {
-			msg["orderingKey"] = m.OrderingKey
-		}
-		received = append(received, map[string]any{
-			"ackId":           pubsubstore.EncodeAckID(s, m.MessageID, m.DeliveryVersion),
-			"message":         msg,
-			"deliveryAttempt": deliveryAttempt(m.DeliveryAttempt, hasDeadLetterPolicy),
+			var derr error
+			received, derr = processClaimed(txCtx, msgs)
+			return derr
 		})
+		if err != nil {
+			return nil, err
+		}
+		return provider.OK(map[string]any{"receivedMessages": received}), nil
 	}
-	return provider.OK(map[string]any{"receivedMessages": received}), nil
+
+	// Long-poll: the real-time wait stays outside the guard transaction; each
+	// claim + post-processing attempt is one atomic Idle/tracked transaction.
+	deadline := clock.RealNow().Add(longPollTimeout)
+	for {
+		claimed := false
+		err = p.idleOrTracked(ctx, "pubsub.Provider.SubscriptionPull.Transaction", func(txCtx context.Context) error {
+			msgs, perr := p.messages.Pull(txCtx, s, maxMsgs, ackDeadline, retention, clock.Now())
+			if perr != nil {
+				return perr
+			}
+			if len(msgs) == 0 {
+				return nil
+			}
+			claimed = true
+			var derr error
+			received, derr = processClaimed(txCtx, msgs)
+			return derr
+		})
+		if err != nil {
+			return nil, err
+		}
+		if claimed || !clock.RealNow().Before(deadline) {
+			return provider.OK(map[string]any{"receivedMessages": received}), nil
+		}
+		longPoll()
+	}
 }
 
 // longPoll repeatedly claims messages until at least one is deliverable or the
@@ -928,7 +1116,12 @@ func (p *Provider) SubscriptionPull(ctx context.Context, nr *model.NormalizedReq
 func (p *Provider) longPoll(ctx context.Context, queue string, maxMsgs, ackDeadline, retention int) ([]pubsubstore.Message, error) {
 	deadline := clock.RealNow().Add(longPollTimeout)
 	for {
-		msgs, err := p.messages.Pull(ctx, queue, maxMsgs, ackDeadline, retention, clock.Now())
+		var msgs []pubsubstore.Message
+		err := p.withIdle(ctx, "pubsub.Provider.longPoll.Pull", func(gctx context.Context) error {
+			var perr error
+			msgs, perr = p.messages.Pull(gctx, queue, maxMsgs, ackDeadline, retention, clock.Now())
+			return perr
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -940,6 +1133,16 @@ func (p *Provider) longPoll(ctx context.Context, queue string, maxMsgs, ackDeadl
 }
 
 func (p *Provider) SubscriptionAcknowledge(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.runGuarded(ctx, "pubsub.Provider.SubscriptionAcknowledge", func(gctx context.Context) error {
+		var err error
+		resp, err = p.subscriptionAcknowledge(gctx, nr)
+		return err
+	})
+	return resp, err
+}
+
+func (p *Provider) subscriptionAcknowledge(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err
@@ -984,6 +1187,16 @@ func (p *Provider) SubscriptionAcknowledge(ctx context.Context, nr *model.Normal
 }
 
 func (p *Provider) SubscriptionModifyAckDeadline(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.runGuarded(ctx, "pubsub.Provider.SubscriptionModifyAckDeadline", func(gctx context.Context) error {
+		var err error
+		resp, err = p.subscriptionModifyAckDeadline(gctx, nr)
+		return err
+	})
+	return resp, err
+}
+
+func (p *Provider) subscriptionModifyAckDeadline(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err
@@ -1274,6 +1487,12 @@ func (p *Provider) TopicGetIamPolicy(ctx context.Context, nr *model.NormalizedRe
 }
 
 func (p *Provider) TopicSetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return providerIdleCall(ctx, p, "pubsub.Provider.TopicSetIamPolicy", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		return p.topicSetIamPolicy(txCtx, nr)
+	})
+}
+
+func (p *Provider) topicSetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err
@@ -1332,6 +1551,12 @@ func (p *Provider) SubscriptionGetIamPolicy(ctx context.Context, nr *model.Norma
 }
 
 func (p *Provider) SubscriptionSetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return providerIdleCall(ctx, p, "pubsub.Provider.SubscriptionSetIamPolicy", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		return p.subscriptionSetIamPolicy(txCtx, nr)
+	})
+}
+
+func (p *Provider) subscriptionSetIamPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err

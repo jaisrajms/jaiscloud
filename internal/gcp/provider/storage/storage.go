@@ -2137,18 +2137,22 @@ func notificationResourceName(bucket, id string) string {
 func notificationKey(bucket, id string) string { return bucket + "/" + id }
 
 // publishObjectEvent fans an object event out to every notification config on
-// the bucket whose eventTypes and objectNamePrefix match. eventTime is the time
-// the event took place (defaults to now when zero); extra carries event-specific
-// attributes such as overwroteGeneration/overwrittenByGeneration. Best-effort:
-// publish errors are swallowed.
-func (p *Provider) publishObjectEvent(ctx context.Context, account, bucket, object, eventType string, meta gcs.ObjectMeta, eventTime time.Time, extra map[string]string) {
-	p.dispatchObjectEvent(ctx, account, bucket, object, eventType, meta, eventTime)
+// the bucket whose eventTypes and objectNamePrefix match, and hands the event
+// to the direct Cloud Functions dispatcher. eventTime is the time the event took
+// place (defaults to now when zero); extra carries event-specific attributes
+// such as overwroteGeneration/overwrittenByGeneration. Dispatch and publisher
+// failures are combined and returned; a legacy void dispatcher reports nil.
+func (p *Provider) publishObjectEvent(ctx context.Context, account, bucket, object, eventType string, meta gcs.ObjectMeta, eventTime time.Time, extra map[string]string) error {
+	var errs []error
+	if err := p.dispatchObjectEvent(ctx, account, bucket, object, eventType, meta, eventTime); err != nil {
+		errs = append(errs, err)
+	}
 	if p.publisher == nil {
-		return
+		return errors.Join(errs...)
 	}
 	entries, err := p.listBucketNotifications(ctx, account, bucket)
 	if err != nil {
-		return
+		return errors.Join(errs...)
 	}
 	if eventTime.IsZero() {
 		eventTime = clock.Now()
@@ -2187,8 +2191,11 @@ func (p *Provider) publishObjectEvent(ctx context.Context, account, bucket, obje
 		if format == "JSON_API_V1" {
 			data = objectEventData(meta)
 		}
-		_, _ = p.publisher.PublishEvent(ctx, account, cfg.Topic, data, attrs)
+		if _, err := p.publisher.PublishEvent(ctx, account, cfg.Topic, data, attrs); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 // dispatchObjectEvent routes an object event to Cloud Functions whose
@@ -2196,10 +2203,11 @@ func (p *Provider) publishObjectEvent(ctx context.Context, account, bucket, obje
 // notificationConfigs (a function trigger is not a user-visible notification):
 // finalize and delete map to the canonical Cloud Functions storage event types;
 // other GCS events (e.g. archive) have no Cloud Functions analogue and are
-// ignored. No-op when no dispatcher is wired.
-func (p *Provider) dispatchObjectEvent(ctx context.Context, account, bucket, object, eventType string, meta gcs.ObjectMeta, eventTime time.Time) {
+// ignored. No-op when no dispatcher is wired. Error-capable dispatchers report
+// delivery/registration failures to the caller.
+func (p *Provider) dispatchObjectEvent(ctx context.Context, account, bucket, object, eventType string, meta gcs.ObjectMeta, eventTime time.Time) error {
 	if p.dispatcher == nil {
-		return
+		return nil
 	}
 	var canonical string
 	switch eventType {
@@ -2208,7 +2216,7 @@ func (p *Provider) dispatchObjectEvent(ctx context.Context, account, bucket, obj
 	case "OBJECT_DELETE":
 		canonical = eventing.TypeStorageDelete
 	default:
-		return
+		return nil
 	}
 	if eventTime.IsZero() {
 		eventTime = clock.Now()
@@ -2220,7 +2228,7 @@ func (p *Provider) dispatchObjectEvent(ctx context.Context, account, bucket, obj
 		"objectGeneration": meta.Generation,
 		"eventTime":        eventTime.UTC().Format(time.RFC3339Nano),
 	}
-	p.dispatcher.DispatchEvent(ctx, eventing.Event{
+	return eventing.DispatchEventErr(ctx, p.dispatcher, eventing.Event{
 		Project:    account,
 		EventType:  canonical,
 		Resource:   resource.ResourceID("")("gcs-bucket-policy", bucket),
@@ -2841,7 +2849,9 @@ func (p *Provider) PutObjectStream(ctx context.Context, project string, meta gcs
 		_ = p.blobs.Delete(ctx, blobsNamespace, priorBlobKey)
 	}
 	// Publish the replacement events and the OBJECT_FINALIZE for the new
-	// generation. Best-effort: a delivery failure must not fail the upload.
+	// generation. The object is already durable; a downstream dispatch failure
+	// is returned to the request that caused the write instead of false success.
+	var eventErrs []error
 	finalizeAttrs := map[string]string{}
 	if prevMeta != nil {
 		finalizeAttrs["overwroteGeneration"] = prevMeta.Generation
@@ -2849,11 +2859,15 @@ func (p *Provider) PutObjectStream(ctx context.Context, project string, meta gcs
 		if versioned {
 			replacedEvent = "OBJECT_ARCHIVE"
 		}
-		p.publishObjectEvent(ctx, project, meta.Bucket, meta.Name, replacedEvent, *prevMeta, prevMeta.Updated,
-			map[string]string{"overwrittenByGeneration": meta.Generation})
+		if err := p.publishObjectEvent(ctx, project, meta.Bucket, meta.Name, replacedEvent, *prevMeta, prevMeta.Updated,
+			map[string]string{"overwrittenByGeneration": meta.Generation}); err != nil {
+			eventErrs = append(eventErrs, err)
+		}
 	}
-	p.publishObjectEvent(ctx, project, meta.Bucket, meta.Name, "OBJECT_FINALIZE", meta, meta.TimeCreated, finalizeAttrs)
-	return meta, nil
+	if err := p.publishObjectEvent(ctx, project, meta.Bucket, meta.Name, "OBJECT_FINALIZE", meta, meta.TimeCreated, finalizeAttrs); err != nil {
+		eventErrs = append(eventErrs, err)
+	}
+	return meta, errors.Join(eventErrs...)
 }
 
 // putLiveObject stores meta as the object's live generation. A versioned bucket
@@ -4025,7 +4039,9 @@ func (p *Provider) ObjectsUpdate(ctx context.Context, nr *model.NormalizedReques
 	// J31: a metadata change publishes OBJECT_METADATA_UPDATE (real GCS fires
 	// it on objects.patch/objects.update), distinct from the finalize/archive/
 	// delete events the write/delete paths already emit.
-	p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_METADATA_UPDATE", toStoreObject(o), clock.Now(), nil)
+	if err := p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_METADATA_UPDATE", toStoreObject(o), clock.Now(), nil); err != nil {
+		return nil, err
+	}
 	return provider.OK(toMap(o)), nil
 }
 
@@ -4088,7 +4104,9 @@ func (p *Provider) ObjectsPatch(ctx context.Context, nr *model.NormalizedRequest
 	// J31: a metadata change publishes OBJECT_METADATA_UPDATE (real GCS fires
 	// it on objects.patch/objects.update), distinct from the finalize/archive/
 	// delete events the write/delete paths already emit.
-	p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_METADATA_UPDATE", toStoreObject(o), clock.Now(), nil)
+	if err := p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_METADATA_UPDATE", toStoreObject(o), clock.Now(), nil); err != nil {
+		return nil, err
+	}
 	return provider.OK(toMap(o)), nil
 }
 
@@ -4205,7 +4223,9 @@ func (p *Provider) DeleteObjectData(ctx context.Context, bucket, object, generat
 		}
 		// A versioned delete makes the live version noncurrent, which real GCS
 		// reports as OBJECT_ARCHIVE (not OBJECT_DELETE).
-		p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_ARCHIVE", meta, clock.Now(), nil)
+		if err := p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_ARCHIVE", meta, clock.Now(), nil); err != nil {
+			return err
+		}
 		// The revision still exists (noncurrent), so its IAM policy stays: a
 		// later restore must not silently lose it.
 		return nil
@@ -4232,10 +4252,10 @@ func (p *Provider) DeleteObjectData(ctx context.Context, bucket, object, generat
 		}
 		// The bytes stay; the object is gone from the live surface, which real
 		// GCS still reports as OBJECT_DELETE.
-		p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_DELETE", tombstone, clock.Now(), nil)
+		eventErr := p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_DELETE", tombstone, clock.Now(), nil)
 		// A soft-deleted object is restorable, so its policy is kept until the
 		// generation is permanently purged.
-		return nil
+		return eventErr
 	}
 
 	// Soft delete disabled: hard-delete every generation (there should only
@@ -4260,9 +4280,9 @@ func (p *Provider) DeleteObjectData(ctx context.Context, bucket, object, generat
 	for _, id := range blobKeys {
 		_ = p.blobs.Delete(ctx, blobsNamespace, id)
 	}
-	p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_DELETE", meta, clock.Now(), nil)
+	eventErr := p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_DELETE", meta, clock.Now(), nil)
 	p.purgeObjectIAM(ctx, bucket, object)
-	return nil
+	return eventErr
 }
 
 // purgeObjectIAM removes an object's IAM policy once the object is permanently
@@ -4311,7 +4331,7 @@ func (p *Provider) deleteObjectGeneration(ctx context.Context, bucket, object, g
 		return err
 	}
 	_ = p.blobs.Delete(ctx, blobsNamespace, blobKey(bucket, object, removed.Generation))
-	p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_DELETE", removed, clock.Now(), nil)
+	eventErr := p.publishObjectEvent(ctx, p.bucketProject(ctx, bucket), bucket, object, "OBJECT_DELETE", removed, clock.Now(), nil)
 	// If that was the last revision the object is gone for good, so its policy
 	// goes with it (an archived/soft-deleted survivor keeps it).
 	if gens, err := p.objects.ListObjectVersions(ctx, bucket); err == nil {
@@ -4326,7 +4346,7 @@ func (p *Provider) deleteObjectGeneration(ctx context.Context, bucket, object, g
 			p.purgeObjectIAM(ctx, bucket, object)
 		}
 	}
-	return nil
+	return eventErr
 }
 
 // BucketProject returns the project that owns a bucket, or "" when the bucket

@@ -25,6 +25,9 @@ func (h *Handler) RegisterMonitoringTicker(m MonitoringTicker) {
 // evaluates every enabled alert policy in every known project once, opening or
 // closing incidents (and delivering notifications) as of clock.Now().
 func (h *Handler) MonitoringTickHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualTick(w) {
+		return
+	}
 	h.mu.Lock()
 	tick := h.monitoringTicker
 	h.mu.Unlock()

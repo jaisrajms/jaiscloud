@@ -23,6 +23,9 @@ func (h *Handler) RegisterSchedulerTicker(s SchedulerTicker) {
 // SchedulerTickHandler handles POST /_jaiscloud/scheduler-tick.
 // Synchronously evaluates all pending scheduled jobs against clock.Now().
 func (h *Handler) SchedulerTickHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualTick(w) {
+		return
+	}
 	h.mu.Lock()
 	sched := h.schedulerTicker
 	h.mu.Unlock()

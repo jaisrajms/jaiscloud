@@ -23,6 +23,9 @@ func (h *Handler) RegisterTasksTicker(t TasksTicker) {
 // TasksTickHandler handles POST /_jaiscloud/tasks-tick. Synchronously dispatches
 // every due task against clock.Now().
 func (h *Handler) TasksTickHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualTick(w) {
+		return
+	}
 	h.mu.Lock()
 	tick := h.tasksTicker
 	h.mu.Unlock()
