@@ -29,6 +29,7 @@
 Virtual time is off by default and requires explicit `--time-mode virtual` / `JAISCLOUD_TIME_MODE=virtual` plus a source URL, world/participant identity, and token or mTLS auth. Without opt-in, JaisCloud uses real time unchanged, makes zero outbound connections, and exposes no virtual fields or `/_jaiscloud/ready`. Both binaries share the contract; protocol `1.0.0` is frozen.
 
 - [Integration guide](docs/virtual-time-integration.md): default/opt-in behavior, configuration matrix, failure/status semantics, workflow, companion roles/ownership, supported/unsupported conditions, scoped no-code-change guarantee, evidence boundaries, and M4 fixture-matrix status.
+- [Adoption/usage runbook](docs/virtual-time-adoption.md): how to enable virtual time, run the local test-double recipe, understand failure/status codes, and route each companion implementation agent to the right spec/doc.
 - [Coverage inventory and manifest status](docs/virtual-time-coverage.md): audited timer/clock inventory, no-bypass manifest counts (30 guarded packages / 201 virtualized files / 90 exceptions / 4 allowed real-time files), M3 lifecycle/security/performance evidence, and M4 diagnostics/fixture status.
 - [Frozen protocol](docs/virtual-time-protocol.md) (`1.0.0`, wire major `v1`; vectors/freeze artifacts alongside it).
 - `jaiscloud-{aws,gcp} agent-guide --emit DIR` embeds these virtual-time docs alongside the integration kit.

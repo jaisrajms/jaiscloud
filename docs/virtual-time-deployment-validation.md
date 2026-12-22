@@ -17,7 +17,8 @@ admission webhooks, a runtime adapter, or the external time source; those remain
 
 The validation kit may deploy temporary test resources and inject the test-only mock agent at
 runtime. It does not change the Quartz service source or image, and it does not implement
-production companion wiring.
+production companion wiring. A clearly-marked non-production reference copy of the manifests
+ships under [`extras/virtual-time-k8s/`](../extras/virtual-time-k8s/README.md).
 
 ## 2. Deployment contract (generic)
 

@@ -440,7 +440,9 @@ not claimed as M3 fixture or companion-adapter results.
 The concrete deployment contract, generic test-only Kubernetes manifests, render/run harness,
 and sanitized evidence-report template are documented in
 [`docs/virtual-time-deployment-validation.md`](virtual-time-deployment-validation.md) and
-`tests/virtualtime/k8s/`. JaisCloud still does not implement production deployment wiring.
+`tests/virtualtime/k8s/`. A practical enable/use/validate runbook for operators and
+implementation agents is in [`docs/virtual-time-adoption.md`](virtual-time-adoption.md).
+JaisCloud still does not implement production deployment wiring.
 
 ## 7. Required companion contracts (not implementations)
 
