@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -638,10 +639,18 @@ func (p *Provider) StartExecution(ctx context.Context, nr *model.NormalizedReque
 				}
 				return run(idleCtx)
 			}); err != nil {
-				return nil, err
+				var pe *model.ProviderError
+				if errors.As(err, &pe) {
+					return nil, pe
+				}
+				return nil, storeErr(err)
 			}
 		} else if err := run(ctx); err != nil {
-			return nil, err
+			var pe *model.ProviderError
+			if errors.As(err, &pe) {
+				return nil, pe
+			}
+			return nil, storeErr(err)
 		}
 	} else {
 		// Memory Mode: instant SUCCEEDED
