@@ -209,6 +209,8 @@ func (p *EMRProvider) Routes() map[string]provider.HandlerFunc {
 		"EMR.PutManagedScalingPolicy":    p.PutManagedScalingPolicy,
 		"EMR.GetManagedScalingPolicy":    p.GetManagedScalingPolicy,
 		"EMR.RemoveManagedScalingPolicy": p.RemoveManagedScalingPolicy,
+		// Auto-termination policy
+		"EMR.GetAutoTerminationPolicy": p.GetAutoTerminationPolicy,
 		// Security configurations (13.1)
 		"EMR.CreateSecurityConfiguration":   p.CreateSecurityConfiguration,
 		"EMR.DescribeSecurityConfiguration": p.DescribeSecurityConfiguration,
@@ -391,6 +393,7 @@ type emrCluster struct {
 	InstanceGroups          []map[string]any `json:"InstanceGroups"`
 	Steps                   []map[string]any `json:"Steps"`
 	ManagedScalingPolicy    map[string]any   `json:"ManagedScalingPolicy,omitempty"`
+	AutoTerminationPolicy   map[string]any   `json:"AutoTerminationPolicy,omitempty"`
 	// Configurations holds the EMR Configurations[] parsed from RunJobFlow.
 	// Classification "spark-defaults" properties are translated to --conf k=v flags
 	// when submitting Spark steps.
@@ -1208,6 +1211,25 @@ func (p *EMRProvider) RemoveManagedScalingPolicy(ctx context.Context, nr *model.
 	c.ManagedScalingPolicy = nil
 	p.saveCluster(ctx, nr.AccountID, nr.Region, c)
 	return provider.OK(map[string]any{}), nil
+}
+
+// ─── Auto-termination policy ──────────────────────────────────────────────────
+
+// GetAutoTerminationPolicy returns the cluster's stored policy, if any. AWS
+// omits AutoTerminationPolicy from the response when the cluster has none;
+// Terraform's aws_emr_cluster read path treats that success as "no policy" and
+// fails the refresh on an error. Keep the missing-cluster error distinct so a
+// missing cluster cannot be mistaken for a cluster without a policy.
+func (p *EMRProvider) GetAutoTerminationPolicy(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	id := strParam(nr.Params, "ClusterId")
+	c, err := p.loadCluster(ctx, nr.AccountID, nr.Region, id)
+	if err != nil {
+		return nil, provider.StoreNotFoundError(err, "InvalidRequestException", fmt.Sprintf("Cluster id '%s' is not valid.", id))
+	}
+	if c.AutoTerminationPolicy == nil {
+		return provider.OK(map[string]any{}), nil
+	}
+	return provider.OK(map[string]any{"AutoTerminationPolicy": c.AutoTerminationPolicy}), nil
 }
 
 // ─── Step state record ────────────────────────────────────────────────────────
