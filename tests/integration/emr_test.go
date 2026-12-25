@@ -7,6 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsemr "github.com/aws/aws-sdk-go-v2/service/emr"
 	"github.com/aws/aws-sdk-go-v2/service/emr/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -465,4 +466,27 @@ func TestEMRTimestampsAreFloat(t *testing.T) {
 		assert.NotNil(t, ig.Status.Timeline.CreationDateTime,
 			"instance group CreationDateTime must be non-nil")
 	}
+}
+
+func TestEMR_GetAutoTerminationPolicy(t *testing.T) {
+	resetState(t)
+	ctx := context.Background()
+	c := newEMRClient(t)
+
+	clusterID := createWaitingCluster(t, c, "no-auto-termination-policy")
+
+	out, err := c.GetAutoTerminationPolicy(ctx, &awsemr.GetAutoTerminationPolicyInput{
+		ClusterId: aws.String(clusterID),
+	})
+	require.NoError(t, err)
+	assert.Nil(t, out.AutoTerminationPolicy, "a cluster with no policy must return no AutoTerminationPolicy")
+
+	_, err = c.GetAutoTerminationPolicy(ctx, &awsemr.GetAutoTerminationPolicyInput{
+		ClusterId: aws.String("j-DOESNOTEXIST"),
+	})
+	require.Error(t, err)
+	var apiErr smithy.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, "InvalidRequestException", apiErr.ErrorCode())
+	assert.Contains(t, apiErr.ErrorMessage(), "Cluster id 'j-DOESNOTEXIST' is not valid.")
 }
