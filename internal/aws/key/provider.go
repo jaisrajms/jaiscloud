@@ -113,7 +113,7 @@ func (p *KeyProvider) ReloadDEK(ctx context.Context) error {
 }
 
 // Routes returns all KMS handler registrations.
-func (p *KeyProvider) Routes() map[string]provider.HandlerFunc {
+func (p *KeyProvider) rawRoutes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		"Key.CreateKey":                           p.CreateKey,
 		"Key.DescribeKey":                         p.DescribeKey,
