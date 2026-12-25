@@ -46,6 +46,10 @@ var formatters = map[string]func(region, accountID, name string) string{
 	"events-replay":          func(r, a, n string) string { return fmt.Sprintf("arn:aws:events:%s:%s:replay/%s", r, a, n) },
 	"events-connection":      func(r, a, n string) string { return fmt.Sprintf("arn:aws:events:%s:%s:connection/%s", r, a, n) },
 	"events-api-destination": func(r, a, n string) string { return fmt.Sprintf("arn:aws:events:%s:%s:api-destination/%s", r, a, n) },
+	// GuardDuty
+	"guardduty-malware-protection-plan": func(r, a, n string) string {
+		return fmt.Sprintf("arn:aws:guardduty:%s:%s:malware-protection-plan/%s", r, a, n)
+	},
 	// EMR
 	"emr-cluster": func(r, a, n string) string { return fmt.Sprintf("arn:aws:elasticmapreduce:%s:%s:cluster/%s", r, a, n) },
 	// EMR Containers

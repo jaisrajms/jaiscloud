@@ -44,11 +44,29 @@ func TestRegisteredAWSServicesHaveAuthzCoverage(t *testing.T) {
 				}
 			}
 		}
+		if !ok && svc == "guardduty" {
+			ns, ok = "guardduty", true
+			for _, op := range []string{
+				"CreateMalwareProtectionPlan", "GetMalwareProtectionPlan",
+				"UpdateMalwareProtectionPlan", "DeleteMalwareProtectionPlan",
+				"ListMalwareProtectionPlans", "TagResource", "UntagResource",
+				"ListTagsForResource",
+			} {
+				res := r.ResolveAction(svc, op)
+				if res.Unmapped {
+					t.Errorf("registered service %s op %s is unmapped: %s", svc, op, res.UnmappedReason)
+					continue
+				}
+				if len(res.Actions) != 1 || res.Actions[0].Action != "guardduty:"+op {
+					t.Errorf("registered service %s op %s actions = %v", svc, op, actionResourceStrings(res))
+				}
+			}
+		}
 		if !ok {
 			t.Errorf("registered service %s has no authz namespace or explicit unmapped mapping", svc)
 			continue
 		}
-		if ns == "lakeformation" {
+		if ns == "lakeformation" || ns == "guardduty" {
 			checked++
 			continue
 		}

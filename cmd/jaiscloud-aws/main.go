@@ -63,6 +63,7 @@ import (
 	cognitoprovider "jaiscloud/internal/aws/provider/cognito"
 	cognitoidentityprovider "jaiscloud/internal/aws/provider/cognitoidentity"
 	firehoseprovider "jaiscloud/internal/aws/provider/firehose"
+	guarddutyprovider "jaiscloud/internal/aws/provider/guardduty"
 	redshiftprovider "jaiscloud/internal/aws/provider/redshift"
 	redshiftdataprovider "jaiscloud/internal/aws/provider/redshiftdata"
 	redshiftserverlessprovider "jaiscloud/internal/aws/provider/redshiftserverless"
@@ -1460,6 +1461,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore,
 	rdsP = rdsprovider.New(res, rdsOpts...)
 	cacheP = cacheprovider.New(res)
 	eksP = eksprovider.New(res)
+	guarddutyP := guarddutyprovider.New(res)
 	elbv2P = elbv2provider.New(res)
 	cognitoP := cognitoprovider.New(res)
 	cognitoIdentityP := cognitoidentityprovider.New(res)
@@ -1479,6 +1481,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore,
 	reg.Register(rdsP)
 	reg.Register(cacheP)
 	reg.Register(eksP)
+	reg.Register(guarddutyP)
 	reg.Register(cognitoP)
 	reg.Register(cognitoIdentityP)
 	reg.Register(acmP)
@@ -1617,6 +1620,7 @@ func buildAWSAdapter(s3VirtualHostBases []string) *awsadapter.AWSAdapter {
 		"elasticloadbalancing": &services.ELBv2Codec{},
 		"config":               &services.GenericJSONTargetCodec{Service: "config", TargetPrefix: "StarlingDoveService."},
 		"resource-groups":      &services.ResourceGroupsCodec{},
+		"guardduty":            &services.GuardDutyCodec{},
 		"tagging":              &services.GenericJSONTargetCodec{Service: "tagging", TargetPrefix: "ResourceGroupsTaggingAPI_20170126."},
 		"email":                &services.SESCodec{},
 		"acm":                  &services.GenericJSONTargetCodec{Service: "acm", TargetPrefix: "CertificateManager."},

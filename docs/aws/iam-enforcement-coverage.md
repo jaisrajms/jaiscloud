@@ -12,7 +12,7 @@ Sources:
 
 ## Summary
 
-- Services in matrix: 47 (47 registered in `services.go`, plus any inventory service)
+- Services in matrix: 48 (48 registered in `services.go`, plus any inventory service)
 - Inventory operations: 1259
   - mapped to an IAM action: 1242
   - inventory operations explicitly known-unmapped (permissive + logged): 3
@@ -23,9 +23,9 @@ Sources:
 - Known-unmapped operations recorded in `known-unmapped.json` (registry-wide, including operations outside the inventory): 82
 - Returned-only response field metadata in `iam-returned-only-if.json`: 13 fields across 5 operations (enforced through `authz.ResponseFieldGate` in provider/adapter response paths; see `docs/aws/iam-enforcement.md`)
 
-Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation built-in mappings do not resolve to the exact catalog action/resource, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.
+Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation or GuardDuty built-in mappings do not resolve to the expected actions/resources, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.
 
-Inventory freshness checks here are service-level: every registered service has inventory rows or an explicit justification (Lake Formation), every registered QueryAction appears in `inventory.csv`, inventory services are registered, and inventory rows are unique and well-formed. Full provider-route extraction and behavioral test/Terraform coverage remain the responsibility of `tools/awsconformance` (`make test-aws-conformance`); this gate does not replace that scanner.
+Inventory freshness checks here are service-level: every registered service has inventory rows or an explicit justification (Lake Formation, GuardDuty), every registered QueryAction appears in `inventory.csv`, inventory services are registered, and inventory rows are unique and well-formed. Full provider-route extraction and behavioral test/Terraform coverage remain the responsibility of `tools/awsconformance` (`make test-aws-conformance`); this gate does not replace that scanner.
 
 ## Per-service coverage
 
@@ -57,6 +57,7 @@ Inventory freshness checks here are service-level: every registered service has 
 | `execute-api` | `execute-api` | yes | 1 | 1 | 0 | 0 | 0 | 0 | hookExecuteAPI |
 | `firehose` | `firehose` | yes | 12 | 12 | 0 | 0 | 0 | 0 | hookFirehose |
 | `glue` | `glue` | yes | 51 | 51 | 0 | 0 | 0 | 0 | hookGlueSweep |
+| `guardduty` | `guardduty` | yes | 0 | 0 | 0 | 0 | 0 | 0 | — |
 | `iam` | `iam` | yes | 95 | 95 | 0 | 0 | 0 | 0 | hookIAM |
 | `kinesis` | `kinesis` | yes | 32 | 32 | 0 | 0 | 0 | 0 | hookKinesis |
 | `kms` | `kms` | yes | 44 | 44 | 0 | 0 | 0 | 0 | hookKMS |
@@ -111,6 +112,7 @@ Inventory freshness checks here are service-level: every registered service has 
 | `execute-api` | 1 | 0 | 2 | 0 | no | — |
 | `firehose` | 3 | 1 | 1 | 0 | yes | — |
 | `glue` | 14 | 1 | 25 | 0 | yes | — |
+| `guardduty` | 0 | 0 | 0 | 0 | no | explicit built-in GuardDuty malware protection plan and resource tagging mappings; no inventory rows |
 | `iam` | 35 | 6 | 17 | 0 | yes | — |
 | `kinesis` | 6 | 0 | 5 | 0 | yes | — |
 | `kms` | 101 | 22 | 2 | 0 | yes | — |

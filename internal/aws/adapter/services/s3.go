@@ -258,6 +258,11 @@ func (c *S3Codec) Decode(r *http.Request, body []byte) (*model.NormalizedRequest
 	if v := r.Header.Get("x-amz-bypass-governance-retention"); v != "" {
 		params["_bypass_governance_retention"] = v
 	}
+	// CreateBucket ObjectLockEnabledForBucket header. Real S3 also enables
+	// versioning when this is set.
+	if v := r.Header.Get("x-amz-bucket-object-lock-enabled"); v != "" {
+		params["_object_lock_enabled"] = v
+	}
 	// P2-1: SSE headers
 	for _, hdr := range []string{
 		"x-amz-server-side-encryption",

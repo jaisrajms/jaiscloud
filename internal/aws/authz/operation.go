@@ -157,6 +157,11 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 		// catalog resource.
 		namespace, ok = "lakeformation", true
 	}
+	if !ok && strings.EqualFold(input.Service, "guardduty") {
+		// The GuardDuty malware-plan slice is not in the generated inventory;
+		// its operations are mapped explicitly by builtinOperationLookup.
+		namespace, ok = "guardduty", true
+	}
 	if !ok {
 		res.Unmapped = true
 		res.UnmappedReason = "no IAM namespace for AWS service " + input.Service
@@ -223,7 +228,7 @@ func (r *Resolver) ResolveContext(ctx context.Context, input Request) Resolution
 	}
 	var lookup data.OperationLookup
 	var mapped bool
-	if namespace == "lakeformation" {
+	if namespace == "lakeformation" || namespace == "guardduty" {
 		lookup, mapped = builtinOperationLookup(namespace, action)
 	} else {
 		lookup, mapped = r.Data.LookupOperation(input.Service, lookupAction)

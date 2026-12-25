@@ -11,24 +11,39 @@ import (
 // generated request-resource table. Lake Formation's two served operations are
 // account-level data lake settings on the catalog resource.
 func builtinOperationLookup(namespace, action string) (data.OperationLookup, bool) {
-	if namespace != "lakeformation" {
-		return data.OperationLookup{}, false
-	}
-	switch action {
-	case "PutDataLakeSettings", "GetDataLakeSettings":
-		return data.OperationLookup{
-			Namespace: "lakeformation",
-			Operation: action,
-			Mapping: data.OperationMapping{
-				Action:        "lakeformation:" + action,
-				Actions:       []string{"lakeformation:" + action},
-				ResourceTypes: []string{"catalog"},
-				Resources: []data.ResourceRef{{
-					Type:       "catalog",
-					ARNFormats: []string{"arn:${Partition}:lakeformation:${Region}:${Account}:catalog"},
-				}},
-			},
-		}, true
+	switch namespace {
+	case "lakeformation":
+		switch action {
+		case "PutDataLakeSettings", "GetDataLakeSettings":
+			return data.OperationLookup{
+				Namespace: "lakeformation",
+				Operation: action,
+				Mapping: data.OperationMapping{
+					Action:        "lakeformation:" + action,
+					Actions:       []string{"lakeformation:" + action},
+					ResourceTypes: []string{"catalog"},
+					Resources: []data.ResourceRef{{
+						Type:       "catalog",
+						ARNFormats: []string{"arn:${Partition}:lakeformation:${Region}:${Account}:catalog"},
+					}},
+				},
+			}, true
+		}
+	case "guardduty":
+		switch action {
+		case "CreateMalwareProtectionPlan", "GetMalwareProtectionPlan",
+			"UpdateMalwareProtectionPlan", "DeleteMalwareProtectionPlan",
+			"ListMalwareProtectionPlans", "TagResource", "UntagResource",
+			"ListTagsForResource":
+			return data.OperationLookup{
+				Namespace: "guardduty",
+				Operation: action,
+				Mapping: data.OperationMapping{
+					Action:  "guardduty:" + action,
+					Actions: []string{"guardduty:" + action},
+				},
+			}, true
+		}
 	}
 	return data.OperationLookup{}, false
 }
