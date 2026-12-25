@@ -216,7 +216,7 @@ func (p *ComputeProvider) OnRestore(ctx context.Context) error {
 	return nil
 }
 
-func (p *ComputeProvider) Routes() map[string]provider.HandlerFunc {
+func (p *ComputeProvider) rawRoutes() map[string]provider.HandlerFunc {
 	return map[string]provider.HandlerFunc{
 		// Instances
 		"Compute.RunInstances":                   p.RunInstances,
