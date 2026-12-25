@@ -200,6 +200,7 @@ func TestBuildAndRenderMatrixUpToDate(t *testing.T) {
 		"## Known-unmapped operations",
 		"hookSQS",
 		"explicit built-in `lakeformation:PutDataLakeSettings` / `GetDataLakeSettings` catalog mapping; no inventory rows",
+		"explicit built-in GuardDuty malware protection plan and resource tagging mappings; no inventory rows",
 	} {
 		if !strings.Contains(string(content), want) {
 			t.Errorf("rendered matrix missing %q", want)

@@ -66,6 +66,7 @@ type inventoryRow struct {
 // registered wire service that intentionally has no rows in inventory.csv.
 var registeredWithoutInventory = map[string]string{
 	"lakeformation": "explicit built-in `lakeformation:PutDataLakeSettings` / `GetDataLakeSettings` catalog mapping; no inventory rows",
+	"guardduty":     "explicit built-in GuardDuty malware protection plan and resource tagging mappings; no inventory rows",
 }
 
 func main() {
@@ -224,12 +225,30 @@ func build(root string) ([]serviceRow, []string, map[string]int, map[string]stri
 				}
 			}
 		}
+		if !ok && svc == "guardduty" {
+			ns, ok = "guardduty", true
+			for _, op := range []string{
+				"CreateMalwareProtectionPlan", "GetMalwareProtectionPlan",
+				"UpdateMalwareProtectionPlan", "DeleteMalwareProtectionPlan",
+				"ListMalwareProtectionPlans", "TagResource", "UntagResource",
+				"ListTagsForResource",
+			} {
+				res := resolver.ResolveAction(svc, op)
+				if res.Unmapped {
+					gaps = append(gaps, fmt.Sprintf("registered service %s operation %s is unmapped: %s", svc, op, res.UnmappedReason))
+					continue
+				}
+				if len(res.Actions) != 1 || res.Actions[0].Action != "guardduty:"+op {
+					gaps = append(gaps, fmt.Sprintf("registered service %s operation %s actions = %+v; want guardduty:%s", svc, op, res.Actions, op))
+				}
+			}
+		}
 		if !ok {
 			gaps = append(gaps, fmt.Sprintf("registered service %s has no authz namespace or explicit mapping", svc))
 			continue
 		}
 		row.Namespace = ns
-		if ns != "lakeformation" {
+		if ns != "lakeformation" && ns != "guardduty" {
 			hasOps := false
 			for key := range tables.RequestResources.Operations {
 				if strings.HasPrefix(key, ns+":") {
@@ -692,9 +711,9 @@ func render(rows []serviceRow, totals map[string]int, known map[string]string) [
 	fmt.Fprintf(&b, "- Known-unmapped operations recorded in `known-unmapped.json` (registry-wide, including operations outside the inventory): %d\n", totals["known_unmapped_registry"])
 	fmt.Fprintf(&b, "- Returned-only response field metadata in `iam-returned-only-if.json`: %d fields across %d operations (enforced through `authz.ResponseFieldGate` in provider/adapter response paths; see `docs/aws/iam-enforcement.md`)\n", totals["returned_only_fields"], totals["returned_only_operations"])
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation built-in mappings do not resolve to the exact catalog action/resource, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.")
+	fmt.Fprintln(&b, "Coverage validation in this tool fails if a registered service lacks a namespace or mapped/known-unmapped operations, if its Lake Formation or GuardDuty built-in mappings do not resolve to the expected actions/resources, if any inventory operation is neither mapped nor explicitly known-unmapped, or if the service/QueryAction inventory appears stale.")
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "Inventory freshness checks here are service-level: every registered service has inventory rows or an explicit justification (Lake Formation), every registered QueryAction appears in `inventory.csv`, inventory services are registered, and inventory rows are unique and well-formed. Full provider-route extraction and behavioral test/Terraform coverage remain the responsibility of `tools/awsconformance` (`make test-aws-conformance`); this gate does not replace that scanner.")
+	fmt.Fprintln(&b, "Inventory freshness checks here are service-level: every registered service has inventory rows or an explicit justification (Lake Formation, GuardDuty), every registered QueryAction appears in `inventory.csv`, inventory services are registered, and inventory rows are unique and well-formed. Full provider-route extraction and behavioral test/Terraform coverage remain the responsibility of `tools/awsconformance` (`make test-aws-conformance`); this gate does not replace that scanner.")
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "## Per-service coverage")
 	fmt.Fprintln(&b)
