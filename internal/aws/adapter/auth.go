@@ -191,7 +191,7 @@ func (c *authErrorCodec) EncodeError(_ *model.NormalizedRequest, perr *model.Pro
 
 func isRESTJSONService(service string) bool {
 	switch service {
-	case "lambda", "eks", "emr-containers", "apigateway", "backup", "resource-groups", "lakeformation", "execute-api", "account":
+	case "lambda", "eks", "emr-containers", "apigateway", "backup", "resource-groups", "lakeformation", "execute-api", "account", "guardduty":
 		return true
 	}
 	return false

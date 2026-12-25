@@ -48,8 +48,8 @@ func nodegroupToWire(ng eksNodegroup) map[string]any {
 		"releaseVersion": ng.ReleaseVersion,
 		"labels":         ng.Labels,
 		"scalingConfig":  ng.ScalingConfig,
-		"createdAt":      ng.CreatedAt.UTC().Format(time.RFC3339),
-		"modifiedAt":     ng.ModifiedAt.UTC().Format(time.RFC3339),
+		"createdAt":      epochSeconds(ng.CreatedAt),
+		"modifiedAt":     epochSeconds(ng.ModifiedAt),
 	}
 	if len(ng.Tags) > 0 {
 		out["tags"] = ng.Tags
@@ -61,10 +61,10 @@ func (p *EKSProvider) CreateNodegroup(ctx context.Context, nr *model.NormalizedR
 	clusterName, _ := nr.Params["clusterName"].(string)
 	nodegroupName, _ := nr.Params["nodegroupName"].(string)
 	if clusterName == "" || nodegroupName == "" {
-		return nil, &model.ProviderError{Code: "ValidationException", Message: "clusterName and nodegroupName are required", HTTPStatus: http.StatusBadRequest}
+		return nil, invalidParameter("clusterName and nodegroupName are required")
 	}
 	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtCluster, clusterName); err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "cluster " + clusterName + " not found", HTTPStatus: http.StatusNotFound}
+		return nil, clusterNotFound(clusterName)
 	}
 
 	subnets := strSliceParam(nr.Params, "subnets")
@@ -110,7 +110,7 @@ func (p *EKSProvider) DescribeNodegroup(ctx context.Context, nr *model.Normalize
 	key := nodegroupKey(clusterName, nodegroupName)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtNodegroup, key)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "nodegroup " + nodegroupName + " not found in cluster " + clusterName, HTTPStatus: http.StatusNotFound}
+		return nil, nodegroupNotFound(nodegroupName)
 	}
 	var ng eksNodegroup
 	_ = json.Unmarshal(e.Data, &ng)
@@ -150,7 +150,7 @@ func (p *EKSProvider) DeleteNodegroup(ctx context.Context, nr *model.NormalizedR
 	key := nodegroupKey(clusterName, nodegroupName)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtNodegroup, key)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "nodegroup " + nodegroupName + " not found in cluster " + clusterName, HTTPStatus: http.StatusNotFound}
+		return nil, nodegroupNotFound(nodegroupName)
 	}
 	var ng eksNodegroup
 	_ = json.Unmarshal(e.Data, &ng)
@@ -164,7 +164,7 @@ func (p *EKSProvider) UpdateNodegroupConfig(ctx context.Context, nr *model.Norma
 	key := nodegroupKey(clusterName, nodegroupName)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtNodegroup, key)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "nodegroup " + nodegroupName + " not found", HTTPStatus: http.StatusNotFound}
+		return nil, nodegroupNotFound(nodegroupName)
 	}
 	var ng eksNodegroup
 	_ = json.Unmarshal(e.Data, &ng)
@@ -207,7 +207,7 @@ func (p *EKSProvider) UpdateNodegroupVersion(ctx context.Context, nr *model.Norm
 	key := nodegroupKey(clusterName, nodegroupName)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtNodegroup, key)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "nodegroup " + nodegroupName + " not found", HTTPStatus: http.StatusNotFound}
+		return nil, nodegroupNotFound(nodegroupName)
 	}
 	var ng eksNodegroup
 	_ = json.Unmarshal(e.Data, &ng)

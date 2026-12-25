@@ -153,13 +153,12 @@ func (c *ExecuteAPICodec) Encode(nr *model.NormalizedRequest, resp *model.Provid
 		return resp.HTTPStatus, h, raw
 	}
 	h.Set("Content-Type", "application/json")
-	body, _ := json.Marshal(resp.Data)
+	body, _ := marshalRESTJSON("execute-api", resp.Data)
 	return resp.HTTPStatus, h, body
 }
 
 func (c *ExecuteAPICodec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderError) (int, http.Header, []byte) {
-	h := http.Header{}
-	h.Set("Content-Type", "application/json")
+	h := restJSONErrorHeaders(perr.Code)
 	body, _ := json.Marshal(map[string]any{
 		"message": perr.Message,
 		"code":    perr.Code,

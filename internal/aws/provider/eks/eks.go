@@ -91,7 +91,7 @@ const (
 func (p *EKSProvider) CreateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["name"].(string)
 	if name == "" {
-		return nil, &model.ProviderError{Code: "ValidationException", Message: "name is required", HTTPStatus: http.StatusBadRequest}
+		return nil, invalidParameter("name is required")
 	}
 	tags := strMapParam(nr.Params, "tags")
 	if len(tags) == 0 {
@@ -130,7 +130,7 @@ func (p *EKSProvider) DescribeCluster(ctx context.Context, nr *model.NormalizedR
 	name, _ := nr.Params["name"].(string)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtCluster, name)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "cluster " + name + " not found", HTTPStatus: http.StatusNotFound}
+		return nil, clusterNotFound(name)
 	}
 	var c eksCluster
 	if err := json.Unmarshal(e.Data, &c); err != nil {
@@ -160,7 +160,7 @@ func (p *EKSProvider) DescribeCluster(ctx context.Context, nr *model.NormalizedR
 			})
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "cluster " + name + " not found", HTTPStatus: http.StatusNotFound}
+				return nil, clusterNotFound(name)
 			}
 			return nil, err
 		}
@@ -173,7 +173,7 @@ func (p *EKSProvider) DeleteCluster(ctx context.Context, nr *model.NormalizedReq
 	name, _ := nr.Params["name"].(string)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtCluster, name)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "cluster " + name + " not found", HTTPStatus: http.StatusNotFound}
+		return nil, clusterNotFound(name)
 	}
 	var c eksCluster
 	_ = json.Unmarshal(e.Data, &c)
@@ -211,7 +211,7 @@ func clusterToWire(c eksCluster) map[string]any {
 		"name":      c.Name,
 		"status":    c.Status,
 		"arn":       c.Arn,
-		"createdAt": c.CreatedAt.UTC().Format(time.RFC3339),
+		"createdAt": epochSeconds(c.CreatedAt),
 	}
 	if c.RoleArn != "" {
 		out["roleArn"] = c.RoleArn
@@ -384,4 +384,24 @@ func normalizeCluster(c *eksCluster, region string) {
 	if c.ResourcesVpcConfig.SecurityGroupIds == nil {
 		c.ResourcesVpcConfig.SecurityGroupIds = []string{}
 	}
+}
+
+func epochSeconds(t time.Time) float64 {
+	return float64(t.UnixMilli()) / 1e3
+}
+
+func invalidParameter(message string) *model.ProviderError {
+	return &model.ProviderError{Code: "InvalidParameterException", Message: message, HTTPStatus: http.StatusBadRequest}
+}
+
+func clusterNotFound(name string) *model.ProviderError {
+	return &model.ProviderError{Code: "ResourceNotFoundException", Message: "No cluster found for name: " + name + ".", HTTPStatus: http.StatusNotFound}
+}
+
+func nodegroupNotFound(name string) *model.ProviderError {
+	return &model.ProviderError{Code: "ResourceNotFoundException", Message: "No nodegroup found for name: " + name + ".", HTTPStatus: http.StatusNotFound}
+}
+
+func addonNotFound(name string) *model.ProviderError {
+	return &model.ProviderError{Code: "ResourceNotFoundException", Message: "No addon found for name: " + name + ".", HTTPStatus: http.StatusNotFound}
 }
