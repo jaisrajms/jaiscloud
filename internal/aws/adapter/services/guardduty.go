@@ -110,16 +110,12 @@ func (c *GuardDutyCodec) Encode(_ *model.NormalizedRequest, resp *model.Provider
 		return resp.HTTPStatus, h, nil
 	}
 	h.Set("Content-Type", "application/json")
-	body, _ := json.Marshal(resp.Data)
+	body, _ := marshalRESTJSON("guardduty", resp.Data)
 	return resp.HTTPStatus, h, body
 }
 
 func (c *GuardDutyCodec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderError) (int, http.Header, []byte) {
-	h := http.Header{}
-	h.Set("Content-Type", "application/json")
-	if perr.Code != "" {
-		h.Set("x-amzn-errortype", perr.Code)
-	}
+	h := restJSONErrorHeaders(perr.Code)
 	body, _ := json.Marshal(map[string]any{
 		"message": perr.Message,
 		"type":    perr.Code,

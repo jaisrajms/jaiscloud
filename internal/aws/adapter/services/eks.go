@@ -189,7 +189,7 @@ func (c *EKSCodec) Encode(_ *model.NormalizedRequest, resp *model.ProviderRespon
 	h.Set("Content-Type", "application/json")
 	var body []byte
 	if resp.Data != nil {
-		body, _ = json.Marshal(resp.Data)
+		body, _ = marshalRESTJSON("eks", resp.Data)
 	} else {
 		body = []byte("{}")
 	}
@@ -197,8 +197,7 @@ func (c *EKSCodec) Encode(_ *model.NormalizedRequest, resp *model.ProviderRespon
 }
 
 func (c *EKSCodec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderError) (int, http.Header, []byte) {
-	h := http.Header{}
-	h.Set("Content-Type", "application/json")
+	h := restJSONErrorHeaders(perr.Code)
 	body, _ := json.Marshal(map[string]any{
 		"message": perr.Message,
 	})

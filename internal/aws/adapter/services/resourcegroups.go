@@ -166,7 +166,7 @@ func (c *ResourceGroupsCodec) Encode(_ *model.NormalizedRequest, resp *model.Pro
 	h.Set("Content-Type", "application/json")
 	var body []byte
 	if resp.Data != nil {
-		body, _ = json.Marshal(resp.Data)
+		body, _ = marshalRESTJSON("resource-groups", resp.Data)
 	} else {
 		body = []byte("{}")
 	}
@@ -174,8 +174,7 @@ func (c *ResourceGroupsCodec) Encode(_ *model.NormalizedRequest, resp *model.Pro
 }
 
 func (c *ResourceGroupsCodec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderError) (int, http.Header, []byte) {
-	h := http.Header{}
-	h.Set("Content-Type", "application/json")
+	h := restJSONErrorHeaders(perr.Code)
 	body, _ := json.Marshal(map[string]any{
 		"Message": perr.Message,
 		"Code":    perr.Code,

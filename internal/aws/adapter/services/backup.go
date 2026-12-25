@@ -60,14 +60,12 @@ func (c *BackupCodec) Encode(_ *model.NormalizedRequest, resp *model.ProviderRes
 	if resp.Data == nil {
 		return resp.HTTPStatus, h, []byte("{}")
 	}
-	body, _ := json.Marshal(resp.Data)
+	body, _ := marshalRESTJSON("backup", resp.Data)
 	return resp.HTTPStatus, h, body
 }
 
 func (c *BackupCodec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderError) (int, http.Header, []byte) {
-	h := http.Header{}
-	h.Set("Content-Type", "application/json")
-	h.Set("x-amzn-ErrorType", perr.Code)
+	h := restJSONErrorHeaders(perr.Code)
 	body, _ := json.Marshal(map[string]any{
 		"__type":  perr.Code,
 		"message": perr.Message,

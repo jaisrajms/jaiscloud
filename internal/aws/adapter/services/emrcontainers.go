@@ -144,13 +144,12 @@ func emrcDetectAction(method string, parts []string, params map[string]any) stri
 func (c *EMRContainersCodec) Encode(_ *model.NormalizedRequest, resp *model.ProviderResponse) (int, http.Header, []byte) {
 	h := http.Header{}
 	h.Set("Content-Type", "application/json")
-	body, _ := json.Marshal(resp.Data)
+	body, _ := marshalRESTJSON("emr-containers", resp.Data)
 	return resp.HTTPStatus, h, body
 }
 
 func (c *EMRContainersCodec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderError) (int, http.Header, []byte) {
-	h := http.Header{}
-	h.Set("Content-Type", "application/json")
+	h := restJSONErrorHeaders(perr.Code)
 	out := map[string]any{
 		"message": perr.Message,
 		"code":    perr.Code,

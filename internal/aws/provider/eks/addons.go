@@ -40,8 +40,8 @@ func addonToWire(a eksAddon) map[string]any {
 		"status":                a.Status,
 		"serviceAccountRoleArn": a.ServiceAccountRoleArn,
 		"configurationValues":   a.ConfigurationValues,
-		"createdAt":             a.CreatedAt.UTC().Format(time.RFC3339),
-		"modifiedAt":            a.ModifiedAt.UTC().Format(time.RFC3339),
+		"createdAt":             epochSeconds(a.CreatedAt),
+		"modifiedAt":            epochSeconds(a.ModifiedAt),
 	}
 	if len(a.Tags) > 0 {
 		out["tags"] = a.Tags
@@ -53,10 +53,10 @@ func (p *EKSProvider) CreateAddon(ctx context.Context, nr *model.NormalizedReque
 	clusterName, _ := nr.Params["clusterName"].(string)
 	addonName, _ := nr.Params["addonName"].(string)
 	if clusterName == "" || addonName == "" {
-		return nil, &model.ProviderError{Code: "ValidationException", Message: "clusterName and addonName are required", HTTPStatus: http.StatusBadRequest}
+		return nil, invalidParameter("clusterName and addonName are required")
 	}
 	if _, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtCluster, clusterName); err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "cluster " + clusterName + " not found", HTTPStatus: http.StatusNotFound}
+		return nil, clusterNotFound(clusterName)
 	}
 
 	now := clock.Now()
@@ -93,7 +93,7 @@ func (p *EKSProvider) DescribeAddon(ctx context.Context, nr *model.NormalizedReq
 	key := addonKey(clusterName, addonName)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtAddon, key)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "addon " + addonName + " not found in cluster " + clusterName, HTTPStatus: http.StatusNotFound}
+		return nil, addonNotFound(addonName)
 	}
 	var a eksAddon
 	_ = json.Unmarshal(e.Data, &a)
@@ -133,7 +133,7 @@ func (p *EKSProvider) DeleteAddon(ctx context.Context, nr *model.NormalizedReque
 	key := addonKey(clusterName, addonName)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtAddon, key)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "addon " + addonName + " not found in cluster " + clusterName, HTTPStatus: http.StatusNotFound}
+		return nil, addonNotFound(addonName)
 	}
 	var a eksAddon
 	_ = json.Unmarshal(e.Data, &a)
@@ -147,7 +147,7 @@ func (p *EKSProvider) UpdateAddon(ctx context.Context, nr *model.NormalizedReque
 	key := addonKey(clusterName, addonName)
 	e, err := p.resources.Get(ctx, nr.AccountID, nr.Region, rtAddon, key)
 	if err != nil {
-		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "addon " + addonName + " not found", HTTPStatus: http.StatusNotFound}
+		return nil, addonNotFound(addonName)
 	}
 	var a eksAddon
 	_ = json.Unmarshal(e.Data, &a)

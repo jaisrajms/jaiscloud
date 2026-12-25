@@ -372,15 +372,14 @@ func (c *LambdaCodec) Encode(nr *model.NormalizedRequest, resp *model.ProviderRe
 	}
 
 	h.Set("Content-Type", "application/json")
-	b, _ := json.Marshal(resp.Data)
+	b, _ := marshalRESTJSON("lambda", resp.Data)
 	return resp.HTTPStatus, h, b
 }
 
 // ─── EncodeError ──────────────────────────────────────────────────────────────
 
 func (c *LambdaCodec) EncodeError(_ *model.NormalizedRequest, perr *model.ProviderError) (int, http.Header, []byte) {
-	h := http.Header{}
-	h.Set("Content-Type", "application/json")
+	h := restJSONErrorHeaders(perr.Code)
 	out := map[string]any{
 		"message": perr.Message,
 		"__type":  perr.Code,
