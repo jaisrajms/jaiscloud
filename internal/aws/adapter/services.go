@@ -317,6 +317,11 @@ var awsServices = []ServiceDescriptor{
 		Codec:          func() adapter.Codec { return &services.ResourceGroupsCodec{} },
 	},
 	{
+		SigV4Name:      "guardduty",
+		ProviderPrefix: "GuardDuty",
+		Codec:          func() adapter.Codec { return &services.GuardDutyCodec{} },
+	},
+	{
 		SigV4Name:      "tagging",
 		TargetPrefix:   "ResourceGroupsTaggingAPI_20170126.",
 		ProviderPrefix: "Tagging",
