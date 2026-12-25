@@ -288,6 +288,9 @@ func (s *MemoryS3ObjectMetaStore) CreateBucket(_ context.Context, bucket string,
 	meta["CreationDate"] = clock.Now().Format(time.RFC3339)
 	s.buckets[bucket] = cloneBucketMeta(meta)
 	s.objects[bucket] = make(map[string]ObjectMeta)
+	s.versions[bucket] = make(map[string][]ObjectMeta)
+	status, _ := meta["versioning_status"].(string)
+	s.versioningStatus[bucket] = status
 	return nil
 }
 

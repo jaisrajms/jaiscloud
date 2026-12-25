@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	objectstore "jaiscloud/internal/aws/store/object"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
 )
@@ -23,6 +24,13 @@ func (p *ObjectProvider) CreateBucket(ctx context.Context, nr *model.NormalizedR
 	meta := map[string]any{
 		"AccountID": nr.AccountID,
 		"Region":    locationConstraint,
+	}
+	// Object lock can only be enabled at bucket creation (or on a versioned
+	// bucket via PutObjectLockConfiguration). AWS enables versioning
+	// automatically when the create-time header is set.
+	if strings.EqualFold(strings.TrimSpace(strParam(nr.Params, "_object_lock_enabled")), "true") {
+		meta["object_lock_config"] = map[string]any{"ObjectLockEnabled": "Enabled"}
+		meta["versioning_status"] = objectstore.VersioningEnabled
 	}
 	if err := p.meta.CreateBucket(ctx, bucket, meta); err != nil {
 		if strings.Contains(err.Error(), "already exists") {
