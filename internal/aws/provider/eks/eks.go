@@ -3,7 +3,10 @@ package eks
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -52,12 +55,38 @@ func (p *EKSProvider) Routes() map[string]provider.HandlerFunc {
 }
 
 type eksCluster struct {
-	Name      string            `json:"name"`
-	Status    string            `json:"status"`
-	Arn       string            `json:"arn"`
-	CreatedAt time.Time         `json:"createdAt"`
-	Tags      map[string]string `json:"tags,omitempty"`
+	Name                     string            `json:"name"`
+	Status                   string            `json:"status"`
+	Arn                      string            `json:"arn"`
+	CreatedAt                time.Time         `json:"createdAt"`
+	RoleArn                  string            `json:"roleArn,omitempty"`
+	Version                  string            `json:"version,omitempty"`
+	Endpoint                 string            `json:"endpoint,omitempty"`
+	PlatformVersion          string            `json:"platformVersion,omitempty"`
+	OidcID                   string            `json:"oidcId,omitempty"`
+	CertificateAuthorityData string            `json:"certificateAuthorityData,omitempty"`
+	ServiceIPv4Cidr          string            `json:"serviceIpv4Cidr,omitempty"`
+	ResourcesVpcConfig       eksVpcConfig      `json:"resourcesVpcConfig,omitempty"`
+	Tags                     map[string]string `json:"tags,omitempty"`
 }
+
+type eksVpcConfig struct {
+	SubnetIds              []string `json:"subnetIds,omitempty"`
+	SecurityGroupIds       []string `json:"securityGroupIds,omitempty"`
+	EndpointPublicAccess   *bool    `json:"endpointPublicAccess,omitempty"`
+	EndpointPrivateAccess  *bool    `json:"endpointPrivateAccess,omitempty"`
+	PublicAccessCidrs      []string `json:"publicAccessCidrs,omitempty"`
+	VpcId                  string   `json:"vpcId,omitempty"`
+	ClusterSecurityGroupId string   `json:"clusterSecurityGroupId,omitempty"`
+}
+
+const (
+	defaultEKSVersion           = "1.31"
+	defaultEKSPlatformVersion   = "eks.1"
+	defaultEKSServiceIPv4Cidr   = "10.100.0.0/16"
+	defaultEKSClusterCAData     = "amFpc2Nsb3VkLWVrcy1jbHVzdGVyLWNh"
+	defaultEKSEnvironmentRegion = "us-east-1"
+)
 
 func (p *EKSProvider) CreateCluster(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, _ := nr.Params["name"].(string)
@@ -68,13 +97,25 @@ func (p *EKSProvider) CreateCluster(ctx context.Context, nr *model.NormalizedReq
 	if len(tags) == 0 {
 		tags = nil
 	}
-	c := eksCluster{
-		Name:      name,
-		Status:    "ACTIVE",
-		Arn:       nr.ResourceID("eks-cluster", name),
-		CreatedAt: clock.Now(),
-		Tags:      tags,
+	oidcID, err := newOIDCID()
+	if err != nil {
+		return nil, err
 	}
+	c := eksCluster{
+		Name:               name,
+		Status:             "ACTIVE",
+		Arn:                nr.ResourceID("eks-cluster", name),
+		CreatedAt:          clock.Now(),
+		RoleArn:            strParam(nr.Params, "roleArn"),
+		Version:            strParam(nr.Params, "version"),
+		OidcID:             oidcID,
+		ResourcesVpcConfig: vpcConfigFromParams(nr.Params),
+		Tags:               tags,
+	}
+	if kn, ok := nr.Params["kubernetesNetworkConfig"].(map[string]any); ok {
+		c.ServiceIPv4Cidr, _ = kn["serviceIpv4Cidr"].(string)
+	}
+	normalizeCluster(&c, nr.Region)
 	data, _ := json.Marshal(c)
 	if err := p.resources.Create(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtCluster, ID: name, Data: data}); err != nil {
 		if err == store.ErrAlreadyExists {
@@ -92,7 +133,39 @@ func (p *EKSProvider) DescribeCluster(ctx context.Context, nr *model.NormalizedR
 		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "cluster " + name + " not found", HTTPStatus: http.StatusNotFound}
 	}
 	var c eksCluster
-	_ = json.Unmarshal(e.Data, &c)
+	if err := json.Unmarshal(e.Data, &c); err != nil {
+		return nil, err
+	}
+	if needsClusterNormalization(c) {
+		var updated eksCluster
+		_, err := p.resources.UpsertAtomic(ctx, nr.AccountID, nr.Region, rtCluster, name,
+			func(current store.ResourceEntry, exists bool) (store.ResourceEntry, error) {
+				if !exists {
+					return current, store.ErrNotFound
+				}
+				var latest eksCluster
+				if err := json.Unmarshal(current.Data, &latest); err != nil {
+					return current, err
+				}
+				if needsClusterNormalization(latest) {
+					normalizeCluster(&latest, nr.Region)
+				}
+				data, err := json.Marshal(latest)
+				if err != nil {
+					return current, err
+				}
+				current.Data = data
+				updated = latest
+				return current, nil
+			})
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "cluster " + name + " not found", HTTPStatus: http.StatusNotFound}
+			}
+			return nil, err
+		}
+		c = updated
+	}
 	return provider.OK(map[string]any{"cluster": clusterToWire(c)}), nil
 }
 
@@ -140,8 +213,175 @@ func clusterToWire(c eksCluster) map[string]any {
 		"arn":       c.Arn,
 		"createdAt": c.CreatedAt.UTC().Format(time.RFC3339),
 	}
+	if c.RoleArn != "" {
+		out["roleArn"] = c.RoleArn
+	}
+	if c.Version != "" {
+		out["version"] = c.Version
+	}
+	if c.Endpoint != "" {
+		out["endpoint"] = c.Endpoint
+	}
+	if c.PlatformVersion != "" {
+		out["platformVersion"] = c.PlatformVersion
+	}
+	if c.OidcID != "" {
+		out["identity"] = map[string]any{
+			"oidc": map[string]any{
+				"issuer": "https://oidc.eks." + clusterRegion(c) + ".amazonaws.com/id/" + c.OidcID,
+			},
+		}
+	}
+	if c.CertificateAuthorityData != "" {
+		out["certificateAuthority"] = map[string]any{"data": c.CertificateAuthorityData}
+	}
+	out["resourcesVpcConfig"] = map[string]any{
+		"subnetIds":              nonNilStrings(c.ResourcesVpcConfig.SubnetIds),
+		"securityGroupIds":       nonNilStrings(c.ResourcesVpcConfig.SecurityGroupIds),
+		"endpointPublicAccess":   boolValue(c.ResourcesVpcConfig.EndpointPublicAccess, true),
+		"endpointPrivateAccess":  boolValue(c.ResourcesVpcConfig.EndpointPrivateAccess, true),
+		"publicAccessCidrs":      nonNilStrings(c.ResourcesVpcConfig.PublicAccessCidrs),
+		"vpcId":                  c.ResourcesVpcConfig.VpcId,
+		"clusterSecurityGroupId": c.ResourcesVpcConfig.ClusterSecurityGroupId,
+	}
+	if c.ServiceIPv4Cidr != "" {
+		out["kubernetesNetworkConfig"] = map[string]any{"serviceIpv4Cidr": c.ServiceIPv4Cidr}
+	}
 	if len(c.Tags) > 0 {
 		out["tags"] = c.Tags
 	}
 	return out
+}
+
+func clusterRegion(c eksCluster) string {
+	// ARN: arn:aws:eks:<region>:<account>:cluster/<name>
+	parts := splitARN(c.Arn)
+	if len(parts) >= 4 && parts[3] != "" {
+		return parts[3]
+	}
+	return defaultEKSEnvironmentRegion
+}
+
+func splitARN(arn string) []string {
+	var parts []string
+	start := 0
+	for i := 0; i <= len(arn); i++ {
+		if i == len(arn) || arn[i] == ':' {
+			parts = append(parts, arn[start:i])
+			start = i + 1
+		}
+	}
+	return parts
+}
+
+func newOIDCID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func vpcConfigFromParams(params map[string]any) eksVpcConfig {
+	raw, _ := params["resourcesVpcConfig"].(map[string]any)
+	cfg := eksVpcConfig{}
+	if raw == nil {
+		return cfg
+	}
+	cfg.SubnetIds = stringSliceFromAny(raw["subnetIds"])
+	cfg.SecurityGroupIds = stringSliceFromAny(raw["securityGroupIds"])
+	cfg.PublicAccessCidrs = stringSliceFromAny(raw["publicAccessCidrs"])
+	cfg.EndpointPublicAccess = boolParam(raw, "endpointPublicAccess")
+	cfg.EndpointPrivateAccess = boolParam(raw, "endpointPrivateAccess")
+	return cfg
+}
+
+func stringSliceFromAny(v any) []string {
+	raw, ok := v.([]any)
+	if !ok {
+		if ss, ok := v.([]string); ok {
+			return append([]string(nil), ss...)
+		}
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func boolParam(m map[string]any, key string) *bool {
+	v, ok := m[key].(bool)
+	if !ok {
+		return nil
+	}
+	return &v
+}
+
+func boolValue(v *bool, fallback bool) bool {
+	if v == nil {
+		return fallback
+	}
+	return *v
+}
+
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+func needsClusterNormalization(c eksCluster) bool {
+	return c.OidcID == "" || c.Endpoint == "" || c.Version == "" ||
+		c.PlatformVersion == "" || c.CertificateAuthorityData == "" ||
+		c.ServiceIPv4Cidr == "" ||
+		c.ResourcesVpcConfig.EndpointPublicAccess == nil ||
+		c.ResourcesVpcConfig.EndpointPrivateAccess == nil
+}
+
+func normalizeCluster(c *eksCluster, region string) {
+	if region == "" {
+		region = defaultEKSEnvironmentRegion
+	}
+	if c.Version == "" {
+		c.Version = defaultEKSVersion
+	}
+	if c.PlatformVersion == "" {
+		c.PlatformVersion = defaultEKSPlatformVersion
+	}
+	if c.OidcID == "" {
+		if id, err := newOIDCID(); err == nil {
+			c.OidcID = id
+		}
+	}
+	if c.Endpoint == "" && c.OidcID != "" {
+		c.Endpoint = "https://" + c.OidcID + ".gr7." + region + ".eks.amazonaws.com"
+	}
+	if c.CertificateAuthorityData == "" {
+		c.CertificateAuthorityData = defaultEKSClusterCAData
+	}
+	if c.ServiceIPv4Cidr == "" {
+		c.ServiceIPv4Cidr = defaultEKSServiceIPv4Cidr
+	}
+	if c.ResourcesVpcConfig.EndpointPublicAccess == nil {
+		v := true
+		c.ResourcesVpcConfig.EndpointPublicAccess = &v
+	}
+	if c.ResourcesVpcConfig.EndpointPrivateAccess == nil {
+		v := true
+		c.ResourcesVpcConfig.EndpointPrivateAccess = &v
+	}
+	if len(c.ResourcesVpcConfig.PublicAccessCidrs) == 0 {
+		c.ResourcesVpcConfig.PublicAccessCidrs = []string{"0.0.0.0/0"}
+	}
+	if c.ResourcesVpcConfig.SubnetIds == nil {
+		c.ResourcesVpcConfig.SubnetIds = []string{}
+	}
+	if c.ResourcesVpcConfig.SecurityGroupIds == nil {
+		c.ResourcesVpcConfig.SecurityGroupIds = []string{}
+	}
 }
