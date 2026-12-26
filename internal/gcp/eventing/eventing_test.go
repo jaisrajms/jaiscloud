@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
@@ -13,6 +14,108 @@ type recordingDispatcher struct{ got []Event }
 
 func (d *recordingDispatcher) DispatchEvent(_ context.Context, ev Event) {
 	d.got = append(d.got, ev)
+}
+
+// failingErrorDispatcher implements the ErrorDispatcher extension and records
+// how many times its error-returning path was called.
+type failingErrorDispatcher struct {
+	err    error
+	got    []Event
+	legacy int
+}
+
+func (d *failingErrorDispatcher) DispatchEvent(_ context.Context, ev Event) {
+	d.legacy++
+	d.got = append(d.got, ev)
+}
+
+func (d *failingErrorDispatcher) DispatchEventErr(_ context.Context, ev Event) error {
+	d.got = append(d.got, ev)
+	return d.err
+}
+
+// contextErrorDispatcher implements ContextDispatcher only.
+type contextErrorDispatcher struct {
+	err error
+	got int
+}
+
+func (d *contextErrorDispatcher) DispatchEvent(_ context.Context, _ Event) { d.got++ }
+
+func (d *contextErrorDispatcher) DispatchEventContext(_ context.Context, _ Event) error {
+	d.got++
+	return d.err
+}
+
+func TestDispatchEventErrPrefersErrorThenContextThenLegacy(t *testing.T) {
+	ev := Event{Project: "p"}
+	errBoom := errors.New("boom")
+
+	ed := &failingErrorDispatcher{err: errBoom}
+	if err := DispatchEventErr(context.Background(), ed, ev); !errors.Is(err, errBoom) {
+		t.Fatalf("ErrorDispatcher err = %v, want boom", err)
+	}
+	if len(ed.got) != 1 || ed.legacy != 0 {
+		t.Fatalf("ErrorDispatcher calls = got %d legacy %d, want 1/0", len(ed.got), ed.legacy)
+	}
+
+	cd := &contextErrorDispatcher{err: errBoom}
+	if err := DispatchEventErr(context.Background(), cd, ev); !errors.Is(err, errBoom) {
+		t.Fatalf("ContextDispatcher err = %v, want boom", err)
+	}
+	if cd.got != 1 {
+		t.Fatalf("ContextDispatcher calls = %d, want 1", cd.got)
+	}
+
+	legacy := &recordingDispatcher{}
+	if err := DispatchEventErr(context.Background(), legacy, ev); err != nil {
+		t.Fatalf("legacy dispatcher err = %v, want nil", err)
+	}
+	if len(legacy.got) != 1 {
+		t.Fatalf("legacy dispatcher calls = %d, want 1", len(legacy.got))
+	}
+	if err := DispatchEventErr(context.Background(), nil, ev); err != nil {
+		t.Fatalf("nil dispatcher err = %v, want nil", err)
+	}
+}
+
+func TestFanoutAttemptsAllAndJoinsErrors(t *testing.T) {
+	errA := errors.New("a failed")
+	errB := errors.New("b failed")
+	a := &failingErrorDispatcher{err: errA}
+	legacy := &recordingDispatcher{}
+	b := &failingErrorDispatcher{err: errB}
+	f := Fanout{nil, a, legacy, b}
+	ev := Event{Project: "p"}
+	err := f.DispatchEventErr(context.Background(), ev)
+	if !errors.Is(err, errA) || !errors.Is(err, errB) {
+		t.Fatalf("Fanout err = %v, want joined a+b", err)
+	}
+	if len(a.got) != 1 || len(b.got) != 1 || len(legacy.got) != 1 {
+		t.Fatalf("fanout member calls = %d/%d/%d, want 1/1/1", len(a.got), len(b.got), len(legacy.got))
+	}
+	if a.legacy != 0 || b.legacy != 0 {
+		t.Fatalf("vanilla DispatchEvent called instead of error path: %d/%d", a.legacy, b.legacy)
+	}
+}
+
+func TestAsErrorDispatcherCompatibility(t *testing.T) {
+	if AsErrorDispatcher(nil) != nil {
+		t.Fatal("AsErrorDispatcher(nil) must be nil")
+	}
+	legacy := &recordingDispatcher{}
+	adapted := AsErrorDispatcher(legacy)
+	if err := adapted.DispatchEventErr(context.Background(), Event{Project: "p"}); err != nil {
+		t.Fatalf("adapted legacy err = %v", err)
+	}
+	if len(legacy.got) != 1 {
+		t.Fatalf("adapted legacy calls = %d, want 1", len(legacy.got))
+	}
+	errBoom := errors.New("boom")
+	ed := &failingErrorDispatcher{err: errBoom}
+	if got := AsErrorDispatcher(ed); got != ed {
+		t.Fatalf("AsErrorDispatcher returned wrapper %T, want original", got)
+	}
 }
 
 func TestFanoutCallsEveryNonNilMember(t *testing.T) {

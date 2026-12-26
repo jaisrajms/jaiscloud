@@ -264,19 +264,69 @@ func TestJobStateEvents_AttemptNumber(t *testing.T) {
 	require.Equal(t, "1", byState["ERROR"])
 }
 
-// TestJobStateEvents_PublishErrorSwallowed verifies a failing publisher never
-// fails the underlying transition.
-func TestJobStateEvents_PublishErrorSwallowed(t *testing.T) {
+// errorDispatcher implements the error-returning eventing extension.
+type errorDispatcher struct {
+	mu     sync.Mutex
+	events []eventing.Event
+	err    error
+}
+
+func (d *errorDispatcher) DispatchEvent(_ context.Context, ev eventing.Event) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.events = append(d.events, ev)
+}
+
+func (d *errorDispatcher) DispatchEventErr(_ context.Context, ev eventing.Event) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.events = append(d.events, ev)
+	return d.err
+}
+
+// TestJobStateEvents_PublishErrorPropagates verifies a failing publisher is
+// returned to the originating request while the transition stays durable.
+func TestJobStateEvents_PublishErrorPropagates(t *testing.T) {
 	freezeClock(t, time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC))
 	pub := &fakeEventPublisher{err: errors.New("pubsub down")}
-	p := newJobStateProvider(t, 0, WithEventPublisher(pub), WithEventsTopic("t"))
+	p := newJobStateProvider(t, 30*time.Second, WithClusterReadyDelay(30*time.Second),
+		WithEventPublisher(pub), WithEventsTopic("t"))
+	ctx := context.Background()
 
-	j := submitTestJob(t, p, "j1")
-	require.Equal(t, "PENDING", j.Status.State)
-	for _, want := range []string{"SETUP_DONE", "RUNNING", "DONE"} {
-		requireState(t, getJob(t, p, "j1"), want)
-	}
+	_, _, err := p.CreateCluster(ctx, "proj", "us-central1", "c1", gceInput())
+	require.ErrorContains(t, err, "pubsub down")
 	require.Empty(t, pub.msgs)
+
+	// The cluster is persisted even though the originating request reports the
+	// downstream publish failure.
+	c, err := p.GetCluster(ctx, "proj", "us-central1", "c1")
+	require.NoError(t, err)
+	require.Equal(t, "CREATING", c.Status.State)
+}
+
+func TestJobStateEvents_DispatchErrorPropagates(t *testing.T) {
+	freezeClock(t, time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC))
+	p := newJobStateProvider(t, 30*time.Second)
+	ctx := context.Background()
+	if _, _, err := p.CreateCluster(ctx, "proj", "us-central1", "c1", gceInput()); err != nil {
+		t.Fatalf("CreateCluster: %v", err)
+	}
+	disp := &errorDispatcher{err: errors.New("delivery timer registration failed")}
+	p.SetEventDispatcher(disp)
+
+	j, err := p.SubmitJob(ctx, "proj", "us-central1", JobInputFromMap(map[string]any{
+		"reference":  map[string]any{"jobId": "j1"},
+		"placement":  map[string]any{"clusterName": "c1"},
+		"pysparkJob": map[string]any{"mainPythonFileUri": "gs://b/main.py"},
+	}))
+	require.ErrorContains(t, err, "delivery timer registration failed")
+	require.Equal(t, "PENDING", j.Status.State)
+	require.Len(t, disp.events, 1)
+
+	// The job was persisted before the dispatch failure and can still be read.
+	got, err := p.GetJob(ctx, "proj", "us-central1", "j1")
+	require.NoError(t, err)
+	require.Equal(t, "PENDING", got.Status.State)
 }
 
 // TestClusterStateEvents verifies a cluster's create/settle/stop/delete

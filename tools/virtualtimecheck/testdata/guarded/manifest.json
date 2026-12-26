@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "guardedPackages": [
+    {
+      "path": "guardedpkg",
+      "package": "example.com/guardedpkg",
+      "files": ["good.go"],
+      "guardField": "guard",
+      "guardMethods": ["Mutate", "Effect"],
+      "coverageIds": ["VT-01"]
+    }
+  ],
+  "virtualizedFiles": [
+    {"path": "guardedpkg/good.go", "coverageIds": ["VT-01"]}
+  ],
+  "exceptions": [],
+  "allowedRealTimeFiles": []
+}

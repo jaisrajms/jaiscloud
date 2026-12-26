@@ -16,6 +16,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -63,14 +65,61 @@ func (s *Service) Resources() store.ResourceStore { return s.resources }
 // delivery (unit tests).
 func (s *Service) SetEngine(e *Engine) { s.engine = e }
 
+// virtualTasks reports whether the engine is driving timers through a
+// virtual-time client. Default wall-clock engines take no timer side effects.
+func (s *Service) virtualTasks() bool {
+	return s.engine != nil && s.engine.isVirtualMode()
+}
+
+// withVirtualIdle reserves the engine boundary for the whole CRUD/timer
+// transaction in virtual mode so a slot_begin cannot interleave store and
+// authority timer mutations. Default wall mode runs fn with the original ctx.
+func (s *Service) withVirtualIdle(ctx context.Context, name string, fn func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.virtualTasks() {
+		return s.engine.withIdle(ctx, name, fn)
+	}
+	return fn(ctx)
+}
+
+// restoreQueue rolls a queue record back to its pre-mutation value after a
+// timer registration/cancellation failure.
+func (s *Service) restoreQueue(ctx context.Context, previous tasksstore.Queue) error {
+	_, err := s.store.UpdateQueueAtomic(ctx, previous.ProjectID, previous.Location, previous.Name, func(tasksstore.Queue) (tasksstore.Queue, error) {
+		return previous, nil
+	})
+	return err
+}
+
+// ResetVirtualState cancels every tracked virtual timer and clears the engine
+// timer/queue state transactionally, returning errors instead of continuing.
+func (s *Service) ResetVirtualState(ctx context.Context) error {
+	if s.engine == nil {
+		return nil
+	}
+	return s.engine.ResetVirtualState(ctx)
+}
+
 // Reset clears all queues, tasks, and queue IAM policies.
 func (s *Service) Reset(ctx context.Context) {
-	s.store.Reset(ctx)
-	if s.engine != nil {
-		s.engine.ResetState()
-	}
-	if s.resources != nil {
-		_ = s.resources.Purge(ctx, "", store.GlobalRegion, rtQueuePolicy)
+	err := s.withVirtualIdle(ctx, "tasks.Service.Reset", func(idleCtx context.Context) error {
+		if s.engine != nil {
+			if err := s.engine.resetVirtualStateTx(idleCtx); err != nil {
+				return err
+			}
+		}
+		s.store.Reset(idleCtx)
+		if s.resources != nil {
+			if err := s.resources.Purge(idleCtx, "", store.GlobalRegion, rtQueuePolicy); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		slog.Warn("tasks: reset aborted; virtual timer cancellation failed", "err", err)
 	}
 }
 
@@ -91,11 +140,17 @@ func (s *Service) CreateQueue(ctx context.Context, project, location string, q t
 	applyQueueDefaults(&q)
 	q.State = tasksstore.StateRunning
 	q.PurgeTime = time.Time{}
-	if err := s.store.CreateQueue(ctx, project, location, q); err != nil {
-		return tasksstore.Queue{}, mapStoreErr(err)
+	err := s.withVirtualIdle(ctx, "tasks.Service.CreateQueue", func(idleCtx context.Context) error {
+		if err := s.store.CreateQueue(idleCtx, project, location, q); err != nil {
+			return mapStoreErr(err)
+		}
+		q.ProjectID = project
+		q.Location = location
+		return nil
+	})
+	if err != nil {
+		return tasksstore.Queue{}, err
 	}
-	q.ProjectID = project
-	q.Location = location
 	return q, nil
 }
 
@@ -152,31 +207,100 @@ func (s *Service) UpdateQueue(ctx context.Context, project, location, name strin
 	for _, f := range mask {
 		set[normalizeField(f)] = true
 	}
-	updated, err := s.store.UpdateQueueAtomic(ctx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
-		next := applyQueueUpdate(cur, upd, set, full)
-		if err := validateQueue(&next); err != nil {
-			return cur, err
+	var out tasksstore.Queue
+	err := s.withVirtualIdle(ctx, "tasks.Service.UpdateQueue", func(idleCtx context.Context) error {
+		virtual := s.virtualTasks()
+		var previous tasksstore.Queue
+		hadPrevious := false
+		if virtual {
+			prev, err := s.store.GetQueue(idleCtx, project, location, name)
+			if err == nil {
+				previous = prev
+				hadPrevious = true
+			} else if !errors.Is(err, tasksstore.ErrNoSuchQueue) {
+				return mapStoreErr(err)
+			}
 		}
-		applyQueueDefaults(&next)
-		return next, nil
+		updated, err := s.store.UpdateQueueAtomic(idleCtx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
+			next := applyQueueUpdate(cur, upd, set, full)
+			if err := validateQueue(&next); err != nil {
+				return cur, err
+			}
+			applyQueueDefaults(&next)
+			return next, nil
+		})
+		if errors.Is(err, tasksstore.ErrNoSuchQueue) {
+			// Create-if-missing, as the proto documents for UpdateQueue.
+			created := tasksstore.Queue{}
+			created = applyQueueUpdate(created, upd, set, full)
+			created.Name = name
+			q, cerr := s.CreateQueue(idleCtx, project, location, created)
+			if cerr != nil {
+				return cerr
+			}
+			out = q
+			return nil
+		}
+		if err != nil {
+			return mapStoreErr(err)
+		}
+		if virtual && s.engine != nil {
+			tasks, lerr := s.store.ListTasks(idleCtx, project, location, name)
+			if lerr != nil {
+				if hadPrevious {
+					if rerr := s.restoreQueue(idleCtx, previous); rerr != nil {
+						return errors.Join(mapStoreErr(lerr), fmt.Errorf("rollback queue update: %w", rerr))
+					}
+				}
+				return mapStoreErr(lerr)
+			}
+			if _, serr := s.engine.syncTasksTimersSnapshotsTx(idleCtx, updated, tasks, clock.Now()); serr != nil {
+				if hadPrevious {
+					if rerr := s.restoreQueue(idleCtx, previous); rerr != nil {
+						return errors.Join(serr, fmt.Errorf("rollback queue update: %w", rerr))
+					}
+				}
+				return serr
+			}
+		}
+		out = updated
+		return nil
 	})
-	if errors.Is(err, tasksstore.ErrNoSuchQueue) {
-		// Create-if-missing, as the proto documents for UpdateQueue.
-		created := tasksstore.Queue{}
-		created = applyQueueUpdate(created, upd, set, full)
-		created.Name = name
-		return s.CreateQueue(ctx, project, location, created)
-	}
 	if err != nil {
-		return tasksstore.Queue{}, mapStoreErr(err)
+		return tasksstore.Queue{}, err
 	}
-	return updated, nil
+	return out, nil
 }
 
 // DeleteQueue removes a queue and cascades to its tasks.
 func (s *Service) DeleteQueue(ctx context.Context, project, location, name string) error {
-	if err := s.store.DeleteQueue(ctx, project, location, name); err != nil {
-		return mapStoreErr(err)
+	err := s.withVirtualIdle(ctx, "tasks.Service.DeleteQueue", func(idleCtx context.Context) error {
+		var snaps map[string]map[string]virtualTimerState
+		if s.virtualTasks() {
+			if _, err := s.store.GetQueue(idleCtx, project, location, name); err != nil {
+				return mapStoreErr(err)
+			}
+			tasks, err := s.store.ListTasks(idleCtx, project, location, name)
+			if err != nil {
+				return mapStoreErr(err)
+			}
+			snaps, err = s.engine.cancelTasksTimersWithSnapshotsTx(idleCtx, tasks)
+			if err != nil {
+				return err
+			}
+		}
+		if derr := s.store.DeleteQueue(idleCtx, project, location, name); derr != nil {
+			if snaps != nil {
+				if rerr := s.engine.restoreTimerSnapshotsTx(idleCtx, snaps); rerr != nil {
+					return errors.Join(mapStoreErr(derr), fmt.Errorf("restore queue timers after delete failure: %w", rerr))
+				}
+			}
+			return mapStoreErr(derr)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if s.resources != nil {
 		_ = s.resources.Delete(ctx, project, store.GlobalRegion, rtQueuePolicy, iamID(location, name))
@@ -186,38 +310,150 @@ func (s *Service) DeleteQueue(ctx context.Context, project, location, name strin
 
 // PurgeQueue deletes all tasks in a queue and records purgeTime.
 func (s *Service) PurgeQueue(ctx context.Context, project, location, name string) (tasksstore.Queue, error) {
-	if _, err := s.store.GetQueue(ctx, project, location, name); err != nil {
-		return tasksstore.Queue{}, mapStoreErr(err)
-	}
-	if _, err := s.store.DeleteTasks(ctx, project, location, name); err != nil {
+	var out tasksstore.Queue
+	err := s.withVirtualIdle(ctx, "tasks.Service.PurgeQueue", func(idleCtx context.Context) error {
+		if _, err := s.store.GetQueue(idleCtx, project, location, name); err != nil {
+			return mapStoreErr(err)
+		}
+		var (
+			tasks []tasksstore.Task
+			snaps map[string]map[string]virtualTimerState
+			err   error
+		)
+		if s.virtualTasks() {
+			tasks, err = s.store.ListTasks(idleCtx, project, location, name)
+			if err != nil {
+				return mapStoreErr(err)
+			}
+			snaps, err = s.engine.cancelTasksTimersWithSnapshotsTx(idleCtx, tasks)
+			if err != nil {
+				return err
+			}
+		}
+		if _, derr := s.store.DeleteTasks(idleCtx, project, location, name); derr != nil {
+			if snaps != nil {
+				if rerr := s.engine.restoreTimerSnapshotsTx(idleCtx, snaps); rerr != nil {
+					return errors.Join(derr, fmt.Errorf("restore queue timers after purge failure: %w", rerr))
+				}
+			}
+			return derr
+		}
+		updated, uerr := s.store.UpdateQueueAtomic(idleCtx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
+			cur.PurgeTime = clock.Now()
+			return cur, nil
+		})
+		if uerr != nil {
+			if s.virtualTasks() {
+				for _, t := range tasks {
+					_ = s.store.CreateTask(idleCtx, t.ProjectID, t.Location, t.Queue, t)
+				}
+				if rerr := s.engine.restoreTimerSnapshotsTx(idleCtx, snaps); rerr != nil {
+					return errors.Join(uerr, fmt.Errorf("restore purged tasks/timers: %w", rerr))
+				}
+			}
+			return uerr
+		}
+		out = updated
+		return nil
+	})
+	if err != nil {
 		return tasksstore.Queue{}, err
 	}
-	return s.store.UpdateQueueAtomic(ctx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
-		cur.PurgeTime = clock.Now()
-		return cur, nil
-	})
+	return out, nil
 }
 
 // PauseQueue pauses a RUNNING queue.
 func (s *Service) PauseQueue(ctx context.Context, project, location, name string) (tasksstore.Queue, error) {
-	return s.mutateQueueState(ctx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
-		if cur.State != tasksstore.StateRunning {
-			return cur, failedPrecondition("queue must be RUNNING to pause")
+	var out tasksstore.Queue
+	err := s.withVirtualIdle(ctx, "tasks.Service.PauseQueue", func(idleCtx context.Context) error {
+		virtual := s.virtualTasks()
+		var previous tasksstore.Queue
+		if virtual {
+			prev, err := s.store.GetQueue(idleCtx, project, location, name)
+			if err != nil {
+				return mapStoreErr(err)
+			}
+			previous = prev
 		}
-		cur.State = tasksstore.StatePaused
-		return cur, nil
+		q, err := s.mutateQueueState(idleCtx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
+			if cur.State != tasksstore.StateRunning {
+				return cur, failedPrecondition("queue must be RUNNING to pause")
+			}
+			cur.State = tasksstore.StatePaused
+			return cur, nil
+		})
+		if err != nil {
+			return err
+		}
+		if s.engine != nil && virtual {
+			tasks, lerr := s.store.ListTasks(idleCtx, project, location, name)
+			if lerr != nil {
+				if rerr := s.restoreQueue(idleCtx, previous); rerr != nil {
+					return errors.Join(mapStoreErr(lerr), fmt.Errorf("rollback queue pause: %w", rerr))
+				}
+				return mapStoreErr(lerr)
+			}
+			if _, cerr := s.engine.cancelTasksTimersWithSnapshotsTx(idleCtx, tasks); cerr != nil {
+				if rerr := s.restoreQueue(idleCtx, previous); rerr != nil {
+					return errors.Join(cerr, fmt.Errorf("rollback queue pause: %w", rerr))
+				}
+				return cerr
+			}
+		}
+		out = q
+		return nil
 	})
+	if err != nil {
+		return tasksstore.Queue{}, err
+	}
+	return out, nil
 }
 
 // ResumeQueue resumes a PAUSED or DISABLED queue.
 func (s *Service) ResumeQueue(ctx context.Context, project, location, name string) (tasksstore.Queue, error) {
-	return s.mutateQueueState(ctx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
-		if cur.State == tasksstore.StateRunning {
-			return cur, failedPrecondition("queue is already RUNNING")
+	var out tasksstore.Queue
+	err := s.withVirtualIdle(ctx, "tasks.Service.ResumeQueue", func(idleCtx context.Context) error {
+		virtual := s.virtualTasks()
+		var previous tasksstore.Queue
+		if virtual {
+			prev, err := s.store.GetQueue(idleCtx, project, location, name)
+			if err != nil {
+				return mapStoreErr(err)
+			}
+			previous = prev
 		}
-		cur.State = tasksstore.StateRunning
-		return cur, nil
+		q, err := s.mutateQueueState(idleCtx, project, location, name, func(cur tasksstore.Queue) (tasksstore.Queue, error) {
+			if cur.State == tasksstore.StateRunning {
+				return cur, failedPrecondition("queue is already RUNNING")
+			}
+			cur.State = tasksstore.StateRunning
+			return cur, nil
+		})
+		if err != nil {
+			return err
+		}
+		if s.engine != nil && virtual {
+			tasks, lerr := s.store.ListTasks(idleCtx, project, location, name)
+			if lerr != nil {
+				if rerr := s.restoreQueue(idleCtx, previous); rerr != nil {
+					return errors.Join(mapStoreErr(lerr), fmt.Errorf("rollback queue resume: %w", rerr))
+				}
+				return mapStoreErr(lerr)
+			}
+			if _, serr := s.engine.syncTasksTimersSnapshotsTx(idleCtx, q, tasks, clock.Now()); serr != nil {
+				if rerr := s.restoreQueue(idleCtx, previous); rerr != nil {
+					return errors.Join(serr, fmt.Errorf("rollback queue resume: %w", rerr))
+				}
+				return serr
+			}
+		}
+		out = q
+		return nil
 	})
+	if err != nil {
+		return tasksstore.Queue{}, err
+	}
+	return out, nil
 }
 
 func (s *Service) mutateQueueState(ctx context.Context, project, location, name string, mutate func(tasksstore.Queue) (tasksstore.Queue, error)) (tasksstore.Queue, error) {

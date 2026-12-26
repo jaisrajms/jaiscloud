@@ -103,6 +103,7 @@ import (
 	"jaiscloud/internal/provider"
 	"jaiscloud/internal/snapshottypes"
 	"jaiscloud/internal/store"
+	"jaiscloud/internal/virtualtime"
 	"log/slog"
 	"net/http"
 	"os"
@@ -160,6 +161,10 @@ func startCmd() *cobra.Command {
 		Short: "Start the emulator",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bindFlags(cmd)
+			if err := loadConfigFile(cmd); err != nil {
+				return err
+			}
+			recordVirtualCLIFlags(cmd)
 
 			cfg, err := config.Load(model.CloudAWS)
 			if err != nil {
@@ -170,7 +175,33 @@ func startCmd() *cobra.Command {
 				return fmt.Errorf("invalid SAML provider configuration: %w", err)
 			}
 			slog.Info(authStatusBanner(cfg))
-			clock.SetGlobalClock(cfg.Clock)
+			var vt *config.VirtualTimeRuntime
+			var vtIntegration *admin.VirtualTimeIntegration
+			if cfg.VirtualTimeEnabled() {
+				vt, err = config.NewVirtualTimeRuntime(cfg)
+				if err != nil {
+					return err
+				}
+				vtIntegration = admin.NewVirtualTimeIntegration(vt.Owner, vt.Client, vt.Config)
+				vtIntegration.SetSessionRecorder(func(epoch, incarnation string) error {
+					return vt.PersistSessionIdentity(epoch, incarnation)
+				})
+				controlAdmin := admin.NewHandler()
+				controlAdmin.SetMeta(admin.HandlerMeta{Cloud: "aws", Version: version})
+				controlAdmin.SetVirtualTime(vtIntegration)
+				control, err := gateway.StartVirtualControlServer(cfg, controlAdmin)
+				if err != nil {
+					return err
+				}
+				connectErr := vt.Connect(context.Background())
+				control.Stop()
+				if connectErr != nil {
+					return connectErr
+				}
+				slog.Info("virtual time enabled", "world", vt.Config.WorldID, "participant", vt.Config.ParticipantID, "source", vt.Config.SanitizedOrigin(), "state", vt.Owner.State())
+			} else {
+				clock.SetGlobalClock(cfg.Clock)
+			}
 
 			ctx := context.Background()
 
@@ -210,9 +241,164 @@ func startCmd() *cobra.Command {
 				verifier.ExpectedRegion = cfg.Region
 				cloudAdapter.SetSignatureValidator(verifier)
 			}
-			app := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider, resolver, samlAnchors)
+			app, err := buildRegistry(ctx, cfg, s, dek, platformCfg, instanceID, ecrP, cloudAdapter.ServiceToProvider, resolver, samlAnchors, vt)
+			if err != nil {
+				return err
+			}
 			cleanup := app.Cleanup
 			defer func() { cleanup() }()
+			cwEvaluator := app.CWEvaluator
+			if cwEvaluator == nil {
+				return fmt.Errorf("cloudwatch: shared alarm evaluator was not constructed")
+			}
+			var cwEvaluatorWiring *config.VirtualEngineWiring
+			var setCWAlarmBoundaries func(*virtualtime.EffectBoundary)
+			if vt != nil {
+				cwEvaluatorWiring = config.NewVirtualEngineWiring("aws-cloudwatch")
+				setCWAlarmBoundaries = func(b *virtualtime.EffectBoundary) {
+					if b == nil {
+						return
+					}
+					// The CloudWatch provider may not expose a guarded mutation
+					// boundary yet; skip that optional setter without failing
+					// wiring, and always guard the shared evaluator.
+					if guardSetter, ok := any(app.CWP).(interface {
+						SetEffectBoundary(*virtualtime.EffectBoundary)
+					}); ok {
+						guardSetter.SetEffectBoundary(b)
+					}
+					cwEvaluator.SetEffectBoundary(b)
+				}
+				if err := vt.RegisterWakeHandler("aws-cloudwatch", cwEvaluator.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register CloudWatch alarm wake handler: %w", err)
+				}
+				if err := cwEvaluatorWiring.AttachAtHealthyIdle(ctx, vt, cwEvaluator, setCWAlarmBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile CloudWatch alarms: %w", err)
+				}
+			}
+			// M2 Slice C engines: Firehose, KMS, Secrets Manager, DynamoDB TTL,
+			// and shared SQS store/provider (retention + message move).
+			var (
+				firehoseVTWiring        *config.VirtualEngineWiring
+				kmsVTWiring             *config.VirtualEngineWiring
+				secretVTWiring          *config.VirtualEngineWiring
+				ttlVTWiring             *config.VirtualEngineWiring
+				sqsVTWiring             *config.VirtualEngineWiring
+				setFirehoseVTBoundaries func(*virtualtime.EffectBoundary)
+				setKMSVTBoundaries      func(*virtualtime.EffectBoundary)
+				setSecretVTBoundaries   func(*virtualtime.EffectBoundary)
+				setTTLVTBoundaries      func(*virtualtime.EffectBoundary)
+				setSQSVTBoundaries      func(*virtualtime.EffectBoundary)
+			)
+			if vt != nil {
+				// Stop default-mode wall workers immediately where an exported
+				// stop exists; deferred fencing must never leave them running.
+				if ttl := app.TableP.TTLWorker(); ttl != nil {
+					ttl.Shutdown()
+				}
+				if stopper, ok := any(s.messages).(interface{ Shutdown() }); ok {
+					stopper.Shutdown()
+				}
+
+				if app.FirehoseP != nil {
+					firehoseVTWiring = config.NewVirtualEngineWiring("aws-firehose")
+					setFirehoseVTBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b != nil {
+							app.FirehoseP.SetEffectBoundary(b)
+						}
+					}
+					if err := vt.RegisterWakeHandler("aws-firehose", app.FirehoseP.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register Firehose wake handler: %w", err)
+					}
+					if err := firehoseVTWiring.AttachAtHealthyIdle(ctx, vt, app.FirehoseP, setFirehoseVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Firehose timers: %w", err)
+					}
+				}
+
+				if app.KeyP != nil {
+					kmsVTWiring = config.NewVirtualEngineWiring("aws-kms")
+					setKMSVTBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b == nil {
+							return
+						}
+						if setter, ok := any(app.KeyStore).(interface {
+							SetEffectBoundary(*virtualtime.EffectBoundary)
+						}); ok {
+							setter.SetEffectBoundary(b)
+						}
+						app.KeyP.SetEffectBoundary(b)
+					}
+					if err := vt.RegisterWakeHandler("aws-kms", app.KeyP.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register KMS wake handler: %w", err)
+					}
+					if err := kmsVTWiring.AttachAtHealthyIdle(ctx, vt, app.KeyP, setKMSVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile KMS timers: %w", err)
+					}
+				}
+
+				if app.SecretP != nil {
+					secretVTWiring = config.NewVirtualEngineWiring("aws-secretsmanager")
+					setSecretVTBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b == nil {
+							return
+						}
+						if setter, ok := any(app.SecretStore).(interface {
+							SetEffectBoundary(*virtualtime.EffectBoundary)
+						}); ok {
+							setter.SetEffectBoundary(b)
+						}
+						app.SecretP.SetEffectBoundary(b)
+					}
+					if err := vt.RegisterWakeHandler("aws-secretsmanager", app.SecretP.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register Secrets Manager wake handler: %w", err)
+					}
+					if err := secretVTWiring.AttachAtHealthyIdle(ctx, vt, app.SecretP, setSecretVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Secrets Manager timers: %w", err)
+					}
+				}
+
+				if ttl := app.TableP.TTLWorker(); ttl != nil {
+					ttlVTWiring = config.NewVirtualEngineWiring("aws-dynamodb-ttl")
+					setTTLVTBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b != nil {
+							ttl.SetEffectBoundary(b)
+						}
+					}
+					if err := vt.RegisterWakeHandler("aws-dynamodb-ttl", ttl.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register DynamoDB TTL wake handler: %w", err)
+					}
+					if err := ttlVTWiring.AttachAtHealthyIdle(ctx, vt, ttl, setTTLVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile DynamoDB TTL timers: %w", err)
+					}
+				}
+
+				if app.QueueP != nil {
+					sqsVTWiring = config.NewVirtualEngineWiring("aws-sqs")
+					setSQSVTBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b != nil {
+							app.QueueP.SetEffectBoundary(b)
+						}
+					}
+					if err := vt.RegisterWakeHandler("aws-sqs-move", app.QueueP.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register SQS move wake handler: %w", err)
+					}
+					retentionWake := virtualtime.WakeHandler(app.QueueP.HandleVirtualWake)
+					if h, ok := any(s.messages).(interface {
+						HandleVirtualWake(context.Context, virtualtime.WakeEvent) (virtualtime.WakeResult, error)
+					}); ok {
+						retentionWake = h.HandleVirtualWake
+					}
+					if err := vt.RegisterWakeHandler("aws-sqs-retention", retentionWake); err != nil {
+						return fmt.Errorf("virtual time: register SQS retention wake handler: %w", err)
+					}
+					// QueueProvider.SetEffectBoundary/SetVirtualTimerContext/
+					// ReconcileVirtualTimers propagate to the shared SQS store,
+					// wiring retention and message-move timers together.
+					if err := sqsVTWiring.AttachAtHealthyIdle(ctx, vt, app.QueueP, setSQSVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile SQS timers: %w", err)
+					}
+				}
+			}
 			if app.KeyP != nil {
 				app.KeyP.SetKEK(cfg.KMSMasterKey)
 			}
@@ -261,12 +447,132 @@ func startCmd() *cobra.Command {
 				prevCleanup()
 			}
 
-			adminHandler := buildAdminHandler(s, app.StreamStore, app.KeyStore, app.SecretStore, app.ParamStore, app.LambdaResetter, app.ESMProvider, app.EventsProvider, app.QueueP, app.LogsP, app.CWP, app.ComputeP, app.KeyP, app.IAMP)
+			// M2 Slice D engines: Step Functions, Lambda async queue, Lambda
+			// ESM pollers, Glue crawlers, and EC2 synthetic transitions.
+			var (
+				sfnVTWiring              *config.VirtualEngineWiring
+				lambdaAsyncVTWiring      *config.VirtualEngineWiring
+				lambdaESMVTWiring        *config.VirtualEngineWiring
+				glueVTWiring             *config.VirtualEngineWiring
+				ec2VTWiring              *config.VirtualEngineWiring
+				setSfnVTBoundaries       func(*virtualtime.EffectBoundary)
+				setLambdaAsyncBoundaries func(*virtualtime.EffectBoundary)
+				setLambdaESMBoundaries   func(*virtualtime.EffectBoundary)
+				setGlueVTBoundaries      func(*virtualtime.EffectBoundary)
+				setEC2VTBoundaries       func(*virtualtime.EffectBoundary)
+				lambdaESMEngine          lambdaESMVirtualEngine
+			)
+			if esm, ok := app.ESMProvider.(lambdaESMVirtualEngine); ok {
+				lambdaESMEngine = esm
+			}
+			if vt != nil {
+				sfnVTWiring = config.NewVirtualEngineWiring("aws-stepfunctions")
+				setSfnVTBoundaries = func(b *virtualtime.EffectBoundary) {
+					if b != nil {
+						app.SfnP.SetEffectBoundary(b)
+					}
+				}
+				if err := vt.RegisterWakeHandler("aws-stepfunctions", app.SfnP.HandleVirtualWake); err != nil {
+					return fmt.Errorf("virtual time: register Step Functions wake handler: %w", err)
+				}
+				if err := sfnVTWiring.AttachAtHealthyIdle(ctx, vt, app.SfnP, setSfnVTBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile Step Functions executions: %w", err)
+				}
+
+				if app.FuncP != nil {
+					lambdaAsyncVTWiring = config.NewVirtualEngineWiring("aws-lambda-async")
+					setLambdaAsyncBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b != nil {
+							app.FuncP.SetEffectBoundary(b)
+						}
+					}
+					if err := vt.RegisterWakeHandler("aws-lambda-async", app.FuncP.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register Lambda async wake handler: %w", err)
+					}
+					if err := lambdaAsyncVTWiring.AttachAtHealthyIdle(ctx, vt, app.FuncP, setLambdaAsyncBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Lambda async invocations: %w", err)
+					}
+				}
+
+				if lambdaESMEngine != nil {
+					lambdaESMVTWiring = config.NewVirtualEngineWiring("aws-lambda-esm")
+					setLambdaESMBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b != nil {
+							lambdaESMEngine.SetEffectBoundary(b)
+						}
+					}
+					if err := vt.RegisterWakeHandler("aws-lambda-esm", lambdaESMEngine.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register Lambda ESM wake handler: %w", err)
+					}
+					if err := lambdaESMVTWiring.AttachAtHealthyIdle(ctx, vt, lambdaESMEngine, setLambdaESMBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Lambda ESM poll timers: %w", err)
+					}
+				}
+
+				if app.GlueP != nil {
+					glueVTWiring = config.NewVirtualEngineWiring("aws-glue")
+					setGlueVTBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b != nil {
+							app.GlueP.SetEffectBoundary(b)
+						}
+					}
+					if err := vt.RegisterWakeHandler("aws-glue", app.GlueP.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register Glue wake handler: %w", err)
+					}
+					if err := glueVTWiring.AttachAtHealthyIdle(ctx, vt, app.GlueP, setGlueVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Glue crawlers: %w", err)
+					}
+				}
+
+				if app.ComputeP != nil {
+					ec2VTWiring = config.NewVirtualEngineWiring("aws-ec2")
+					setEC2VTBoundaries = func(b *virtualtime.EffectBoundary) {
+						if b != nil {
+							app.ComputeP.SetEffectBoundary(b)
+						}
+					}
+					if err := vt.RegisterWakeHandler("aws-ec2", app.ComputeP.HandleVirtualWake); err != nil {
+						return fmt.Errorf("virtual time: register EC2 wake handler: %w", err)
+					}
+					if err := ec2VTWiring.AttachAtHealthyIdle(ctx, vt, app.ComputeP, setEC2VTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile EC2 instance transitions: %w", err)
+					}
+				}
+			}
+
+			adminHandler := buildAdminHandler(s, app.StreamStore, app.KeyStore, app.SecretStore, app.ParamStore, app.LambdaResetter, app.ESMProvider, app.QueueP, app.LogsP, app.CWP, app.ComputeP, app.KeyP, app.IAMP)
+			// EventBridge is reset through its error-returning ResetVirtualState
+			// hook instead of the legacy void Reset path, but its post-restore
+			// scheduler rehydration hook must still be registered.
+			if hook, ok := app.EventsProvider.(admin.PostRestoreHook); ok {
+				adminHandler.RegisterPostRestoreHook(hook)
+			}
+			// Register real-engine virtual-state reset hooks where the provider
+			// exposes ResetVirtualState (adapters resolve dynamically as engine
+			// hooks land). Registered resetters are also auto-detected by admin.
+			sfnVTReset := app.SfnP
+			firehoseVTReset := app.FirehoseP
+			glueVTReset := app.GlueP
+			lambdaVTReset := app.FuncP
+			secretVTReset := app.SecretP
+			cloudwatchVTReset := cwEvaluator
+			ttlVTReset := app.TableP.TTLWorker()
+			eventsVTReset := app.EventsProvider
+			schedVTReset := app.Sched
+			adminHandler.RegisterVirtualStateResetter("stepfunctions", admin.VirtualStateResetFunc(sfnVTReset))
+			adminHandler.RegisterVirtualStateResetter("firehose", admin.VirtualStateResetFunc(firehoseVTReset))
+			adminHandler.RegisterVirtualStateResetter("glue", admin.VirtualStateResetFunc(glueVTReset))
+			adminHandler.RegisterVirtualStateResetter("lambda", admin.VirtualStateResetFunc(lambdaVTReset))
+			adminHandler.RegisterVirtualStateResetter("secretsmanager", admin.VirtualStateResetFunc(secretVTReset))
+			adminHandler.RegisterVirtualStateResetter("cloudwatch", admin.VirtualStateResetFunc(cloudwatchVTReset))
+			adminHandler.RegisterVirtualStateResetter("dynamodb-ttl", admin.VirtualStateResetFunc(ttlVTReset))
+			adminHandler.RegisterVirtualStateResetter("eventbridge", admin.VirtualStateResetFunc(eventsVTReset))
+			adminHandler.RegisterVirtualStateResetter("eventbridge-scheduler", admin.VirtualStateResetFunc(schedVTReset))
 			registerServiceResetters(adminHandler, app, s)
 			adminHandler.RegisterSnapshotter("cw_logs", app.LogsP)
 			adminHandler.RegisterSnapshotter("cloudwatch_metrics", app.CWP)
 			adminHandler.SetLambdaCodeFetcher(app.LambdaCode)
-			adminHandler.SetCWAlarmEvaluator(app.CWP.Evaluator())
+			adminHandler.SetCWAlarmEvaluator(cwEvaluator)
 			adminHandler.SetFirehoseFlusher(app.FirehoseP)
 			if app.TableP.TTLWorker() != nil {
 				adminHandler.RegisterTTLSweeper(app.TableP.TTLWorker())
@@ -280,6 +586,9 @@ func startCmd() *cobra.Command {
 				Version:    version,
 				StateDir:   stateDir,
 			})
+			if vtIntegration != nil {
+				adminHandler.SetVirtualTime(vtIntegration)
+			}
 			// Wire blob store and KEK fingerprint for tarball export/import.
 			// SetDataDir is called below after dataDir is resolved.
 			if s.localBlobs != nil {
@@ -349,20 +658,31 @@ func startCmd() *cobra.Command {
 
 				stateFile := filepath.Join(dataDir, "state.json")
 				if stateData, readErr := os.ReadFile(stateFile); readErr == nil {
-					var env snapversion.Envelope
+					var env snapshot.StateEnvelope
 					if parseErr := json.Unmarshal(stateData, &env); parseErr != nil {
+						if vt != nil {
+							return fmt.Errorf("startup: state.json parse failed in virtual mode: %w", parseErr)
+						}
 						slog.Warn("startup: state.json parse failed; starting fresh", "err", parseErr)
 					} else if versionErr := snapversion.CheckSnapshotVersion(env.SchemaVersion); versionErr != nil {
 						return fmt.Errorf("startup: state.json version check failed: %w\nRun with --fresh-start to wipe state", versionErr)
 					} else if env.Cloud != "" && env.Cloud != string(cfg.Cloud) {
 						return fmt.Errorf("startup: state.json cloud mismatch: stored=%q running=%q", env.Cloud, cfg.Cloud)
 					} else {
+						if vt != nil && vtIntegration != nil {
+							if err := vtIntegration.ValidateStateMetadata(ctx, env.VirtualTime); err != nil {
+								return fmt.Errorf("startup: state.json virtual-time restore preflight failed: %w", err)
+							}
+						}
 						for name, s := range loopStores {
 							data, ok := env.Stores[name]
 							if !ok {
 								continue
 							}
 							if restoreErr := s.Restore(ctx, bytes.NewReader(data)); restoreErr != nil {
+								if vt != nil {
+									return fmt.Errorf("startup: restore store %s in virtual mode: %w", name, restoreErr)
+								}
 								slog.Warn("startup: restore store failed; skipping", "store", name, "err", restoreErr)
 							}
 						}
@@ -389,11 +709,76 @@ func startCmd() *cobra.Command {
 					Clock:       cfg.Clock,
 					SaveTimeout: 10 * time.Second,
 				}
+				if vtIntegration != nil {
+					loopCfg.Virtual = vtIntegration.SnapshotPolicy()
+				}
 				loop := snapshot.NewSnapshotLoop(loopCfg)
 				loopCtx, loopCancel := context.WithCancel(ctx)
 				loop.Start(loopCtx)
 				prevCleanup4 := cleanup
 				cleanup = func() { loopCancel(); loop.Stop(); prevCleanup4() }
+			}
+
+			// Reconcile pre-existing/restored CloudWatch alarms and Slice C
+			// engines after the default memory state restore (and for
+			// Postgres-backed stores too). M0 virtual import/snapshot revert
+			// fail closed, so state.json is the only restore path here.
+			if vt != nil {
+				if err := cwEvaluatorWiring.AttachAtHealthyIdle(ctx, vt, cwEvaluator, setCWAlarmBoundaries); err != nil {
+					return fmt.Errorf("virtual time: reconcile CloudWatch alarms after restore: %w", err)
+				}
+				if firehoseVTWiring != nil {
+					if err := firehoseVTWiring.AttachAtHealthyIdle(ctx, vt, app.FirehoseP, setFirehoseVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Firehose timers after restore: %w", err)
+					}
+				}
+				if kmsVTWiring != nil {
+					if err := kmsVTWiring.AttachAtHealthyIdle(ctx, vt, app.KeyP, setKMSVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile KMS timers after restore: %w", err)
+					}
+				}
+				if secretVTWiring != nil {
+					if err := secretVTWiring.AttachAtHealthyIdle(ctx, vt, app.SecretP, setSecretVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Secrets Manager timers after restore: %w", err)
+					}
+				}
+				if ttlVTWiring != nil {
+					if ttl := app.TableP.TTLWorker(); ttl != nil {
+						if err := ttlVTWiring.AttachAtHealthyIdle(ctx, vt, ttl, setTTLVTBoundaries); err != nil {
+							return fmt.Errorf("virtual time: reconcile DynamoDB TTL timers after restore: %w", err)
+						}
+					}
+				}
+				if sqsVTWiring != nil {
+					if err := sqsVTWiring.AttachAtHealthyIdle(ctx, vt, app.QueueP, setSQSVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile SQS timers after restore: %w", err)
+					}
+				}
+				if sfnVTWiring != nil {
+					if err := sfnVTWiring.AttachAtHealthyIdle(ctx, vt, app.SfnP, setSfnVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Step Functions executions after restore: %w", err)
+					}
+				}
+				if lambdaAsyncVTWiring != nil {
+					if err := lambdaAsyncVTWiring.AttachAtHealthyIdle(ctx, vt, app.FuncP, setLambdaAsyncBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Lambda async invocations after restore: %w", err)
+					}
+				}
+				if lambdaESMVTWiring != nil {
+					if err := lambdaESMVTWiring.AttachAtHealthyIdle(ctx, vt, lambdaESMEngine, setLambdaESMBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Lambda ESM poll timers after restore: %w", err)
+					}
+				}
+				if glueVTWiring != nil {
+					if err := glueVTWiring.AttachAtHealthyIdle(ctx, vt, app.GlueP, setGlueVTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile Glue crawlers after restore: %w", err)
+					}
+				}
+				if ec2VTWiring != nil {
+					if err := ec2VTWiring.AttachAtHealthyIdle(ctx, vt, app.ComputeP, setEC2VTBoundaries); err != nil {
+						return fmt.Errorf("virtual time: reconcile EC2 instance transitions after restore: %w", err)
+					}
+				}
 			}
 
 			// Seed the opt-in deployer after any startup state.json restore so a
@@ -513,6 +898,44 @@ func startCmd() *cobra.Command {
 
 			srv := gateway.NewServer(cfg, adminHandler, app.Registry, cloudAdapter, certs, gatewayOpts...)
 			_ = app.Bus
+			if vt != nil {
+				streamCtx, streamCancel := context.WithCancel(context.Background())
+				defer streamCancel()
+				startDeferredVWiring := func(name string, w *config.VirtualEngineWiring, engine config.VirtualTimerEngine, setBoundaries func(*virtualtime.EffectBoundary)) {
+					if w == nil || !w.NeedsWiring() {
+						return
+					}
+					go func() {
+						attempts, err := w.ReconcileDeferred(streamCtx, vt, engine, setBoundaries)
+						if err != nil && streamCtx.Err() == nil {
+							slog.Error("virtual time: deferred "+name+" reconciliation stopped",
+								"err", err, "state", vt.Owner.State(), "attempts", attempts)
+						} else if err == nil {
+							slog.Info("virtual time: "+name+" virtual timers reconciled", "attempts", attempts)
+						}
+					}()
+				}
+				startDeferredVWiring("CloudWatch alarm", cwEvaluatorWiring, cwEvaluator, setCWAlarmBoundaries)
+				startDeferredVWiring("Firehose", firehoseVTWiring, app.FirehoseP, setFirehoseVTBoundaries)
+				startDeferredVWiring("KMS", kmsVTWiring, app.KeyP, setKMSVTBoundaries)
+				startDeferredVWiring("Secrets Manager", secretVTWiring, app.SecretP, setSecretVTBoundaries)
+				if ttl := app.TableP.TTLWorker(); ttl != nil {
+					startDeferredVWiring("DynamoDB TTL", ttlVTWiring, ttl, setTTLVTBoundaries)
+				}
+				startDeferredVWiring("SQS", sqsVTWiring, app.QueueP, setSQSVTBoundaries)
+				startDeferredVWiring("Step Functions", sfnVTWiring, app.SfnP, setSfnVTBoundaries)
+				startDeferredVWiring("Lambda async", lambdaAsyncVTWiring, app.FuncP, setLambdaAsyncBoundaries)
+				if lambdaESMEngine != nil {
+					startDeferredVWiring("Lambda ESM", lambdaESMVTWiring, lambdaESMEngine, setLambdaESMBoundaries)
+				}
+				startDeferredVWiring("Glue", glueVTWiring, app.GlueP, setGlueVTBoundaries)
+				startDeferredVWiring("EC2", ec2VTWiring, app.ComputeP, setEC2VTBoundaries)
+				go func() {
+					if err := vt.RunStream(streamCtx); err != nil && streamCtx.Err() == nil {
+						slog.Error("virtual time stream stopped", "err", err, "state", vt.Owner.State())
+					}
+				}()
+			}
 			return srv.ListenAndServe()
 		},
 	}
@@ -540,7 +963,22 @@ func startCmd() *cobra.Command {
 	cmd.Flags().Bool("deterministic", false, "Enable deterministic mode")
 	cmd.Flags().Int64("seed", 0, "Random seed (requires --deterministic)")
 	cmd.Flags().String("time", "", "Base time RFC3339 (requires --deterministic)")
-	cmd.Flags().String("time-mode", "offset", "Time mode: frozen or offset")
+	cmd.Flags().String("time-mode", "offset", "Time mode: real, fixed, offset, or virtual")
+	cmd.Flags().String("config", "", "Configuration file (YAML, JSON, or TOML)")
+	cmd.Flags().String("time-source-url", "", "Virtual-time source base URL (requires --time-mode virtual). Env var: JAISCLOUD_TIME_SOURCE_URL")
+	cmd.Flags().String("time-world", "", "Virtual-time world id (requires --time-mode virtual). Env var: JAISCLOUD_TIME_WORLD")
+	cmd.Flags().String("time-participant-id", "", "Virtual-time participant id (persisted in non-ephemeral data dir). Env var: JAISCLOUD_TIME_PARTICIPANT_ID")
+	cmd.Flags().String("time-protocol-version", "", "Virtual-time protocol version (default 1.0.0). Env var: JAISCLOUD_TIME_PROTOCOL_VERSION")
+	cmd.Flags().String("time-connect-timeout", "", "Bounded initial virtual-time connect timeout (default 10s). Env var: JAISCLOUD_TIME_CONNECT_TIMEOUT")
+	cmd.Flags().Bool("time-allow-insecure-loopback", false, "Allow plain HTTP to a loopback virtual-time source (explicit opt-in). Env var: JAISCLOUD_TIME_ALLOW_INSECURE_LOOPBACK")
+	cmd.Flags().String("time-source-ca-file", "", "CA bundle file for the virtual-time source. Env var: JAISCLOUD_TIME_SOURCE_CA_FILE")
+	cmd.Flags().String("time-source-client-cert-file", "", "mTLS client certificate file for the virtual-time source. Env var: JAISCLOUD_TIME_SOURCE_CLIENT_CERT_FILE")
+	cmd.Flags().String("time-source-client-key-file", "", "mTLS client key file for the virtual-time source. Env var: JAISCLOUD_TIME_SOURCE_CLIENT_KEY_FILE")
+	cmd.Flags().String("time-reconnect-base", "", "Virtual-time reconnect base delay (default 500ms). Env var: JAISCLOUD_TIME_RECONNECT_BASE")
+	cmd.Flags().String("time-reconnect-multiplier", "", "Virtual-time reconnect backoff multiplier (default 2). Env var: JAISCLOUD_TIME_RECONNECT_MULTIPLIER")
+	cmd.Flags().String("time-reconnect-cap", "", "Virtual-time reconnect delay cap (default 30s). Env var: JAISCLOUD_TIME_RECONNECT_CAP")
+	cmd.Flags().String("time-reconnect-max-attempts", "", "Virtual-time reconnect attempt cap (default 8). Env var: JAISCLOUD_TIME_RECONNECT_MAX_ATTEMPTS")
+	cmd.Flags().String("time-reconnect-jitter", "", "Virtual-time reconnect jitter fraction (default 0.20). Env var: JAISCLOUD_TIME_RECONNECT_JITTER")
 	cmd.Flags().String("blob-dir", "", `Directory for S3 blob bytes (persistent mode only).
 	Defaults to ~/.jaiscloud/blobs.
 	Env var: JAISCLOUD_BLOB_DIR`)
@@ -801,6 +1239,20 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("seed", cmd.Flags().Lookup("seed"))
 	viper.BindPFlag("time", cmd.Flags().Lookup("time"))
 	viper.BindPFlag("time_mode", cmd.Flags().Lookup("time-mode"))
+	viper.BindPFlag("time_source_url", cmd.Flags().Lookup("time-source-url"))
+	viper.BindPFlag("time_world", cmd.Flags().Lookup("time-world"))
+	viper.BindPFlag("time_participant_id", cmd.Flags().Lookup("time-participant-id"))
+	viper.BindPFlag("time_protocol_version", cmd.Flags().Lookup("time-protocol-version"))
+	viper.BindPFlag("time_connect_timeout", cmd.Flags().Lookup("time-connect-timeout"))
+	viper.BindPFlag("time_allow_insecure_loopback", cmd.Flags().Lookup("time-allow-insecure-loopback"))
+	viper.BindPFlag("time_source_ca_file", cmd.Flags().Lookup("time-source-ca-file"))
+	viper.BindPFlag("time_source_client_cert_file", cmd.Flags().Lookup("time-source-client-cert-file"))
+	viper.BindPFlag("time_source_client_key_file", cmd.Flags().Lookup("time-source-client-key-file"))
+	viper.BindPFlag("time_reconnect_base", cmd.Flags().Lookup("time-reconnect-base"))
+	viper.BindPFlag("time_reconnect_multiplier", cmd.Flags().Lookup("time-reconnect-multiplier"))
+	viper.BindPFlag("time_reconnect_cap", cmd.Flags().Lookup("time-reconnect-cap"))
+	viper.BindPFlag("time_reconnect_max_attempts", cmd.Flags().Lookup("time-reconnect-max-attempts"))
+	viper.BindPFlag("time_reconnect_jitter", cmd.Flags().Lookup("time-reconnect-jitter"))
 	viper.BindPFlag("blob_dir", cmd.Flags().Lookup("blob-dir"))
 	viper.BindPFlag("kms_master_key", cmd.Flags().Lookup("kms-master-key"))
 	viper.BindPFlag("executor_mode", cmd.Flags().Lookup("executor-mode"))
@@ -830,6 +1282,73 @@ func bindFlags(cmd *cobra.Command) {
 	viper.BindPFlag("ui_open", cmd.Flags().Lookup("ui-open"))
 }
 
+// loadConfigFile loads an explicit --config file into viper before config.Load.
+func loadConfigFile(cmd *cobra.Command) error {
+	path, err := cmd.Flags().GetString("config")
+	if err != nil || strings.TrimSpace(path) == "" {
+		return nil
+	}
+	viper.SetConfigFile(path)
+	if err := viper.ReadInConfig(); err != nil {
+		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	return nil
+}
+
+// recordVirtualCLIFlags records explicitly changed virtual-time flags so the
+// config layer can reject conflicting explicit layers instead of letting one
+// silently override another.
+func recordVirtualCLIFlags(cmd *cobra.Command) {
+	pairs := map[string]string{
+		"time_mode":                    "time-mode",
+		"time":                         "time",
+		"time_source_url":              "time-source-url",
+		"time_world":                   "time-world",
+		"time_participant_id":          "time-participant-id",
+		"time_protocol_version":        "time-protocol-version",
+		"time_connect_timeout":         "time-connect-timeout",
+		"time_allow_insecure_loopback": "time-allow-insecure-loopback",
+		"time_source_ca_file":          "time-source-ca-file",
+		"time_source_client_cert_file": "time-source-client-cert-file",
+		"time_source_client_key_file":  "time-source-client-key-file",
+		"time_reconnect_base":          "time-reconnect-base",
+		"time_reconnect_multiplier":    "time-reconnect-multiplier",
+		"time_reconnect_cap":           "time-reconnect-cap",
+		"time_reconnect_max_attempts":  "time-reconnect-max-attempts",
+		"time_reconnect_jitter":        "time-reconnect-jitter",
+	}
+	vals := map[string]string{}
+	for key, flagName := range pairs {
+		f := cmd.Flags().Lookup(flagName)
+		if f != nil && f.Changed {
+			vals[key] = f.Value.String()
+		}
+	}
+	config.SetCLIExplicitValues(vals)
+}
+
+// cwAlarmEvaluator is the single CloudWatch alarm evaluator instance shared by
+// the admin tick endpoint, virtual-time wiring/wake handler, and (in default
+// mode) the wall-clock cw-alarm-evaluator worker. CloudWatch's concrete
+// evaluator type is unexported, so the binary holds it through this interface.
+type cwAlarmEvaluator interface {
+	workers.Worker
+	admin.CWAlarmEvaluator
+	SetEffectBoundary(*virtualtime.EffectBoundary)
+	SetVirtualTimerContext(context.Context, *virtualtime.Client) error
+	ReconcileVirtualTimers(context.Context) error
+	HandleVirtualWake(context.Context, virtualtime.WakeEvent) (virtualtime.WakeResult, error)
+}
+
+// lambdaESMVirtualEngine is the virtual-time wiring surface exposed by the
+// Lambda ESM provider. AppContext stores ESMProvider as admin.Resetter, so the
+// binary recovers this concrete capability via type assertion.
+type lambdaESMVirtualEngine interface {
+	config.VirtualTimerEngine
+	SetEffectBoundary(*virtualtime.EffectBoundary)
+	HandleVirtualWake(context.Context, virtualtime.WakeEvent) (virtualtime.WakeResult, error)
+}
+
 // AppContext holds every provider and service created by buildRegistry.
 // Replacing 16 individual return values with a single struct keeps the wiring
 // function signature manageable as new services are added.
@@ -851,33 +1370,36 @@ type AppContext struct {
 	LogsP          *cwlogs.Provider
 	SfnP           *sfnprovider.Provider
 	CWP            *cloudwatchprovider.Provider
-	FuncP          *functionprovider.FunctionProvider
-	FirehoseP      *firehoseprovider.Provider
-	KinesisP       *kinesisprovider.Provider
-	SESP           *sesprovider.Provider
-	ELBv2P         *elbv2provider.ELBv2Provider
-	ComputeP       *compute.ComputeProvider
-	ContainerP     *containerprovider.ContainerProvider
-	TableP         *table.TableProvider
-	NotifP         *notification.SNSProvider
-	IAMP           *iamprovider.IAMProvider
-	KeyP           *keyprovider.KeyProvider
-	SecretP        *secretprovider.SecretProvider
-	ParamP         *paramprovider.ParameterProvider
-	APIGWP         *apigwprovider.GatewayProvider
-	GlueP          *catalog.GlueProvider
-	EMRP           *emrprovider.EMRProvider
-	EMRCP          *emrcontainersprovider.EMRContainersProvider
-	EKSP           *eksprovider.EKSProvider
-	BackupP        *backupprovider.Provider
-	ACMPCAP        *acmpcaprovider.Provider
-	RDSP           *rdsprovider.RelationalProvider
-	CacheP         *cacheprovider.CacheProvider
-	DNSP           *dns.DNSProvider
-	StackP         *stackprovider.StackProvider
-	ECRP           *ecrprovider.Provider
-	TaggingP       *taggingprovider.Provider
-	Sched          *ebscheduler.Scheduler
+	// CWEvaluator is the single shared CloudWatch alarm evaluator instance
+	// constructed in buildRegistry for admin, virtual, and wall-worker paths.
+	CWEvaluator cwAlarmEvaluator
+	FuncP       *functionprovider.FunctionProvider
+	FirehoseP   *firehoseprovider.Provider
+	KinesisP    *kinesisprovider.Provider
+	SESP        *sesprovider.Provider
+	ELBv2P      *elbv2provider.ELBv2Provider
+	ComputeP    *compute.ComputeProvider
+	ContainerP  *containerprovider.ContainerProvider
+	TableP      *table.TableProvider
+	NotifP      *notification.SNSProvider
+	IAMP        *iamprovider.IAMProvider
+	KeyP        *keyprovider.KeyProvider
+	SecretP     *secretprovider.SecretProvider
+	ParamP      *paramprovider.ParameterProvider
+	APIGWP      *apigwprovider.GatewayProvider
+	GlueP       *catalog.GlueProvider
+	EMRP        *emrprovider.EMRProvider
+	EMRCP       *emrcontainersprovider.EMRContainersProvider
+	EKSP        *eksprovider.EKSProvider
+	BackupP     *backupprovider.Provider
+	ACMPCAP     *acmpcaprovider.Provider
+	RDSP        *rdsprovider.RelationalProvider
+	CacheP      *cacheprovider.CacheProvider
+	DNSP        *dns.DNSProvider
+	StackP      *stackprovider.StackProvider
+	ECRP        *ecrprovider.Provider
+	TaggingP    *taggingprovider.Provider
+	Sched       *ebscheduler.Scheduler
 	// AuthzTagProviders holds optional provider lookups registered with the
 	// shared authz resource-policy/tag registry by IAM namespace.
 	AuthzTagProviders map[string]any
@@ -1021,7 +1543,7 @@ func bootstrapDEK(ctx context.Context, cfg *config.Config, s appStores) ([]byte,
 
 // buildRegistry wires all providers and returns an AppContext holding the
 // populated registry, all provider references, and a cleanup func.
-func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string, callerResolver stsprovider.CallerResolver, samlAnchors map[string]stsprovider.SAMLTrustAnchor) *AppContext {
+func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string, callerResolver stsprovider.CallerResolver, samlAnchors map[string]stsprovider.SAMLTrustAnchor, vt *config.VirtualTimeRuntime) (*AppContext, error) {
 	bus := events.NewEventBus()
 	streams := streamstore.NewMemoryStreamStore()
 
@@ -1329,6 +1851,17 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	tgtDisp := targets.New(sqsSeam, lambdaSeam, snsSeam, &logsWriterAdapter{logsSeam}, ebSeam)
 	eventsP.SetTargetDispatcher(tgtDisp)
 	sched := ebscheduler.New(tgtDisp)
+	if vt != nil {
+		if guardSetter, ok := any(sched).(interface {
+			SetEffectBoundary(*virtualtime.EffectBoundary)
+		}); ok {
+			guardSetter.SetEffectBoundary(vt.Client.Boundary())
+		}
+		sched.SetVirtualTimer(vt.Client)
+		if err := vt.RegisterWakeHandler("aws-eventbridge", sched.HandleVirtualWake); err != nil {
+			return nil, fmt.Errorf("virtual time: register EventBridge wake handler: %w", err)
+		}
+	}
 	eventsP.SetScheduler(sched)
 
 	// Wire async success/failure destination senders into the async queue.
@@ -1365,11 +1898,20 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	funcP.SetAsyncSQSSend(asyncDestinationSender(false))
 	funcP.SetAsyncSuccessSend(asyncDestinationSender(true))
 
-	// Wire workers registry — start all background workers.
+	// Construct exactly one CloudWatch alarm evaluator instance. It is shared
+	// by admin tick evaluation, virtual-time wiring/wake handling, and the
+	// default-mode wall-clock worker below.
+	cwEvaluator := cwP.Evaluator()
+
+	// Wire workers registry — start all background workers. In virtual-time
+	// mode the authority's slot wake stream drives EventBridge and CloudWatch
+	// alarms, so the wall-clock scheduler/evaluator loops are not started.
 	workerReg := workers.New()
-	workerReg.Add("eventbridge-scheduler", sched)
-	workerReg.Add("cw-alarm-evaluator", cwP.Evaluator())
-	workerReg.Add("lambda-async-queue", funcP.AsyncQueue())
+	if vt == nil {
+		workerReg.Add("eventbridge-scheduler", sched)
+		workerReg.Add("cw-alarm-evaluator", cwEvaluator)
+		workerReg.Add("lambda-async-queue", funcP.AsyncQueue())
+	}
 	prevCleanup3 := cleanup
 	cleanup = func() { workerReg.Stop(); prevCleanup3() }
 
@@ -1393,6 +1935,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		LogsP:             logsProvider,
 		SfnP:              sfnP,
 		CWP:               cwP,
+		CWEvaluator:       cwEvaluator,
 		FuncP:             funcP,
 		FirehoseP:         firehoseP,
 		KinesisP:          kinesisP,
@@ -1426,14 +1969,16 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		// Lambda async queue). main calls it after plugins are loaded, so no
 		// background work ever runs against a registry that is still being wrapped.
 		Start: func() {
-			esmProvider.RehydratePollers(ctx)
-			firehoseP.Start()
+			if vt == nil {
+				esmProvider.RehydratePollers(ctx)
+				firehoseP.Start()
+			}
 			workerReg.Start(ctx)
 		},
 		SetServiceCallAuthorizer: func(a seams.ServiceCallAuthorizer) {
 			seamSet.SetServiceCallAuthorizer(a)
 		},
-	}
+	}, nil
 }
 
 // registerStatelessProviders registers providers whose only constructor dependency

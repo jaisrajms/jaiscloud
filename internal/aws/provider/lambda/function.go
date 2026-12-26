@@ -1156,7 +1156,9 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	}
 
 	if isAsync {
-		p.enqueueAsyncInvocation(ctx, cfg, name, qualifier, nr.AccountID, nr.Region, payload)
+		if err := p.enqueueAsyncInvocation(ctx, cfg, name, qualifier, nr.AccountID, nr.Region, payload); err != nil {
+			return nil, err
+		}
 		return &model.ProviderResponse{HTTPStatus: 202, Data: map[string]any{}}, nil
 	}
 

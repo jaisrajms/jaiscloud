@@ -198,6 +198,10 @@ func redact(spec string) string {
 func newHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConnsPerHost = 32
+	// Plugin calls disable keep-alive reuse: a restarted plugin must never
+	// receive a POST over a stale pooled connection. Fresh dials make restart
+	// retry a proven pre-delivery failure instead of an ambiguous EOF.
+	tr.DisableKeepAlives = true
 	return &http.Client{
 		Transport: tr,
 		// A plugin must answer directly; following a redirect would replay a POST elsewhere.
@@ -771,6 +775,23 @@ func toProviderError(err error) error {
 	return model.NewProviderError(model.CodePluginUnavailable, err.Error(), 503)
 }
 
+// isRetryableConnectionError reports whether err is a failure proven to
+// happen before the plugin could receive the request (dial refused/unresolved,
+// or Go's exact stale-idle rejection before writing). Generic EOF,
+// unexpected EOF, reset, and broken-pipe errors may happen after the plugin
+// already executed a mutating POST, so they are NOT retried; HTTP statuses,
+// protocol errors, and provider errors are never classified here either.
+func isRetryableConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var oe *net.OpError
+	if errors.As(err, &oe) && oe.Op == "dial" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "server closed idle connection")
+}
+
 func (p *plugin) once(ctx context.Context, method, path string, body []byte, out any) error {
 	actx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
@@ -782,6 +803,9 @@ func (p *plugin) once(ctx context.Context, method, path string, body []byte, out
 	if err != nil {
 		return err
 	}
+	// Never reuse a pooled connection for a plugin call, so a plugin restart
+	// cannot turn a stale keep-alive into an ambiguous post-delivery POST error.
+	req.Close = true
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	} else if method == http.MethodPost {
@@ -792,17 +816,14 @@ func (p *plugin) once(ctx context.Context, method, path string, body []byte, out
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		var oe *net.OpError
 		switch {
 		case errors.Is(actx.Err(), context.DeadlineExceeded):
 			return model.NewProviderError(model.CodePluginTimeout, fmt.Sprintf("plugin %s timed out after %s", p.nameOr(), p.timeout), 504)
 		case ctx.Err() != nil:
 			return model.NewProviderError(model.CodePluginUnavailable, fmt.Sprintf("plugin %s call cancelled: %v", p.nameOr(), ctx.Err()), 503)
-		case errors.As(err, &oe) && oe.Op == "dial":
-			return &connError{err: err}
-		case strings.Contains(err.Error(), "server closed idle connection"):
-			// A restarted plugin leaves a stale keep-alive connection. Go does not
-			// replay a POST on it, but nothing was delivered, so a retry is safe.
+		case isRetryableConnectionError(err):
+			// A restarted plugin leaves a stale/reset keep-alive connection. Go does
+			// not replay a POST on it, but nothing was delivered, so a retry is safe.
 			return &connError{err: err}
 		}
 		return model.NewProviderError(model.CodePluginUnavailable, fmt.Sprintf("plugin %s unavailable: %v", p.nameOr(), err), 503)
@@ -877,15 +898,35 @@ func (h *Host) DoctorInfo() any {
 	return out
 }
 
-// Reset implements the admin Resetter: after the stores are wiped, tell
-// plugins so they can drop caches.
+// Reset implements the legacy admin Resetter (void). It delegates to
+// ResetContext and logs any error; admin reset prefers ResetContext when
+// available so plugin lifecycle/reset failures abort the request.
 func (h *Host) Reset(ctx context.Context) {
+	if err := h.ResetContext(ctx); err != nil {
+		slog.Warn("plugin host reset failed", "err", err)
+	}
+}
+
+// ResetContext resets in-process plugin state and notifies every plugin's
+// lifecycle listener. All plugins are attempted and errors are joined so a
+// failed plugin reset/lifecycle hook fails the admin reset instead of being
+// swallowed.
+func (h *Host) ResetContext(ctx context.Context) error {
+	if h == nil {
+		return nil
+	}
+	var errs []error
 	for _, p := range h.plugins {
-		if p.stateful != nil {
-			p.resetLocal(ctx)
+		if p.stateful != nil || p.local != nil {
+			if err := p.resetLocalErr(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("plugin %s reset: %w", p.name, err))
+			}
 		}
 	}
-	h.notify(ctx, sdk.EventReset)
+	if err := h.notifyErr(ctx, sdk.EventReset); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // RestoreHook returns the admin PostRestoreHook for import and snapshot revert.
@@ -896,24 +937,39 @@ type RestoreHook struct{ h *Host }
 
 func (RestoreHook) Name() string { return "plugins" }
 func (r RestoreHook) OnRestore(ctx context.Context) error {
-	r.h.notify(ctx, sdk.EventRestore)
-	return nil
+	if r.h == nil {
+		return nil
+	}
+	return r.h.notifyErr(ctx, sdk.EventRestore)
 }
 
 func (h *Host) notify(ctx context.Context, event string) {
+	_ = h.notifyErr(ctx, event)
+}
+
+func (h *Host) notifyErr(ctx context.Context, event string) error {
+	var errs []error
 	for _, p := range h.plugins {
-		p.notify(ctx, event)
+		if err := p.notifyErr(ctx, event); err != nil {
+			errs = append(errs, fmt.Errorf("plugin %s lifecycle %s: %w", p.name, event, err))
+		}
 	}
+	return errors.Join(errs...)
 }
 
 func (p *plugin) notify(ctx context.Context, event string) {
+	_ = p.notifyErr(ctx, event)
+}
+
+func (p *plugin) notifyErr(ctx context.Context, event string) error {
 	if p.local != nil {
-		p.notifyLocal(ctx, event)
-		return
+		return p.notifyLocalErr(ctx, event)
 	}
 	if err := p.do(ctx, http.MethodPost, "/lifecycle", sdk.LifecycleRequest{Event: event}, nil, 5*time.Second); err != nil {
 		slog.Warn("plugin lifecycle notification failed", "plugin", p.name, "event", event, "err", err)
+		return err
 	}
+	return nil
 }
 
 // Tick tells the plugins that have a route for the wire service that a test hook

@@ -1,0 +1,3012 @@
+{
+  "version": 1,
+  "description": "M1 no-bypass guard manifest. Guarded packages list every non-test Go file and require receiver mutations to cross the EffectBoundary (guard.Mutate/Effect) via a validated guard wrapper; virtualized files forbid raw time.* and clock.SetGlobalClock calls. Exceptions and allowed real-time files must carry reasons and coverage IDs from docs/virtual-time-coverage.md. M2 adds each newly virtualized store/engine package here and under tools/virtualtimecheck tests; M3 adds the virtual-time lifecycle/journal/bounds/config/admin/gateway/snapshot-loop files and their RT-23/RT-25/RT-10 real-time exceptions; see tools/virtualtimecheck/README.md.",
+  "guardedPackages": [
+    {
+      "path": "internal/gcp/store/scheduler",
+      "package": "jaiscloud/internal/gcp/store/scheduler",
+      "files": [
+        "memory.go",
+        "postgres.go",
+        "snapshot.go",
+        "store.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/events/scheduler",
+      "package": "jaiscloud/internal/aws/provider/events/scheduler",
+      "files": [
+        "scheduler.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-02"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler",
+      "package": "jaiscloud/internal/gcp/service/scheduler",
+      "files": [
+        "engine.go",
+        "names.go",
+        "schedule.go",
+        "service.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-01",
+        "VT-24"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks",
+      "package": "jaiscloud/internal/gcp/service/tasks",
+      "files": [
+        "cmek.go",
+        "engine.go",
+        "iam.go",
+        "names.go",
+        "service.go",
+        "task.go",
+        "validate.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/tasks",
+      "package": "jaiscloud/internal/gcp/store/tasks",
+      "files": [
+        "memory.go",
+        "postgres.go",
+        "snapshot.go",
+        "store.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/transport/grpc/monitoring",
+      "package": "jaiscloud/internal/gcp/transport/grpc/monitoring",
+      "files": [
+        "evaluator.go",
+        "service.go",
+        "service_monitoring.go",
+        "transcode.go",
+        "uptime.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "coverageIds": [
+        "VT-04"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch",
+      "package": "jaiscloud/internal/aws/provider/cloudwatch",
+      "files": [
+        "alarm_evaluator.go",
+        "alarm_evaluator_virtual.go",
+        "authz_tags.go",
+        "cloudwatch.go",
+        "cross_service.go",
+        "snapshot.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose",
+      "package": "jaiscloud/internal/aws/provider/firehose",
+      "files": [
+        "authz_tags.go",
+        "firehose.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key",
+      "package": "jaiscloud/internal/aws/key",
+      "files": [
+        "authz.go",
+        "bootstrap.go",
+        "crypto.go",
+        "defaults.go",
+        "internal_origin.go",
+        "kms_info.go",
+        "memory.go",
+        "policy_eval.go",
+        "postgres.go",
+        "provider.go",
+        "resource_policy.go",
+        "store.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/secret",
+      "package": "jaiscloud/internal/aws/secret",
+      "files": [
+        "authz.go",
+        "internal.go",
+        "memory.go",
+        "postgres.go",
+        "provider.go",
+        "resource_policy.go",
+        "rotation.go",
+        "store.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table",
+      "package": "jaiscloud/internal/aws/provider/table",
+      "files": [
+        "resource_policy.go",
+        "streams.go",
+        "table.go",
+        "ttl_worker.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs",
+      "package": "jaiscloud/internal/aws/store/sqs",
+      "files": [
+        "bundled.go",
+        "memory.go",
+        "postgres.go",
+        "store.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue",
+      "package": "jaiscloud/internal/aws/provider/queue",
+      "files": [
+        "cross_service.go",
+        "internal_api.go",
+        "message_move.go",
+        "permissions.go",
+        "queue.go",
+        "resolve.go",
+        "resource_policy.go",
+        "virtual_timer.go",
+        "waiters.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms",
+      "package": "jaiscloud/internal/gcp/store/kms",
+      "files": [
+        "asymmetric.go",
+        "crypto.go",
+        "destroy.go",
+        "guard.go",
+        "import.go",
+        "kem.go",
+        "keywrap.go",
+        "memory.go",
+        "postgres.go",
+        "rotate.go",
+        "snapshot.go",
+        "store.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/kms",
+      "package": "jaiscloud/internal/gcp/service/kms",
+      "files": [
+        "cryptokeys.go",
+        "importjobs.go",
+        "listquery.go",
+        "service.go",
+        "trustedkeys.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager",
+      "package": "jaiscloud/internal/gcp/service/secretmanager",
+      "files": [
+        "encrypt.go",
+        "etag.go",
+        "expiration.go",
+        "lifecycle.go",
+        "listquery.go",
+        "locations.go",
+        "names.go",
+        "notify.go",
+        "regional.go",
+        "replication.go",
+        "replication_status.go",
+        "rotation.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/secretmanager",
+      "package": "jaiscloud/internal/gcp/provider/secretmanager",
+      "files": [
+        "secret.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/secretmanager",
+      "package": "jaiscloud/internal/gcp/grpc/secretmanager",
+      "files": [
+        "service.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine",
+      "package": "jaiscloud/internal/aws/provider/stepfunctions/engine",
+      "files": [
+        "catch.go",
+        "choice_state.go",
+        "engine.go",
+        "map_state.go",
+        "parallel_state.go",
+        "retry.go",
+        "task_state.go",
+        "virtual_exec.go",
+        "virtual_timer.go",
+        "virtual_wake.go",
+        "wait_state.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions",
+      "package": "jaiscloud/internal/aws/provider/stepfunctions",
+      "files": [
+        "authz_tags.go",
+        "persist.go",
+        "provider.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm",
+      "package": "jaiscloud/internal/aws/provider/lambda/esm",
+      "files": [
+        "esm.go",
+        "filter_dlq.go",
+        "payload.go",
+        "poller.go",
+        "types.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog",
+      "package": "jaiscloud/internal/aws/provider/catalog",
+      "files": [
+        "authz_tags.go",
+        "catalog.go",
+        "crawlers.go",
+        "jobs.go",
+        "jobs_runner.go",
+        "resource_policy.go",
+        "stubs.go",
+        "table_versions.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute",
+      "package": "jaiscloud/internal/aws/provider/compute",
+      "files": [
+        "authz_tags.go",
+        "compute.go",
+        "ebs_settings.go",
+        "security_groups.go",
+        "tags.go",
+        "virtual_timer.go",
+        "vpc_endpoints.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc",
+      "package": "jaiscloud/internal/gcp/service/eventarc",
+      "files": [
+        "advanced.go",
+        "catalog.go",
+        "delivery.go",
+        "function_trigger.go",
+        "listparams.go",
+        "names.go",
+        "operations.go",
+        "render.go",
+        "service.go",
+        "triggerlist.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/workflows/engine",
+      "package": "jaiscloud/internal/gcp/workflows/engine",
+      "files": [
+        "engine.go",
+        "virtual.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/workflowexecutions",
+      "package": "jaiscloud/internal/gcp/service/workflowexecutions",
+      "files": [
+        "listparams.go",
+        "names.go",
+        "service.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub",
+      "package": "jaiscloud/internal/gcp/store/pubsub",
+      "files": [
+        "ackid.go",
+        "deadletter.go",
+        "memory.go",
+        "postgres.go",
+        "snapshot.go",
+        "store.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/pubsub",
+      "package": "jaiscloud/internal/gcp/service/pubsub",
+      "files": [
+        "pubsub.go",
+        "pushconfig.go",
+        "seek.go",
+        "topicmeta.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub",
+      "package": "jaiscloud/internal/gcp/provider/pubsub",
+      "files": [
+        "eventarc.go",
+        "pubsub.go",
+        "retry_policy.go",
+        "subscription_update.go",
+        "topic_update.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "RL-10",
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub",
+      "package": "jaiscloud/internal/gcp/grpc/pubsub",
+      "files": [
+        "acktrack.go",
+        "retry_policy.go",
+        "service.go",
+        "streamflow.go",
+        "virtual_timer.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "mutationCallNames": [
+        "Exec",
+        "Commit"
+      ],
+      "coverageIds": [
+        "RL-10",
+        "RT-03",
+        "RT-04"
+      ]
+    }
+  ],
+  "virtualizedFiles": [
+    {
+      "path": "internal/gcp/store/scheduler/memory.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/scheduler/postgres.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/scheduler/snapshot.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/scheduler/store.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler/engine.go",
+      "coverageIds": [
+        "VT-01",
+        "VT-24"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler/virtual_timer.go",
+      "coverageIds": [
+        "VT-01",
+        "VT-24"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler/service.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler/schedule.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler/names.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/events/scheduler/scheduler.go",
+      "coverageIds": [
+        "VT-02"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/cmek.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/engine.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/iam.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/names.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/service.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/task.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/validate.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/virtual_timer.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/tasks/memory.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/tasks/postgres.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/tasks/snapshot.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/tasks/store.go",
+      "coverageIds": [
+        "VT-03",
+        "VT-23"
+      ]
+    },
+    {
+      "path": "internal/gcp/transport/grpc/monitoring/evaluator.go",
+      "coverageIds": [
+        "VT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/transport/grpc/monitoring/virtual_timer.go",
+      "coverageIds": [
+        "VT-04"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/alarm_evaluator.go",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/alarm_evaluator_virtual.go",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/cross_service.go",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/authz_tags.go",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/firehose.go",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/virtual_timer.go",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/authz.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/bootstrap.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/crypto.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/defaults.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/internal_origin.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/kms_info.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/memory.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/policy_eval.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/postgres.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/provider.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/resource_policy.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/store.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/virtual_timer.go",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/authz.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/internal.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/memory.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/postgres.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/provider.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/resource_policy.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/rotation.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/store.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/virtual_timer.go",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table/resource_policy.go",
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table/streams.go",
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table/table.go",
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table/ttl_worker.go",
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/bundled.go",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/memory.go",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/postgres.go",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/store.go",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/virtual_timer.go",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/cross_service.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/internal_api.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/message_move.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/permissions.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/queue.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/resolve.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/resource_policy.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/virtual_timer.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/waiters.go",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/asymmetric.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/crypto.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/destroy.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/guard.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/import.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/kem.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/keywrap.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/memory.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/postgres.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/rotate.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/snapshot.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/kms/store.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/kms/cryptokeys.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/kms/importjobs.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/kms/listquery.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/kms/service.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/kms/trustedkeys.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/kms/virtual_timer.go",
+      "coverageIds": [
+        "RL-11"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/encrypt.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/etag.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/expiration.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/lifecycle.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/listquery.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/locations.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/names.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/notify.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/regional.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/replication.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/replication_status.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/rotation.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/secretmanager/virtual_timer.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/secretmanager/secret.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/secretmanager/virtual_timer.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/secretmanager/service.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/secretmanager/virtual_timer.go",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/catch.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/choice_state.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/engine.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/map_state.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/parallel_state.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/retry.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/task_state.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/virtual_exec.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/virtual_timer.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/virtual_wake.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/wait_state.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/authz_tags.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/persist.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/provider.go",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/esm.go",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/filter_dlq.go",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/payload.go",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/poller.go",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/types.go",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/virtual_timer.go",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/authz_tags.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/catalog.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/crawlers.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/jobs.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/jobs_runner.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/resource_policy.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/stubs.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/table_versions.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/virtual_timer.go",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/authz_tags.go",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/compute.go",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/ebs_settings.go",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/security_groups.go",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/tags.go",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/virtual_timer.go",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/vpc_endpoints.go",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/async_queue.go",
+      "coverageIds": [
+        "VT-11",
+        "G-02"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/async_virtual.go",
+      "coverageIds": [
+        "VT-11",
+        "G-02"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/advanced.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/catalog.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/delivery.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/function_trigger.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/listparams.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/names.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/operations.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/render.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/service.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/triggerlist.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/eventarc/virtual_timer.go",
+      "coverageIds": [
+        "VT-21"
+      ]
+    },
+    {
+      "path": "internal/gcp/workflows/engine/engine.go",
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/workflows/engine/virtual.go",
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/workflowexecutions/listparams.go",
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/workflowexecutions/names.go",
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/workflowexecutions/service.go",
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/functions/delivery.go",
+      "coverageIds": [
+        "VT-20",
+        "RT-20"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/functions/virtual_timer.go",
+      "coverageIds": [
+        "VT-20",
+        "RT-20"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/ackid.go",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/deadletter.go",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/memory.go",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/postgres.go",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/snapshot.go",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/store.go",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/pubsub/pubsub.go",
+      "coverageIds": [
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/pubsub/pushconfig.go",
+      "coverageIds": [
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/pubsub/seek.go",
+      "coverageIds": [
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/pubsub/topicmeta.go",
+      "coverageIds": [
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/pubsub/virtual_timer.go",
+      "coverageIds": [
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/eventarc.go",
+      "coverageIds": [
+        "RL-10",
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/pubsub.go",
+      "coverageIds": [
+        "RL-10",
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/retry_policy.go",
+      "coverageIds": [
+        "RL-10",
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/subscription_update.go",
+      "coverageIds": [
+        "RL-10",
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/topic_update.go",
+      "coverageIds": [
+        "RL-10",
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/virtual_timer.go",
+      "coverageIds": [
+        "RL-10",
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/acktrack.go",
+      "coverageIds": [
+        "RL-10",
+        "RT-03",
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/retry_policy.go",
+      "coverageIds": [
+        "RL-10",
+        "RT-03",
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/service.go",
+      "coverageIds": [
+        "RL-10",
+        "RT-03",
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/streamflow.go",
+      "coverageIds": [
+        "RL-10",
+        "RT-03",
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/virtual_timer.go",
+      "coverageIds": [
+        "RL-10",
+        "RT-03",
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/backoff.go",
+      "coverageIds": [
+        "RT-23"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/bounds.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/client.go",
+      "coverageIds": [
+        "RT-23"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/config.go",
+      "coverageIds": [
+        "RT-23"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/journal.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/lifecycle.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/protocol.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/sequence.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/state.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/tracker.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/watermark.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/config/virtualtime.go",
+      "coverageIds": [
+        "RT-25"
+      ]
+    },
+    {
+      "path": "internal/config/virtualtime_persist.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/admin/virtualtime.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/admin/virtualtime_lifecycle.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/gateway/virtualtime_control.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/gateway/virtualtime_grpc.go",
+      "coverageIds": [
+        "G-09"
+      ]
+    },
+    {
+      "path": "internal/persistence/snapshot/loop.go",
+      "coverageIds": [
+        "RT-10"
+      ]
+    }
+  ],
+  "exceptions": [
+    {
+      "path": "internal/gcp/store/scheduler/memory.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns the EffectBoundary reference, not emulated scheduler job state.",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/scheduler/postgres.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns the EffectBoundary reference, not emulated scheduler job state.",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/scheduler/store.go",
+      "symbol": "ClearRunState",
+      "rule": "guard-mutation",
+      "reason": "Job is the API value record; ClearRunState clears output-only fields on a caller-owned Job value, not persisted store state.",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler/engine.go",
+      "symbol": "Run",
+      "rule": "raw-time",
+      "reason": "Default wall-clock 1s ticker; virtual mode returns before creating it and executes only authority-dispatched wakes.",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/scheduler/service.go",
+      "symbol": "SetEngine",
+      "rule": "guard-mutation",
+      "reason": "Wiring setter attaches the cron engine to the service before serving traffic; it does not mutate emulated scheduler job state.",
+      "coverageIds": [
+        "VT-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/events/scheduler/scheduler.go",
+      "symbol": "SetVirtualTimer",
+      "rule": "guard-mutation",
+      "reason": "Virtual timer client wiring setter; switches virtual bindings, not emulated rule state.",
+      "coverageIds": [
+        "VT-02"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/events/scheduler/scheduler.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter; assigns EffectBoundary reference, not emulated rule state.",
+      "coverageIds": [
+        "VT-02"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/events/scheduler/scheduler.go",
+      "symbol": "Run",
+      "rule": "raw-time",
+      "reason": "Default wall-mode timer branch only; virtual mode returns before creating any wall timer.",
+      "coverageIds": [
+        "VT-02"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/engine.go",
+      "symbol": "Run",
+      "rule": "raw-time",
+      "reason": "Default wall-clock 1s ticker; virtual mode returns before creating it and executes only authority-dispatched wakes.",
+      "coverageIds": [
+        "VT-03"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/tasks/service.go",
+      "symbol": "SetEngine",
+      "rule": "guard-mutation",
+      "reason": "Wiring setter attaches the dispatch engine to the service before serving traffic; it does not mutate emulated queue/task state.",
+      "coverageIds": [
+        "VT-03"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/tasks/memory.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns the EffectBoundary reference, not emulated queue/task state.",
+      "coverageIds": [
+        "VT-03"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/tasks/postgres.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns the EffectBoundary reference, not emulated queue/task state.",
+      "coverageIds": [
+        "VT-03"
+      ]
+    },
+    {
+      "path": "internal/gcp/transport/grpc/monitoring/evaluator.go",
+      "symbol": "Run",
+      "rule": "raw-time",
+      "reason": "Default wall-clock ticker only; virtual mode returns before creating it.",
+      "coverageIds": [
+        "VT-04"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/alarm_evaluator.go",
+      "symbol": "Run",
+      "rule": "raw-time",
+      "reason": "Default wall-clock 30s ticker; virtual mode returns before creating it.",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/alarm_evaluator_virtual.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter.",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/cross_service.go",
+      "symbol": "SetSNSPublisher",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving wiring setter.",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/cross_service.go",
+      "symbol": "SetLambdaInvoker",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving wiring setter.",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/cloudwatch.go",
+      "symbol": "PutMetricData",
+      "rule": "guard-mutation",
+      "reason": "Provider metric-ring write outside evaluator timer/state maps.",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/cloudwatch.go",
+      "symbol": "Reset",
+      "rule": "guard-mutation",
+      "reason": "Provider metric-ring reset outside evaluator timer/state maps.",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/cloudwatch/snapshot.go",
+      "symbol": "Restore",
+      "rule": "guard-mutation",
+      "reason": "Provider metric-ring restore outside evaluator timer/state maps.",
+      "coverageIds": [
+        "VT-05"
+      ]
+    },
+    {
+      "path": "internal/aws/key/memory.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/provider.go",
+      "symbol": "SetKEK",
+      "rule": "guard-mutation",
+      "reason": "Bootstrap/operator DEK configuration path; KMS key/timer mutations route through the provider guard.",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/provider.go",
+      "symbol": "ReloadDEK",
+      "rule": "guard-mutation",
+      "reason": "Bootstrap/operator DEK configuration path; KMS key/timer mutations route through the provider guard.",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/key/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/firehose.go",
+      "symbol": "Start",
+      "rule": "guard-mutation",
+      "reason": "Default wall-mode worker lifecycle start (cancel/wg fields); virtual mode does not start the wall goroutine.",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/firehose.go",
+      "symbol": "Start",
+      "rule": "raw-time",
+      "reason": "Default wall-mode 60s flush ticker; virtual mode returns before creating it and uses authority dispatch timers.",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/firehose.go",
+      "symbol": "WithS3Meta",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving S3 metadata/writer wiring setter; not emulated delivery-stream state.",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/firehose.go",
+      "symbol": "WithS3Writer",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving S3 metadata/writer wiring setter; not emulated delivery-stream state.",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/firehose/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-06"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/message_move.go",
+      "symbol": "runMoveTask",
+      "rule": "raw-time",
+      "reason": "Default wall-mode rate-paced move ticker; virtual mode schedules deterministic move timers.",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/waiters.go",
+      "symbol": "Register",
+      "rule": "guard-mutation",
+      "reason": "Request-scoped long-poll waiter channel registry (intentional real-time wait infrastructure, RT-01); no EffectBoundary field and no emulated business state.",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/waiters.go",
+      "symbol": "Reset",
+      "rule": "guard-mutation",
+      "reason": "Request-scoped long-poll waiter channel registry (intentional real-time wait infrastructure, RT-01); no EffectBoundary field and no emulated business state.",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/queue/waiters.go",
+      "symbol": "WaitForMessages",
+      "rule": "raw-time",
+      "reason": "Long-poll request wait timer is intentionally real-time (RT-01); deadline uses committed clock and timer must fire on real elapsed time.",
+      "coverageIds": [
+        "VT-10",
+        "RL-01"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table/table.go",
+      "symbol": "SetKMSResolver",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving KMS resolver wiring setter on TableProvider; not TTL state or virtual timer state.",
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table/ttl_worker.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/table/ttl_worker.go",
+      "symbol": "startTickerLocked",
+      "rule": "raw-time",
+      "reason": "Default wall-mode TTL scan ticker; virtual mode uses authority TTL expiry timers.",
+      "coverageIds": [
+        "VT-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/memory.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/rotation.go",
+      "symbol": "SetInvoker",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving rotation Lambda invoker wiring setter; not emulated secret/timer state.",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/memory.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/memory.go",
+      "symbol": "retentionWorker",
+      "rule": "raw-time",
+      "reason": "Default wall-mode 10s retention cleanup ticker; virtual mode uses authority retention timers.",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/postgres.go",
+      "symbol": "retentionWorker",
+      "rule": "raw-time",
+      "reason": "Default wall-mode 10s retention cleanup ticker; virtual mode uses authority retention timers.",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/aws/store/sqs/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated resource/timer state.",
+      "coverageIds": [
+        "VT-08",
+        "VT-09",
+        "RL-01",
+        "RL-02",
+        "G-01"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/secretmanager/service.go",
+      "symbol": "Start",
+      "rule": "raw-time",
+      "reason": "Default wall-mode 1s lifecycle sweep ticker; virtual mode uses authority lifecycle timers.",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/secretmanager/secret.go",
+      "symbol": "Start",
+      "rule": "raw-time",
+      "reason": "Default wall-mode 1s lifecycle sweep ticker; virtual mode uses authority lifecycle timers.",
+      "coverageIds": [
+        "VT-19",
+        "RL-12"
+      ]
+    },
+    {
+      "path": "internal/aws/key/postgres.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns EffectBoundary reference, not emulated state.",
+      "coverageIds": [
+        "VT-26",
+        "RL-06"
+      ]
+    },
+    {
+      "path": "internal/aws/secret/postgres.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns EffectBoundary reference, not emulated state.",
+      "coverageIds": [
+        "VT-25",
+        "RL-07"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/retry.go",
+      "symbol": "executeWithRetry",
+      "rule": "raw-time",
+      "reason": "Default wall-mode retry timer; virtual mode rejects wall retry timers and schedules retry timers via the engine.",
+      "coverageIds": [
+        "VT-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/task_state.go",
+      "symbol": "waitForTaskCallback",
+      "rule": "raw-time",
+      "reason": "Default wall-mode task callback timeout wait; virtual mode uses authority timeout timers/tokens.",
+      "coverageIds": [
+        "VT-17"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/wait_state.go",
+      "symbol": "evalWait",
+      "rule": "raw-time",
+      "reason": "Default wall-mode Wait-state timer; virtual mode uses authority wait timers.",
+      "coverageIds": [
+        "VT-15"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated engine state.",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/engine/virtual_timer.go",
+      "symbol": "SetJitterSource",
+      "rule": "guard-mutation",
+      "reason": "Deterministic jitter source wiring setter used by virtual retry backoff; not emulated execution state.",
+      "coverageIds": [
+        "VT-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/stepfunctions/provider.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns/propagates EffectBoundary reference before serving traffic; not emulated state.",
+      "coverageIds": [
+        "VT-15",
+        "VT-16",
+        "VT-17",
+        "VT-18"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/async_queue.go",
+      "symbol": "processJob",
+      "rule": "raw-time",
+      "reason": "Default wall-mode async retry backoff timer/goroutine; virtual mode schedules retries via authority timers.",
+      "coverageIds": [
+        "VT-11",
+        "G-02"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/esm.go",
+      "symbol": "sleepCtx",
+      "rule": "raw-time",
+      "reason": "Default wall-mode poller backoff/poll sleep; virtual mode drives delivery/outage waits via authority timers.",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/esm.go",
+      "symbol": "SetSQSSender",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving SQS sender wiring setter for DLQ delivery; not emulated ESM state.",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/esm.go",
+      "symbol": "SetSNSPublisher",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving SNS publisher wiring setter for failure destinations; not emulated ESM state.",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated ESM state.",
+      "coverageIds": [
+        "VT-12"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/crawlers.go",
+      "symbol": "SetObjectProvider",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving S3 object-provider wiring setter for crawler schema inference; not emulated Glue state.",
+      "coverageIds": [
+        "VT-13"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/crawlers.go",
+      "symbol": "runCrawlAsync",
+      "rule": "raw-time",
+      "reason": "Default wall-mode crawler completion sleep; virtual mode schedules crawler completion via authority timers.",
+      "coverageIds": [
+        "VT-13",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/jobs_runner.go",
+      "symbol": "SetSparkExecutor",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving Spark executor wiring setter; not emulated Glue job state.",
+      "coverageIds": [
+        "VT-13"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/catalog/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated Glue state.",
+      "coverageIds": [
+        "VT-13"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/virtual_timer.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter: assigns the EffectBoundary reference before serving traffic; not emulated EC2 state.",
+      "coverageIds": [
+        "VT-14"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/compute/virtual_timer.go",
+      "symbol": "scheduleWallInstanceTransition",
+      "rule": "raw-time",
+      "reason": "Default wall-mode EC2 synthetic transition AfterFunc; virtual mode schedules deterministic instance transition timers.",
+      "coverageIds": [
+        "VT-14",
+        "G-16"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/poller.go",
+      "rule": "guard-mutation",
+      "coverageIds": [
+        "VT-12"
+      ],
+      "symbol": "wait",
+      "reason": "Process-local poller outage backoff counter in the default wall-mode poller path; virtual mode stops wall pollers and not emulated ESM mapping state."
+    },
+    {
+      "path": "internal/aws/provider/lambda/esm/poller.go",
+      "rule": "guard-mutation",
+      "coverageIds": [
+        "VT-12"
+      ],
+      "symbol": "reset",
+      "reason": "Process-local poller outage reset counter in the default wall-mode poller path; virtual mode stops wall pollers and not emulated ESM mapping state."
+    },
+    {
+      "path": "internal/gcp/service/eventarc/delivery.go",
+      "symbol": "waitRetry",
+      "rule": "raw-time",
+      "reason": "Default wall-mode Eventarc retry sleep; virtual mode schedules delivery retry timers via the authority.",
+      "coverageIds": [
+        "VT-21",
+        "RT-20"
+      ]
+    },
+    {
+      "path": "internal/gcp/workflows/engine/engine.go",
+      "symbol": "defaultSleep",
+      "rule": "raw-time",
+      "reason": "Default wall-mode Workflow sys.sleep/retry backoff sleep; virtual mode schedules execution timers via the authority.",
+      "coverageIds": [
+        "VT-22"
+      ]
+    },
+    {
+      "path": "internal/gcp/service/functions/delivery.go",
+      "symbol": "sleepCtx",
+      "rule": "raw-time",
+      "reason": "Default wall-mode Cloud Functions delivery sleep/backoff; virtual mode schedules delivery/throttle timers via the authority.",
+      "coverageIds": [
+        "VT-20",
+        "RT-20"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/pubsub.go",
+      "symbol": "longPoll",
+      "rule": "raw-time",
+      "reason": "Default wall-mode REST long-poll loop bounded by real deadline; virtual/request handling keeps the business clock committed while long-poll wall wait remains real-time (RT-02).",
+      "coverageIds": [
+        "RT-02"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/service.go",
+      "symbol": "longPoll",
+      "rule": "raw-time",
+      "reason": "Default wall-mode gRPC unary long-poll loop bounded by real deadline; materialized/request lazy checks stay business clock.",
+      "coverageIds": [
+        "RT-03",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/service.go",
+      "symbol": "StreamingPull",
+      "rule": "raw-time",
+      "reason": "StreamingPull send-loop wait polling interval is real-time request-stream infrastructure; virtual mode fences/aborts the stream at slot barrier without mutation.",
+      "coverageIds": [
+        "RT-03",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/acktrack.go",
+      "symbol": "loop",
+      "rule": "raw-time",
+      "reason": "Default-mode wall ticker only; ackRegistry.acquire does not start the ticker in virtual mode; virtual reconciliation is deterministic guarded poll/trigger based.",
+      "coverageIds": [
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/acktrack.go",
+      "symbol": "acquire",
+      "rule": "guard-mutation",
+      "reason": "Process-local StreamingPull ack-registry refcount/reconcile-loop lifecycle; not persisted emulated Pub/Sub subscription or message state.",
+      "coverageIds": [
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/acktrack.go",
+      "symbol": "release",
+      "rule": "guard-mutation",
+      "reason": "Process-local StreamingPull ack-registry refcount/reconcile-loop lifecycle; not persisted emulated Pub/Sub subscription or message state.",
+      "coverageIds": [
+        "RT-04"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/streamflow.go",
+      "symbol": "reserve",
+      "rule": "guard-mutation",
+      "reason": "Request/stream-local flow-control outstanding-message budget map; not persisted emulated Pub/Sub message state.",
+      "coverageIds": [
+        "RT-03"
+      ]
+    },
+    {
+      "path": "internal/gcp/grpc/pubsub/streamflow.go",
+      "symbol": "release",
+      "rule": "guard-mutation",
+      "reason": "Request/stream-local flow-control outstanding-message budget map; not persisted emulated Pub/Sub message state.",
+      "coverageIds": [
+        "RT-03"
+      ]
+    },
+    {
+      "path": "internal/gcp/provider/pubsub/pubsub.go",
+      "symbol": "SetFunctionDispatcher",
+      "rule": "guard-mutation",
+      "reason": "Pre-serving event dispatcher wiring setter; not emulated Pub/Sub topic/subscription state.",
+      "coverageIds": [
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/memory.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns the EffectBoundary reference, not emulated message state.",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/memory.go",
+      "symbol": "orderedIDsLocked",
+      "rule": "guard-mutation",
+      "reason": "Internal ordering-cache helper invoked while holding the store lock from guarded pull/mutation paths; cache only, not independent emulated state mutation path.",
+      "coverageIds": [
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/postgres.go",
+      "symbol": "SetEffectBoundary",
+      "rule": "guard-mutation",
+      "reason": "Guard wiring setter (store construction before serving traffic): assigns the EffectBoundary reference, not emulated message state.",
+      "coverageIds": [
+        "RL-09",
+        "RL-10"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/postgres.go",
+      "symbol": "pullTx",
+      "rule": "guard-mutation",
+      "reason": "Internal SQL transaction helper invoked only from the guarded Pull wrapper; SQL Exec/Commit sink is guarded at the public method boundary.",
+      "coverageIds": [
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/postgres.go",
+      "symbol": "acknowledgeTx",
+      "rule": "guard-mutation",
+      "reason": "Internal SQL transaction helper invoked only from the guarded Acknowledge wrapper; SQL Exec/Commit sink is guarded at the public method boundary.",
+      "coverageIds": [
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/postgres.go",
+      "symbol": "modifyAckDeadlineTx",
+      "rule": "guard-mutation",
+      "reason": "Internal SQL transaction helper invoked only from the guarded ModifyAckDeadline wrapper; SQL Exec/Commit sink is guarded at the public method boundary.",
+      "coverageIds": [
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/gcp/store/pubsub/snapshot.go",
+      "symbol": "restoreTx",
+      "rule": "guard-mutation",
+      "reason": "Internal SQL transaction helper invoked only from the guarded Restore wrapper; SQL Exec/Commit sink is guarded at the public method boundary.",
+      "coverageIds": [
+        "RL-09"
+      ]
+    },
+    {
+      "path": "internal/virtualtime/backoff.go",
+      "symbol": "defaultSleep",
+      "rule": "raw-time",
+      "reason": "Protocol reconnect/initial-connect backoff is intentional bounded real-time wait with injectable sleep; never fast-forwarded or used for business time.",
+      "coverageIds": [
+        "RT-23"
+      ]
+    },
+    {
+      "path": "internal/config/virtualtime.go",
+      "symbol": "RunIdleMutationWithRetry",
+      "rule": "raw-time",
+      "reason": "Bounded real-time backoff only gates when a guarded healthy-idle engine wiring/reconcile callback runs; callback executes under EffectBoundary.Idle and never during an active slot.",
+      "coverageIds": [
+        "RT-25"
+      ]
+    },
+    {
+      "path": "internal/config/virtualtime.go",
+      "symbol": "RunAtHealthyIdle",
+      "rule": "raw-time",
+      "reason": "Bounded real-time polling waits for healthy idle with no slot fence before running guarded engine wiring/reconcile; it mutates no emulated state itself.",
+      "coverageIds": [
+        "RT-25"
+      ]
+    },
+    {
+      "path": "internal/persistence/snapshot/loop.go",
+      "symbol": "Start",
+      "rule": "raw-time",
+      "reason": "Periodic persistence ticker is real-time infrastructure; virtual mode wraps each save in the virtual-time idle snapshot policy (healthy-idle/quiescent gate, slot-safe reservation, sanitized metadata) and skips ticks outside healthy idle.",
+      "coverageIds": [
+        "RT-10"
+      ]
+    }
+  ],
+  "allowedRealTimeFiles": [
+    {
+      "path": "internal/clock/clock.go",
+      "reason": "Clock backend implementation; RealClock and OffsetClock intentionally use wall time (out of scope for virtual-time conversion).",
+      "coverageIds": [
+        "OOS-01"
+      ]
+    },
+    {
+      "path": "cmd/jaiscloud-gcp/projects.go",
+      "reason": "CLI projects display/filter uses local wall clock; not a server scheduling or state-mutation path.",
+      "coverageIds": [
+        "OOS-02"
+      ]
+    },
+    {
+      "path": "internal/aws/provider/dns/dns.go",
+      "reason": "Compile-time unused time-import sentinel only; no timer, call, or mutating behavior.",
+      "coverageIds": [
+        "OOS-03"
+      ]
+    },
+    {
+      "path": "internal/gateway/server.go",
+      "reason": "HTTP/TLS listener lifecycle and cert validity windows are intentional infrastructure real time.",
+      "coverageIds": [
+        "OOS-05"
+      ]
+    }
+  ]
+}

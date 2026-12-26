@@ -10,6 +10,7 @@ import (
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
+	"jaiscloud/internal/virtualtime"
 
 	"github.com/spf13/viper"
 )
@@ -172,7 +173,11 @@ type Config struct {
 	Deterministic bool
 	Seed          int64
 	TimeStart     time.Time
-	TimeMode      string // "frozen" or "offset"
+	TimeMode      string // "real", "fixed", "offset", or "virtual"
+
+	// VirtualTime is non-nil only when time_mode=virtual was explicitly
+	// configured and validated. Default mode leaves it nil.
+	VirtualTime *virtualtime.Config
 
 	// Resolved at startup
 	Clock      clock.Clock
@@ -390,6 +395,9 @@ func Load(cloud model.Cloud) (*Config, error) {
 		K8sSparkSqlPath:     viper.GetString("k8s_spark_sql_path"),
 		SparkJobTTL:         sparkJobTTL,
 	}
+	if err := applyTimeModeConfig(cfg); err != nil {
+		return nil, err
+	}
 
 	// KMS envelope-encryption master key is supported by both clouds.
 	cfg.KMSMasterKey = viper.GetString("kms_master_key")
@@ -513,23 +521,31 @@ func Load(cloud model.Cloud) (*Config, error) {
 		return nil, fmt.Errorf("gcp_iam_soft_mode requires gcp_iam_enforcement")
 	}
 
-	// Parse base time for deterministic mode
+	// Parse base time for deterministic mode. Virtual mode never derives a
+	// real/fixed/offset base time.
 	if ts := viper.GetString("time"); ts != "" {
 		t, err := time.Parse(time.RFC3339, ts)
 		if err != nil {
 			return nil, fmt.Errorf("invalid --time %q: %w", ts, err)
 		}
 		cfg.TimeStart = t
-	} else {
+	} else if cfg.VirtualTime == nil {
 		cfg.TimeStart = clock.RealNow()
 	}
 
-	// Resolve clock
-	if cfg.Deterministic {
+	// Resolve clock. Virtual mode installs its guarded VirtualClock through
+	// config.StartVirtualTime before serving traffic; it never resolves a
+	// real/fixed/offset clock here.
+	if cfg.VirtualTime != nil {
+		cfg.Clock = nil
+	} else if cfg.Deterministic {
 		cfg.RandSource = rand.NewSource(cfg.Seed)
-		if cfg.TimeMode == "frozen" {
+		switch cfg.TimeMode {
+		case "fixed", "frozen":
 			cfg.Clock = clock.FixedClock{T: cfg.TimeStart}
-		} else {
+		case "real":
+			cfg.Clock = clock.RealClock{}
+		default:
 			cfg.Clock = clock.NewOffsetClock(cfg.TimeStart)
 		}
 	} else {

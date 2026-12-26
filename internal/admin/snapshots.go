@@ -22,6 +22,12 @@ import (
 // SnapshotCreate handles POST /_jaiscloud/snapshot
 // Body: {"name":"<n>","description":"<d>"}
 func (h *Handler) SnapshotCreate(w http.ResponseWriter, r *http.Request) {
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := vt.ValidateExport(r.Context()); err != nil {
+			WriteVirtualTimeError(w, err)
+			return
+		}
+	}
 	var req struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
@@ -142,6 +148,14 @@ func (h *Handler) SnapshotCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "tar write: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := h.writeVirtualTimeMetadataEntry(tw); err != nil {
+			f.Close()
+			_ = os.Remove(tarPath)
+			http.Error(w, "virtual-time metadata: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 
 	if blobStore != nil {
 		if err := blobStore.CreateSnapshot(r.Context(), tw); err != nil {
@@ -191,6 +205,9 @@ func (h *Handler) SnapshotCreate(w http.ResponseWriter, r *http.Request) {
 
 // SnapshotList handles GET /_jaiscloud/snapshots
 func (h *Handler) SnapshotList(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	h.mu.Lock()
 	dataDir := h.dataDir
 	h.mu.Unlock()
@@ -216,6 +233,12 @@ func (h *Handler) SnapshotList(w http.ResponseWriter, r *http.Request) {
 // SnapshotRevert handles POST /_jaiscloud/snapshot/{name}/revert
 // Query param ?reset_first=true atomically resets then restores.
 func (h *Handler) SnapshotRevert(w http.ResponseWriter, r *http.Request) {
+	if vt := h.VirtualTime(); vt.Enabled() {
+		if err := vt.ValidateSnapshotRevert(r.Context()); err != nil {
+			WriteVirtualTimeError(w, err)
+			return
+		}
+	}
 	name := chi.URLParam(r, "name")
 	if name == "" {
 		http.Error(w, "snapshot name is required", http.StatusBadRequest)
@@ -249,7 +272,9 @@ func (h *Handler) SnapshotRevert(w http.ResponseWriter, r *http.Request) {
 	// because Import also acquires it — re-entrant Lock() on RWMutex deadlocks.
 	importURL := "/_jaiscloud/import"
 	qs := ""
-	if resetFirst {
+	// In virtual-time mode a snapshot revert is an atomic lifecycle swap: always
+	// replace current participant state after the preflight/reset fence.
+	if resetFirst || h.VirtualEnabled() {
 		qs = "reset_first=true"
 	}
 	if r.URL.Query().Get("metadata_only") == "true" {
@@ -269,6 +294,9 @@ func (h *Handler) SnapshotRevert(w http.ResponseWriter, r *http.Request) {
 // SnapshotDelete handles DELETE /_jaiscloud/snapshot/{name}
 // Query param ?yes=true is required as a safety guard.
 func (h *Handler) SnapshotDelete(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	name := chi.URLParam(r, "name")
 	if r.URL.Query().Get("yes") != "true" {
 		http.Error(w, "pass ?yes=true to confirm deletion", http.StatusBadRequest)
@@ -295,6 +323,9 @@ func (h *Handler) SnapshotDelete(w http.ResponseWriter, r *http.Request) {
 
 // SnapshotInspect handles GET /_jaiscloud/snapshot/{name}
 func (h *Handler) SnapshotInspect(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	name := chi.URLParam(r, "name")
 
 	h.mu.Lock()

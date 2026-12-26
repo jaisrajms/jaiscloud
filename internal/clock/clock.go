@@ -1,6 +1,8 @@
 package clock
 
 import (
+	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -57,6 +59,74 @@ func (o *OffsetClock) Now() time.Time {
 	return o.base.Add(time.Since(o.origin))
 }
 
+// ErrVirtualTimeManaged is returned by TrySetGlobalClock when a virtual-time
+// clock is installed. In virtual mode no clock writer may replace the managed
+// clock with a real, fixed, or offset clock.
+var ErrVirtualTimeManaged = errors.New("clock is managed by virtual time")
+
+// VirtualClock is a read-only clock whose visible instant is driven by an
+// external virtual-time authority. It never advances on its own: it returns
+// exactly the last cached committed/visible instant set by the installed
+// VirtualClockWriter owned by the virtual-time mode Owner.
+//
+// VirtualClock is safe for concurrent use. All values are returned in UTC.
+type VirtualClock struct {
+	mu sync.RWMutex
+	t  time.Time
+}
+
+// NewVirtualClock creates a VirtualClock initially held at t (stored in UTC).
+func NewVirtualClock(t time.Time) *VirtualClock {
+	return &VirtualClock{t: t.UTC()}
+}
+
+// Now returns the cached held instant in UTC.
+func (v *VirtualClock) Now() time.Time {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.t
+}
+
+// Held is an alias for Now, making it explicit that the instant is held until
+// the virtual-time owner advances it through a committed slot.
+func (v *VirtualClock) Held() time.Time { return v.Now() }
+
+// set replaces the held instant. It is unexported so only an installed owner
+// capability (VirtualClockWriter) can mutate a VirtualClock; the read-only
+// VirtualClock API prevents arbitrary code from changing virtual time.
+func (v *VirtualClock) set(t time.Time) {
+	v.mu.Lock()
+	v.t = t.UTC()
+	v.mu.Unlock()
+}
+
+// VirtualClockWriter is the single-owner mutation capability for an installed
+// VirtualClock. It is issued only once by InstallOwnerVirtualClock to the
+// caller that installs virtual mode; reinstall/idempotent calls never mint
+// another writer. It becomes invalid if its clock is uninstalled or another
+// clock takes ownership. Production code receives this capability only through
+// the mode Owner.
+type VirtualClockWriter struct {
+	clock *VirtualClock
+	gen   uint64
+}
+
+// Set updates the held instant when this writer still owns the installed
+// virtual clock. It never falls back to real/fixed/offset time. A detached
+// writer is rejected with ErrVirtualTimeManaged.
+func (w *VirtualClockWriter) Set(t time.Time) error {
+	if w == nil || w.clock == nil {
+		return ErrVirtualTimeManaged
+	}
+	clockMu.Lock()
+	defer clockMu.Unlock()
+	if virtualClock == nil || virtualClock != w.clock || w.gen != virtualClockGen {
+		return ErrVirtualTimeManaged
+	}
+	w.clock.set(t)
+	return nil
+}
+
 // clockHolder is the uniform concrete type always stored in globalClock.
 // atomic.Value panics if the concrete type of stored values changes across Store
 // calls — RealClock{}, FixedClock{}, and *OffsetClock are three different types,
@@ -66,13 +136,80 @@ type clockHolder struct{ clk Clock }
 // globalClock is the process-wide clock used by all providers, stores, and workers.
 var globalClock atomic.Value
 
+// clockMu serialises guard checks and clock store operations. Now() remains
+// lock-free through globalClock; only writers and installation take clockMu.
+var clockMu sync.Mutex
+
+// virtualClock is the installed virtual clock, or nil when virtual mode is not
+// installed. Once installed it stays installed for the process lifetime in
+// production; only the explicit *ForTesting helper clears it.
+var virtualClock *VirtualClock
+var virtualClockGen uint64
+
+// InstallOwnerVirtualClock creates and installs the process-wide virtual clock
+// for the single virtual-time mode owner, returning the read-only clock and the
+// one-time owner mutation capability. It is deliberately the only function that
+// can issue a VirtualClockWriter; it accepts no existing *VirtualClock, so a
+// caller holding the read-only clock from CurrentVirtualClock/config cannot
+// reinstall it or mint a capability.
+//
+// Installation is first-caller-wins: once virtual mode is installed, every
+// further call (including an apparent idempotent reinstall) fails with
+// ErrVirtualTimeManaged and returns no clock and no writer. Only the original
+// installing owner retains the writer returned here. Uninstall is available
+// only through the explicit test-only seam.
+func InstallOwnerVirtualClock(initial time.Time) (*VirtualClock, *VirtualClockWriter, error) {
+	clockMu.Lock()
+	defer clockMu.Unlock()
+	if virtualClock != nil {
+		return nil, nil, ErrVirtualTimeManaged
+	}
+	v := &VirtualClock{t: initial.UTC()}
+	virtualClockGen++
+	virtualClock = v
+	globalClock.Store(clockHolder{v})
+	return v, &VirtualClockWriter{clock: v, gen: virtualClockGen}, nil
+}
+
+// IsVirtualClockInstalled reports whether the virtual-time clock guard is active.
+func IsVirtualClockInstalled() bool {
+	clockMu.Lock()
+	defer clockMu.Unlock()
+	return virtualClock != nil
+}
+
+// CurrentVirtualClock returns the installed VirtualClock, or nil when virtual
+// mode is not installed.
+func CurrentVirtualClock() *VirtualClock {
+	clockMu.Lock()
+	defer clockMu.Unlock()
+	return virtualClock
+}
+
 // SetGlobalClock replaces the process-wide clock.
 // Pass RealClock{} (not nil) to restore wall time.
+//
+// While a virtual-time clock is installed, SetGlobalClock is a no-op: virtual
+// mode must never transition to real, fixed, or offset clocks. Callers that
+// need to observe the rejection should use TrySetGlobalClock.
 func SetGlobalClock(clk Clock) {
+	_ = TrySetGlobalClock(clk)
+}
+
+// TrySetGlobalClock replaces the process-wide clock unless a virtual-time clock
+// is installed. It returns ErrVirtualTimeManaged while virtual mode is active.
+// Outside virtual mode it behaves exactly like SetGlobalClock.
+func TrySetGlobalClock(clk Clock) error {
 	if clk == nil {
 		clk = RealClock{}
 	}
+	clockMu.Lock()
+	defer clockMu.Unlock()
+	if virtualClock != nil {
+		return ErrVirtualTimeManaged
+	}
 	globalClock.Store(clockHolder{clk})
+	return nil
 }
 
 // Now returns the current time from the global clock, always in UTC.

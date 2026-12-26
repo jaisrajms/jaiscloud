@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/virtualtime"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,36 +19,68 @@ import (
 // keyed by delivery queue: the subscription ID for fanned-out messages (see
 // Message.Subscription).
 type PostgresMessages struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	guard *virtualtime.EffectBoundary
 }
 
-// NewPostgresMessages returns a Postgres-backed message store.
+// NewPostgresMessages returns a Postgres-backed message store with no
+// virtual-time guard (default behavior unchanged).
 func NewPostgresMessages(pool *pgxpool.Pool) *PostgresMessages {
 	return &PostgresMessages{pool: pool}
+}
+
+// NewPostgresMessagesWithEffectBoundary returns a Postgres-backed message store
+// whose mutating paths run through guard. A nil guard preserves default
+// behavior.
+func NewPostgresMessagesWithEffectBoundary(pool *pgxpool.Pool, guard *virtualtime.EffectBoundary) *PostgresMessages {
+	return &PostgresMessages{pool: pool, guard: guard}
+}
+
+// SetEffectBoundary attaches or clears the virtual-time guard. Call it before
+// serving concurrent traffic.
+func (s *PostgresMessages) SetEffectBoundary(guard *virtualtime.EffectBoundary) {
+	s.guard = guard
+}
+
+func (s *PostgresMessages) guardMutation(ctx context.Context, name string, fn func() error) error {
+	if s.guard == nil {
+		return fn()
+	}
+	return s.guard.Mutate(ctx, name, fn)
 }
 
 // NextID allocates the next message ID from the jc_pubsub_msg_seq sequence,
 // keeping IDs monotonic across restarts (unlike a process-local counter).
 func (s *PostgresMessages) NextID(ctx context.Context) (string, error) {
-	var id int64
-	if err := s.pool.QueryRow(ctx, `SELECT nextval('jc_pubsub_msg_seq')`).Scan(&id); err != nil {
+	var out string
+	err := s.guardMutation(ctx, "pubsub.PostgresMessages.NextID", func() error {
+		var id int64
+		if err := s.pool.QueryRow(ctx, `SELECT nextval('jc_pubsub_msg_seq')`).Scan(&id); err != nil {
+			return err
+		}
+		out = strconv.FormatInt(id, 10)
+		return nil
+	})
+	if err != nil {
 		return "", err
 	}
-	return strconv.FormatInt(id, 10), nil
+	return out, nil
 }
 
 func (s *PostgresMessages) Put(ctx context.Context, m Message) error {
-	if m.PublishTime.IsZero() {
-		m.PublishTime = clock.Now()
-	}
-	attrs, _ := json.Marshal(m.Attributes)
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO jc_pubsub_messages (topic, subscription, message_id, data, attributes, publish_time, delivery_attempt, delivery_version, ordering_key, visible_at, acked, ack_pending, kms_key_name, wrapped_dek)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-		ON CONFLICT (subscription, message_id) DO UPDATE
-			SET topic=$1, data=$4, attributes=$5, publish_time=$6, delivery_attempt=$7, delivery_version=$8, ordering_key=$9, visible_at=$10, acked=$11, ack_pending=$12, kms_key_name=$13, wrapped_dek=$14
-	`, m.Topic, m.queueKey(), m.MessageID, m.Data, json.RawMessage(attrs), m.PublishTime, m.DeliveryAttempt, m.DeliveryVersion, m.OrderingKey, nullableTime(m.VisibleAt), m.Acked, m.AckPending, m.KmsKeyName, m.WrappedDEK)
-	return err
+	return s.guardMutation(ctx, "pubsub.PostgresMessages.Put", func() error {
+		if m.PublishTime.IsZero() {
+			m.PublishTime = clock.Now()
+		}
+		attrs, _ := json.Marshal(m.Attributes)
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO jc_pubsub_messages (topic, subscription, message_id, data, attributes, publish_time, delivery_attempt, delivery_version, ordering_key, visible_at, acked, ack_pending, kms_key_name, wrapped_dek)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			ON CONFLICT (subscription, message_id) DO UPDATE
+				SET topic=$1, data=$4, attributes=$5, publish_time=$6, delivery_attempt=$7, delivery_version=$8, ordering_key=$9, visible_at=$10, acked=$11, ack_pending=$12, kms_key_name=$13, wrapped_dek=$14
+		`, m.Topic, m.queueKey(), m.MessageID, m.Data, json.RawMessage(attrs), m.PublishTime, m.DeliveryAttempt, m.DeliveryVersion, m.OrderingKey, nullableTime(m.VisibleAt), m.Acked, m.AckPending, m.KmsKeyName, m.WrappedDEK)
+		return err
+	})
 }
 
 func (s *PostgresMessages) List(ctx context.Context, queue string) ([]Message, error) {
@@ -83,6 +116,19 @@ func (s *PostgresMessages) List(ctx context.Context, queue string) ([]Message, e
 // order, while a key that already has an outstanding (unacked, unexpired)
 // message is withheld entirely.
 func (s *PostgresMessages) Pull(ctx context.Context, queue string, maxMessages, ackDeadlineSec, retentionSec int, now time.Time) ([]Message, error) {
+	var out []Message
+	err := s.guardMutation(ctx, "pubsub.PostgresMessages.Pull", func() error {
+		var err error
+		out, err = s.pullTx(ctx, queue, maxMessages, ackDeadlineSec, retentionSec, now)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *PostgresMessages) pullTx(ctx context.Context, queue string, maxMessages, ackDeadlineSec, retentionSec int, now time.Time) ([]Message, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -173,6 +219,12 @@ func (s *PostgresMessages) Pull(ctx context.Context, queue string, maxMessages, 
 // and acked in key order (held while an earlier message is unacked, cascading
 // through held later acks otherwise).
 func (s *PostgresMessages) Acknowledge(ctx context.Context, queue, messageID string) error {
+	return s.guardMutation(ctx, "pubsub.PostgresMessages.Acknowledge", func() error {
+		return s.acknowledgeTx(ctx, queue, messageID)
+	})
+}
+
+func (s *PostgresMessages) acknowledgeTx(ctx context.Context, queue, messageID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -260,15 +312,19 @@ func (s *PostgresMessages) Acknowledge(ctx context.Context, queue, messageID str
 }
 
 func (s *PostgresMessages) Delete(ctx context.Context, queue, messageID string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM jc_pubsub_messages WHERE subscription=$1 AND message_id=$2`, queue, messageID)
-	return err
+	return s.guardMutation(ctx, "pubsub.PostgresMessages.Delete", func() error {
+		_, err := s.pool.Exec(ctx, `DELETE FROM jc_pubsub_messages WHERE subscription=$1 AND message_id=$2`, queue, messageID)
+		return err
+	})
 }
 
 func (s *PostgresMessages) UpdateDeliveryAttempt(ctx context.Context, queue, messageID string, attempt int) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE jc_pubsub_messages SET delivery_attempt=$3 WHERE subscription=$1 AND message_id=$2
-	`, queue, messageID, attempt)
-	return err
+	return s.guardMutation(ctx, "pubsub.PostgresMessages.UpdateDeliveryAttempt", func() error {
+		_, err := s.pool.Exec(ctx, `
+			UPDATE jc_pubsub_messages SET delivery_attempt=$3 WHERE subscription=$1 AND message_id=$2
+		`, queue, messageID, attempt)
+		return err
+	})
 }
 
 // BumpDeliveryVersions advances each named message's ack-ID version so a
@@ -276,14 +332,16 @@ func (s *PostgresMessages) UpdateDeliveryAttempt(ctx context.Context, queue, mes
 // to invalidate outstanding ack IDs; DeliveryAttempt (dead-letter accounting) is
 // left untouched.
 func (s *PostgresMessages) BumpDeliveryVersions(ctx context.Context, queue string, messageIDs []string) error {
-	if len(messageIDs) == 0 {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE jc_pubsub_messages SET delivery_version = delivery_version + 1
-		WHERE subscription=$1 AND message_id = ANY($2)
-	`, queue, messageIDs)
-	return err
+	return s.guardMutation(ctx, "pubsub.PostgresMessages.BumpDeliveryVersions", func() error {
+		if len(messageIDs) == 0 {
+			return nil
+		}
+		_, err := s.pool.Exec(ctx, `
+			UPDATE jc_pubsub_messages SET delivery_version = delivery_version + 1
+			WHERE subscription=$1 AND message_id = ANY($2)
+		`, queue, messageIDs)
+		return err
+	})
 }
 
 // ModifyAckDeadline resets the visibility deadline for each ack ID
@@ -291,6 +349,12 @@ func (s *PostgresMessages) BumpDeliveryVersions(ctx context.Context, queue strin
 // message and every later message for its key, even acknowledged ones, so it
 // clears their acked/pending state and makes them immediately visible.
 func (s *PostgresMessages) ModifyAckDeadline(ctx context.Context, queue string, ackIDs []string, seconds int, now time.Time) error {
+	return s.guardMutation(ctx, "pubsub.PostgresMessages.ModifyAckDeadline", func() error {
+		return s.modifyAckDeadlineTx(ctx, queue, ackIDs, seconds, now)
+	})
+}
+
+func (s *PostgresMessages) modifyAckDeadlineTx(ctx context.Context, queue string, ackIDs []string, seconds int, now time.Time) error {
 	for _, ackID := range ackIDs {
 		msgID := ackID
 		if i := strings.LastIndex(ackID, "/"); i >= 0 {
@@ -332,7 +396,10 @@ func (s *PostgresMessages) ModifyAckDeadline(ctx context.Context, queue string, 
 }
 
 func (s *PostgresMessages) Reset(ctx context.Context) {
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_pubsub_messages`)
+	_ = s.guardMutation(ctx, "pubsub.PostgresMessages.Reset", func() error {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_pubsub_messages`)
+		return nil
+	})
 }
 
 func nullableTime(t time.Time) *time.Time {

@@ -84,6 +84,13 @@ func TestAgentGuideTextMatchesContract(t *testing.T) {
 		"agent-guide --emit", "agent-guide --json",
 		"deploy/deploy.sh --check --json", "deploy/deploy.sh --migrate-store",
 		"never rewrites :authority",
+		"Virtual time (opt-in; default off)",
+		"--time-mode virtual", "JAISCLOUD_TIME_SOURCE_URL",
+		"JAISCLOUD_TIME_ALLOW_INSECURE_LOOPBACK",
+		"docs/virtual-time-protocol.md",
+		"docs/virtual-time-integration.md",
+		"docs/virtual-time-coverage.md",
+		"companion-owned and not implemented in JaisCloud",
 	} {
 		if !strings.Contains(gcp, want) {
 			t.Errorf("GCP guide is missing %q", want)
@@ -175,6 +182,9 @@ func TestAgentGuideFiles(t *testing.T) {
 		"docs/gcp/integration/contract.yaml",
 		"docs/gcp/integration/topology.md",
 		"docs/gcp/ci.md",
+		"docs/virtual-time-protocol.md",
+		"docs/virtual-time-integration.md",
+		"docs/virtual-time-coverage.md",
 	} {
 		if !have[want] {
 			t.Errorf("kit is missing %q", want)
@@ -232,5 +242,10 @@ func TestAgentGuideCommand(t *testing.T) {
 	}
 	if !strings.Contains(textOut.String(), "agent integration guide") {
 		t.Fatalf("default output is not the guide: %q", textOut.String()[:80])
+	}
+	for _, want := range []string{"Virtual time (opt-in; default off)", "docs/virtual-time-protocol.md", "docs/virtual-time-integration.md", "docs/virtual-time-coverage.md"} {
+		if !strings.Contains(textOut.String(), want) {
+			t.Errorf("default guide output is missing %q", want)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package functions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"jaiscloud/internal/gcp/resource"
 	functionsstore "jaiscloud/internal/gcp/store/functions"
 	pubsubstore "jaiscloud/internal/gcp/store/pubsub"
+	"jaiscloud/internal/virtualtime"
 )
 
 // Delivery tuning. Real Cloud Functions retries a failed invocation for up to
@@ -115,27 +117,83 @@ type deliveryEngine struct {
 	wg      sync.WaitGroup
 	ctx     context.Context
 	mu      sync.Mutex
+	// workers is the number of live wall-mode worker goroutines.
+	workers int
+
+	// Virtual-time state. All fields are zero/nil in default wall mode.
+	vtMu           sync.Mutex
+	vt             deliveryVirtualTimerClient
+	guard          *virtualtime.EffectBoundary
+	timers         map[string]deliveryTimerState
+	deliveryTimers map[string]string
+	handled        map[string]virtualtime.WakeResult
+	handledSeq     []string
+	knownLocations map[string]struct{}
+	idemNonce      string
+	idemSeq        atomic.Uint64
+	wakeMu         sync.Mutex
+	modeCh         chan struct{}
 }
 
 func newDeliveryEngine(svc *Service) *deliveryEngine {
-	return &deliveryEngine{svc: svc, jobs: make(chan deliveryJob, deliveryQueueSize), ctx: context.Background()}
+	return &deliveryEngine{
+		svc:            svc,
+		jobs:           make(chan deliveryJob, deliveryQueueSize),
+		ctx:            context.Background(),
+		timers:         make(map[string]deliveryTimerState),
+		deliveryTimers: make(map[string]string),
+		handled:        make(map[string]virtualtime.WakeResult),
+		knownLocations: make(map[string]struct{}),
+		idemNonce:      newDeliveryIdemNonce(),
+		modeCh:         make(chan struct{}),
+	}
 }
 
 // Start launches the delivery workers. It is a no-op if already started. The
 // context bounds the workers' lifetime and is also the parent of every delivery
 // attempt, so a request context is never used after the request returns.
+// In virtual-time mode no wall worker goroutines are started; authority-
+// dispatched wakes drive delivery through HandleVirtualWake.
 func (e *deliveryEngine) Start(ctx context.Context) {
 	e.mu.Lock()
 	if e.started.Load() {
 		e.mu.Unlock()
 		return
 	}
+	if e.isVirtualMode() {
+		e.ctx = ctx
+		e.mu.Unlock()
+		return
+	}
 	e.ctx = ctx
 	e.started.Store(true)
 	e.mu.Unlock()
-	for i := 0; i < deliveryWorkers; i++ {
+	e.startWallWorkers(ctx)
+}
+
+func (e *deliveryEngine) startWallWorkers(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for e.workers < deliveryWorkers {
+		e.workers++
 		e.wg.Add(1)
 		go e.worker(ctx)
+	}
+}
+
+func (e *deliveryEngine) ensureWallWorkers() {
+	if !e.started.Load() || e.isVirtualMode() {
+		return
+	}
+	e.mu.Lock()
+	ctx := e.ctx
+	need := e.workers == 0 && ctx != nil
+	e.mu.Unlock()
+	if need {
+		e.startWallWorkers(ctx)
 	}
 }
 
@@ -147,15 +205,49 @@ func (e *deliveryEngine) context() context.Context {
 }
 
 func (e *deliveryEngine) worker(ctx context.Context) {
-	defer e.wg.Done()
+	defer func() {
+		e.mu.Lock()
+		if e.workers > 0 {
+			e.workers--
+		}
+		e.mu.Unlock()
+		e.wg.Done()
+	}()
 	for {
+		modeCh := e.modeChan()
+		if e.isVirtualMode() {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-modeCh:
+			if e.isVirtualMode() {
+				return
+			}
 		case job := <-e.jobs:
+			if e.isVirtualMode() {
+				return
+			}
 			e.process(ctx, job)
 		}
 	}
+}
+
+func (e *deliveryEngine) modeChan() <-chan struct{} {
+	e.vtMu.Lock()
+	defer e.vtMu.Unlock()
+	if e.modeCh == nil {
+		e.modeCh = make(chan struct{})
+	}
+	return e.modeCh
+}
+
+func (e *deliveryEngine) signalModeChangeLocked() {
+	if e.modeCh != nil {
+		close(e.modeCh)
+	}
+	e.modeCh = make(chan struct{})
 }
 
 // reset invalidates in-flight deliveries; the underlying store reset clears the
@@ -163,12 +255,44 @@ func (e *deliveryEngine) worker(ctx context.Context) {
 func (e *deliveryEngine) reset() { e.gen.Add(1) }
 
 // dispatch resolves an event to its target functions, persists a pending record
-// for each, and queues (or, when not started, runs) the delivery.
-func (e *deliveryEngine) dispatch(ctx context.Context, ev eventing.Event) {
+// for each, and queues (or, when not started, runs) the delivery. In virtual
+// mode each target's create-delivery/register-timer sequence is one atomic
+// Idle/tracked transaction and errors are returned (not silently dropped).
+func (e *deliveryEngine) dispatch(ctx context.Context, ev eventing.Event) error {
+	return e.dispatchWithPolicy(ctx, ev, false)
+}
+
+// dispatchLegacy is the void eventing.Dispatcher path: a virtual dispatch
+// failure persists a retryable pending-dispatch/outbox delivery record so the
+// event is not lost and ReconcileVirtualTimers retries it transactionally.
+func (e *deliveryEngine) dispatchLegacy(ctx context.Context, ev eventing.Event) {
+	if err := e.dispatchWithPolicy(ctx, ev, true); err != nil {
+		slog.Warn("functions: dispatch event failed", "err", err)
+	}
+}
+
+func (e *deliveryEngine) dispatchWithPolicy(ctx context.Context, ev eventing.Event, queueOnFailure bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := e.ensureGuard(ctx, "functions.Delivery.dispatch"); err != nil {
+		return fmt.Errorf("functions: dispatch rejected: %w", err)
+	}
+	var errs []error
 	for _, t := range e.svc.resolveTargets(ctx, ev) {
+		if e.isVirtualMode() {
+			if err := e.dispatchVirtualTarget(ctx, ev, t, queueOnFailure); err != nil {
+				errs = append(errs, fmt.Errorf("functions: dispatch event to %s: %w", t.id, err))
+			}
+			continue
+		}
 		rec := newDelivery(ev, t)
-		if err := e.svc.functions.CreateDelivery(ctx, t.project, t.location, rec); err != nil {
-			slog.Warn("functions: persist delivery", "function", t.id, "err", err)
+		if err := e.trackLocation(ctx, t.project, t.location); err != nil {
+			errs = append(errs, fmt.Errorf("functions: track delivery location for %s: %w", t.id, err))
+			continue
+		}
+		if err := e.createDelivery(ctx, rec); err != nil {
+			errs = append(errs, fmt.Errorf("functions: persist delivery for %s: %w", t.id, err))
 			continue
 		}
 		job := deliveryJob{gen: e.gen.Load(), rec: rec, retry: t.retry, subscription: t.subscription, occurredAt: ev.OccurredAt}
@@ -185,6 +309,7 @@ func (e *deliveryEngine) dispatch(ctx context.Context, ev eventing.Event) {
 			go e.process(e.context(), job)
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // process performs the invocation attempts for one delivery, updating the
@@ -356,9 +481,21 @@ func (e *deliveryEngine) active(ctx context.Context, gen uint64) bool {
 }
 
 func (e *deliveryEngine) persist(ctx context.Context, rec functionsstore.Delivery) {
-	if err := e.svc.functions.UpdateDelivery(ctx, rec.Project, rec.Location, rec); err != nil {
+	if err := e.persistDelivery(ctx, rec); err != nil {
 		slog.Warn("functions: update delivery", "function", rec.FunctionID, "err", err)
 	}
+}
+
+func (e *deliveryEngine) createDelivery(ctx context.Context, rec functionsstore.Delivery) error {
+	return e.mutate(ctx, "functions.Delivery.CreateDelivery", func() error {
+		return e.svc.functions.CreateDelivery(ctx, rec.Project, rec.Location, rec)
+	})
+}
+
+func (e *deliveryEngine) persistDelivery(ctx context.Context, rec functionsstore.Delivery) error {
+	return e.mutate(ctx, "functions.Delivery.UpdateDelivery", func() error {
+		return e.svc.functions.UpdateDelivery(ctx, rec.Project, rec.Location, rec)
+	})
 }
 
 // resolveTargets returns the de-duplicated functions an event is delivered to:
@@ -546,12 +683,25 @@ func (s *Service) FunctionExists(ctx context.Context, project, location, id stri
 }
 
 // DispatchEvent is the eventing.Dispatcher entry point: producers hand it an
-// event and it is delivered to every matching function.
+// event and it is delivered to every matching function. This void legacy path
+// persists a retryable pending-dispatch/outbox record on virtual timer failure
+// so no event is lost; ReconcileVirtualTimers retries it transactionally.
 func (s *Service) DispatchEvent(ctx context.Context, ev eventing.Event) {
 	if s == nil || s.deliveries == nil {
 		return
 	}
-	s.deliveries.dispatch(ctx, ev)
+	s.deliveries.dispatchLegacy(ctx, ev)
+}
+
+// DispatchEventContext is the context-aware dispatch entry point that returns
+// target registration/persistence failures. In virtual mode a failed initial
+// timer registration is rolled back (no orphan pending delivery) and reported
+// here so callers can retry the dispatch.
+func (s *Service) DispatchEventContext(ctx context.Context, ev eventing.Event) error {
+	if s == nil || s.deliveries == nil {
+		return nil
+	}
+	return s.deliveries.dispatch(ctx, ev)
 }
 
 // ListDeliveries returns the persisted delivery records for a location (used by

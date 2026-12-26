@@ -20,6 +20,9 @@ func (h *Handler) SetFirehoseFlusher(f FirehoseFlusher) {
 
 // FirehoseFlushHandler handles POST /_jaiscloud/firehose/flush
 func (h *Handler) FirehoseFlushHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualTick(w) {
+		return
+	}
 	h.mu.Lock()
 	f := h.firehoseFlusher
 	h.mu.Unlock()

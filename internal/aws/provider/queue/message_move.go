@@ -25,6 +25,20 @@ type messageMoveTask struct {
 	messagesMoved      int
 	approxMessageCount int
 	cancelFn           context.CancelFunc
+
+	provider   *QueueProvider
+	virtual    bool
+	interval   time.Duration
+	nextDue    time.Time
+	timerID    string
+	timerLease string
+
+	sourceURL     string
+	sourceAccount string
+	sourceRegion  string
+	destURL       string
+	destAccount   string
+	destRegion    string
 }
 
 // moveTasks holds all message move tasks indexed by task handle.
@@ -58,8 +72,12 @@ func resetMoveTasks() {
 	globalMoveTasks = newMoveTasks()
 }
 
+func (p *QueueProvider) resetMoveTasks(ctx context.Context) {
+	p.resetMoveTimersAndTasks(ctx)
+}
+
 // StartMessageMoveTask implements Queue.StartMessageMoveTask.
-func (p *QueueProvider) StartMessageMoveTask(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) startMessageMoveTaskImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	sourceArn, _ := nr.Params["SourceArn"].(string)
 	if sourceArn == "" {
 		return nil, model.NewProviderError("InvalidParameterValue", "SourceArn is required", 400)
@@ -81,10 +99,23 @@ func (p *QueueProvider) StartMessageMoveTask(ctx context.Context, nr *model.Norm
 		}
 	}
 
+	if err := p.ensureGuard(ctx, "sqs.QueueProvider.StartMessageMoveTask"); err != nil {
+		return nil, err
+	}
+
 	// Validate source queue exists and resolve its scope
 	sourceURL, sourceAccount, sourceRegion, err := p.resolveQueueURLWithScope(ctx, sourceArn)
 	if err != nil {
 		return nil, model.NewProviderError("QueueDoesNotExist", "The specified source queue does not exist", 400)
+	}
+
+	// Resolve destination URL and scope before creating the task.
+	var destURL, destAccount, destRegion string
+	if destinationArn != "" {
+		destURL, destAccount, destRegion, err = p.resolveQueueURLWithScope(ctx, destinationArn)
+		if err != nil {
+			return nil, model.NewProviderError("QueueDoesNotExist", "The specified destination queue does not exist", 400)
+		}
 	}
 
 	// Check that no task is already running for this source
@@ -96,29 +127,90 @@ func (p *QueueProvider) StartMessageMoveTask(ctx context.Context, nr *model.Norm
 				"A message move task is already running for this source queue", 400)
 		}
 	}
+	globalMoveTasks.mu.Unlock()
 
+	vt := p.virtualClient()
 	taskHandle := fmt.Sprintf("mmt-%s", newMessageID())
-	taskCtx, cancel := context.WithCancel(context.Background())
+	now := clock.Now().UTC()
 	task := &messageMoveTask{
 		taskHandle:         taskHandle,
 		sourceArn:          sourceArn,
 		destinationArn:     destinationArn,
 		maxNumberPerSecond: maxPerSec,
-		startedAt:          clock.Now(),
+		startedAt:          now,
 		status:             "RUNNING",
-		cancelFn:           cancel,
+		provider:           p,
+		interval:           queueMoveInterval(maxPerSec),
+		sourceURL:          sourceURL,
+		sourceAccount:      sourceAccount,
+		sourceRegion:       sourceRegion,
+		destURL:            destURL,
+		destAccount:        destAccount,
+		destRegion:         destRegion,
 	}
+
+	if vt != nil {
+		task.virtual = true
+		task.nextDue = now.Add(task.interval)
+		var st queueMoveTimerState
+		if queueMoveClientReady(vt) {
+			req, built, err := queueMoveBuildRequest(task, task.nextDue, 0)
+			if err != nil {
+				return nil, model.NewProviderError("InternalError", err.Error(), 500)
+			}
+			st = built
+			if pending, ok := queueMoveFindPending(vt, req.TimerID); ok {
+				st = pending
+			} else {
+				req.IdempotencyKey = queueMoveFreshRegistrationIdempotencyKey(req.TimerID, req.IdempotencyKey)
+				st.idempotencyKey = req.IdempotencyKey
+				resp, err := vt.RegisterTimer(ctx, req)
+				if err != nil {
+					return nil, model.NewProviderError("InternalError", "register message move timer: "+err.Error(), 500)
+				}
+				st, err = queueMoveValidateRegister(st, resp)
+				if err != nil {
+					return nil, model.NewProviderError("InternalError", err.Error(), 500)
+				}
+			}
+		}
+		task.timerID = st.timerID
+		task.timerLease = st.leaseToken
+		if err := p.guardMutation(ctx, "sqs.QueueProvider.StartMessageMoveTask", func() error {
+			globalMoveTasks.mu.Lock()
+			for _, t := range globalMoveTasks.tasks {
+				if t.sourceArn == sourceArn && t.status == "RUNNING" {
+					globalMoveTasks.mu.Unlock()
+					return fmt.Errorf("a message move task is already running for this source queue")
+				}
+			}
+			globalMoveTasks.tasks[taskHandle] = task
+			globalMoveTasks.mu.Unlock()
+			p.vtMu.Lock()
+			if p.timers == nil {
+				p.timers = make(map[string]queueMoveTimerState)
+			}
+			if st.timerID != "" {
+				p.timers[st.timerID] = st
+			}
+			p.vtMu.Unlock()
+			return nil
+		}); err != nil {
+			if st.timerID != "" {
+				_, _ = vt.CancelTimer(ctx, st.timerID)
+			}
+			return nil, model.NewProviderError("InvalidParameterValue", err.Error(), 400)
+		}
+		return provider.OK(map[string]any{
+			"TaskHandle": taskHandle,
+		}), nil
+	}
+
+	taskCtx, cancel := context.WithCancel(context.Background())
+	task.cancelFn = cancel
+	globalMoveTasks.mu.Lock()
 	globalMoveTasks.tasks[taskHandle] = task
 	globalMoveTasks.mu.Unlock()
-
-	// Resolve destination URL and scope
-	var destURL, destAccount, destRegion string
-	if destinationArn != "" {
-		destURL, destAccount, destRegion, err = p.resolveQueueURLWithScope(ctx, destinationArn)
-		if err != nil {
-			return nil, model.NewProviderError("QueueDoesNotExist", "The specified destination queue does not exist", 400)
-		}
-	}
 
 	go p.runMoveTask(taskCtx, task, sourceURL, sourceAccount, sourceRegion, destURL, destAccount, destRegion)
 
@@ -132,6 +224,8 @@ func (p *QueueProvider) runMoveTask(ctx context.Context, task *messageMoveTask, 
 	if interval < time.Millisecond {
 		interval = time.Millisecond
 	}
+	// Real wall time: default-mode move pacing ticker. In virtual mode no
+	// goroutine/ticker is started; each step is an authority-dispatched wake.
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -139,11 +233,18 @@ func (p *QueueProvider) runMoveTask(ctx context.Context, task *messageMoveTask, 
 		select {
 		case <-ctx.Done():
 			globalMoveTasks.mu.Lock()
+			if task.virtual {
+				globalMoveTasks.mu.Unlock()
+				return
+			}
 			task.status = "CANCELLED"
 			task.cancelFn = nil
 			globalMoveTasks.mu.Unlock()
 			return
 		case <-ticker.C:
+			if p.virtualClient() != nil || task.virtual {
+				return
+			}
 			msgs, err := p.messages.Receive(ctx, sourceAccount, sourceRegion, sourceURL, 1, clock.Now())
 			if err != nil || len(msgs) == 0 {
 				globalMoveTasks.mu.Lock()
@@ -181,7 +282,7 @@ func (p *QueueProvider) runMoveTask(ctx context.Context, task *messageMoveTask, 
 }
 
 // CancelMessageMoveTask implements Queue.CancelMessageMoveTask.
-func (p *QueueProvider) CancelMessageMoveTask(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *QueueProvider) cancelMessageMoveTaskImpl(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	taskHandle, _ := nr.Params["TaskHandle"].(string)
 	if taskHandle == "" {
 		return nil, model.NewProviderError("InvalidParameterValue", "TaskHandle is required", 400)
@@ -199,8 +300,23 @@ func (p *QueueProvider) CancelMessageMoveTask(_ context.Context, nr *model.Norma
 		return nil, model.NewProviderError("InvalidParameterValue",
 			fmt.Sprintf("Task is in %s state and cannot be cancelled", task.status), 400)
 	}
+	globalMoveTasks.mu.Unlock()
+
+	vt := p.virtualClient()
+	if vt != nil || task.virtual {
+		return p.cancelVirtualMoveTask(ctx, vt, taskHandle)
+	}
+
+	globalMoveTasks.mu.Lock()
+	task, ok = globalMoveTasks.tasks[taskHandle]
+	if !ok || task.status != "RUNNING" {
+		globalMoveTasks.mu.Unlock()
+		return nil, model.NewProviderError("InvalidParameterValue",
+			fmt.Sprintf("Task is in %s state and cannot be cancelled", task.status), 400)
+	}
 	task.status = "CANCELLING"
 	cancelFn := task.cancelFn
+	moved := task.messagesMoved
 	globalMoveTasks.mu.Unlock()
 
 	if cancelFn != nil {
@@ -208,7 +324,97 @@ func (p *QueueProvider) CancelMessageMoveTask(_ context.Context, nr *model.Norma
 	}
 
 	return provider.OK(map[string]any{
-		"ApproximateNumberOfMessagesMoved": task.messagesMoved,
+		"ApproximateNumberOfMessagesMoved": moved,
+	}), nil
+}
+
+func (p *QueueProvider) cancelVirtualMoveTask(ctx context.Context, vt queueVirtualTimerClient, taskHandle string) (*model.ProviderResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p.moveWakeMu.Lock()
+	defer p.moveWakeMu.Unlock()
+	if err := p.ensureGuard(ctx, "sqs.QueueProvider.CancelMessageMoveTask"); err != nil {
+		return nil, err
+	}
+
+	globalMoveTasks.mu.Lock()
+	task, ok := globalMoveTasks.tasks[taskHandle]
+	if !ok {
+		globalMoveTasks.mu.Unlock()
+		return nil, model.NewProviderError("ResourceNotFoundException",
+			"The specified task does not exist", 400)
+	}
+	if task.status != "RUNNING" {
+		status := task.status
+		globalMoveTasks.mu.Unlock()
+		return nil, model.NewProviderError("InvalidParameterValue",
+			fmt.Sprintf("Task is in %s state and cannot be cancelled", status), 400)
+	}
+	timerID := task.timerID
+	moved := task.messagesMoved
+	globalMoveTasks.mu.Unlock()
+
+	// Cancellation fencing: mark CANCELLING before canceling the timer, so a
+	// wake racing the cancel sees a non-RUNNING task and becomes a no-op.
+	if err := p.guardMutation(ctx, "sqs.QueueProvider.CancelMessageMoveTask.mark", func() error {
+		globalMoveTasks.mu.Lock()
+		defer globalMoveTasks.mu.Unlock()
+		if cur := globalMoveTasks.tasks[taskHandle]; cur != nil && cur.status == "RUNNING" {
+			cur.status = "CANCELLING"
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	if timerID == "" {
+		p.vtMu.Lock()
+		for id, st := range p.timers {
+			if st.taskHandle == taskHandle {
+				timerID = id
+				break
+			}
+		}
+		p.vtMu.Unlock()
+	}
+	if vt != nil && timerID != "" {
+		if _, err := vt.CancelTimer(ctx, timerID); err != nil {
+			_ = p.guardMutation(ctx, "sqs.QueueProvider.CancelMessageMoveTask.rollback", func() error {
+				globalMoveTasks.mu.Lock()
+				defer globalMoveTasks.mu.Unlock()
+				if cur := globalMoveTasks.tasks[taskHandle]; cur != nil && cur.status == "CANCELLING" {
+					cur.status = "RUNNING"
+				}
+				return nil
+			})
+			return nil, model.NewProviderError("InternalError", "cancel message move timer: "+err.Error(), 500)
+		}
+	}
+
+	if err := p.guardMutation(ctx, "sqs.QueueProvider.CancelMessageMoveTask.commit", func() error {
+		globalMoveTasks.mu.Lock()
+		defer globalMoveTasks.mu.Unlock()
+		if cur := globalMoveTasks.tasks[taskHandle]; cur != nil {
+			cur.status = "CANCELLED"
+			cur.timerID = ""
+			cur.timerLease = ""
+			cur.cancelFn = nil
+		}
+		p.vtMu.Lock()
+		for id, st := range p.timers {
+			if st.taskHandle == taskHandle {
+				delete(p.timers, id)
+			}
+		}
+		p.vtMu.Unlock()
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	return provider.OK(map[string]any{
+		"ApproximateNumberOfMessagesMoved": moved,
 	}), nil
 }
 

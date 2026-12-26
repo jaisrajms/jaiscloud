@@ -33,6 +33,9 @@ func (h *Handler) RegisterThrottle(c ThrottleController) {
 // configuration and clears accumulated counters (see the cloud controller for
 // the schema). Responds with the resulting status document.
 func (h *Handler) SetThrottle(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	h.mu.Lock()
 	c := h.throttle
 	h.mu.Unlock()
@@ -56,6 +59,9 @@ func (h *Handler) SetThrottle(w http.ResponseWriter, r *http.Request) {
 // GetThrottle handles GET /_jaiscloud/throttle — returns the current throttle
 // status document.
 func (h *Handler) GetThrottle(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	h.mu.Lock()
 	c := h.throttle
 	h.mu.Unlock()

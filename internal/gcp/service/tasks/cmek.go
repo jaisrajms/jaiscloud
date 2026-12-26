@@ -39,18 +39,24 @@ func (s *Service) UpdateCmekConfig(ctx context.Context, project, location, kmsKe
 		return tasksstore.CmekConfig{}, invalidArgument("project and location are required")
 	}
 	cfg := tasksstore.CmekConfig{ProjectID: project, Location: location, KmsKey: kmsKey}
-	if kmsKey == "" {
-		if err := s.store.DeleteCmekConfig(ctx, project, location); err != nil {
-			return tasksstore.CmekConfig{}, mapStoreErr(err)
+	err := s.withVirtualIdle(ctx, "tasks.Service.UpdateCmekConfig", func(idleCtx context.Context) error {
+		if kmsKey == "" {
+			if err := s.store.DeleteCmekConfig(idleCtx, project, location); err != nil {
+				return mapStoreErr(err)
+			}
+			return nil
 		}
-		return cfg, nil
-	}
-	if !kmsKeyPattern.MatchString(kmsKey) {
-		return tasksstore.CmekConfig{}, invalidArgument(
-			"cmekConfig.kmsKey must be a Cloud KMS key resource name (projects/*/locations/*/keyRings/*/cryptoKeys/*)")
-	}
-	if err := s.store.SetCmekConfig(ctx, project, location, cfg); err != nil {
-		return tasksstore.CmekConfig{}, mapStoreErr(err)
+		if !kmsKeyPattern.MatchString(kmsKey) {
+			return invalidArgument(
+				"cmekConfig.kmsKey must be a Cloud KMS key resource name (projects/*/locations/*/keyRings/*/cryptoKeys/*)")
+		}
+		if err := s.store.SetCmekConfig(idleCtx, project, location, cfg); err != nil {
+			return mapStoreErr(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return tasksstore.CmekConfig{}, err
 	}
 	return cfg, nil
 }

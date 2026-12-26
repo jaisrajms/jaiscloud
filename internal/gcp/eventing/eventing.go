@@ -16,6 +16,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -174,8 +176,100 @@ type Event struct {
 // Dispatcher accepts a produced event for delivery to subscribed functions. The
 // Cloud Functions core implements it; producers hold it as an interface so they
 // never import another service's core. A nil Dispatcher disables delivery.
+//
+// DispatchEvent is the legacy void entry point. Dispatchers that can report
+// delivery/registration failures implement ErrorDispatcher or
+// ContextDispatcher in addition; producers call DispatchEventErr so failures
+// propagate to the originating request.
 type Dispatcher interface {
 	DispatchEvent(ctx context.Context, ev Event)
+}
+
+// ErrorDispatcher is the optional error-returning Dispatcher extension. The
+// Eventarc core implements it.
+type ErrorDispatcher interface {
+	DispatchEventErr(ctx context.Context, ev Event) error
+}
+
+// ContextDispatcher is the optional context-aware error-returning Dispatcher
+// extension. The Cloud Functions core implements it.
+type ContextDispatcher interface {
+	DispatchEventContext(ctx context.Context, ev Event) error
+}
+
+// ErrorDispatcherFunc adapts a function into an ErrorDispatcher that also
+// satisfies the legacy Dispatcher interface.
+type ErrorDispatcherFunc func(ctx context.Context, ev Event) error
+
+func (f ErrorDispatcherFunc) DispatchEvent(ctx context.Context, ev Event) {
+	_ = f(ctx, ev)
+}
+
+func (f ErrorDispatcherFunc) DispatchEventErr(ctx context.Context, ev Event) error {
+	if f == nil {
+		return nil
+	}
+	return f(ctx, ev)
+}
+
+func (f ErrorDispatcherFunc) DispatchEventContext(ctx context.Context, ev Event) error {
+	return f.DispatchEventErr(ctx, ev)
+}
+
+// AsErrorDispatcher adapts any Dispatcher into an ErrorDispatcher. A nil input
+// yields nil; an already error-capable dispatcher is returned as-is; a legacy
+// void dispatcher is wrapped so its delivery still runs and reports success.
+func AsErrorDispatcher(d Dispatcher) ErrorDispatcher {
+	if d == nil {
+		return nil
+	}
+	if ed, ok := d.(ErrorDispatcher); ok {
+		return ed
+	}
+	if cd, ok := d.(ContextDispatcher); ok {
+		return ErrorDispatcherFunc(cd.DispatchEventContext)
+	}
+	return ErrorDispatcherFunc(func(ctx context.Context, ev Event) error {
+		d.DispatchEvent(ctx, ev)
+		return nil
+	})
+}
+
+// DispatchEventErr invokes the dispatcher's error-returning entry point when it
+// supports one (ErrorDispatcher, then ContextDispatcher), falling back to the
+// legacy void DispatchEvent for compatibility. A nil dispatcher or a legacy
+// dispatcher reports nil, preserving default best-effort behavior.
+func DispatchEventErr(ctx context.Context, d Dispatcher, ev Event) error {
+	if d == nil {
+		return nil
+	}
+	switch x := d.(type) {
+	case ErrorDispatcher:
+		return x.DispatchEventErr(ctx, ev)
+	case ContextDispatcher:
+		return x.DispatchEventContext(ctx, ev)
+	default:
+		d.DispatchEvent(ctx, ev)
+		return nil
+	}
+}
+
+// DispatchEventContext is an alias for DispatchEventErr that prefers
+// ContextDispatcher before ErrorDispatcher. It exists for callers that model
+// the error-returning path on the Cloud Functions method name.
+func DispatchEventContext(ctx context.Context, d Dispatcher, ev Event) error {
+	if d == nil {
+		return nil
+	}
+	switch x := d.(type) {
+	case ContextDispatcher:
+		return x.DispatchEventContext(ctx, ev)
+	case ErrorDispatcher:
+		return x.DispatchEventErr(ctx, ev)
+	default:
+		d.DispatchEvent(ctx, ev)
+		return nil
+	}
 }
 
 // Fanout delivers each event to every member in order. Producers hold a single
@@ -185,16 +279,36 @@ type Dispatcher interface {
 // delivers nothing.
 type Fanout []Dispatcher
 
-// DispatchEvent calls each non-nil member's DispatchEvent. Each engine filters
-// the event to its own destination kind, so an event is never delivered twice
-// by two engines.
+// DispatchEvent calls each non-nil member's error-returning dispatch entry
+// point when available, falling back to the legacy void method. Each engine
+// filters the event to its own destination kind, so an event is never delivered
+// twice by two engines. Any failure is logged; use DispatchEventErr to receive
+// the joined error.
 func (f Fanout) DispatchEvent(ctx context.Context, ev Event) {
+	if err := f.DispatchEventErr(ctx, ev); err != nil {
+		slog.Warn("eventing: fanout dispatch failed", "err", err)
+	}
+}
+
+// DispatchEventErr calls every non-nil member and joins all errors, attempting
+// all members even when an earlier one fails.
+func (f Fanout) DispatchEventErr(ctx context.Context, ev Event) error {
+	var errs []error
 	for _, d := range f {
 		if d == nil {
 			continue
 		}
-		d.DispatchEvent(ctx, ev)
+		if err := DispatchEventErr(ctx, d, ev); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
+}
+
+// DispatchEventContext is an alias for DispatchEventErr so Fanout satisfies
+// both optional error-returning dispatcher interfaces.
+func (f Fanout) DispatchEventContext(ctx context.Context, ev Event) error {
+	return f.DispatchEventErr(ctx, ev)
 }
 
 // Target is a Cloud Functions function that an external trigger (an Eventarc

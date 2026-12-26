@@ -29,32 +29,34 @@ func (s *MemoryStore) Snapshot(_ context.Context, w io.Writer) error {
 	})
 }
 
-func (s *MemoryStore) Restore(_ context.Context, r io.Reader) error {
-	var snap struct {
-		Keyrings   map[string]map[string]KeyRing   `json:"keyrings"`
-		CryptoKeys map[string]map[string]CryptoKey `json:"cryptokeys"`
-		Versions   map[string]map[string]Version   `json:"versions"`
-		DEK        []byte                          `json:"dek"`
-	}
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
-		return err
-	}
-	if snap.Keyrings == nil {
-		snap.Keyrings = map[string]map[string]KeyRing{}
-	}
-	if snap.CryptoKeys == nil {
-		snap.CryptoKeys = map[string]map[string]CryptoKey{}
-	}
-	if snap.Versions == nil {
-		snap.Versions = map[string]map[string]Version{}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.keyrings = snap.Keyrings
-	s.cryptokeys = snap.CryptoKeys
-	s.versions = snap.Versions
-	s.serverDEK = snap.DEK
-	return nil
+func (s *MemoryStore) Restore(ctx context.Context, r io.Reader) error {
+	return s.guardMutation(ctx, "kms.MemoryStore.Restore", func() error {
+		var snap struct {
+			Keyrings   map[string]map[string]KeyRing   `json:"keyrings"`
+			CryptoKeys map[string]map[string]CryptoKey `json:"cryptokeys"`
+			Versions   map[string]map[string]Version   `json:"versions"`
+			DEK        []byte                          `json:"dek"`
+		}
+		if err := json.NewDecoder(r).Decode(&snap); err != nil {
+			return err
+		}
+		if snap.Keyrings == nil {
+			snap.Keyrings = map[string]map[string]KeyRing{}
+		}
+		if snap.CryptoKeys == nil {
+			snap.CryptoKeys = map[string]map[string]CryptoKey{}
+		}
+		if snap.Versions == nil {
+			snap.Versions = map[string]map[string]Version{}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.keyrings = snap.Keyrings
+		s.cryptokeys = snap.CryptoKeys
+		s.versions = snap.Versions
+		s.serverDEK = snap.DEK
+		return nil
+	})
 }
 
 // --- Postgres store ---
@@ -218,60 +220,63 @@ func (s *PostgresStore) rawDEKBlob(ctx context.Context) ([]byte, error) {
 }
 
 func (s *PostgresStore) Restore(ctx context.Context, r io.Reader) error {
-	var snap struct {
-		Keyrings   []kmsKeyringRow   `json:"keyrings"`
-		CryptoKeys []kmsCryptokeyRow `json:"cryptokeys"`
-		Versions   []kmsVersionRow   `json:"versions"`
-		DEK        []byte            `json:"dek"`
-	}
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
-		return err
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_dek`); err != nil {
-		return err
-	}
-	if len(snap.DEK) > 0 {
-		if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_dek (id, dek) VALUES (1, $1)`, snap.DEK); err != nil {
+	return s.guardMutation(ctx, "kms.PostgresStore.Restore", func() error {
+		var snap struct {
+			Keyrings   []kmsKeyringRow   `json:"keyrings"`
+			CryptoKeys []kmsCryptokeyRow `json:"cryptokeys"`
+			Versions   []kmsVersionRow   `json:"versions"`
+			DEK        []byte            `json:"dek"`
+		}
+		if err := json.NewDecoder(r).Decode(&snap); err != nil {
 			return err
 		}
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_cryptokey_versions`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_cryptokeys`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_keyrings`); err != nil {
-		return err
-	}
-	for _, r := range snap.Keyrings {
-		if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_keyrings (project_id, location, keyring_id, create_time) VALUES ($1,$2,$3,$4)`,
-			r.ProjectID, r.Location, r.ID, r.CreateTime); err != nil {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
 			return err
 		}
-	}
-	for _, r := range snap.CryptoKeys {
-		nextVersion := r.NextVersion
-		if nextVersion == 0 {
-			// Snapshots written before the counter was captured: fall back to
-			// the schema default.
-			nextVersion = 2
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_cryptokeys (project_id, location, keyring_id, key_id, purpose, algorithm, create_time, primary_version, labels, rotation_period, next_rotation_time, protection_level, import_only, next_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-			r.ProjectID, r.Location, r.KeyRingID, r.ID, r.Purpose, r.Algorithm, r.CreateTime, r.PrimaryVersion, labelsJSON(r.Labels), rotationSeconds(r.RotationPeriod), nullableTime(r.NextRotationTime), protectionLevelOrDefault(r.ProtectionLevel), r.ImportOnly, nextVersion); err != nil {
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_dek`); err != nil {
 			return err
 		}
-	}
-	for _, r := range snap.Versions {
-		if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_cryptokey_versions (project_id, location, keyring_id, key_id, version, state, algorithm, create_time, key_material, private_key, public_key, destroy_time, destroy_event_time, protection_level, import_time, trusted_wrapping_enabled, hsm_trusted) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
-			r.ProjectID, r.Location, r.KeyRingID, r.KeyID, r.Version, r.State, r.Algorithm, r.CreateTime, r.KeyMaterial, r.PrivateKey, r.PublicKey, nullableTime(r.DestroyTime), nullableTime(r.DestroyEventTime), protectionLevelOrDefault(r.ProtectionLevel), nullableTime(r.ImportTime), r.TrustedWrappingEnabled, r.HsmTrusted); err != nil {
+		if len(snap.DEK) > 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_dek (id, dek) VALUES (1, $1)`, snap.DEK); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_cryptokey_versions`); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_cryptokeys`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM jc_kms_keyrings`); err != nil {
+			return err
+		}
+		for _, r := range snap.Keyrings {
+			if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_keyrings (project_id, location, keyring_id, create_time) VALUES ($1,$2,$3,$4)`,
+				r.ProjectID, r.Location, r.ID, r.CreateTime); err != nil {
+				return err
+			}
+		}
+		for _, r := range snap.CryptoKeys {
+			nextVersion := r.NextVersion
+			if nextVersion == 0 {
+				// Snapshots written before the counter was captured: fall back to
+				// the schema default.
+				nextVersion = 2
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_cryptokeys (project_id, location, keyring_id, key_id, purpose, algorithm, create_time, primary_version, labels, rotation_period, next_rotation_time, protection_level, import_only, next_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+				r.ProjectID, r.Location, r.KeyRingID, r.ID, r.Purpose, r.Algorithm, r.CreateTime, r.PrimaryVersion, labelsJSON(r.Labels), rotationSeconds(r.RotationPeriod), nullableTime(r.NextRotationTime), protectionLevelOrDefault(r.ProtectionLevel), r.ImportOnly, nextVersion); err != nil {
+				return err
+			}
+		}
+		for _, r := range snap.Versions {
+			if _, err := tx.Exec(ctx, `INSERT INTO jc_kms_cryptokey_versions (project_id, location, keyring_id, key_id, version, state, algorithm, create_time, key_material, private_key, public_key, destroy_time, destroy_event_time, protection_level, import_time, trusted_wrapping_enabled, hsm_trusted) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+				r.ProjectID, r.Location, r.KeyRingID, r.KeyID, r.Version, r.State, r.Algorithm, r.CreateTime, r.KeyMaterial, r.PrivateKey, r.PublicKey, nullableTime(r.DestroyTime), nullableTime(r.DestroyEventTime), protectionLevelOrDefault(r.ProtectionLevel), nullableTime(r.ImportTime), r.TrustedWrappingEnabled, r.HsmTrusted); err != nil {
+				return err
+			}
+		}
+		return tx.Commit(ctx)
+
+	})
 }

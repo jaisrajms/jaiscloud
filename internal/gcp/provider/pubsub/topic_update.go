@@ -22,6 +22,12 @@ import (
 // unknown mask path fails loud with InvalidArgument rather than being silently
 // ignored. An empty mask applies labels (PTF8 tolerance).
 func (p *Provider) TopicUpdate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	return providerIdleCall(ctx, p, "pubsub.Provider.TopicUpdate", func(txCtx context.Context) (*model.ProviderResponse, error) {
+		return p.topicUpdate(txCtx, nr)
+	})
+}
+
+func (p *Provider) topicUpdate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err

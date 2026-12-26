@@ -45,6 +45,9 @@ type Service struct {
 // NewService returns a Workflow Executions core backed by the given store and
 // engine.
 func NewService(workflows workflowsstore.Store, eng *workflowengine.Engine) *Service {
+	if eng != nil {
+		eng.SetExecutionStore(workflows)
+	}
 	return &Service{workflows: workflows, engine: eng}
 }
 
@@ -78,6 +81,39 @@ func (s *Service) CreateExecution(ctx context.Context, project, location, workfl
 
 	executionID := uuid.New().String()
 	now := clock.Now().UTC()
+
+	if s.engine != nil && s.engine.IsVirtualMode() {
+		req := workflowengine.VirtualExecutionRequest{
+			ProjectID:    project,
+			Location:     location,
+			WorkflowID:   workflowID,
+			ExecutionID:  executionID,
+			Source:       wf.SourceContents,
+			Argument:     argument,
+			ArgumentJSON: in.Argument,
+			RevisionID:   wf.RevisionID,
+			CallLogLevel: in.CallLogLevel,
+			Labels:       in.Labels,
+			StartTime:    now,
+			WorkflowContext: workflowengine.WorkflowContext{
+				ProjectID:      project,
+				Location:       location,
+				WorkflowID:     workflowID,
+				RevisionID:     wf.RevisionID,
+				ServiceAccount: wf.ServiceAccount,
+				ExecutionID:    executionID,
+			},
+		}
+		exec, err := s.engine.StartVirtualExecution(ctx, req)
+		if err != nil {
+			var ve *workflowengine.ValidationError
+			if errors.As(err, &ve) {
+				return workflowsstore.Execution{}, invalidArgument(ve.Error())
+			}
+			return workflowsstore.Execution{}, mapStoreError(err)
+		}
+		return workflowengine.StripVirtualExecutionLabel(exec), nil
+	}
 
 	// Run the workflow to completion synchronously (documented simplification).
 	// Inject the emulator's project/location/workflow context so GCP built-in
@@ -139,7 +175,7 @@ func (s *Service) GetExecution(ctx context.Context, project, location, workflowI
 	if err != nil {
 		return workflowsstore.Execution{}, mapStoreError(err)
 	}
-	return applyView(e, view), nil
+	return applyView(workflowengine.StripVirtualExecutionLabel(e), view), nil
 }
 
 // ListExecutions returns a cursor page of executions for a workflow, applying
@@ -194,7 +230,7 @@ func (s *Service) ListExecutions(ctx context.Context, project, location, workflo
 	}
 	out := make([]workflowsstore.Execution, 0, len(page))
 	for _, e := range page {
-		out = append(out, applyView(e, view))
+		out = append(out, applyView(workflowengine.StripVirtualExecutionLabel(e), view))
 	}
 	return out, next, nil
 }
@@ -211,12 +247,22 @@ func (s *Service) CancelExecution(ctx context.Context, project, location, workfl
 		return workflowsstore.Execution{}, mapStoreError(err)
 	}
 	if e.State == "ACTIVE" {
+		if s.engine != nil && s.engine.IsVirtualMode() {
+			updated, verr := s.engine.CancelVirtualExecution(ctx, project, location, workflowID, executionID)
+			if verr == nil {
+				return applyView(workflowengine.StripVirtualExecutionLabel(updated), ViewFull), nil
+			}
+			if !errors.Is(verr, workflowsstore.ErrNoSuchExecution) {
+				return workflowsstore.Execution{}, mapStoreError(verr)
+			}
+		}
 		e.State = "CANCELLED"
 		e.EndTime = clock.Now().UTC()
 		e.Error = &workflowsstore.ExecutionError{Payload: errorPayload(errors.New("execution cancelled"), "")}
 		if err := s.workflows.UpdateExecution(ctx, project, location, workflowID, executionID, e); err != nil {
 			return workflowsstore.Execution{}, mapStoreError(err)
 		}
+		e = workflowengine.StripVirtualExecutionLabel(e)
 	}
 	return applyView(e, ViewFull), nil
 }
@@ -320,4 +366,13 @@ func mapStoreError(err error) error {
 	default:
 		return err
 	}
+}
+
+// ResetVirtualState cancels and clears the shared workflow engine's virtual
+// timers/executions, surfacing cancellation errors.
+func (s *Service) ResetVirtualState(ctx context.Context) error {
+	if s == nil || s.engine == nil {
+		return nil
+	}
+	return s.engine.ResetVirtualState(ctx)
 }

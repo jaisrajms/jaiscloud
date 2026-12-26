@@ -16,6 +16,9 @@ func (e *ExecutionEngine) evalMapWithRetry(ctx context.Context, state *asl.MapSt
 }
 
 func (e *ExecutionEngine) evalMap(ctx context.Context, state *asl.MapState, input any) (any, error) {
+	if e.isVirtualMode() {
+		return e.evalVirtualMap(ctx, state, input)
+	}
 	effective := applyInputPath2(input, state.InputPath)
 
 	// Extract items from ItemsPath (default: $)

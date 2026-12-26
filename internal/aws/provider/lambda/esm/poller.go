@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	streamstore "jaiscloud/internal/aws/store/stream"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 )
@@ -58,6 +59,10 @@ func (p *Provider) runSQSPoller(poller *esmPoller, esm EventSourceMapping) {
 
 	var queueDown, fnDown outage
 	for {
+		if p.isVirtualMode() {
+			logger.Info("esm: SQS poller stopped for virtual time")
+			return
+		}
 		// Check if poller has been cancelled
 		select {
 		case <-poller.ctx.Done():
@@ -90,8 +95,20 @@ func (p *Provider) runSQSPoller(poller *esmPoller, esm EventSourceMapping) {
 		}
 
 		// Receive messages from SQS
-		messages, err := p.queueAPI.InternalReceive(poller.ctx, esm.EventSourceArn, batchSize, sqsPollWaitTimeSec)
-		if err != nil {
+		var messages []InternalMessage
+		var recvErr error
+		if gerr := p.runTrackedEffect(poller.ctx, "esm.InternalReceive", func(ectx context.Context) error {
+			messages, recvErr = p.queueAPI.InternalReceive(ectx, esm.EventSourceArn, batchSize, sqsPollWaitTimeSec)
+			return nil
+		}); gerr != nil {
+			logger.Warn("esm: SQS receive is not tracked", "err", gerr)
+			if !sleepCtx(poller.ctx, sqsEmptyPollDelay) {
+				return
+			}
+			continue
+		}
+		if recvErr != nil {
+			err := recvErr
 			select {
 			case <-poller.ctx.Done():
 				return
@@ -139,7 +156,9 @@ func (p *Provider) runSQSPoller(poller *esmPoller, esm EventSourceMapping) {
 			for _, m := range messages {
 				handles = append(handles, m.ReceiptHandle)
 			}
-			_ = p.queueAPI.InternalDeleteBatch(poller.ctx, esm.EventSourceArn, handles)
+			if derr := p.deleteSQSBatchTracked(poller.ctx, esm.EventSourceArn, handles); derr != nil {
+				logger.Warn("esm: failed to delete filtered SQS messages", "err", derr)
+			}
 			continue
 		}
 
@@ -163,7 +182,7 @@ func (p *Provider) runSQSPoller(poller *esmPoller, esm EventSourceMapping) {
 			for _, m := range filtered {
 				handles = append(handles, m.ReceiptHandle)
 			}
-			if delErr := p.queueAPI.InternalDeleteBatch(poller.ctx, esm.EventSourceArn, handles); delErr != nil {
+			if delErr := p.deleteSQSBatchTracked(poller.ctx, esm.EventSourceArn, handles); delErr != nil {
 				logger.Warn("esm: failed to delete SQS messages after successful invocation", "err", delErr)
 			}
 			current.ConsecutiveErrors = 0
@@ -207,12 +226,19 @@ func (p *Provider) processSQSBatch(ctx context.Context, msgs []InternalMessage, 
 	}
 
 	payload := buildSQSEventPayload(msgs, cfg.EventSourceArn, cfg.Cloud, cfg.Region)
-	result, invokeErr := p.invoker.InvokeInternal(ctx, invokerTarget(cfg), payload)
+	var result []byte
+	var invokeErr error
+	if gerr := p.runTrackedEffect(ctx, "esm.invoke", func(ectx context.Context) error {
+		result, invokeErr = p.invoker.InvokeInternal(ectx, invokerTarget(cfg), payload)
+		return nil
+	}); gerr != nil {
+		return false, gerr
+	}
 	if invokeErr == nil {
 		p.sendToSuccessDestination(ctx, cfg, msgs, result)
 		return true, nil
 	}
-	if model.IsOutage(invokeErr) {
+	if model.IsOutage(invokeErr) || (p.isVirtualMode() && esmIncompleteErr(invokeErr)) {
 		return false, invokeErr
 	}
 
@@ -255,6 +281,10 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 
 	var down outage
 	for {
+		if p.isVirtualMode() {
+			logger.Info("esm: DynamoDB Streams poller stopped for virtual time")
+			return
+		}
 		// Check if poller has been cancelled
 		select {
 		case <-poller.ctx.Done():
@@ -282,7 +312,19 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 		}
 
 		// Check if stream is still enabled
-		streamInfo, ok, serr := p.streamStore.GetStreamInfo(poller.ctx, esm.TableName)
+		var streamInfo streamstore.StreamInfo
+		var ok bool
+		var serr error
+		if gerr := p.runTrackedEffect(poller.ctx, "esm.GetStreamInfo", func(ectx context.Context) error {
+			streamInfo, ok, serr = p.streamStore.GetStreamInfo(ectx, esm.TableName)
+			return nil
+		}); gerr != nil {
+			logger.Warn("esm: stream info read is not tracked", "err", gerr)
+			if !sleepCtx(poller.ctx, sqsEmptyPollDelay) {
+				return
+			}
+			continue
+		}
 		if serr != nil && poller.ctx.Err() == nil {
 			if !p.streamReadFailed(poller.ctx, logger, &down, serr) {
 				return
@@ -302,7 +344,18 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 		}
 
 		// Get records from the stream
-		records, _, rerr := p.streamStore.GetRecords(poller.ctx, esm.TableName, cursor)
+		var records []streamstore.Record
+		var rerr error
+		if gerr := p.runTrackedEffect(poller.ctx, "esm.GetRecords", func(ectx context.Context) error {
+			records, _, rerr = p.streamStore.GetRecords(ectx, esm.TableName, cursor)
+			return nil
+		}); gerr != nil {
+			logger.Warn("esm: stream records read is not tracked", "err", gerr)
+			if !sleepCtx(poller.ctx, sqsEmptyPollDelay) {
+				return
+			}
+			continue
+		}
 		if rerr != nil && poller.ctx.Err() == nil {
 			if !p.streamReadFailed(poller.ctx, logger, &down, rerr) {
 				return
@@ -325,7 +378,18 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 		// Build payload and invoke
 		payload := buildDynamoDBStreamsEventPayload(batch, esm.EventSourceArn, esm.Cloud, esm.Region)
 
-		result, invokeErr := p.invoker.InvokeInternal(poller.ctx, invokerTarget(esm), payload)
+		var result []byte
+		var invokeErr error
+		if gerr := p.runTrackedEffect(poller.ctx, "esm.invoke", func(ectx context.Context) error {
+			result, invokeErr = p.invoker.InvokeInternal(ectx, invokerTarget(esm), payload)
+			return nil
+		}); gerr != nil {
+			logger.Warn("esm: Lambda invocation is not tracked", "err", gerr)
+			if !sleepCtx(poller.ctx, sqsEmptyPollDelay) {
+				return
+			}
+			continue
+		}
 		if invokeErr != nil {
 			select {
 			case <-poller.ctx.Done():

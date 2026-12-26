@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/httptarget"
 	tasksstore "jaiscloud/internal/gcp/store/tasks"
+	"jaiscloud/internal/virtualtime"
 )
 
 // Dispatcher delivers one attempt of a task and reports its outcome. A zero
@@ -102,6 +104,24 @@ type Engine struct {
 
 	mu     sync.Mutex
 	queues map[string]*queueState
+
+	// wakeMu serializes virtual-time wake execution. The authority dispatches
+	// one wake at a time; this also protects direct HandleVirtualWake calls
+	// from duplicate/replayed delivery races.
+	wakeMu sync.Mutex
+	// timerMu guards the virtual-time client and scheduled task-timer tracking.
+	// Zero values mean wall-clock mode (nil client, empty maps).
+	timerMu    sync.Mutex
+	vt         virtualTimerClient
+	timers     map[string]virtualTimerState
+	taskTimers map[string]map[string]string
+	timerGen   map[string]uint64
+
+	// guard routes every Engine state mutation (timer/retry/rate-limit state)
+	// through the virtual-time EffectBoundary. Nil preserves default behavior.
+	// SetVirtualTimer derives it from the client boundary when not explicitly
+	// installed via SetEffectBoundary.
+	guard *virtualtime.EffectBoundary
 }
 
 // queueState holds the per-queue rate-limit state. It is rebuilt when the
@@ -113,17 +133,30 @@ type queueState struct {
 	maxConc  int
 	rate     float64
 	burst    int
+	guard    *virtualtime.EffectBoundary
 }
 
 // NewEngine returns an Engine over the store and dispatcher. A nil dispatcher
 // disables delivery (RunTask and tick are no-ops), which unit tests use.
 func NewEngine(store tasksstore.Store, disp Dispatcher) *Engine {
-	return &Engine{store: store, disp: disp, queues: make(map[string]*queueState)}
+	return &Engine{
+		store:      store,
+		disp:       disp,
+		queues:     make(map[string]*queueState),
+		timers:     make(map[string]virtualTimerState),
+		taskTimers: make(map[string]map[string]string),
+		timerGen:   make(map[string]uint64),
+	}
 }
 
 // Run implements the worker loop: it dispatches due tasks once per second until
 // the context is cancelled.
 func (e *Engine) Run(ctx context.Context) {
+	if e.isVirtualMode() {
+		// In virtual mode the authority drives every dispatch/retry/retention
+		// through HandleVirtualWake; there must be no wall-time ticker.
+		return
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -140,18 +173,33 @@ func (e *Engine) Run(ctx context.Context) {
 // starts. Used by POST /_jaiscloud/tasks-tick and by tests (the engine's own
 // ticker uses a wall-time ticker that a frozen clock does not wake).
 func (e *Engine) TickNow(ctx context.Context) {
+	if e.isVirtualMode() {
+		// Virtual-mode work executes only through authority-dispatched wakes;
+		// the admin tick endpoint is also rejected by the slot guard.
+		return
+	}
 	e.tick(ctx, true)
 }
 
 // ResetState clears the in-memory rate-limit and in-flight state (called on
 // store reset).
 func (e *Engine) ResetState() {
-	e.mu.Lock()
-	e.queues = make(map[string]*queueState)
-	e.mu.Unlock()
+	_ = e.resetState(context.Background())
+}
+
+func (e *Engine) resetState(ctx context.Context) error {
+	return e.mutate(ctx, "tasks.Engine.ResetState", func() error {
+		e.mu.Lock()
+		e.queues = make(map[string]*queueState)
+		e.mu.Unlock()
+		return nil
+	})
 }
 
 func (e *Engine) tick(ctx context.Context, wait bool) {
+	if e.isVirtualMode() {
+		return
+	}
 	if e.disp == nil {
 		return
 	}
@@ -171,7 +219,10 @@ func (e *Engine) tick(ctx context.Context, wait bool) {
 		if err != nil {
 			continue
 		}
-		st := e.stateFor(q)
+		st, err := e.stateForAt(ctx, q, clock.RealNow())
+		if err != nil || st == nil {
+			continue
+		}
 		for _, t := range tasks {
 			// Maximum task retention: real Cloud Tasks deletes a task 31 days
 			// after its scheduleTime. The expiry runs on the dispatch tick (not
@@ -185,20 +236,22 @@ func (e *Engine) tick(ctx context.Context, wait bool) {
 			if t.ScheduleTime.IsZero() || t.ScheduleTime.After(now) {
 				continue
 			}
-			if !st.tryBegin(t.Name) {
+			ok, err := st.tryBeginContext(ctx, t.Name)
+			if err != nil || !ok {
 				// Already in flight (or the concurrency cap is reached).
 				continue
 			}
-			if !st.bucket.allow(clock.RealNow()) {
+			allowed, err := st.bucket.allowContext(ctx, clock.RealNow())
+			if err != nil || !allowed {
 				// Dry bucket: no further task on this queue can dispatch this
 				// pass, so release the claim and stop scanning it.
-				st.end(t.Name)
+				_ = st.endContext(ctx, t.Name)
 				break
 			}
 			e.wg.Add(1)
 			go func(t tasksstore.Task, q tasksstore.Queue, st *queueState) {
 				defer e.wg.Done()
-				defer st.end(t.Name)
+				defer st.endContext(ctx, t.Name)
 				e.attempt(ctx, t, q)
 			}(t, q, st)
 		}
@@ -209,22 +262,40 @@ func (e *Engine) tick(ctx context.Context, wait bool) {
 }
 
 func (e *Engine) stateFor(q tasksstore.Queue) *queueState {
+	st, _ := e.stateForAt(context.Background(), q, clock.RealNow())
+	return st
+}
+
+func (e *Engine) stateForAt(ctx context.Context, q tasksstore.Queue, now time.Time) (*queueState, error) {
 	rate, burst, maxConc := queueLimits(q)
 	key := q.ProjectID + "/" + q.Location + "/" + q.Name
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	st := e.queues[key]
-	if st == nil || st.rate != rate || st.burst != burst || st.maxConc != maxConc {
-		st = &queueState{
-			bucket:   newTokenBucket(rate, float64(burst), clock.RealNow()),
-			inflight: make(map[string]bool),
-			maxConc:  maxConc,
-			rate:     rate,
-			burst:    burst,
+	var st *queueState
+	err := e.mutate(ctx, "tasks.Engine.stateFor", func() error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		st = e.queues[key]
+		if st == nil || st.rate != rate || st.burst != burst || st.maxConc != maxConc {
+			bucket := newTokenBucket(rate, float64(burst), now)
+			bucket.guard = e.guard
+			st = &queueState{
+				bucket:   bucket,
+				inflight: make(map[string]bool),
+				maxConc:  maxConc,
+				rate:     rate,
+				burst:    burst,
+				guard:    e.guard,
+			}
+			e.queues[key] = st
+		} else {
+			st.guard = e.guard
+			st.bucket.guard = e.guard
 		}
-		e.queues[key] = st
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return st
+	return st, nil
 }
 
 // queueLimits resolves a queue's effective rate limits, falling back to the
@@ -495,23 +566,47 @@ func retryBackoff(rc *tasksstore.RetryConfig, dispatches int32) time.Duration {
 	return backoff
 }
 
+func (s *queueState) mutate(ctx context.Context, name string, fn func() error) error {
+	if s.guard == nil {
+		return fn()
+	}
+	return s.guard.Mutate(ctx, name, fn)
+}
+
 func (s *queueState) tryBegin(name string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.inflight[name] {
-		return false
-	}
-	if s.maxConc > 0 && len(s.inflight) >= s.maxConc {
-		return false
-	}
-	s.inflight[name] = true
-	return true
+	ok, _ := s.tryBeginContext(context.Background(), name)
+	return ok
+}
+
+func (s *queueState) tryBeginContext(ctx context.Context, name string) (bool, error) {
+	ok := false
+	err := s.mutate(ctx, "tasks.queueState.tryBegin", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.inflight[name] {
+			return nil
+		}
+		if s.maxConc > 0 && len(s.inflight) >= s.maxConc {
+			return nil
+		}
+		s.inflight[name] = true
+		ok = true
+		return nil
+	})
+	return ok, err
 }
 
 func (s *queueState) end(name string) {
-	s.mu.Lock()
-	delete(s.inflight, name)
-	s.mu.Unlock()
+	_ = s.endContext(context.Background(), name)
+}
+
+func (s *queueState) endContext(ctx context.Context, name string) error {
+	return s.mutate(ctx, "tasks.queueState.end", func() error {
+		s.mu.Lock()
+		delete(s.inflight, name)
+		s.mu.Unlock()
+		return nil
+	})
 }
 
 // tokenBucket is a simple refillable token bucket. One token allows one
@@ -522,6 +617,7 @@ type tokenBucket struct {
 	last     time.Time
 	rate     float64
 	capacity float64
+	guard    *virtualtime.EffectBoundary
 }
 
 func newTokenBucket(rate, capacity float64, now time.Time) *tokenBucket {
@@ -531,9 +627,15 @@ func newTokenBucket(rate, capacity float64, now time.Time) *tokenBucket {
 	return &tokenBucket{tokens: capacity, last: now, rate: rate, capacity: capacity}
 }
 
-func (b *tokenBucket) allow(now time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+func (b *tokenBucket) mutate(ctx context.Context, name string, fn func() error) error {
+	if b.guard == nil {
+		return fn()
+	}
+	return b.guard.Mutate(ctx, name, fn)
+}
+
+// bucketRefillLocked refills tokens up to now. The caller holds b.mu.
+func bucketRefillLocked(b *tokenBucket, now time.Time) {
 	if b.rate > 0 {
 		if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 			b.tokens += elapsed * b.rate
@@ -543,9 +645,56 @@ func (b *tokenBucket) allow(now time.Time) bool {
 			b.last = now
 		}
 	}
-	if b.tokens >= 1 {
-		b.tokens--
-		return true
-	}
-	return false
+}
+
+func (b *tokenBucket) allow(now time.Time) bool {
+	allowed, _ := b.allowContext(context.Background(), now)
+	return allowed
+}
+
+func (b *tokenBucket) allowContext(ctx context.Context, now time.Time) (bool, error) {
+	allowed := false
+	err := b.mutate(ctx, "tasks.tokenBucket.allow", func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		bucketRefillLocked(b, now)
+		if b.tokens >= 1 {
+			b.tokens--
+			allowed = true
+		}
+		return nil
+	})
+	return allowed, err
+}
+
+// tryAllow refills against the supplied time and, when the bucket is dry,
+// returns the exact real-time duration until the next token becomes available.
+// In virtual mode callers pass the slot time T so refill is deterministic and
+// independent of wall time.
+func (b *tokenBucket) tryAllow(ctx context.Context, now time.Time) (bool, time.Duration, error) {
+	allowed := false
+	var wait time.Duration
+	err := b.mutate(ctx, "tasks.tokenBucket.tryAllow", func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		bucketRefillLocked(b, now)
+		if b.tokens >= 1 {
+			b.tokens--
+			allowed = true
+			return nil
+		}
+		if b.rate > 0 {
+			need := 1 - b.tokens
+			if need < 0 {
+				need = 0
+			}
+			waitNanos := math.Ceil(need / b.rate * float64(time.Second))
+			if waitNanos < 1 {
+				waitNanos = 1
+			}
+			wait = time.Duration(waitNanos)
+		}
+		return nil
+	})
+	return allowed, wait, err
 }

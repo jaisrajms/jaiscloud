@@ -40,9 +40,14 @@ var awsManagedKeys = []awsManagedKeyDef{
 // materializes them if they are missing. It is idempotent and safe to call on
 // every startup, reset, and restore.
 func (p *KeyProvider) SeedDefaults(ctx context.Context, accountID, region string) error {
-	p.seedAccountID = accountID
-	p.seedRegion = region
-	p.invalidateManagedCache()
+	if err := p.mutate(ctx, "key.KeyProvider.SeedDefaults", func() error {
+		p.seedAccountID = accountID
+		p.seedRegion = region
+		return nil
+	}); err != nil {
+		return err
+	}
+	p.invalidateManagedCache(ctx)
 	return p.ensureAWSManagedKeys(ctx, accountID, region)
 }
 
@@ -51,11 +56,14 @@ func managedAliasKey(accountID, region, alias string) string {
 	return accountID + "|" + region + "|" + alias
 }
 
-func (p *KeyProvider) invalidateManagedCache() {
-	p.managedMu.Lock()
-	defer p.managedMu.Unlock()
-	p.managedScopes = nil
-	p.managedAliases = nil
+func (p *KeyProvider) invalidateManagedCache(ctx context.Context) {
+	_ = p.mutate(ctx, "key.KeyProvider.invalidateManagedCache", func() error {
+		p.managedMu.Lock()
+		defer p.managedMu.Unlock()
+		p.managedScopes = nil
+		p.managedAliases = nil
+		return nil
+	})
 }
 
 func lookupManagedKeyDef(alias string) (awsManagedKeyDef, bool) {
@@ -85,23 +93,28 @@ func (p *KeyProvider) ensureManagedAliasForRequest(ctx context.Context, accountI
 	if !ok {
 		return
 	}
-	p.managedMu.Lock()
-	defer p.managedMu.Unlock()
-	if p.managedScopes == nil {
-		p.managedScopes = map[string]bool{}
-	}
-	if p.managedAliases == nil {
-		p.managedAliases = map[string]bool{}
-	}
-	if p.managedScopes[managedScopeKey(accountID, region)] || p.managedAliases[managedAliasKey(accountID, region, alias)] {
-		return
-	}
-	if err := p.ensureManagedDefsLocked(ctx, accountID, region, []awsManagedKeyDef{def}); err != nil {
-		slog.Warn("kms: materialize AWS-managed key alias failed",
-			"account", accountID, "region", region, "alias", alias, "err", err)
-		return
-	}
-	p.managedAliases[managedAliasKey(accountID, region, alias)] = true
+	_ = p.withIdleOrGuard(ctx, "key.KeyProvider.ensureManagedAlias", func(idleCtx context.Context) error {
+		return p.mutate(idleCtx, "key.KeyProvider.ensureManagedAlias", func() error {
+			p.managedMu.Lock()
+			defer p.managedMu.Unlock()
+			if p.managedScopes == nil {
+				p.managedScopes = map[string]bool{}
+			}
+			if p.managedAliases == nil {
+				p.managedAliases = map[string]bool{}
+			}
+			if p.managedScopes[managedScopeKey(accountID, region)] || p.managedAliases[managedAliasKey(accountID, region, alias)] {
+				return nil
+			}
+			if err := p.ensureManagedDefsLocked(idleCtx, accountID, region, []awsManagedKeyDef{def}); err != nil {
+				slog.Warn("kms: materialize AWS-managed key alias failed",
+					"account", accountID, "region", region, "alias", alias, "err", err)
+				return nil
+			}
+			p.managedAliases[managedAliasKey(accountID, region, alias)] = true
+			return nil
+		})
+	})
 }
 
 // ensureManagedKeysForRequest materializes the AWS-managed keys for the scope
@@ -123,14 +136,17 @@ func (p *KeyProvider) OnRestore(ctx context.Context) error {
 	if err := p.ReloadDEK(ctx); err != nil {
 		return err
 	}
-	p.invalidateManagedCache()
+	p.invalidateManagedCache(ctx)
 	return p.ensureAWSManagedKeys(ctx, p.seedAccountID, p.seedRegion)
 }
 
 // Reset implements admin.Resetter. It re-materializes the AWS-managed keys
 // after the key store has been wiped.
 func (p *KeyProvider) Reset(ctx context.Context) {
-	p.invalidateManagedCache()
+	if err := p.ResetVirtualState(ctx); err != nil {
+		return
+	}
+	p.invalidateManagedCache(ctx)
 	// A store Reset clears the DEK row in memory/file modes (Postgres keeps
 	// its server-level row). Re-persist the running provider's DEK so a later
 	// export still carries it and restored key material stays decryptable.
@@ -155,23 +171,27 @@ func (p *KeyProvider) ensureAWSManagedKeys(ctx context.Context, accountID, regio
 	if accountID == "" || region == "" {
 		return nil
 	}
-	p.managedMu.Lock()
-	defer p.managedMu.Unlock()
-	if p.managedScopes == nil {
-		p.managedScopes = map[string]bool{}
-	}
-	if p.managedAliases == nil {
-		p.managedAliases = map[string]bool{}
-	}
-	scopeKey := managedScopeKey(accountID, region)
-	if p.managedScopes[scopeKey] {
-		return nil
-	}
-	if err := p.ensureManagedDefsLocked(ctx, accountID, region, awsManagedKeys); err != nil {
-		return err
-	}
-	p.managedScopes[scopeKey] = true
-	return nil
+	return p.withIdleOrGuard(ctx, "key.KeyProvider.ensureAWSManagedKeys", func(idleCtx context.Context) error {
+		return p.mutate(idleCtx, "key.KeyProvider.ensureAWSManagedKeys", func() error {
+			p.managedMu.Lock()
+			defer p.managedMu.Unlock()
+			if p.managedScopes == nil {
+				p.managedScopes = map[string]bool{}
+			}
+			if p.managedAliases == nil {
+				p.managedAliases = map[string]bool{}
+			}
+			scopeKey := managedScopeKey(accountID, region)
+			if p.managedScopes[scopeKey] {
+				return nil
+			}
+			if err := p.ensureManagedDefsLocked(idleCtx, accountID, region, awsManagedKeys); err != nil {
+				return err
+			}
+			p.managedScopes[scopeKey] = true
+			return nil
+		})
+	})
 }
 
 func (p *KeyProvider) ensureManagedDefsLocked(ctx context.Context, accountID, region string, defs []awsManagedKeyDef) error {

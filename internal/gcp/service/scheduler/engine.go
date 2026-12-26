@@ -11,6 +11,7 @@ import (
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/gcp/httptarget"
 	schedstore "jaiscloud/internal/gcp/store/scheduler"
+	"jaiscloud/internal/virtualtime"
 )
 
 // Dispatcher delivers one attempt of a job and reports its outcome. scheduledFor
@@ -117,6 +118,24 @@ type Engine struct {
 
 	mu    sync.Mutex
 	retry map[string]retryState
+
+	// wakeMu serializes virtual-time wake execution. The virtual-time client
+	// already dispatches one wake at a time; the lock also protects direct
+	// HandleVirtualWake calls from duplicate/replayed delivery races.
+	wakeMu sync.Mutex
+	// timerMu guards the virtual-time client and scheduled-timer tracking.
+	// The zero values mean wall-clock mode (nil client, empty maps).
+	timerMu   sync.Mutex
+	vt        virtualTimerClient
+	timers    map[string]virtualTimerState
+	jobTimers map[string]string
+	timerGen  map[string]uint64
+
+	// guard routes every Engine state mutation (retry state and virtual timer
+	// tracking) through the virtual-time EffectBoundary. Nil preserves default
+	// wall-clock behavior. SetVirtualTimer derives it from the client boundary
+	// when not explicitly installed via SetEffectBoundary.
+	guard *virtualtime.EffectBoundary
 }
 
 type retryState struct {
@@ -129,15 +148,92 @@ type retryState struct {
 
 // NewEngine returns an Engine over the store and dispatcher.
 func NewEngine(store schedstore.Store, disp Dispatcher) *Engine {
-	return &Engine{store: store, disp: disp, retry: make(map[string]retryState)}
+	return &Engine{
+		store:     store,
+		disp:      disp,
+		retry:     make(map[string]retryState),
+		timers:    make(map[string]virtualTimerState),
+		jobTimers: make(map[string]string),
+		timerGen:  make(map[string]uint64),
+	}
+}
+
+// mutate runs fn through the configured virtual-time effect boundary. It is
+// the validated guard wrapper required for every Engine state mutation; with a
+// nil guard fn runs directly so default wall-clock behavior is unchanged.
+func (e *Engine) mutate(ctx context.Context, name string, fn func() error) error {
+	if e.guard == nil {
+		return fn()
+	}
+	return e.guard.Mutate(ctx, name, fn)
+}
+
+// idleBoundary is the idle-reservation subset of virtualtime.EffectBoundary.
+// It is declared as an interface so the scheduler can run against the core
+// Idle implementation when present and degrade to the previous Mutate wrapper
+// only in the transitional window before that method lands (outer reservations
+// below still propagate idleCtx to inner Mutate calls).
+type idleBoundary interface {
+	Idle(ctx context.Context, name string, fn func(context.Context) error) error
+}
+
+// withIdle reserves the current effect boundary for an idle transaction so a
+// slot_begin/BindSlot waits for the whole authority+local sync to finish (or
+// fails with typed AdvanceInProgress before any mutation if already fenced).
+func (e *Engine) withIdle(ctx context.Context, name string, fn func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return e.withIdleBoundary(ctx, e.currentBoundary(), name, fn)
+}
+
+func (e *Engine) withIdleBoundary(ctx context.Context, b *virtualtime.EffectBoundary, name string, fn func(context.Context) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if fn == nil {
+		return nil
+	}
+	if b == nil {
+		return fn(ctx)
+	}
+	if ig, ok := any(b).(idleBoundary); ok {
+		return ig.Idle(ctx, name, fn)
+	}
+	// Transitional fallback for a boundary without Idle.
+	return b.Mutate(ctx, name, func() error { return fn(ctx) })
+}
+
+// SetEffectBoundary attaches or clears the virtual-time guard. Call it before
+// serving concurrent traffic; SetVirtualTimer derives the client boundary
+// automatically when no explicit guard is installed.
+func (e *Engine) SetEffectBoundary(guard *virtualtime.EffectBoundary) {
+	if ctxErr := e.mutate(context.Background(), "scheduler.Engine.SetEffectBoundary", func() error {
+		e.guard = guard
+		return nil
+	}); ctxErr != nil {
+		// Guard wiring is a pre-serving setter; a rejection here means it was
+		// called untracked inside an active slot fence and poisoned the slot.
+		return
+	}
 }
 
 // SetDispatcher replaces the dispatcher (used by tests).
-func (e *Engine) SetDispatcher(d Dispatcher) { e.disp = d }
+func (e *Engine) SetDispatcher(d Dispatcher) {
+	_ = e.mutate(context.Background(), "scheduler.Engine.SetDispatcher", func() error {
+		e.disp = d
+		return nil
+	})
+}
 
 // Run implements workers.Worker: it evaluates due jobs once per second until the
 // context is cancelled.
 func (e *Engine) Run(ctx context.Context) {
+	if e.isVirtualMode() {
+		// In virtual mode the authority drives every fire through
+		// HandleVirtualWake; there must be no wall-time ticker.
+		return
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -153,6 +249,11 @@ func (e *Engine) Run(ctx context.Context) {
 // TickNow synchronously evaluates every job against clock.Now() and fires the
 // due ones. Used by POST /_jaiscloud/scheduler-tick.
 func (e *Engine) TickNow(ctx context.Context) {
+	if e.isVirtualMode() {
+		// Virtual-mode work executes only through authority-dispatched wakes;
+		// the admin tick endpoint is also rejected by the slot guard.
+		return
+	}
 	if e.disp == nil {
 		return
 	}
@@ -171,9 +272,16 @@ func (e *Engine) TickNow(ctx context.Context) {
 
 // ResetRetries clears the in-memory retry counters (called on store reset).
 func (e *Engine) ResetRetries() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.retry = make(map[string]retryState)
+	_ = e.resetRetries(context.Background())
+}
+
+func (e *Engine) resetRetries(ctx context.Context) error {
+	return e.mutate(ctx, "scheduler.Engine.ResetRetries", func() error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.retry = make(map[string]retryState)
+		return nil
+	})
 }
 
 func retryKey(j schedstore.Job) string {
@@ -194,7 +302,10 @@ func permanentTargetFailure(status schedstore.Status) bool {
 // fire delivers one attempt and persists the updated output-only fields.
 func (e *Engine) fire(ctx context.Context, j schedstore.Job, now time.Time) {
 	status := e.disp.Deliver(ctx, j, e.scheduledFor(j))
-	next := e.nextScheduleTime(j, now, status)
+	next, _, err := e.nextScheduleTime(ctx, j, now, status)
+	if err != nil {
+		return
+	}
 	_, _ = e.store.UpdateJobAtomic(ctx, j.ProjectID, j.Location, j.Name, func(cur schedstore.Job) (schedstore.Job, error) {
 		cur.LastAttemptTime = now
 		if status.Code == 0 {
@@ -226,23 +337,7 @@ func (e *Engine) scheduledFor(j schedstore.Job) time.Time {
 // permanent target failure (see permanentTargetFailure) skips retrying entirely:
 // the failure is recorded, no retry is consumed, and the job waits for its next
 // cron slot.
-func (e *Engine) nextScheduleTime(j schedstore.Job, now time.Time, status schedstore.Status) time.Time {
-	key := retryKey(j)
-	if status.Code == 0 {
-		e.mu.Lock()
-		delete(e.retry, key)
-		e.mu.Unlock()
-		return nextFireFor(j, now)
-	}
-	if permanentTargetFailure(status) {
-		// The current run is over; drop its retry state without counting this
-		// attempt against retryCount, so the next run starts fresh at the next
-		// cron slot.
-		e.mu.Lock()
-		delete(e.retry, key)
-		e.mu.Unlock()
-		return nextFireFor(j, now)
-	}
+func (e *Engine) nextScheduleTime(ctx context.Context, j schedstore.Job, now time.Time, status schedstore.Status) (time.Time, bool, error) {
 	// The documented RetryConfig defaults (min_backoff_duration 5s,
 	// max_backoff_duration 1h, retry_count 0) come from the same helper the
 	// wire adapters render, so a job with no stored config schedules its retries
@@ -251,29 +346,50 @@ func (e *Engine) nextScheduleTime(j schedstore.Job, now time.Time, status scheds
 	retryCount := rc.RetryCount
 	minBackoff := rc.MinBackoffDuration
 	maxBackoff := rc.MaxBackoffDuration
-	e.mu.Lock()
-	state := e.retry[key]
-	// Record the run's cron slot on its first failed attempt. j.ScheduleTime is
-	// the due slot here; later retries see a backoff-rescheduled j.ScheduleTime,
-	// so only the first failure captures the slot.
-	if state.scheduledAt.IsZero() {
-		state.scheduledAt = j.ScheduleTime
-	}
-	if int32(state.attempts) < retryCount {
-		state.attempts++
-		e.retry[key] = state
-		e.mu.Unlock()
-		backoff := minBackoff
-		for i := 1; i < state.attempts; i++ {
-			backoff *= 2
-			if backoff >= maxBackoff {
-				backoff = maxBackoff
-				break
-			}
+
+	var next time.Time
+	var retried bool
+	err := e.mutate(ctx, "scheduler.Engine.nextScheduleTime", func() error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		key := retryKey(j)
+		if status.Code == 0 || permanentTargetFailure(status) {
+			// Success or a permanent target failure ends the current run without
+			// consuming retryCount; the next attempt waits for the next cron slot.
+			delete(e.retry, key)
+			next = nextFireFor(j, now)
+			retried = false
+			return nil
 		}
-		return now.Add(backoff)
+		state := e.retry[key]
+		// Record the run's cron slot on its first failed attempt. j.ScheduleTime
+		// is the due slot here; later retries see a backoff-rescheduled
+		// j.ScheduleTime, so only the first failure captures the slot.
+		if state.scheduledAt.IsZero() {
+			state.scheduledAt = j.ScheduleTime
+		}
+		if int32(state.attempts) < retryCount {
+			state.attempts++
+			e.retry[key] = state
+			backoff := minBackoff
+			for i := 1; i < state.attempts; i++ {
+				backoff *= 2
+				if backoff >= maxBackoff {
+					backoff = maxBackoff
+					break
+				}
+			}
+			next = now.Add(backoff)
+			retried = true
+			return nil
+		}
+		delete(e.retry, key)
+		next = nextFireFor(j, now)
+		retried = false
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, false, err
 	}
-	delete(e.retry, key)
-	e.mu.Unlock()
-	return nextFireFor(j, now)
+	return next, retried, nil
 }

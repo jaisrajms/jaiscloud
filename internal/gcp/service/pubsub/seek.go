@@ -55,6 +55,18 @@ func (s *Service) GetSnapshotMeta(ctx context.Context, project, snap string) (Sn
 //   - snapshot != "": restore the snapshot backlog; the snapshot must exist and
 //     belong to the subscription's topic (FailedPrecondition otherwise).
 func (s *Service) Seek(ctx context.Context, project, sub string, at *time.Time, snapshot string) error {
+	var seekErr error
+	err := s.withIdle(ctx, "pubsub.Service.Seek", func(idleCtx context.Context) error {
+		seekErr = s.seek(idleCtx, project, sub, at, snapshot)
+		return seekErr
+	})
+	if err != nil {
+		return err
+	}
+	return seekErr
+}
+
+func (s *Service) seek(ctx context.Context, project, sub string, at *time.Time, snapshot string) error {
 	e, err := s.resources.Get(ctx, project, store.GlobalRegion, rtSubscription, sub)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

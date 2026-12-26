@@ -21,6 +21,9 @@ func (h *Handler) RegisterTTLSweeper(s TTLSweeper) {
 // TTLSweepHandler handles POST /_jaiscloud/ttl-sweep.
 // Runs one synchronous TTL sweep using the current clock.Now() value.
 func (h *Handler) TTLSweepHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualTick(w) {
+		return
+	}
 	h.mu.Lock()
 	sw := h.ttlSweeper
 	h.mu.Unlock()

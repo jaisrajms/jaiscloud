@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"jaiscloud/internal/gcp/storeutil"
+	"jaiscloud/internal/virtualtime"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,12 +16,32 @@ import (
 // PostgresStore implements Store against jc_tasks_queues and jc_tasks_tasks.
 // Each queue/task is stored as a JSONB document keyed by its name parts.
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	guard *virtualtime.EffectBoundary
 }
 
-// NewPostgresStore returns a Postgres-backed store.
+// NewPostgresStore returns a Postgres-backed store with no virtual-time guard.
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
+}
+
+// NewPostgresStoreWithEffectBoundary returns a Postgres-backed store whose
+// mutating paths run through guard. A nil guard preserves default behavior.
+func NewPostgresStoreWithEffectBoundary(pool *pgxpool.Pool, guard *virtualtime.EffectBoundary) *PostgresStore {
+	return &PostgresStore{pool: pool, guard: guard}
+}
+
+// SetEffectBoundary attaches or clears the virtual-time guard. Call it before
+// serving concurrent traffic.
+func (s *PostgresStore) SetEffectBoundary(guard *virtualtime.EffectBoundary) {
+	s.guard = guard
+}
+
+func (s *PostgresStore) guardMutation(ctx context.Context, name string, fn func() error) error {
+	if s.guard == nil {
+		return fn()
+	}
+	return s.guard.Mutate(ctx, name, fn)
 }
 
 func encodeQueue(q Queue) ([]byte, error) {
@@ -58,18 +79,20 @@ func isUniqueViolation(err error) bool {
 }
 
 func (s *PostgresStore) CreateQueue(ctx context.Context, projectID, location string, q Queue) error {
-	data, err := encodeQueue(q)
-	if err != nil {
+	return s.guardMutation(ctx, "tasks.PostgresStore.CreateQueue", func() error {
+		data, err := encodeQueue(q)
+		if err != nil {
+			return err
+		}
+		_, err = s.pool.Exec(ctx, `
+			INSERT INTO jc_tasks_queues (project_id, location, queue_name, data)
+			VALUES ($1,$2,$3,$4)
+		`, projectID, location, q.Name, data)
+		if isUniqueViolation(err) {
+			return ErrAlreadyExists
+		}
 		return err
-	}
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO jc_tasks_queues (project_id, location, queue_name, data)
-		VALUES ($1,$2,$3,$4)
-	`, projectID, location, q.Name, data)
-	if isUniqueViolation(err) {
-		return ErrAlreadyExists
-	}
-	return err
+	})
 }
 
 func (s *PostgresStore) GetQueue(ctx context.Context, projectID, location, name string) (Queue, error) {
@@ -95,33 +118,47 @@ func (s *PostgresStore) GetQueue(ctx context.Context, projectID, location, name 
 }
 
 func (s *PostgresStore) UpdateQueue(ctx context.Context, projectID, location string, q Queue) error {
-	data, err := encodeQueue(q)
-	if err != nil {
-		return err
-	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE jc_tasks_queues SET data=$4
-		WHERE project_id=$1 AND location=$2 AND queue_name=$3
-	`, projectID, location, q.Name, data)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoSuchQueue
-	}
-	return nil
-}
-
-func (s *PostgresStore) UpdateQueueAtomic(ctx context.Context, projectID, location, name string, mutate func(Queue) (Queue, error)) (Queue, error) {
-	// Retry a transient transaction conflict (40001/40P01) rather than
-	// surfacing a benign race as a 500.
-	return storeutil.RetrySerializable(ctx, func() (Queue, error) {
-		return s.updateQueueAtomicOnce(ctx, projectID, location, name, mutate)
+	return s.guardMutation(ctx, "tasks.PostgresStore.UpdateQueue", func() error {
+		data, err := encodeQueue(q)
+		if err != nil {
+			return err
+		}
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE jc_tasks_queues SET data=$4
+			WHERE project_id=$1 AND location=$2 AND queue_name=$3
+		`, projectID, location, q.Name, data)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNoSuchQueue
+		}
+		return nil
 	})
 }
 
-func (s *PostgresStore) updateQueueAtomicOnce(ctx context.Context, projectID, location, name string, mutate func(Queue) (Queue, error)) (Queue, error) {
-	tx, err := s.pool.Begin(ctx)
+func (s *PostgresStore) UpdateQueueAtomic(ctx context.Context, projectID, location, name string, mutate func(Queue) (Queue, error)) (Queue, error) {
+	var result Queue
+	err := s.guardMutation(ctx, "tasks.PostgresStore.UpdateQueueAtomic", func() error {
+		// Retry a transient transaction conflict (40001/40P01) rather than
+		// surfacing a benign race as a 500.
+		next, err := storeutil.RetrySerializable(ctx, func() (Queue, error) {
+			return updateQueueAtomicOnce(ctx, s.pool, projectID, location, name, mutate)
+		})
+		if err != nil {
+			return err
+		}
+		result = next
+		return nil
+	})
+	if err != nil {
+		return Queue{}, err
+	}
+	return result, nil
+}
+
+func updateQueueAtomicOnce(ctx context.Context, pool *pgxpool.Pool, projectID, location, name string, mutate func(Queue) (Queue, error)) (Queue, error) {
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return Queue{}, err
 	}
@@ -170,28 +207,30 @@ func (s *PostgresStore) updateQueueAtomicOnce(ctx context.Context, projectID, lo
 }
 
 func (s *PostgresStore) DeleteQueue(ctx context.Context, projectID, location, name string) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `
-		DELETE FROM jc_tasks_queues
-		WHERE project_id=$1 AND location=$2 AND queue_name=$3
-	`, projectID, location, name)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoSuchQueue
-	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM jc_tasks_tasks
-		WHERE project_id=$1 AND location=$2 AND queue_name=$3
-	`, projectID, location, name); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.guardMutation(ctx, "tasks.PostgresStore.DeleteQueue", func() error {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		tag, err := tx.Exec(ctx, `
+			DELETE FROM jc_tasks_queues
+			WHERE project_id=$1 AND location=$2 AND queue_name=$3
+		`, projectID, location, name)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNoSuchQueue
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM jc_tasks_tasks
+			WHERE project_id=$1 AND location=$2 AND queue_name=$3
+		`, projectID, location, name); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
 }
 
 func (s *PostgresStore) ListQueues(ctx context.Context, projectID, location string) ([]Queue, error) {
@@ -265,18 +304,20 @@ func (s *PostgresStore) ListAllQueues(ctx context.Context) ([]Queue, error) {
 }
 
 func (s *PostgresStore) CreateTask(ctx context.Context, projectID, location, queue string, t Task) error {
-	data, err := encodeTask(t)
-	if err != nil {
+	return s.guardMutation(ctx, "tasks.PostgresStore.CreateTask", func() error {
+		data, err := encodeTask(t)
+		if err != nil {
+			return err
+		}
+		_, err = s.pool.Exec(ctx, `
+			INSERT INTO jc_tasks_tasks (project_id, location, queue_name, task_name, data)
+			VALUES ($1,$2,$3,$4,$5)
+		`, projectID, location, queue, t.Name, data)
+		if isUniqueViolation(err) {
+			return ErrAlreadyExists
+		}
 		return err
-	}
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO jc_tasks_tasks (project_id, location, queue_name, task_name, data)
-		VALUES ($1,$2,$3,$4,$5)
-	`, projectID, location, queue, t.Name, data)
-	if isUniqueViolation(err) {
-		return ErrAlreadyExists
-	}
-	return err
+	})
 }
 
 func (s *PostgresStore) GetTask(ctx context.Context, projectID, location, queue, name string) (Task, error) {
@@ -303,13 +344,25 @@ func (s *PostgresStore) GetTask(ctx context.Context, projectID, location, queue,
 }
 
 func (s *PostgresStore) UpdateTaskAtomic(ctx context.Context, projectID, location, queue, name string, mutate func(Task) (Task, error)) (Task, error) {
-	return storeutil.RetrySerializable(ctx, func() (Task, error) {
-		return s.updateTaskAtomicOnce(ctx, projectID, location, queue, name, mutate)
+	var result Task
+	err := s.guardMutation(ctx, "tasks.PostgresStore.UpdateTaskAtomic", func() error {
+		next, err := storeutil.RetrySerializable(ctx, func() (Task, error) {
+			return updateTaskAtomicOnce(ctx, s.pool, projectID, location, queue, name, mutate)
+		})
+		if err != nil {
+			return err
+		}
+		result = next
+		return nil
 	})
+	if err != nil {
+		return Task{}, err
+	}
+	return result, nil
 }
 
-func (s *PostgresStore) updateTaskAtomicOnce(ctx context.Context, projectID, location, queue, name string, mutate func(Task) (Task, error)) (Task, error) {
-	tx, err := s.pool.Begin(ctx)
+func updateTaskAtomicOnce(ctx context.Context, pool *pgxpool.Pool, projectID, location, queue, name string, mutate func(Task) (Task, error)) (Task, error) {
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return Task{}, err
 	}
@@ -360,17 +413,19 @@ func (s *PostgresStore) updateTaskAtomicOnce(ctx context.Context, projectID, loc
 }
 
 func (s *PostgresStore) DeleteTask(ctx context.Context, projectID, location, queue, name string) error {
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM jc_tasks_tasks
-		WHERE project_id=$1 AND location=$2 AND queue_name=$3 AND task_name=$4
-	`, projectID, location, queue, name)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoSuchTask
-	}
-	return nil
+	return s.guardMutation(ctx, "tasks.PostgresStore.DeleteTask", func() error {
+		tag, err := s.pool.Exec(ctx, `
+			DELETE FROM jc_tasks_tasks
+			WHERE project_id=$1 AND location=$2 AND queue_name=$3 AND task_name=$4
+		`, projectID, location, queue, name)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNoSuchTask
+		}
+		return nil
+	})
 }
 
 func (s *PostgresStore) ListTasks(ctx context.Context, projectID, location, queue string) ([]Task, error) {
@@ -404,14 +459,22 @@ func (s *PostgresStore) ListTasks(ctx context.Context, projectID, location, queu
 }
 
 func (s *PostgresStore) DeleteTasks(ctx context.Context, projectID, location, queue string) (int, error) {
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM jc_tasks_tasks
-		WHERE project_id=$1 AND location=$2 AND queue_name=$3
-	`, projectID, location, queue)
+	var n int
+	err := s.guardMutation(ctx, "tasks.PostgresStore.DeleteTasks", func() error {
+		tag, err := s.pool.Exec(ctx, `
+			DELETE FROM jc_tasks_tasks
+			WHERE project_id=$1 AND location=$2 AND queue_name=$3
+		`, projectID, location, queue)
+		if err != nil {
+			return err
+		}
+		n = int(tag.RowsAffected())
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	return int(tag.RowsAffected()), nil
+	return n, nil
 }
 
 func (s *PostgresStore) GetCmekConfig(ctx context.Context, projectID, location string) (CmekConfig, error) {
@@ -430,24 +493,31 @@ func (s *PostgresStore) GetCmekConfig(ctx context.Context, projectID, location s
 }
 
 func (s *PostgresStore) SetCmekConfig(ctx context.Context, projectID, location string, cfg CmekConfig) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO jc_tasks_cmek_configs (project_id, location, kms_key)
-		VALUES ($1,$2,$3)
-		ON CONFLICT (project_id, location) DO UPDATE SET kms_key = EXCLUDED.kms_key
-	`, projectID, location, cfg.KmsKey)
-	return err
+	return s.guardMutation(ctx, "tasks.PostgresStore.SetCmekConfig", func() error {
+		_, err := s.pool.Exec(ctx, `
+			INSERT INTO jc_tasks_cmek_configs (project_id, location, kms_key)
+			VALUES ($1,$2,$3)
+			ON CONFLICT (project_id, location) DO UPDATE SET kms_key = EXCLUDED.kms_key
+		`, projectID, location, cfg.KmsKey)
+		return err
+	})
 }
 
 func (s *PostgresStore) DeleteCmekConfig(ctx context.Context, projectID, location string) error {
-	_, err := s.pool.Exec(ctx, `
-		DELETE FROM jc_tasks_cmek_configs
-		WHERE project_id=$1 AND location=$2
-	`, projectID, location)
-	return err
+	return s.guardMutation(ctx, "tasks.PostgresStore.DeleteCmekConfig", func() error {
+		_, err := s.pool.Exec(ctx, `
+			DELETE FROM jc_tasks_cmek_configs
+			WHERE project_id=$1 AND location=$2
+		`, projectID, location)
+		return err
+	})
 }
 
 func (s *PostgresStore) Reset(ctx context.Context) {
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_tasks_tasks`)
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_tasks_queues`)
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_tasks_cmek_configs`)
+	_ = s.guardMutation(ctx, "tasks.PostgresStore.Reset", func() error {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_tasks_tasks`)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_tasks_queues`)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_tasks_cmek_configs`)
+		return nil
+	})
 }

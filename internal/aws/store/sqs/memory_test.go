@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	sqsstore "jaiscloud/internal/aws/store/sqs"
 	"jaiscloud/internal/clock"
-		sqsstore "jaiscloud/internal/aws/store/sqs"
 )
 
 const testQueue = "http://localhost:4566/000000000000/test-queue"

@@ -3,6 +3,7 @@ package dataproc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -128,12 +129,12 @@ func dataprocEventSource(resourceName string) string {
 }
 
 // emitJobStateChange publishes one lifecycle event for a job transition from
-// prev to the job's current state. It is best-effort: a publish or dispatch
-// failure is logged, never returned, so a state transition can never fail
-// because of eventing.
-func (s *Service) emitJobStateChange(ctx context.Context, project, region string, j dpstore.Job, prev dpstore.JobStatus) {
+// prev to the job's current state. It attempts every configured sink and returns
+// the joined dispatch/publish failures so an API caller can fail closed instead
+// of reporting success for a lost event.
+func (s *Service) emitJobStateChange(ctx context.Context, project, region string, j dpstore.Job, prev dpstore.JobStatus) error {
 	if s.eventPublisher == nil && s.eventDispatcher == nil && s.eventBus == nil {
-		return
+		return nil
 	}
 	occurred := j.Status.StateStartTime
 	if occurred.IsZero() {
@@ -167,15 +168,16 @@ func (s *Service) emitJobStateChange(ctx context.Context, project, region string
 	if s.eventPublisher != nil {
 		topic = s.jobEventsTopic(ctx, project, region, j.PlacementClusterName)
 	}
-	s.emit(ctx, project, topic,
+	return s.emit(ctx, project, topic,
 		JobName(project, region, j.JobID), eventing.TypeDataprocJobStateChange, data, attrs, occurred)
 }
 
 // emitClusterStateChange publishes one lifecycle event for a cluster transition
-// from prev to the cluster's current state (best-effort, like the job variant).
-func (s *Service) emitClusterStateChange(ctx context.Context, project, region string, c dpstore.Cluster, prev dpstore.ClusterStatus) {
+// from prev to the cluster's current state (same error contract as the job
+// variant).
+func (s *Service) emitClusterStateChange(ctx context.Context, project, region string, c dpstore.Cluster, prev dpstore.ClusterStatus) error {
 	if s.eventPublisher == nil && s.eventDispatcher == nil && s.eventBus == nil {
-		return
+		return nil
 	}
 	occurred := c.Status.StateStartTime
 	if occurred.IsZero() {
@@ -198,25 +200,27 @@ func (s *Service) emitClusterStateChange(ctx context.Context, project, region st
 		"previousState": prev.State,
 		"state":         c.Status.State,
 	}
-	s.emit(ctx, project, eventsTopicFromLabels(c.Labels, s.eventsTopic),
+	return s.emit(ctx, project, eventsTopicFromLabels(c.Labels, s.eventsTopic),
 		ClusterName(project, region, c.Name), eventing.TypeDataprocClusterStateChange, data, attrs, occurred)
 }
 
-// emit is the shared best-effort delivery: it dispatches the transport-neutral
+// emit is the shared delivery path: it dispatches the transport-neutral
 // eventing.Event to the Cloud Functions engine (when wired), publishes the
 // structured CloudEvents JSON to the topic (when a topic is configured and the
 // publisher is wired), and pushes a cloud-neutral status event to the console's
-// live stream (when an event bus is wired).
-func (s *Service) emit(ctx context.Context, project, topic, resource, eventType string, data any, attrs map[string]string, occurred time.Time) {
+// live stream (when an event bus is wired). Every sink is attempted and any
+// dispatch/publish failures are joined and returned.
+func (s *Service) emit(ctx context.Context, project, topic, resource, eventType string, data any, attrs map[string]string, occurred time.Time) error {
 	occurred = occurred.UTC()
 	eventID := randomHex(32)
 	payload, err := json.Marshal(data)
 	if err != nil {
 		slog.Warn("dataproc: marshal lifecycle event payload failed", "resource", resource, "err", err)
-		return
+		return err
 	}
+	var errs []error
 	if s.eventDispatcher != nil {
-		s.eventDispatcher.DispatchEvent(ctx, eventing.Event{
+		if err := eventing.DispatchEventErr(ctx, s.eventDispatcher, eventing.Event{
 			Project:    project,
 			EventType:  eventType,
 			Resource:   resource,
@@ -225,13 +229,15 @@ func (s *Service) emit(ctx context.Context, project, topic, resource, eventType 
 			Data:       payload,
 			Attributes: attrs,
 			OccurredAt: occurred,
-		})
+		}); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if s.eventBus != nil {
 		s.publishStatus(resource, eventType, attrs)
 	}
 	if s.eventPublisher == nil || topic == "" {
-		return
+		return errors.Join(errs...)
 	}
 	body, err := json.Marshal(cloudEvent{
 		SpecVersion:     "1.0",
@@ -244,11 +250,14 @@ func (s *Service) emit(ctx context.Context, project, topic, resource, eventType 
 	})
 	if err != nil {
 		slog.Warn("dataproc: marshal lifecycle event envelope failed", "resource", resource, "err", err)
-		return
+		errs = append(errs, err)
+		return errors.Join(errs...)
 	}
 	if _, err := s.eventPublisher.PublishEvent(ctx, project, topic, body, attrs); err != nil {
 		slog.Warn("dataproc: publish lifecycle event failed", "resource", resource, "topic", topic, "err", err)
+		errs = append(errs, err)
 	}
+	return errors.Join(errs...)
 }
 
 // publishStatus pushes a Dataproc state transition onto the shared event bus

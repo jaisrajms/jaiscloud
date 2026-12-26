@@ -2,6 +2,8 @@ package tasks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -23,37 +25,54 @@ func (s *Service) CreateTask(ctx context.Context, project, location, queue strin
 	if project == "" || location == "" || queue == "" {
 		return tasksstore.Task{}, invalidArgument("project, location and queue are required")
 	}
-	if _, err := s.store.GetQueue(ctx, project, location, queue); err != nil {
-		return tasksstore.Task{}, mapStoreErr(err)
-	}
-	if t.Name == "" {
-		t.Name = newTaskID()
-	}
-	if !taskIDPattern.MatchString(t.Name) || len(t.Name) > 500 {
-		return tasksstore.Task{}, invalidArgument("invalid task id")
-	}
-	if err := validateTask(&t); err != nil {
+	var out tasksstore.Task
+	err := s.withVirtualIdle(ctx, "tasks.Service.CreateTask", func(idleCtx context.Context) error {
+		q, err := s.store.GetQueue(idleCtx, project, location, queue)
+		if err != nil {
+			return mapStoreErr(err)
+		}
+		if t.Name == "" {
+			t.Name = newTaskID()
+		}
+		if !taskIDPattern.MatchString(t.Name) || len(t.Name) > 500 {
+			return invalidArgument("invalid task id")
+		}
+		if err := validateTask(&t); err != nil {
+			return err
+		}
+		now := clock.Now()
+		if t.ScheduleTime.IsZero() {
+			t.ScheduleTime = now
+		}
+		if t.DispatchDeadline == 0 {
+			t.DispatchDeadline = defaultDispatchDeadline
+		}
+		t.CreateTime = now
+		t.DispatchCount = 0
+		t.ResponseCount = 0
+		t.FirstAttempt = nil
+		t.LastAttempt = nil
+		if err := s.store.CreateTask(idleCtx, project, location, queue, t); err != nil {
+			return mapStoreErr(err)
+		}
+		t.ProjectID = project
+		t.Location = location
+		t.Queue = queue
+		out = t
+		if s.virtualTasks() && q.State == tasksstore.StateRunning {
+			if _, serr := s.engine.syncTasksTimersSnapshotsTx(idleCtx, q, []tasksstore.Task{t}, now); serr != nil {
+				if derr := s.store.DeleteTask(idleCtx, project, location, queue, t.Name); derr != nil && !errors.Is(derr, tasksstore.ErrNoSuchTask) {
+					return errors.Join(serr, fmt.Errorf("rollback create task delete: %w", derr))
+				}
+				return serr
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return tasksstore.Task{}, err
 	}
-	now := clock.Now()
-	if t.ScheduleTime.IsZero() {
-		t.ScheduleTime = now
-	}
-	if t.DispatchDeadline == 0 {
-		t.DispatchDeadline = defaultDispatchDeadline
-	}
-	t.CreateTime = now
-	t.DispatchCount = 0
-	t.ResponseCount = 0
-	t.FirstAttempt = nil
-	t.LastAttempt = nil
-	if err := s.store.CreateTask(ctx, project, location, queue, t); err != nil {
-		return tasksstore.Task{}, mapStoreErr(err)
-	}
-	t.ProjectID = project
-	t.Location = location
-	t.Queue = queue
-	return t, nil
+	return out, nil
 }
 
 // GetTask returns a task by id.
@@ -79,10 +98,29 @@ func (s *Service) ListTasks(ctx context.Context, project, location, queue string
 
 // DeleteTask removes a task.
 func (s *Service) DeleteTask(ctx context.Context, project, location, queue, name string) error {
-	if err := s.store.DeleteTask(ctx, project, location, queue, name); err != nil {
-		return mapStoreErr(err)
-	}
-	return nil
+	return s.withVirtualIdle(ctx, "tasks.Service.DeleteTask", func(idleCtx context.Context) error {
+		if !s.virtualTasks() {
+			if err := s.store.DeleteTask(idleCtx, project, location, queue, name); err != nil {
+				return mapStoreErr(err)
+			}
+			return nil
+		}
+		t, err := s.store.GetTask(idleCtx, project, location, queue, name)
+		if err != nil {
+			return mapStoreErr(err)
+		}
+		snaps, err := s.engine.cancelTaskTimersWithSnapshotTx(idleCtx, t)
+		if err != nil {
+			return err
+		}
+		if derr := s.store.DeleteTask(idleCtx, project, location, queue, name); derr != nil {
+			if rerr := s.engine.restoreTimerSnapshotsTx(idleCtx, snaps); rerr != nil {
+				return errors.Join(mapStoreErr(derr), fmt.Errorf("restore task timers after delete failure: %w", rerr))
+			}
+			return mapStoreErr(derr)
+		}
+		return nil
+	})
 }
 
 // HttpBody is the google.api.HttpBody payload a `tasks:buffer` request carries:
@@ -128,14 +166,32 @@ func (s *Service) BufferTask(ctx context.Context, project, location, queue, task
 // RunTask forces the task to run now. It bypasses the queue's paused state and
 // rate limits, matching the Cloud Tasks contract.
 func (s *Service) RunTask(ctx context.Context, project, location, queue, name string) (tasksstore.Task, error) {
-	t, err := s.store.GetTask(ctx, project, location, queue, name)
+	var out tasksstore.Task
+	err := s.withVirtualIdle(ctx, "tasks.Service.RunTask", func(idleCtx context.Context) error {
+		t, err := s.store.GetTask(idleCtx, project, location, queue, name)
+		if err != nil {
+			return mapStoreErr(err)
+		}
+		if s.engine == nil {
+			out = t
+			return nil
+		}
+		var ran tasksstore.Task
+		if s.engine.isVirtualMode() {
+			ran, err = s.engine.runNowVirtual(idleCtx, t)
+		} else {
+			ran, err = s.engine.runNow(idleCtx, t)
+		}
+		if err != nil {
+			return err
+		}
+		out = ran
+		return nil
+	})
 	if err != nil {
-		return tasksstore.Task{}, mapStoreErr(err)
+		return tasksstore.Task{}, err
 	}
-	if s.engine == nil {
-		return t, nil
-	}
-	return s.engine.runNow(ctx, t)
+	return out, nil
 }
 
 // --- validation ---

@@ -7,6 +7,7 @@
 - One self-contained binary per cloud: `jaiscloud-aws` (port 4566) and `jaiscloud-gcp` (REST 8080, gRPC 8081).
 - Persistence (memory + `state.json` every 30s, PostgreSQL via `--dsn`, or `--ephemeral`), export/import and named snapshots on both.
 - Clock control (`/_jaiscloud/clock`: fixed, offset, real) and synchronous tick endpoints for time-based work.
+- Opt-in [virtual time](#virtual-time-opt-in) from an external source (protocol 1.0.0) for emulator-owned schedules; off by default, with M2/M3 timer/lifecycle/security/performance coverage implemented and explicit limitations/evidence boundaries.
 - Plugins that override, audit or add APIs ([docs/PLUGINS.md](docs/PLUGINS.md)); a built-in throttle/fault injector on GCP.
 - Service lists and tiers: [README.md](README.md#supported-aws-services) (AWS), [README-GCP.md](README-GCP.md#supported-gcp-services) (GCP).
 
@@ -23,11 +24,30 @@
 - [docs/gcp/ci.md](docs/gcp/ci.md): service containers (GitHub Actions, GitLab, Compose), Postgres-backed runs, executor tests that need pods, and clients that insist on `https://`.
 - [deploy/ci/](deploy/ci/): compose file, TLS proxy, cert generator, Postgres bootstrap.
 
+## Virtual time (opt-in)
+
+Virtual time is off by default and requires explicit `--time-mode virtual` / `JAISCLOUD_TIME_MODE=virtual` plus a source URL, world/participant identity, and token or mTLS auth. Without opt-in, JaisCloud uses real time unchanged, makes zero outbound connections, and exposes no virtual fields or `/_jaiscloud/ready`. Both binaries share the contract; protocol `1.0.0` is frozen.
+
+- [Integration guide](docs/virtual-time-integration.md): default/opt-in behavior, configuration matrix, failure/status semantics, workflow, companion roles/ownership, supported/unsupported conditions, scoped no-code-change guarantee, evidence boundaries, and M4 fixture-matrix status.
+- [Adoption/usage runbook](docs/virtual-time-adoption.md): how to enable virtual time, run the local test-double recipe, understand failure/status codes, and route each companion implementation agent to the right spec/doc.
+- [Coverage inventory and manifest status](docs/virtual-time-coverage.md): audited timer/clock inventory, no-bypass manifest counts (30 guarded packages / 201 virtualized files / 90 exceptions / 4 allowed real-time files), M3 lifecycle/security/performance evidence, and M4 diagnostics/fixture status.
+- [Frozen protocol](docs/virtual-time-protocol.md) (`1.0.0`, wire major `v1`; vectors/freeze artifacts alongside it).
+- `jaiscloud-{aws,gcp} agent-guide --emit DIR` embeds these virtual-time docs alongside the integration kit.
+- [Test fixtures and external Quartz contract](tests/virtualtime/README.md): mock authority, cross-client conformance, stress/M3 fixtures, test-only mock JVM agent, and the external pre-existing Quartz matrix (pending/blocked; no service path/command supplied).
+- [Deployment contract and Kubernetes validation](docs/virtual-time-deployment-validation.md): generic companion deployment requirements, test-only k8s manifests/harness (`tests/virtualtime/k8s/`), TLS/auth and injection/un-injection rules, evidence template; production wiring remains companion-owned.
+
+Runtime status: `GET /_jaiscloud/ready` exists only in virtual mode (`200` at healthy idle, typed `503` otherwise); `GET /_jaiscloud/doctor` adds a sanitized `virtual_time` section with `m4_status` (`diagnostics-implemented`), state/health/current time/sequences/pending-timer counts/strictness, `clock_writers` (`virtual-time-managed`), `coverage_manifest_status` (`validated_projection`), `coverage_status` (`gaps_remain`), manifest-derived `coverage_manifest` (`manifest_id`, `manifest_version`, counts, components, real-time exceptions, exclusions, `residual_gaps` G-03/G-04/G-05/G-13/G-15/G-18, `residual_gap_count: 6`, `unclassified_paths_status`, `unclassified_path_count`), `real_time_exceptions`, `residual_gaps`, quiescence diagnostics (`ready_for_export` matches `ValidateExport` exactly; blocked states include `export_blocked_code`/`export_blocked_reason`), `warnings`, `errors`, `recovery_instructions`, and redacted failure/reconnect info. Repository/file paths (`manifest_path`, per-entry `path`, `unclassified_paths`) are omitted from doctor JSON. Clock writes, tick endpoints, and plugin clock writers are rejected in virtual mode (`VirtualTimeManaged`). Reset/import/export/snapshot/restart are participant-scoped and barrier-protected at healthy idle/quiescence. Out-of-process plugin requests disable keep-alive reuse and retry only proven pre-delivery failures (dial errors/exact closed-idle), never generic EOF/reset after possible delivery, preventing duplicate mutating effects (`internal/pluginhost/retry_test.go`).
+
+Companion roles (external time source, production runtime adapter, deployment wiring) are **not implemented in JaisCloud**; they remain companion-owned and will be built after analyzing the `jaiswork` implementation. Only the external Quartz microservice exists today. M2/M3 emulator work is implemented; the independent pre-existing Quartz matrix (JDK/Quartz/JDBC/DST/misfires/async/crash-restart/real-time controls), Kubernetes/k3d deployment validation, emulator lifecycle/final measurements, and final M4 conformance/adversarial acceptance remain pending/blocked and are not claimed. See [README.md](README.md#virtual-time-opt-in) and [README-GCP.md](README-GCP.md#virtual-time-opt-in) for the user-facing configuration matrix and limitations.
+
 ## Human documentation
 
 - [README.md](README.md): the AWS emulator guide, admin API, time control and fault injection.
 - [README-GCP.md](README-GCP.md): the GCP emulator guide and SDK endpoints.
 - [docs/PLUGINS.md](docs/PLUGINS.md): plugins, including the fault-injection recipe.
+- [docs/virtual-time-integration.md](docs/virtual-time-integration.md): opt-in virtual-time design/integration guide and evidence boundaries.
+- [docs/virtual-time-coverage.md](docs/virtual-time-coverage.md): audited timer/clock coverage, no-bypass manifest status, and M4 fixture-matrix status.
+- [docs/virtual-time-protocol.md](docs/virtual-time-protocol.md): frozen workload protocol `1.0.0` (vectors/freeze artifacts alongside).
 - [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md): setup paths, including Kubernetes Setup 3.
 - [docs/gcp/README.md](docs/gcp/README.md): the GCP documentation index.
 - [deploy/k8s/istio/README.md](deploy/k8s/istio/README.md): the optional front door in detail.

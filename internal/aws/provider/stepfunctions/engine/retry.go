@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"jaiscloud/internal/aws/provider/stepfunctions/asl"
+	"jaiscloud/internal/virtualtime"
 )
 
 // executeWithRetry runs fn, retrying on matching errors per the retry rules.
@@ -15,6 +16,9 @@ func (e *ExecutionEngine) executeWithRetry(
 	rules []asl.RetryRule,
 	fn func() (any, error),
 ) (any, error) {
+	if e.isVirtualMode() {
+		return nil, virtualtime.NewError(virtualtime.CodeIncomplete, "stepfunctions: wall retry timer is disabled in virtual mode")
+	}
 	attempts := make([]int, len(rules)) // per-rule attempt counter
 
 	for {

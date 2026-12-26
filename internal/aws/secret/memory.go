@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/virtualtime"
 )
 
 // MemorySecretStore is an in-process SecretStore used in memory mode.
@@ -16,6 +17,22 @@ type MemorySecretStore struct {
 	secrets  map[string]SecretEntry    // keyed by secretID
 	byName   map[string]string         // name → secretID
 	versions map[string][]VersionEntry // secretID → versions
+	guard    *virtualtime.EffectBoundary
+}
+
+// SetEffectBoundary attaches or clears the optional virtual-time guard.
+func (s *MemorySecretStore) SetEffectBoundary(guard *virtualtime.EffectBoundary) {
+	s.guard = guard
+}
+
+func (s *MemorySecretStore) guardMutation(ctx context.Context, name string, fn func() error) error {
+	if s.guard == nil {
+		return fn()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.guard.Mutate(ctx, name, fn)
 }
 
 func NewMemorySecretStore() *MemorySecretStore {
@@ -32,19 +49,21 @@ func secretNameKey(accountID, region, name string) string {
 	return accountID + ":" + region + ":" + name
 }
 
-func (s *MemorySecretStore) CreateSecret(_ context.Context, e SecretEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := secretNameKey(e.AccountID, e.Region, e.Name)
-	if _, ok := s.byName[key]; ok {
-		return ErrAlreadyExists
-	}
-	now := clock.Now()
-	e.CreatedAt = now
-	e.UpdatedAt = now
-	s.secrets[e.SecretID] = e
-	s.byName[key] = e.SecretID
-	return nil
+func (s *MemorySecretStore) CreateSecret(ctx context.Context, e SecretEntry) error {
+	return s.guardMutation(ctx, "secret.MemorySecretStore.CreateSecret", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		key := secretNameKey(e.AccountID, e.Region, e.Name)
+		if _, ok := s.byName[key]; ok {
+			return ErrAlreadyExists
+		}
+		now := clock.Now()
+		e.CreatedAt = now
+		e.UpdatedAt = now
+		s.secrets[e.SecretID] = e
+		s.byName[key] = e.SecretID
+		return nil
+	})
 }
 
 func (s *MemorySecretStore) GetSecret(_ context.Context, secretID string) (SecretEntry, error) {
@@ -67,28 +86,32 @@ func (s *MemorySecretStore) GetSecretByName(_ context.Context, accountID, region
 	return s.secrets[id], nil
 }
 
-func (s *MemorySecretStore) UpdateSecret(_ context.Context, e SecretEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.secrets[e.SecretID]; !ok {
-		return ErrSecretNotFound
-	}
-	e.UpdatedAt = clock.Now()
-	s.secrets[e.SecretID] = e
-	return nil
+func (s *MemorySecretStore) UpdateSecret(ctx context.Context, e SecretEntry) error {
+	return s.guardMutation(ctx, "secret.MemorySecretStore.UpdateSecret", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.secrets[e.SecretID]; !ok {
+			return ErrSecretNotFound
+		}
+		e.UpdatedAt = clock.Now()
+		s.secrets[e.SecretID] = e
+		return nil
+	})
 }
 
-func (s *MemorySecretStore) DeleteSecret(_ context.Context, secretID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.secrets[secretID]
-	if !ok {
-		return ErrSecretNotFound
-	}
-	delete(s.byName, secretNameKey(e.AccountID, e.Region, e.Name))
-	delete(s.secrets, secretID)
-	delete(s.versions, secretID)
-	return nil
+func (s *MemorySecretStore) DeleteSecret(ctx context.Context, secretID string) error {
+	return s.guardMutation(ctx, "secret.MemorySecretStore.DeleteSecret", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		e, ok := s.secrets[secretID]
+		if !ok {
+			return ErrSecretNotFound
+		}
+		delete(s.byName, secretNameKey(e.AccountID, e.Region, e.Name))
+		delete(s.secrets, secretID)
+		delete(s.versions, secretID)
+		return nil
+	})
 }
 
 func (s *MemorySecretStore) ListSecrets(_ context.Context, accountID string) ([]SecretEntry, error) {
@@ -104,51 +127,51 @@ func (s *MemorySecretStore) ListSecrets(_ context.Context, accountID string) ([]
 	return out, nil
 }
 
-func (s *MemorySecretStore) PutVersion(_ context.Context, v VersionEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if v.CreatedAt.IsZero() {
-		v.CreatedAt = clock.Now()
-	}
-	// Only demote the old AWSCURRENT→AWSPREVIOUS when this version claims AWSCURRENT.
-	if containsStage(v.Stages, "AWSCURRENT") {
-		for i, vv := range s.versions[v.SecretID] {
-			if containsStage(vv.Stages, "AWSCURRENT") && vv.VersionID != v.VersionID {
-				newStages := removeStage(vv.Stages, "AWSCURRENT")
-				if !containsStage(newStages, "AWSPREVIOUS") {
-					newStages = append(newStages, "AWSPREVIOUS")
-				}
-				// Remove AWSPREVIOUS from any other version before assigning it here.
-				for j, other := range s.versions[v.SecretID] {
-					if other.VersionID != vv.VersionID && containsStage(other.Stages, "AWSPREVIOUS") {
-						s.versions[v.SecretID][j].Stages = removeStage(other.Stages, "AWSPREVIOUS")
+func (s *MemorySecretStore) PutVersion(ctx context.Context, v VersionEntry) error {
+	return s.guardMutation(ctx, "secret.MemorySecretStore.PutVersion", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if v.CreatedAt.IsZero() {
+			v.CreatedAt = clock.Now()
+		}
+		// Only demote the old AWSCURRENT→AWSPREVIOUS when this version claims AWSCURRENT.
+		if containsStage(v.Stages, "AWSCURRENT") {
+			for i, vv := range s.versions[v.SecretID] {
+				if containsStage(vv.Stages, "AWSCURRENT") && vv.VersionID != v.VersionID {
+					newStages := removeStage(vv.Stages, "AWSCURRENT")
+					if !containsStage(newStages, "AWSPREVIOUS") {
+						newStages = append(newStages, "AWSPREVIOUS")
 					}
+					// Remove AWSPREVIOUS from any other version before assigning it here.
+					for j, other := range s.versions[v.SecretID] {
+						if other.VersionID != vv.VersionID && containsStage(other.Stages, "AWSPREVIOUS") {
+							s.versions[v.SecretID][j].Stages = removeStage(other.Stages, "AWSPREVIOUS")
+						}
+					}
+					s.versions[v.SecretID][i].Stages = newStages
 				}
-				s.versions[v.SecretID][i].Stages = newStages
 			}
 		}
-	}
-	// Replace or append.
-	for i, vv := range s.versions[v.SecretID] {
-		if vv.VersionID == v.VersionID {
-			s.versions[v.SecretID][i] = v
-			return nil
+		// Replace or append.
+		for i, vv := range s.versions[v.SecretID] {
+			if vv.VersionID == v.VersionID {
+				s.versions[v.SecretID][i] = v
+				return nil
+			}
 		}
-	}
-	s.versions[v.SecretID] = append(s.versions[v.SecretID], v)
+		s.versions[v.SecretID] = append(s.versions[v.SecretID], v)
 
-	// 3.7.2 — prune unlabeled versions (empty Stages) beyond 100.
-	s.pruneUnlabeledVersions(v.SecretID)
+		// 3.7.2 — prune unlabeled versions (empty Stages) beyond 100.
+		s.versions[v.SecretID] = pruneUnlabeledVersions(s.versions[v.SecretID])
 
-	return nil
+		return nil
+	})
 }
 
 // pruneUnlabeledVersions deletes the oldest unlabeled versions (Stages == nil/empty)
-// when there are more than 100 of them. Must be called with s.mu held.
-func (s *MemorySecretStore) pruneUnlabeledVersions(secretID string) {
+// when there are more than 100 of them.
+func pruneUnlabeledVersions(all []VersionEntry) []VersionEntry {
 	const maxUnlabeled = 100
-	all := s.versions[secretID]
-
 	// Collect unlabeled versions sorted oldest-first.
 	var unlabeled []VersionEntry
 	for _, v := range all {
@@ -157,7 +180,7 @@ func (s *MemorySecretStore) pruneUnlabeledVersions(secretID string) {
 		}
 	}
 	if len(unlabeled) <= maxUnlabeled {
-		return
+		return all
 	}
 	sort.Slice(unlabeled, func(i, j int) bool {
 		return unlabeled[i].CreatedAt.Before(unlabeled[j].CreatedAt)
@@ -174,7 +197,7 @@ func (s *MemorySecretStore) pruneUnlabeledVersions(secretID string) {
 			kept = append(kept, v)
 		}
 	}
-	s.versions[secretID] = kept
+	return kept
 }
 
 func (s *MemorySecretStore) GetVersion(_ context.Context, secretID, versionID string) (VersionEntry, error) {
@@ -208,42 +231,49 @@ func (s *MemorySecretStore) ListVersions(_ context.Context, secretID string) ([]
 	return out, nil
 }
 
-func (s *MemorySecretStore) UpdateVersionStages(_ context.Context, secretID, versionID string, stages []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, v := range s.versions[secretID] {
-		if v.VersionID == versionID {
-			s.versions[secretID][i].Stages = stages
-			return nil
+func (s *MemorySecretStore) UpdateVersionStages(ctx context.Context, secretID, versionID string, stages []string) error {
+	return s.guardMutation(ctx, "secret.MemorySecretStore.UpdateVersionStages", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for i, v := range s.versions[secretID] {
+			if v.VersionID == versionID {
+				s.versions[secretID][i].Stages = stages
+				return nil
+			}
 		}
-	}
-	return ErrVersionNotFound
+		return ErrVersionNotFound
+	})
 }
 
-func (s *MemorySecretStore) DeleteVersionsByIDs(_ context.Context, secretID string, versionIDs []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	del := make(map[string]struct{}, len(versionIDs))
-	for _, id := range versionIDs {
-		del[id] = struct{}{}
-	}
-	cur := s.versions[secretID]
-	kept := cur[:0]
-	for _, v := range cur {
-		if _, remove := del[v.VersionID]; !remove {
-			kept = append(kept, v)
+func (s *MemorySecretStore) DeleteVersionsByIDs(ctx context.Context, secretID string, versionIDs []string) error {
+	return s.guardMutation(ctx, "secret.MemorySecretStore.DeleteVersionsByIDs", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		del := make(map[string]struct{}, len(versionIDs))
+		for _, id := range versionIDs {
+			del[id] = struct{}{}
 		}
-	}
-	s.versions[secretID] = kept
-	return nil
+		cur := s.versions[secretID]
+		kept := cur[:0]
+		for _, v := range cur {
+			if _, remove := del[v.VersionID]; !remove {
+				kept = append(kept, v)
+			}
+		}
+		s.versions[secretID] = kept
+		return nil
+	})
 }
 
 func (s *MemorySecretStore) Reset(ctx context.Context) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.secrets = make(map[string]SecretEntry)
-	s.byName = make(map[string]string)
-	s.versions = make(map[string][]VersionEntry)
+	_ = s.guardMutation(ctx, "secret.MemorySecretStore.Reset", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.secrets = make(map[string]SecretEntry)
+		s.byName = make(map[string]string)
+		s.versions = make(map[string][]VersionEntry)
+		return nil
+	})
 }
 
 func (s *MemorySecretStore) IsEmpty(_ context.Context) (bool, error) {
@@ -263,7 +293,7 @@ func (s *MemorySecretStore) Snapshot(_ context.Context, w io.Writer) error {
 	return json.NewEncoder(w).Encode(snap)
 }
 
-func (s *MemorySecretStore) Restore(_ context.Context, r io.Reader) error {
+func (s *MemorySecretStore) Restore(ctx context.Context, r io.Reader) error {
 	var snap struct {
 		Secrets  map[string]SecretEntry    `json:"secrets"`
 		Versions map[string][]VersionEntry `json:"versions"`
@@ -271,20 +301,22 @@ func (s *MemorySecretStore) Restore(_ context.Context, r io.Reader) error {
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if snap.Secrets != nil {
-		s.secrets = snap.Secrets
-		// Rebuild byName index with account-scoped keys.
-		s.byName = make(map[string]string, len(snap.Secrets))
-		for _, e := range snap.Secrets {
-			s.byName[secretNameKey(e.AccountID, e.Region, e.Name)] = e.SecretID
+	return s.guardMutation(ctx, "secret.MemorySecretStore.Restore", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if snap.Secrets != nil {
+			s.secrets = snap.Secrets
+			// Rebuild byName index with account-scoped keys.
+			s.byName = make(map[string]string, len(snap.Secrets))
+			for _, e := range snap.Secrets {
+				s.byName[secretNameKey(e.AccountID, e.Region, e.Name)] = e.SecretID
+			}
 		}
-	}
-	if snap.Versions != nil {
-		s.versions = snap.Versions
-	}
-	return nil
+		if snap.Versions != nil {
+			s.versions = snap.Versions
+		}
+		return nil
+	})
 }
 
 func containsStage(stages []string, stage string) bool {

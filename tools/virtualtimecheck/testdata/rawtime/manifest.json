@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "guardedPackages": [
+    {
+      "path": "guardedpkg",
+      "package": "example.com/guardedpkg",
+      "files": [
+        "violation.go"
+      ],
+      "guardField": "guard",
+      "guardMethods": [
+        "Mutate",
+        "Effect"
+      ],
+      "coverageIds": [
+        "VT-01"
+      ]
+    }
+  ],
+  "virtualizedFiles": [
+    {
+      "path": "guardedpkg/violation.go",
+      "coverageIds": [
+        "VT-01"
+      ]
+    }
+  ],
+  "exceptions": [],
+  "allowedRealTimeFiles": []
+}

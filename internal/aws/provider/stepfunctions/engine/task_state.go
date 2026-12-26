@@ -12,6 +12,7 @@ import (
 	"jaiscloud/internal/aws/provider/stepfunctions/asl"
 	"jaiscloud/internal/aws/servicecall"
 	sfnstore "jaiscloud/internal/aws/store/stepfunctions"
+	"jaiscloud/internal/virtualtime"
 )
 
 // evalTaskWithRetry evaluates a Task state, applying Retry rules on failure.
@@ -22,6 +23,9 @@ func (e *ExecutionEngine) evalTaskWithRetry(ctx context.Context, execARN, stateN
 }
 
 func (e *ExecutionEngine) evalTask(ctx context.Context, execARN, stateName string, state *asl.TaskState, input any) (any, error) {
+	if e.isVirtualMode() {
+		return nil, virtualtime.NewError(virtualtime.CodeIncomplete, "stepfunctions: wall task timer is disabled in virtual mode")
+	}
 	effective := applyInputPath2(input, state.InputPath)
 
 	// Apply Parameters
@@ -240,20 +244,23 @@ func (e *ExecutionEngine) waitForTaskCallback(ctx context.Context, token string,
 	if src, ok := servicecall.FromContext(ctx); ok {
 		sourceARN = src.SourceArn
 	}
-	e.tokenMu.Lock()
-	e.tokens[token] = ch
-	e.tokenARN[token] = sourceARN
-	e.tokenMu.Unlock()
-	defer func() {
+	if err := e.mutate(ctx, "stepfunctions.Engine.registerToken", func() error {
 		e.tokenMu.Lock()
-		delete(e.tokens, token)
-		delete(e.tokenARN, token)
+		e.tokens[token] = ch
+		e.tokenARN[token] = sourceARN
 		e.tokenMu.Unlock()
-	}()
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	defer func() {
-		e.tokenMu.Lock()
-		delete(e.tokens, token)
-		e.tokenMu.Unlock()
+		_ = e.mutate(context.Background(), "stepfunctions.Engine.unregisterToken", func() error {
+			e.tokenMu.Lock()
+			delete(e.tokens, token)
+			delete(e.tokenARN, token)
+			e.tokenMu.Unlock()
+			return nil
+		})
 	}()
 
 	var timeoutCh <-chan time.Time

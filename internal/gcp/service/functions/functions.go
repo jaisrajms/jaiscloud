@@ -3,6 +3,7 @@ package functions
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"jaiscloud/internal/executor/container"
@@ -69,6 +70,11 @@ func (s *Service) CreateFunction(ctx context.Context, project, location, id stri
 	if s.triggerProvisioner != nil && isEventarcBackedTrigger(f.EventTrigger) {
 		f = s.ensureTrigger(ctx, project, location, id, f, nil)
 		s.persistTriggerFields(ctx, project, location, id, f)
+	}
+	if s.deliveries != nil {
+		if terr := s.deliveries.trackLocation(ctx, project, location); terr != nil {
+			slog.Warn("functions: track delivery location", "project", project, "location", location, "err", terr)
+		}
 	}
 	target := resourceID(project)("cloud-function", location+"/"+id)
 	op := s.newOperation(location, "create", target, &f)

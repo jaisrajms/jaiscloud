@@ -2,13 +2,18 @@ package lambda
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/virtualtime"
 )
 
 const (
@@ -27,6 +32,10 @@ type asyncInvokeJob struct {
 	createdAt     time.Time
 	maxAgeSeconds int64
 	successARN    string
+
+	// requestID identifies one logical async invocation across retries for
+	// deterministic virtual-time timer identities.
+	requestID string
 }
 
 // asyncQueueSQSSend is the internal SQS send function type used for DLQ delivery.
@@ -45,37 +54,92 @@ type AsyncQueue struct {
 	successSend asyncQueueSQSSend
 	logger      *slog.Logger
 	wg          sync.WaitGroup
+
+	// Virtual-time state. All fields are zero/nil in default wall mode.
+	vtMu       sync.Mutex
+	vt         asyncVirtualTimerClient
+	guard      *virtualtime.EffectBoundary
+	timers     map[string]asyncTimerState
+	handled    map[string]virtualtime.WakeResult
+	handledSeq []string
+	nextSeq    uint64
+	wakeMu     sync.Mutex
+	modeCh     chan struct{}
+	idemNonce  string
+	idemSeq    atomic.Uint64
 }
 
 // NewAsyncQueue creates a new AsyncQueue with the given invoker and optional SQS sender for DLQ.
 // sqsSend may be nil — if nil, DLQ delivery is skipped.
 func NewAsyncQueue(invoker asyncInvoker, sqsSend asyncQueueSQSSend) *AsyncQueue {
 	return &AsyncQueue{
-		jobs:    make(chan asyncInvokeJob, asyncQueueSize),
-		invoker: invoker,
-		sqsSend: sqsSend,
-		logger:  slog.Default(),
+		jobs:      make(chan asyncInvokeJob, asyncQueueSize),
+		invoker:   invoker,
+		sqsSend:   sqsSend,
+		logger:    slog.Default(),
+		timers:    make(map[string]asyncTimerState),
+		handled:   make(map[string]virtualtime.WakeResult),
+		modeCh:    make(chan struct{}),
+		idemNonce: newAsyncIdemNonce(),
 	}
 }
 
-// Enqueue adds a job to the queue. If the queue is full the job is dropped.
-func (q *AsyncQueue) Enqueue(job asyncInvokeJob) {
+var asyncIdemFallback atomic.Uint64
+
+func newAsyncIdemNonce() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return strconv.FormatUint(asyncIdemFallback.Add(1), 36)
+}
+
+func normalizeAsyncJob(job asyncInvokeJob) asyncInvokeJob {
 	if job.maxAttempts <= 0 {
 		job.maxAttempts = defaultMaxAttempts
 	}
 	if job.createdAt.IsZero() {
 		job.createdAt = clock.Now()
 	}
+	return job
+}
+
+// Enqueue adds a job to the queue. If the queue is full the job is dropped.
+// In virtual-time mode the invocation is scheduled as a virtual timer instead
+// of being handed to wall-clock workers. Callers that accept wire requests
+// must use enqueueContext and propagate its error so a failed virtual timer
+// registration is never reported as an accepted 202 invocation.
+func (q *AsyncQueue) Enqueue(job asyncInvokeJob) {
+	if err := q.enqueueContext(context.Background(), job); err != nil {
+		q.logger.Warn("lambda: async virtual enqueue rejected", "function", job.funcARN, "err", err)
+	}
+}
+
+func (q *AsyncQueue) enqueueContext(ctx context.Context, job asyncInvokeJob) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	job = normalizeAsyncJob(job)
+	if q.isVirtualMode() {
+		return q.enqueueVirtual(ctx, job)
+	}
 	select {
 	case q.jobs <- job:
 	default:
 		q.logger.Warn("lambda: async queue full; dropping invocation", "function", job.funcARN)
 	}
+	return nil
 }
 
 // Run starts the worker goroutines and blocks until ctx is cancelled.
-// Implements the workers.Worker interface (no return value).
+// Implements the workers.Worker interface (no return value). In virtual-time
+// mode no wall worker goroutines are started; authority-dispatched wakes drive
+// all async invocations.
 func (q *AsyncQueue) Run(ctx context.Context) {
+	if q.isVirtualMode() || clock.IsVirtualClockInstalled() {
+		<-ctx.Done()
+		return
+	}
 	for i := 0; i < asyncWorkerCount; i++ {
 		q.wg.Add(1)
 		go q.worker(ctx)
@@ -87,10 +151,23 @@ func (q *AsyncQueue) Run(ctx context.Context) {
 func (q *AsyncQueue) worker(ctx context.Context) {
 	defer q.wg.Done()
 	for {
+		if q.isVirtualMode() {
+			return
+		}
+		q.vtMu.Lock()
+		modeCh := q.modeCh
+		q.vtMu.Unlock()
 		select {
 		case <-ctx.Done():
 			return
+		case <-modeCh:
+			if q.isVirtualMode() {
+				return
+			}
 		case job := <-q.jobs:
+			if q.isVirtualMode() {
+				return
+			}
 			q.processJob(ctx, job)
 		}
 	}
@@ -98,7 +175,7 @@ func (q *AsyncQueue) worker(ctx context.Context) {
 
 func (q *AsyncQueue) processJob(ctx context.Context, job asyncInvokeJob) {
 	// Check max age.
-	if job.maxAgeSeconds > 0 && time.Since(job.createdAt).Seconds() > float64(job.maxAgeSeconds) {
+	if job.maxAgeSeconds > 0 && clock.Now().Sub(job.createdAt).Seconds() > float64(job.maxAgeSeconds) {
 		q.logger.Warn("lambda: async invoke max age exceeded; sending to DLQ", "function", job.funcARN)
 		q.sendDLQ(ctx, job, errors.New("MaximumEventAgeInSeconds exceeded"))
 		return
@@ -114,12 +191,16 @@ func (q *AsyncQueue) processJob(ctx context.Context, job asyncInvokeJob) {
 	q.logFailure(ctx, "lambda: async invoke failed", job, err, true)
 
 	if job.attempts < job.maxAttempts {
-		// Re-enqueue with exponential backoff.
+		// Default wall mode: re-enqueue after linear backoff. The goroutine and
+		// real timer exist only in default mode; virtual mode schedules retry
+		// timers through HandleVirtualWake.
 		delay := time.Duration(job.attempts) * time.Second
 		go func() {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
 			select {
 			case <-ctx.Done():
-			case <-time.After(delay):
+			case <-timer.C:
 				q.Enqueue(job)
 			}
 		}()

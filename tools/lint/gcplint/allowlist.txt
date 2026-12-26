@@ -50,3 +50,10 @@ internal/gcp/service/scheduler/engine.go:reset-registration      # Engine is own
 
 # resource-prefix — a validation pattern, not a constructed resource name.
 internal/gcp/service/dataproc/gke.go:resource-prefix             # real-GCP regex pattern quoted in an InvalidArgument message
+
+# reset-registration — virtual-time engines/helpers reset through the registered
+# owner's ResetVirtualState hook (RegisterVirtualStateResetter in main).
+internal/gcp/service/tasks/engine.go:reset-registration        # Engine is owned by the registered tasks Service; Reset/ResetVirtualState clears virtual timer state
+internal/gcp/service/pubsub/virtual_timer.go:reset-registration # Shared ExpirationEngine/GuardSlot/core helpers reset via the registered Pub/Sub provider/gRPC virtual state resetters
+internal/gcp/service/secretmanager/virtual_timer.go:reset-registration # Shared LifecycleEngine/GuardSlot helpers reset via the registered Secret Manager provider/gRPC virtual state resetters
+internal/gcp/service/pubsub/pubsub.go:reset-registration       # Core Service virtual timer state is held in the shared ExpirationEngine reset via registered provider/gRPC virtual state resetters

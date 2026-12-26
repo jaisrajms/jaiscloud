@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -193,7 +194,11 @@ func validateRotationPeriodBounds(rp time.Duration) error {
 // validateNextRotationTime rejects a next_rotation_time that is not in the
 // future, the one schedule rule that depends on the current clock.
 func validateNextRotationTime(nrt time.Time) error {
-	if !nrt.IsZero() && !nrt.After(clock.Now()) {
+	return validateNextRotationTimeAt(nrt, clock.Now())
+}
+
+func validateNextRotationTimeAt(nrt, now time.Time) error {
+	if !nrt.IsZero() && !nrt.After(now) {
 		return invalidArgument("next_rotation_time must be in the future")
 	}
 	return nil
@@ -245,7 +250,7 @@ type PublicKeyResult struct {
 
 // CreateKeyRing creates a key ring, returning AlreadyExists on a duplicate.
 func (s *Service) CreateKeyRing(ctx context.Context, project, location, id string) (kmsstore.KeyRing, error) {
-	kr := kmsstore.KeyRing{Location: location, ID: id, CreateTime: clock.Now()}
+	kr := kmsstore.KeyRing{Location: location, ID: id, CreateTime: s.serviceNow()}
 	if err := s.keys.CreateKeyRing(ctx, project, location, id, kr); err != nil {
 		if errorsIsAlreadyExists(err) {
 			return kmsstore.KeyRing{}, alreadyExists("key ring already exists")
@@ -357,10 +362,10 @@ func (s *Service) CreateCryptoKey(ctx context.Context, project, location, kr, id
 	if err := validateRotationSchedule(purpose, in.RotationPeriod, nrt); err != nil {
 		return kmsstore.CryptoKey{}, err
 	}
-	if err := validateNextRotationTime(nrt); err != nil {
+	now := s.serviceNow()
+	if err := validateNextRotationTimeAt(nrt, now); err != nil {
 		return kmsstore.CryptoKey{}, err
 	}
-	now := clock.Now()
 	primary, withInitialVersion := "1", true
 	if in.ImportOnly || in.SkipInitialVersion {
 		// Cloud KMS creates no version for an import-only key or when the
@@ -380,11 +385,27 @@ func (s *Service) CreateCryptoKey(ctx context.Context, project, location, kr, id
 		ProtectionLevel:        in.ProtectionLevel,
 		TrustedWrappingEnabled: in.TrustedWrappingEnabled && withInitialVersion,
 	}
-	if err := s.keys.CreateCryptoKeyWithVersion(ctx, project, location, kr, id, ck, initial, withInitialVersion); err != nil {
-		if errorsIsAlreadyExists(err) {
-			return kmsstore.CryptoKey{}, alreadyExists("crypto key already exists")
+	var createErr error
+	createErr = s.withIdle(ctx, "kms.Service.CreateCryptoKey", func(idleCtx context.Context) error {
+		if err := s.keys.CreateCryptoKeyWithVersion(idleCtx, project, location, kr, id, ck, initial, withInitialVersion); err != nil {
+			if errorsIsAlreadyExists(err) {
+				return alreadyExists("crypto key already exists")
+			}
+			return err
 		}
-		return kmsstore.CryptoKey{}, err
+		_ = s.recordProject(idleCtx, project)
+		if s.virtualClient() != nil {
+			if err := s.syncKeyTimers(idleCtx, project, location, kr, id); err != nil {
+				if derr := s.keys.DeleteCryptoKey(idleCtx, project, location, kr, id); derr != nil {
+					return errors.Join(err, fmt.Errorf("rollback crypto key create: %w", derr))
+				}
+				return err
+			}
+		}
+		return nil
+	})
+	if createErr != nil {
+		return kmsstore.CryptoKey{}, createErr
 	}
 	return ck, nil
 }
@@ -392,8 +413,19 @@ func (s *Service) CreateCryptoKey(ctx context.Context, project, location, kr, id
 // GetCryptoKey returns a crypto key, first applying any due rotation or elapsed
 // destruction window.
 func (s *Service) GetCryptoKey(ctx context.Context, project, location, kr, id string) (kmsstore.CryptoKey, error) {
-	kmsstore.RotateIfDue(ctx, s.keys, project, location, kr, id, clock.Now())
-	s.PromoteDestroyed(ctx, project, location, kr, id)
+	s.TrackProject(project)
+	rotated, err := kmsstore.RotateIfDueChecked(ctx, s.keys, project, location, kr, id, s.serviceNow())
+	if err != nil {
+		return kmsstore.CryptoKey{}, err
+	}
+	if rotated != "" && s.virtualClient() != nil {
+		if err := s.syncKeyTimers(ctx, project, location, kr, id); err != nil {
+			return kmsstore.CryptoKey{}, err
+		}
+	}
+	if err := s.PromoteDestroyed(ctx, project, location, kr, id); err != nil {
+		return kmsstore.CryptoKey{}, err
+	}
 	k, err := s.keys.GetCryptoKey(ctx, project, location, kr, id)
 	if err != nil {
 		return kmsstore.CryptoKey{}, keyErr(err)
@@ -403,13 +435,24 @@ func (s *Service) GetCryptoKey(ctx context.Context, project, location, kr, id st
 
 // ListCryptoKeys lists a key ring's crypto keys, applying due rotations.
 func (s *Service) ListCryptoKeys(ctx context.Context, project, location, kr string) ([]kmsstore.CryptoKey, error) {
+	s.TrackProject(project)
 	keys, err := s.keys.ListCryptoKeys(ctx, project, location, kr)
 	if err != nil {
 		return nil, err
 	}
 	for _, k := range keys {
-		kmsstore.RotateIfDue(ctx, s.keys, project, location, kr, k.ID, clock.Now())
-		s.PromoteDestroyed(ctx, project, location, kr, k.ID)
+		rotated, err := kmsstore.RotateIfDueChecked(ctx, s.keys, project, location, kr, k.ID, s.serviceNow())
+		if err != nil {
+			return nil, err
+		}
+		if rotated != "" && s.virtualClient() != nil {
+			if err := s.syncKeyTimers(ctx, project, location, kr, k.ID); err != nil {
+				return nil, err
+			}
+		}
+		if err := s.PromoteDestroyed(ctx, project, location, kr, k.ID); err != nil {
+			return nil, err
+		}
 	}
 	return s.keys.ListCryptoKeys(ctx, project, location, kr)
 }
@@ -452,50 +495,75 @@ func (s *Service) UpdateCryptoKey(ctx context.Context, project, location, kr, id
 		}
 	}
 	if selected["next_rotation_time"] && in.NextRotationTime != nil {
-		if err := validateNextRotationTime(*in.NextRotationTime); err != nil {
+		if err := validateNextRotationTimeAt(*in.NextRotationTime, s.serviceNow()); err != nil {
 			return kmsstore.CryptoKey{}, err
 		}
 	}
-	k, err := s.keys.UpdateCryptoKeyAtomic(ctx, project, location, kr, id, func(stored kmsstore.CryptoKey) (kmsstore.CryptoKey, error) {
-		for _, path := range paths {
-			switch path {
-			case "labels":
-				stored.Labels = in.Labels
-			case "rotation_period":
-				if in.RotationPeriod == nil {
-					stored.RotationPeriod = 0
-					continue
+	var previous kmsstore.CryptoKey
+	var hadPrev bool
+	if s.virtualClient() != nil {
+		if prev, err := s.keys.GetCryptoKey(ctx, project, location, kr, id); err == nil {
+			previous, hadPrev = prev, true
+		}
+	}
+	var out kmsstore.CryptoKey
+	err := s.withIdle(ctx, "kms.Service.UpdateCryptoKey", func(idleCtx context.Context) error {
+		k, err := s.keys.UpdateCryptoKeyAtomic(idleCtx, project, location, kr, id, func(stored kmsstore.CryptoKey) (kmsstore.CryptoKey, error) {
+			for _, path := range paths {
+				switch path {
+				case "labels":
+					stored.Labels = in.Labels
+				case "rotation_period":
+					if in.RotationPeriod == nil {
+						stored.RotationPeriod = 0
+						continue
+					}
+					stored.RotationPeriod = *in.RotationPeriod
+				case "next_rotation_time":
+					if in.NextRotationTime == nil {
+						stored.NextRotationTime = time.Time{}
+						continue
+					}
+					stored.NextRotationTime = *in.NextRotationTime
+				case "version_template.algorithm":
+					if in.VersionTemplateAlgorithm == nil || *in.VersionTemplateAlgorithm == "" {
+						stored.Algorithm = DefaultAlgorithmForPurpose(stored.Purpose)
+						continue
+					}
+					if err := validateAlgorithmForPurpose(stored.Purpose, *in.VersionTemplateAlgorithm); err != nil {
+						return stored, err
+					}
+					stored.Algorithm = *in.VersionTemplateAlgorithm
 				}
-				stored.RotationPeriod = *in.RotationPeriod
-			case "next_rotation_time":
-				if in.NextRotationTime == nil {
-					stored.NextRotationTime = time.Time{}
-					continue
+			}
+			if err := validateRotationSchedule(stored.Purpose, stored.RotationPeriod, stored.NextRotationTime); err != nil {
+				return stored, err
+			}
+			return stored, nil
+		})
+		if err != nil {
+			return keyErr(err)
+		}
+		_ = s.recordProject(idleCtx, project)
+		if s.virtualClient() != nil {
+			if serr := s.syncKeyTimers(idleCtx, project, location, kr, id); serr != nil {
+				if hadPrev {
+					if _, rerr := s.keys.UpdateCryptoKeyAtomic(idleCtx, project, location, kr, id, func(kmsstore.CryptoKey) (kmsstore.CryptoKey, error) {
+						return previous, nil
+					}); rerr != nil {
+						return errors.Join(serr, fmt.Errorf("rollback crypto key update: %w", rerr))
+					}
 				}
-				stored.NextRotationTime = *in.NextRotationTime
-			case "version_template.algorithm":
-				// An absent or empty algorithm under the mask resets the
-				// template to the purpose's documented default rather than
-				// leaving a stale value behind.
-				if in.VersionTemplateAlgorithm == nil || *in.VersionTemplateAlgorithm == "" {
-					stored.Algorithm = DefaultAlgorithmForPurpose(stored.Purpose)
-					continue
-				}
-				if err := validateAlgorithmForPurpose(stored.Purpose, *in.VersionTemplateAlgorithm); err != nil {
-					return stored, err
-				}
-				stored.Algorithm = *in.VersionTemplateAlgorithm
+				return serr
 			}
 		}
-		if err := validateRotationSchedule(stored.Purpose, stored.RotationPeriod, stored.NextRotationTime); err != nil {
-			return stored, err
-		}
-		return stored, nil
+		out = k
+		return nil
 	})
 	if err != nil {
-		return kmsstore.CryptoKey{}, keyErr(err)
+		return kmsstore.CryptoKey{}, err
 	}
-	return k, nil
+	return out, nil
 }
 
 // SetPrimaryVersion makes a version the crypto key's primary.
@@ -535,19 +603,33 @@ func (s *Service) DeleteCryptoKey(ctx context.Context, project, location, kr, id
 	if len(versions) > 0 {
 		return RetiredResource{}, failedPrecondition("all CryptoKeyVersions must be deleted before the CryptoKey")
 	}
-	if err := s.keys.DeleteCryptoKey(ctx, project, location, kr, id); err != nil {
-		return RetiredResource{}, keyErr(err)
-	}
-	rr := RetiredResource{
-		Name:             RetiredResourceName(project, location, retiredResourcePublicID(kr, id)),
-		OriginalResource: CryptoKeyName(project, location, kr, id),
-		ResourceType:     "CRYPTO_KEY",
-		DeleteTime:       clock.Now(),
-	}
-	data, _ := json.Marshal(rr)
-	if err := s.resources.Upsert(ctx, project, store.GlobalRegion, store.ResourceEntry{
-		Type: rtRetiredResource, ID: retiredResourceID(location, kr, id), Data: data,
-	}); err != nil {
+	var rr RetiredResource
+	err = s.withIdle(ctx, "kms.Service.DeleteCryptoKey", func(idleCtx context.Context) error {
+		if s.virtualClient() != nil {
+			if cerr := s.cancelKeyTimers(idleCtx, project, location, kr, id); cerr != nil {
+				return cerr
+			}
+		}
+		if err := s.keys.DeleteCryptoKey(idleCtx, project, location, kr, id); err != nil {
+			if s.virtualClient() != nil {
+				_ = s.syncKeyTimers(idleCtx, project, location, kr, id)
+			}
+			return keyErr(err)
+		}
+		rr = RetiredResource{
+			Name:             RetiredResourceName(project, location, retiredResourcePublicID(kr, id)),
+			OriginalResource: CryptoKeyName(project, location, kr, id),
+			ResourceType:     "CRYPTO_KEY",
+			DeleteTime:       s.serviceNow(),
+		}
+		data, _ := json.Marshal(rr)
+		return s.mutate(idleCtx, "kms.Service.DeleteCryptoKey.retired", func() error {
+			return s.resources.Upsert(idleCtx, project, store.GlobalRegion, store.ResourceEntry{
+				Type: rtRetiredResource, ID: retiredResourceID(location, kr, id), Data: data,
+			})
+		})
+	})
+	if err != nil {
 		return RetiredResource{}, err
 	}
 	return rr, nil
@@ -588,20 +670,32 @@ func (s *Service) CreateVersion(ctx context.Context, project, location, kr, id s
 		}
 	}
 	now := clock.Now()
-	version, err := s.keys.CreateVersion(ctx, project, location, kr, id, kmsstore.Version{
-		CreateTime: now, Algorithm: ck.Algorithm, ProtectionLevel: ck.ProtectionLevel,
-		TrustedWrappingEnabled: in.TrustedWrappingEnabled,
-		HsmTrusted:             ck.Purpose == "AES_WRAPPING" && ck.ProtectionLevel == "HSM_SINGLE_TENANT",
+	var version string
+	err = s.withIdle(ctx, "kms.Service.CreateVersion", func(idleCtx context.Context) error {
+		var cerr error
+		version, cerr = s.keys.CreateVersion(idleCtx, project, location, kr, id, kmsstore.Version{
+			CreateTime: now, Algorithm: ck.Algorithm, ProtectionLevel: ck.ProtectionLevel,
+			TrustedWrappingEnabled: in.TrustedWrappingEnabled,
+			HsmTrusted:             ck.Purpose == "AES_WRAPPING" && ck.ProtectionLevel == "HSM_SINGLE_TENANT",
+		})
+		if cerr != nil {
+			return versionErr(cerr)
+		}
+		s.TrackProject(project)
+		return nil
 	})
 	if err != nil {
-		return kmsstore.Version{}, versionErr(err)
+		return kmsstore.Version{}, err
 	}
 	return kmsstore.Version{Version: version, State: "ENABLED", Algorithm: ck.Algorithm, CreateTime: now, ProtectionLevel: ck.ProtectionLevel, TrustedWrappingEnabled: in.TrustedWrappingEnabled}, nil
 }
 
 // GetVersion returns a version, applying elapsed destruction windows.
 func (s *Service) GetVersion(ctx context.Context, project, location, kr, id, version string) (kmsstore.Version, error) {
-	s.PromoteDestroyed(ctx, project, location, kr, id)
+	s.TrackProject(project)
+	if err := s.PromoteDestroyed(ctx, project, location, kr, id); err != nil {
+		return kmsstore.Version{}, err
+	}
 	v, err := s.keys.GetVersion(ctx, project, location, kr, id, version)
 	if err != nil {
 		return kmsstore.Version{}, versionErr(err)
@@ -612,7 +706,10 @@ func (s *Service) GetVersion(ctx context.Context, project, location, kr, id, ver
 // ListVersions lists a crypto key's versions, applying elapsed destruction
 // windows.
 func (s *Service) ListVersions(ctx context.Context, project, location, kr, id string) ([]kmsstore.Version, error) {
-	s.PromoteDestroyed(ctx, project, location, kr, id)
+	s.TrackProject(project)
+	if err := s.PromoteDestroyed(ctx, project, location, kr, id); err != nil {
+		return nil, err
+	}
 	versions, err := s.keys.ListVersions(ctx, project, location, kr, id)
 	if err != nil {
 		return nil, versionErr(err)
@@ -625,7 +722,9 @@ func (s *Service) UpdateVersionState(ctx context.Context, project, location, kr,
 	if state != "ENABLED" && state != "DISABLED" {
 		return kmsstore.Version{}, invalidArgument("cryptoKeyVersion.state must be ENABLED or DISABLED")
 	}
-	s.PromoteDestroyed(ctx, project, location, kr, id)
+	if err := s.PromoteDestroyed(ctx, project, location, kr, id); err != nil {
+		return kmsstore.Version{}, err
+	}
 	cur, err := s.keys.GetVersion(ctx, project, location, kr, id, version)
 	if err != nil {
 		return kmsstore.Version{}, versionErr(err)
@@ -633,36 +732,114 @@ func (s *Service) UpdateVersionState(ctx context.Context, project, location, kr,
 	if cur.State == "DESTROY_SCHEDULED" || cur.State == "DESTROYED" {
 		return kmsstore.Version{}, failedPrecondition("CryptoKeyVersion is " + cur.State + "; use RestoreCryptoKeyVersion")
 	}
-	if err := s.keys.UpdateVersionState(ctx, project, location, kr, id, version, state); err != nil {
-		return kmsstore.Version{}, versionErr(err)
+	var out kmsstore.Version
+	err = s.withIdle(ctx, "kms.Service.UpdateVersionState", func(idleCtx context.Context) error {
+		if err := s.keys.UpdateVersionState(idleCtx, project, location, kr, id, version, state); err != nil {
+			return versionErr(err)
+		}
+		if s.virtualClient() != nil {
+			if serr := s.syncKeyTimers(idleCtx, project, location, kr, id); serr != nil {
+				if rerr := s.keys.UpdateVersionState(idleCtx, project, location, kr, id, version, cur.State); rerr != nil {
+					return errors.Join(serr, fmt.Errorf("rollback crypto key version state: %w", rerr))
+				}
+				return serr
+			}
+		}
+		v, gerr := s.keys.GetVersion(idleCtx, project, location, kr, id, version)
+		if gerr != nil {
+			return versionErr(gerr)
+		}
+		out = v
+		return nil
+	})
+	if err != nil {
+		return kmsstore.Version{}, err
 	}
-	return s.keys.GetVersion(ctx, project, location, kr, id, version)
+	return out, nil
 }
 
 // DestroyVersion schedules a version for destruction.
 func (s *Service) DestroyVersion(ctx context.Context, project, location, kr, id, version string) (kmsstore.Version, error) {
-	s.PromoteDestroyed(ctx, project, location, kr, id)
-	v, err := s.keys.DestroyVersion(ctx, project, location, kr, id, version, clock.Now().Add(kmsstore.DefaultDestroyScheduledDuration))
-	if err != nil {
-		return kmsstore.Version{}, versionErr(err)
+	if err := s.PromoteDestroyed(ctx, project, location, kr, id); err != nil {
+		return kmsstore.Version{}, err
 	}
-	return v, nil
+	var prev kmsstore.Version
+	havePrev := false
+	if s.virtualClient() != nil {
+		if pv, err := s.keys.GetVersion(ctx, project, location, kr, id, version); err == nil {
+			prev, havePrev = pv, true
+		}
+	}
+	var out kmsstore.Version
+	err := s.withIdle(ctx, "kms.Service.DestroyVersion", func(idleCtx context.Context) error {
+		v, derr := s.keys.DestroyVersion(idleCtx, project, location, kr, id, version, s.serviceNow().Add(kmsstore.DefaultDestroyScheduledDuration))
+		if derr != nil {
+			return versionErr(derr)
+		}
+		if s.virtualClient() != nil {
+			if serr := s.syncKeyTimers(idleCtx, project, location, kr, id); serr != nil {
+				if havePrev && (prev.State == "ENABLED" || prev.State == "DISABLED") {
+					if rerr := s.keys.UpdateVersionState(idleCtx, project, location, kr, id, version, prev.State); rerr != nil {
+						return errors.Join(serr, fmt.Errorf("rollback crypto key version destroy: %w", rerr))
+					}
+					_ = s.syncKeyTimers(idleCtx, project, location, kr, id)
+				}
+				return serr
+			}
+		}
+		out = v
+		return nil
+	})
+	if err != nil {
+		return kmsstore.Version{}, err
+	}
+	return out, nil
 }
 
 // RestoreVersion reverses a scheduled destruction.
 func (s *Service) RestoreVersion(ctx context.Context, project, location, kr, id, version string) (kmsstore.Version, error) {
-	s.PromoteDestroyed(ctx, project, location, kr, id)
-	v, err := s.keys.RestoreVersion(ctx, project, location, kr, id, version)
-	if err != nil {
-		return kmsstore.Version{}, versionErr(err)
+	if err := s.PromoteDestroyed(ctx, project, location, kr, id); err != nil {
+		return kmsstore.Version{}, err
 	}
-	return v, nil
+	var prev kmsstore.Version
+	havePrev := false
+	if s.virtualClient() != nil {
+		if pv, err := s.keys.GetVersion(ctx, project, location, kr, id, version); err == nil {
+			prev, havePrev = pv, true
+		}
+	}
+	var out kmsstore.Version
+	err := s.withIdle(ctx, "kms.Service.RestoreVersion", func(idleCtx context.Context) error {
+		v, rerr := s.keys.RestoreVersion(idleCtx, project, location, kr, id, version)
+		if rerr != nil {
+			return versionErr(rerr)
+		}
+		if s.virtualClient() != nil {
+			if serr := s.syncKeyTimers(idleCtx, project, location, kr, id); serr != nil {
+				if havePrev && prev.State == "DESTROY_SCHEDULED" && !prev.DestroyTime.IsZero() {
+					if _, rrerr := s.keys.DestroyVersion(idleCtx, project, location, kr, id, version, prev.DestroyTime); rrerr != nil {
+						return errors.Join(serr, fmt.Errorf("rollback crypto key version restore: %w", rrerr))
+					}
+					_ = s.syncKeyTimers(idleCtx, project, location, kr, id)
+				}
+				return serr
+			}
+		}
+		out = v
+		return nil
+	})
+	if err != nil {
+		return kmsstore.Version{}, err
+	}
+	return out, nil
 }
 
 // DeleteVersion permanently removes a DESTROYED (or IMPORT_FAILED /
 // GENERATION_FAILED) version.
 func (s *Service) DeleteVersion(ctx context.Context, project, location, kr, id, version string) error {
-	s.PromoteDestroyed(ctx, project, location, kr, id)
+	if err := s.PromoteDestroyed(ctx, project, location, kr, id); err != nil {
+		return err
+	}
 	v, err := s.keys.GetVersion(ctx, project, location, kr, id, version)
 	if err != nil {
 		return versionErr(err)
@@ -672,7 +849,18 @@ func (s *Service) DeleteVersion(ctx context.Context, project, location, kr, id, 
 	default:
 		return failedPrecondition("CryptoKeyVersion must be DESTROYED before deletion")
 	}
-	return versionErr(s.keys.DeleteVersion(ctx, project, location, kr, id, version))
+	err = s.withIdle(ctx, "kms.Service.DeleteVersion", func(idleCtx context.Context) error {
+		if derr := s.keys.DeleteVersion(idleCtx, project, location, kr, id, version); derr != nil {
+			return versionErr(derr)
+		}
+		if s.virtualClient() != nil {
+			if serr := s.syncKeyTimers(idleCtx, project, location, kr, id); serr != nil {
+				return serr
+			}
+		}
+		return nil
+	})
+	return err
 }
 
 // ─── Crypto operations ────────────────────────────────────────────────────────
@@ -682,7 +870,15 @@ func (s *Service) Encrypt(ctx context.Context, project, location, kr, key, versi
 	if err := s.authorizeCryptoKey(ctx, project, location, kr, key, policy.PermCryptoKeyUseToEncrypt); err != nil {
 		return EncryptResult{}, err
 	}
-	kmsstore.RotateIfDue(ctx, s.keys, project, location, kr, key, clock.Now())
+	rotated, err := kmsstore.RotateIfDueChecked(ctx, s.keys, project, location, kr, key, s.serviceNow())
+	if err != nil {
+		return EncryptResult{}, err
+	}
+	if rotated != "" && s.virtualClient() != nil {
+		if err := s.syncKeyTimers(ctx, project, location, kr, key); err != nil {
+			return EncryptResult{}, err
+		}
+	}
 	ck, err := s.keys.GetCryptoKey(ctx, project, location, kr, key)
 	if err != nil {
 		return EncryptResult{}, keyErr(err)

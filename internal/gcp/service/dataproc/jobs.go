@@ -74,9 +74,9 @@ func (s *Service) submitJob(ctx context.Context, project, region string, in JobI
 		if err := s.store.CreateJob(ctx, project, region, j); err != nil {
 			return dpstore.Job{}, mapCreateJobErr(err)
 		}
-		s.emitJobStateChange(ctx, project, region, j, dpstore.JobStatus{})
+		emitErr := s.emitJobStateChange(ctx, project, region, j, dpstore.JobStatus{})
 		s.materializeDriverOutput(ctx, j, nil)
-		return j, nil
+		return j, emitErr
 	}
 
 	// Validate the entry point before storing (malformed Spark job → ERROR).
@@ -86,21 +86,21 @@ func (s *Service) submitJob(ctx context.Context, project, region string, in JobI
 		if createErr := s.store.CreateJob(ctx, project, region, j); createErr != nil {
 			return dpstore.Job{}, mapCreateJobErr(createErr)
 		}
-		s.emitJobStateChange(ctx, project, region, j, dpstore.JobStatus{})
+		emitErr := s.emitJobStateChange(ctx, project, region, j, dpstore.JobStatus{})
 		s.materializeDriverOutput(ctx, j, nil)
-		return j, nil
+		return j, emitErr
 	}
 
 	if err := s.store.CreateJob(ctx, project, region, j); err != nil {
 		return dpstore.Job{}, mapCreateJobErr(err)
 	}
-	s.emitJobStateChange(ctx, project, region, j, dpstore.JobStatus{})
+	emitErr := s.emitJobStateChange(ctx, project, region, j, dpstore.JobStatus{})
 
 	// Mock mode: the job stays PENDING and advances through SETUP_DONE /
 	// RUNNING / DONE lazily on reads (advanceJob), so pollers observe the state
 	// machine. A real executor runs the job and lets the driver signals drive it.
 	if s.mockMode() {
-		return j, nil
+		return j, emitErr
 	}
 
 	// Register the cancel func before launching the executor. submitJob used to
@@ -118,7 +118,7 @@ func (s *Service) submitJob(ctx context.Context, project, region string, in JobI
 		defer s.unregisterCancel(key)
 		s.runJobWithCtx(runCtx, project, region, j, metastoreEndpoint, cluster.Namespace, phsConfs)
 	}()
-	return j, nil
+	return j, emitErr
 }
 
 // mapCreateJobErr translates store.CreateJob's sentinel errors into the
@@ -323,7 +323,7 @@ func (s *Service) CancelJob(ctx context.Context, project, region, jobID string) 
 	if !transitioned {
 		return j, nil
 	}
-	s.emitJobStateChange(ctx, project, region, j, prev)
+	emitErr := s.emitJobStateChange(ctx, project, region, j, prev)
 
 	// Stop the executor (k8s mode). The cancel progression itself is lazy and
 	// settles on later reads / the operation poll, so finishJob cannot resurrect
@@ -334,7 +334,7 @@ func (s *Service) CancelJob(ctx context.Context, project, region, jobID string) 
 	if ok {
 		cancel()
 	}
-	return j, nil
+	return j, emitErr
 }
 
 // GetOperation returns a persisted long-running operation. Polling is what
@@ -443,7 +443,9 @@ func (s *Service) finishJob(project, region string, j dpstore.Job, state, detail
 	if !transitioned {
 		return
 	}
-	s.emitJobStateChange(context.Background(), project, region, fresh, prev)
+	if err := s.emitJobStateChange(context.Background(), project, region, fresh, prev); err != nil {
+		slog.Warn("dataproc: finishJob event emission failed", "job", fresh.JobID, "err", err)
+	}
 	s.materializeDriverOutput(context.Background(), fresh, driverOutput)
 	s.completeSubmitOperation(context.Background(), project, region, fresh)
 }

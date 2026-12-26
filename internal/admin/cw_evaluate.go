@@ -22,6 +22,9 @@ func (h *Handler) SetCWAlarmEvaluator(e CWAlarmEvaluator) {
 // CWEvaluateHandler handles POST /_jaiscloud/cw-evaluate.
 // It triggers one synchronous alarm-evaluation pass and returns immediately.
 func (h *Handler) CWEvaluateHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualTick(w) {
+		return
+	}
 	h.mu.Lock()
 	ev := h.cwAlarmEvaluator
 	h.mu.Unlock()

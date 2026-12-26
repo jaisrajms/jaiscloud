@@ -39,6 +39,9 @@ func unescapePathParam(v string) string {
 
 // LambdaCodeHandler handles GET /_jaiscloud/lambda/code/{account}/{function}/{qualifier}
 func (h *Handler) LambdaCodeHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	h.mu.Lock()
 	fetcher := h.lambdaCode
 	h.mu.Unlock()
@@ -69,6 +72,9 @@ func (h *Handler) LambdaCodeHandler(w http.ResponseWriter, r *http.Request) {
 
 // LambdaLayerHandler handles GET /_jaiscloud/lambda/layer/{account}/{layer}/{version}
 func (h *Handler) LambdaLayerHandler(w http.ResponseWriter, r *http.Request) {
+	if h.guardVirtualAdmin(w) {
+		return
+	}
 	h.mu.Lock()
 	fetcher := h.lambdaCode
 	h.mu.Unlock()

@@ -1,0 +1,64 @@
+{
+  "schema": "jaiscloud-virtual-time-protocol-freeze-v1",
+  "protocol_version": "1.0.0",
+  "wire_major": "v1",
+  "status": "frozen",
+  "frozen_at": "2026-12-21",
+  "normative_document": "docs/virtual-time-protocol.md",
+  "normative_sha256": "e6728a72990a6280e796fdd4a709028fa4644c7090ce17eafcb18f91e59fd0a1",
+  "conformance_vectors": "docs/virtual-time-protocol.v1.vectors.json",
+  "conformance_vectors_sha256": "5a1a7ce90d295c61070bc31b6f7facce3c98293d70cfaa12d5d3e15cd5c5db0b",
+  "conformance_vector_ids": [
+    "O1", "O2", "O3", "O4", "C1", "C2", "C3", "P1",
+    "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9",
+    "A1", "A2", "A3", "A4", "A5", "A6", "A7",
+    "R1", "R2", "R3",
+    "D1", "D2", "D3",
+    "G1", "E1", "T1", "Q1", "Q2"
+  ],
+  "approvals": [
+    {
+      "role": "companion_protocol_owner",
+      "name": "Alexey Amerik",
+      "identity": "JaisCloud repository maintainer <alexey.amerik@gmail.com>, acting as companion protocol owner for this integration",
+      "date": "2026-12-21",
+      "scope": "Freeze of workload-side protocol 1.0.0 text and conformance-vector catalog for JaisCloud interoperability.",
+      "evidence": {
+        "type": "maintainer-approval-record+git-pin",
+        "ref": "OpenChamber session ses_d65263251ffeF230FSetnWLKsp (user confirmed 'I am all of those' for both approval roles); git commit and annotated tag virtual-time-protocol-v1.0.0 authored by Alexey Amerik <alexey.amerik@gmail.com>",
+        "verification": "Verify the session approval record, then verify the annotated tag resolves to blobs whose SHA-256 values match normative_sha256 and conformance_vectors_sha256."
+      }
+    },
+    {
+      "role": "jaiscloud_implementation_owner",
+      "name": "Alexey Amerik",
+      "identity": "JaisCloud repository maintainer <alexey.amerik@gmail.com>",
+      "date": "2026-12-21",
+      "scope": "JaisCloud workload client and test-double implementation against frozen protocol 1.0.0; no companion implementation in JaisCloud.",
+      "evidence": {
+        "type": "maintainer-approval-record+git-pin",
+        "ref": "OpenChamber session ses_d65263251ffeF230FSetnWLKsp (user confirmed 'I am all of those' for both approval roles); git commit and annotated tag virtual-time-protocol-v1.0.0 authored by Alexey Amerik <alexey.amerik@gmail.com>",
+        "verification": "Verify the session approval record, then verify the annotated tag resolves to blobs whose SHA-256 values match normative_sha256 and conformance_vectors_sha256."
+      }
+    }
+  ],
+  "git_pin": {
+    "tag": "virtual-time-protocol-v1.0.0",
+    "files": [
+      "docs/virtual-time-protocol.md",
+      "docs/virtual-time-protocol.v1.vectors.json",
+      "docs/virtual-time-protocol.freeze.json"
+    ],
+    "note": "Commit SHA and tag verification are recorded in the pre-M0 review artifact; a file cannot contain the SHA of the commit that contains itself."
+  },
+  "change_control": {
+    "errata": "patch version and new text hash; no wire or state-semantic changes",
+    "semantic_change": "new major protocol version; both participant implementations and fixtures updated together; new freeze gate",
+    "fixture_role": "independent test double; never protocol owner"
+  },
+  "implementation_commitment": {
+    "jaiscloud_client": "M0 implements workload-side client against this frozen text",
+    "fixture": "M1 builds mock authority as an independent test double implementing this frozen text and conformance vectors",
+    "verification": "M0 client and M1 fixture run the vector suite independently; conformance execution is verified after freeze at M0/M1 gates"
+  }
+}

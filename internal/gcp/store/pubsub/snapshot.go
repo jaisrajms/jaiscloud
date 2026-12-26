@@ -30,7 +30,7 @@ func (s *MemoryMessages) Snapshot(_ context.Context, w io.Writer) error {
 	return json.NewEncoder(w).Encode(pubsubSnap{Messages: msgs, Seq: s.seq.Load()})
 }
 
-func (s *MemoryMessages) Restore(_ context.Context, r io.Reader) error {
+func (s *MemoryMessages) Restore(ctx context.Context, r io.Reader) error {
 	var snap pubsubSnap
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err
@@ -43,11 +43,13 @@ func (s *MemoryMessages) Restore(_ context.Context, r io.Reader) error {
 		}
 		messages[q][m.MessageID] = m
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.messages = messages
-	s.seq.Store(snap.Seq)
-	return nil
+	return s.guardMutation(ctx, "pubsub.MemoryMessages.Restore", func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.messages = messages
+		s.seq.Store(snap.Seq)
+		return nil
+	})
 }
 
 func (s *PostgresMessages) IsEmpty(ctx context.Context) (bool, error) {
@@ -85,6 +87,12 @@ func (s *PostgresMessages) Snapshot(ctx context.Context, w io.Writer) error {
 }
 
 func (s *PostgresMessages) Restore(ctx context.Context, r io.Reader) error {
+	return s.guardMutation(ctx, "pubsub.PostgresMessages.Restore", func() error {
+		return s.restoreTx(ctx, r)
+	})
+}
+
+func (s *PostgresMessages) restoreTx(ctx context.Context, r io.Reader) error {
 	var snap pubsubSnap
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err

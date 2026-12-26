@@ -270,6 +270,7 @@ func (s *Set) Lambda() *Lambda { return &Lambda{s} }
 var (
 	_ lambdaprovider.InternalInvoker = (*Lambda)(nil)
 	_ lambdaprovider.RawInvoker      = (*Lambda)(nil)
+	_ lambdaprovider.RawSyncInvoker  = (*Lambda)(nil)
 	_ lambdaesm.FunctionInvoker      = (*Lambda)(nil)
 	_ notification.FunctionInvoker   = (*Lambda)(nil)
 )
@@ -298,6 +299,20 @@ func (l *Lambda) InternalInvokeRaw(ctx context.Context, nameOrARN string, payloa
 	return err
 }
 
+// InternalInvokeRawSync implements lambdaprovider.RawSyncInvoker: it invokes
+// the function with RequestResponse and waits for handler completion. A
+// function error is returned as an error.
+func (l *Lambda) InternalInvokeRawSync(ctx context.Context, nameOrARN string, payload []byte) error {
+	res, err := l.invoke(ctx, nameOrARN, payload, "RequestResponse")
+	if err != nil {
+		return err
+	}
+	if res != nil && res.FunctionError != "" {
+		return errors.New(res.FunctionError)
+	}
+	return nil
+}
+
 // InvokeInternal implements lambdaesm.FunctionInvoker and
 // notification.FunctionInvoker: synchronous, a function error is an error.
 func (l *Lambda) InvokeInternal(ctx context.Context, name string, payload []byte) ([]byte, error) {
@@ -319,11 +334,16 @@ type SNS struct{ s *Set }
 
 func (s *Set) SNS() *SNS { return &SNS{s} }
 
-var _ notification.InternalPublisher = (*SNS)(nil)
+var (
+	_ notification.InternalPublisher     = (*SNS)(nil)
+	_ notification.InternalPublisherSync = (*SNS)(nil)
+)
 
-// InternalPublish implements notification.InternalPublisher.
-func (n *SNS) InternalPublish(ctx context.Context, topicARN, message string, attrs map[string]notification.MessageAttribute) error {
+func (n *SNS) publish(ctx context.Context, topicARN, message string, attrs map[string]notification.MessageAttribute, syncDelivery bool) error {
 	params := map[string]any{"TopicArn": topicARN, "Message": message}
+	if syncDelivery {
+		params[notification.InternalSyncDeliveryParam] = true
+	}
 	if len(attrs) > 0 {
 		wire := make(map[string]any, len(attrs))
 		for k, v := range attrs {
@@ -335,9 +355,26 @@ func (n *SNS) InternalPublish(ctx context.Context, topicARN, message string, att
 	return err
 }
 
+// InternalPublish implements notification.InternalPublisher.
+func (n *SNS) InternalPublish(ctx context.Context, topicARN, message string, attrs map[string]notification.MessageAttribute) error {
+	return n.publish(ctx, topicARN, message, attrs, false)
+}
+
+// InternalPublishSync implements notification.InternalPublisherSync: it waits
+// for every subscriber delivery to settle before returning.
+func (n *SNS) InternalPublishSync(ctx context.Context, topicARN, message string, attrs map[string]notification.MessageAttribute) error {
+	return n.publish(ctx, topicARN, message, attrs, true)
+}
+
 // InternalPublishRaw publishes without attributes (S3 and CloudWatch use this).
 func (n *SNS) InternalPublishRaw(ctx context.Context, topicARN, message string) error {
 	return n.InternalPublish(ctx, topicARN, message, nil)
+}
+
+// InternalPublishRawSync publishes without attributes and waits for every
+// subscriber delivery to settle before returning.
+func (n *SNS) InternalPublishRawSync(ctx context.Context, topicARN, message string) error {
+	return n.InternalPublishSync(ctx, topicARN, message, nil)
 }
 
 // ---- EventBridge --------------------------------------------------------------------

@@ -37,6 +37,16 @@ const (
 // and accepted as a no-op. An unknown mask path fails loud with InvalidArgument
 // rather than being silently ignored.
 func (p *Provider) SubscriptionUpdate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+	var resp *model.ProviderResponse
+	err := p.withIdle(ctx, "pubsub.Provider.SubscriptionUpdate", func(idleCtx context.Context) error {
+		var err error
+		resp, err = p.subscriptionUpdate(idleCtx, nr)
+		return err
+	})
+	return resp, err
+}
+
+func (p *Provider) subscriptionUpdate(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name, err := resourceName(nr)
 	if err != nil {
 		return nil, err
@@ -72,6 +82,7 @@ func (p *Provider) SubscriptionUpdate(ctx context.Context, nr *model.NormalizedR
 		// Mirrors the gRPC handler: an empty mask applies labels.
 		paths = []string{"labels"}
 	}
+	expirationPolicyTouched := false
 	for _, path := range paths {
 		// retryPolicy is handled before the root switch because its nested
 		// field-mask leaves need per-leaf merge semantics (AIP-161).
@@ -157,6 +168,7 @@ func (p *Provider) SubscriptionUpdate(ctx context.Context, nr *model.NormalizedR
 				delete(meta, "retainAckedMessages")
 			}
 		case "expirationpolicy":
+			expirationPolicyTouched = true
 			// null / {} / a missing ttl means "never expire": store an empty
 			// object so it stays distinguishable from an unset policy.
 			raw, present := in["expirationPolicy"]
@@ -273,11 +285,20 @@ func (p *Provider) SubscriptionUpdate(ctx context.Context, nr *model.NormalizedR
 	); err != nil {
 		return nil, err
 	}
+	p.core.PrepareSubscriptionUpdate(e, meta, expirationPolicyTouched)
 	data, _ := json.Marshal(meta)
 	if err := p.resources.Update(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: s, Data: data}); err != nil {
 		return nil, err
 	}
-	return provider.OK(meta), nil
+	if err := p.core.SyncSubscriptionTimer(ctx, nr.AccountID, s); err != nil {
+		if rerr := p.mutate(ctx, "pubsub.Provider.SubscriptionUpdate.rollback", func() error {
+			return p.resources.Update(ctx, nr.AccountID, store.GlobalRegion, store.ResourceEntry{Type: rtSubscription, ID: s, Data: e.Data})
+		}); rerr != nil {
+			return nil, errors.Join(err, fmt.Errorf("rollback subscription update: %w", rerr))
+		}
+		return nil, err
+	}
+	return provider.OK(pubsubcore.StripInternalMeta(meta)), nil
 }
 
 // applyStorageConfigUpdate stores in[key] as an object when it is present and

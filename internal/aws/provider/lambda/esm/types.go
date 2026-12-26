@@ -54,7 +54,7 @@ type EventSourceMapping struct {
 	ConsecutiveErrors  int    `json:"-"`
 	QueueName          string `json:"-"`
 	TableName          string `json:"-"`
-	LastSequenceNumber int    `json:"-"`
+	LastSequenceNumber int    `json:"LastSequenceNumber,omitempty"`
 	// SourceAccountID and SourceRegion are parsed from EventSourceArn (MA-5b §11.1.6).
 	SourceAccountID string `json:"-"`
 	SourceRegion    string `json:"-"`

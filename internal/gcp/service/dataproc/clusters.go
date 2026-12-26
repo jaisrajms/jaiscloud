@@ -182,7 +182,7 @@ func (s *Service) CreateCluster(ctx context.Context, project, region, name strin
 		slog.Info("dataproc: cluster creating", "project", project, "region", region, "cluster", name,
 			"placement", clusterPlacement(c), "namespace", ns, "namespaceOwned", nsOwned)
 	}
-	s.emitClusterStateChange(ctx, project, region, c, dpstore.ClusterStatus{})
+	emitErr := s.emitClusterStateChange(ctx, project, region, c, dpstore.ClusterStatus{})
 	// Real GCP distinguishes the GKE virtual-cluster create from the
 	// Compute-Engine one in the operation metadata: `CREATE_VIRTUAL_GKE` vs
 	// `CREATE`, and the first status is PENDING (captured 2026-11-03).
@@ -195,7 +195,7 @@ func (s *Service) CreateCluster(ctx context.Context, project, region, name strin
 	if err != nil {
 		return dpstore.Cluster{}, dpstore.Operation{}, mapErr(err)
 	}
-	return c, op, nil
+	return c, op, emitErr
 }
 
 // GetCluster returns one cluster, lazily settling a transitional state first.
@@ -359,15 +359,16 @@ func (s *Service) UpdateCluster(ctx context.Context, project, region, name strin
 	if err != nil {
 		return dpstore.Cluster{}, dpstore.Operation{}, mapErr(err)
 	}
+	var emitErr error
 	if transitioned {
-		s.emitClusterStateChange(ctx, project, region, c, prev)
+		emitErr = s.emitClusterStateChange(ctx, project, region, c, prev)
 	}
 	op, err := s.createClusterOperation(ctx, project, region, "update", ClusterName(project, region, name),
 		clusterOperationMetadata(name, c.ClusterUUID, "UPDATE", "RUNNING"))
 	if err != nil {
 		return dpstore.Cluster{}, dpstore.Operation{}, mapErr(err)
 	}
-	return c, op, nil
+	return c, op, emitErr
 }
 
 // DeleteCluster marks the cluster DELETING and returns its (not yet done)
@@ -394,15 +395,16 @@ func (s *Service) DeleteCluster(ctx context.Context, project, region, name strin
 	if err != nil {
 		return dpstore.Operation{}, mapErr(err)
 	}
+	var emitErr error
 	if prev.State != "DELETING" {
-		s.emitClusterStateChange(ctx, project, region, c, prev)
+		emitErr = s.emitClusterStateChange(ctx, project, region, c, prev)
 	}
 	op, err := s.createClusterOperation(ctx, project, region, "delete", ClusterName(project, region, name),
 		clusterOperationMetadata(name, c.ClusterUUID, "DELETE", "RUNNING"))
 	if err != nil {
 		return dpstore.Operation{}, mapErr(err)
 	}
-	return op, nil
+	return op, emitErr
 }
 
 // startStopCluster moves a cluster into a transitional state (STARTING or
@@ -428,15 +430,16 @@ func (s *Service) startStopCluster(ctx context.Context, project, region, name, t
 	if err != nil {
 		return dpstore.Cluster{}, dpstore.Operation{}, mapErr(err)
 	}
+	var emitErr error
 	if prev.State != toState {
-		s.emitClusterStateChange(ctx, project, region, c, prev)
+		emitErr = s.emitClusterStateChange(ctx, project, region, c, prev)
 	}
 	op, err := s.createClusterOperation(ctx, project, region, verb, ClusterName(project, region, name),
 		clusterOperationMetadata(name, c.ClusterUUID, operationType, "RUNNING"))
 	if err != nil {
 		return dpstore.Cluster{}, dpstore.Operation{}, mapErr(err)
 	}
-	return c, op, nil
+	return c, op, emitErr
 }
 
 // StartCluster begins a cluster start and returns the not-yet-done operation.
@@ -561,7 +564,9 @@ func (s *Service) advanceCluster(ctx context.Context, project, region, name stri
 			s.purgeIAMPolicy(ctx, IAMResource{Project: project, Region: region, Kind: IAMCluster, ID: name})
 			gone := deleted
 			gone.Status = dpstore.ClusterStatus{State: clusterDeletedState, StateStartTime: clock.Now().UTC()}
-			s.emitClusterStateChange(ctx, project, region, gone, deleted.Status)
+			if err := s.emitClusterStateChange(ctx, project, region, gone, deleted.Status); err != nil {
+				slog.Warn("dataproc: cluster deletion event emission failed", "cluster", name, "err", err)
+			}
 			// The record is gone; reap the cluster's workloads and, when the
 			// emulator owns it, its namespace. Dispatched in the background so a
 			// read never blocks on namespace deletion.
@@ -574,10 +579,11 @@ func (s *Service) advanceCluster(ctx context.Context, project, region, name stri
 		// failed: never publish a transition that did not persist.
 		return c, err
 	}
+	var emitErr error
 	if transitioned {
-		s.emitClusterStateChange(ctx, project, region, c, prev)
+		emitErr = s.emitClusterStateChange(ctx, project, region, c, prev)
 	}
-	return c, nil
+	return c, emitErr
 }
 
 // clusterNameFromTarget extracts the cluster name from a stored operation's

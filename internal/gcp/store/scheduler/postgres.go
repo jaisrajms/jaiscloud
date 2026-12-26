@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"jaiscloud/internal/gcp/storeutil"
+	"jaiscloud/internal/virtualtime"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,12 +16,32 @@ import (
 // PostgresStore implements Store against jc_scheduler_jobs. Each job is stored
 // as a JSONB document keyed by (project_id, location, job_name).
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	guard *virtualtime.EffectBoundary
 }
 
-// NewPostgresStore returns a Postgres-backed store.
+// NewPostgresStore returns a Postgres-backed store with no virtual-time guard.
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
+}
+
+// NewPostgresStoreWithEffectBoundary returns a Postgres-backed store whose
+// mutating paths run through guard. A nil guard preserves default behavior.
+func NewPostgresStoreWithEffectBoundary(pool *pgxpool.Pool, guard *virtualtime.EffectBoundary) *PostgresStore {
+	return &PostgresStore{pool: pool, guard: guard}
+}
+
+// SetEffectBoundary attaches or clears the virtual-time guard. Call it before
+// serving concurrent traffic.
+func (s *PostgresStore) SetEffectBoundary(guard *virtualtime.EffectBoundary) {
+	s.guard = guard
+}
+
+func (s *PostgresStore) guardMutation(ctx context.Context, name string, fn func() error) error {
+	if s.guard == nil {
+		return fn()
+	}
+	return s.guard.Mutate(ctx, name, fn)
 }
 
 func encodeJob(j Job) ([]byte, error) {
@@ -38,22 +59,24 @@ func decodeJob(data []byte) (Job, error) {
 }
 
 func (s *PostgresStore) CreateJob(ctx context.Context, projectID, location string, j Job) error {
-	data, err := encodeJob(j)
-	if err != nil {
-		return err
-	}
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO jc_scheduler_jobs (project_id, location, job_name, data)
-		VALUES ($1,$2,$3,$4)
-	`, projectID, location, j.Name, data)
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return ErrAlreadyExists
+	return s.guardMutation(ctx, "scheduler.PostgresStore.CreateJob", func() error {
+		data, err := encodeJob(j)
+		if err != nil {
+			return err
 		}
-		return err
-	}
-	return nil
+		_, err = s.pool.Exec(ctx, `
+			INSERT INTO jc_scheduler_jobs (project_id, location, job_name, data)
+			VALUES ($1,$2,$3,$4)
+		`, projectID, location, j.Name, data)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return ErrAlreadyExists
+			}
+			return err
+		}
+		return nil
+	})
 }
 
 func (s *PostgresStore) GetJob(ctx context.Context, projectID, location, name string) (Job, error) {
@@ -79,92 +102,104 @@ func (s *PostgresStore) GetJob(ctx context.Context, projectID, location, name st
 }
 
 func (s *PostgresStore) UpdateJob(ctx context.Context, projectID, location string, j Job) error {
-	data, err := encodeJob(j)
-	if err != nil {
-		return err
-	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE jc_scheduler_jobs SET data=$4
-		WHERE project_id=$1 AND location=$2 AND job_name=$3
-	`, projectID, location, j.Name, data)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoSuchJob
-	}
-	return nil
-}
-
-func (s *PostgresStore) UpdateJobAtomic(ctx context.Context, projectID, location, name string, mutate func(Job) (Job, error)) (Job, error) {
-	// Retry a transient transaction conflict (40001/40P01) rather than
-	// surfacing a benign race as a 500.
-	return storeutil.RetrySerializable(ctx, func() (Job, error) {
-		return s.updateJobAtomicOnce(ctx, projectID, location, name, mutate)
+	return s.guardMutation(ctx, "scheduler.PostgresStore.UpdateJob", func() error {
+		data, err := encodeJob(j)
+		if err != nil {
+			return err
+		}
+		tag, err := s.pool.Exec(ctx, `
+			UPDATE jc_scheduler_jobs SET data=$4
+			WHERE project_id=$1 AND location=$2 AND job_name=$3
+		`, projectID, location, j.Name, data)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNoSuchJob
+		}
+		return nil
 	})
 }
 
-func (s *PostgresStore) updateJobAtomicOnce(ctx context.Context, projectID, location, name string, mutate func(Job) (Job, error)) (Job, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Job{}, err
-	}
-	defer tx.Rollback(ctx)
+func (s *PostgresStore) UpdateJobAtomic(ctx context.Context, projectID, location, name string, mutate func(Job) (Job, error)) (Job, error) {
+	var result Job
+	err := s.guardMutation(ctx, "scheduler.PostgresStore.UpdateJobAtomic", func() error {
+		// Retry a transient transaction conflict (40001/40P01) rather than
+		// surfacing a benign race as a 500.
+		next, err := storeutil.RetrySerializable(ctx, func() (Job, error) {
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				return Job{}, err
+			}
+			defer tx.Rollback(ctx)
 
-	var data []byte
-	err = tx.QueryRow(ctx, `
-		SELECT data FROM jc_scheduler_jobs
-		WHERE project_id=$1 AND location=$2 AND job_name=$3
-		FOR UPDATE
-	`, projectID, location, name).Scan(&data)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Job{}, ErrNoSuchJob
-	}
+			var data []byte
+			err = tx.QueryRow(ctx, `
+				SELECT data FROM jc_scheduler_jobs
+				WHERE project_id=$1 AND location=$2 AND job_name=$3
+				FOR UPDATE
+			`, projectID, location, name).Scan(&data)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return Job{}, ErrNoSuchJob
+			}
+			if err != nil {
+				return Job{}, err
+			}
+			current, err := decodeJob(data)
+			if err != nil {
+				return Job{}, err
+			}
+			current.ProjectID = projectID
+			current.Location = location
+			current.Name = name
+			next, err := mutate(current)
+			if err != nil {
+				return Job{}, err
+			}
+			encoded, err := encodeJob(next)
+			if err != nil {
+				return Job{}, err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE jc_scheduler_jobs SET data=$4
+				WHERE project_id=$1 AND location=$2 AND job_name=$3
+			`, projectID, location, name, encoded); err != nil {
+				return Job{}, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return Job{}, err
+			}
+			next.ProjectID = projectID
+			next.Location = location
+			next.Name = name
+			return next, nil
+		})
+		if err != nil {
+			return err
+		}
+		result = next
+		return nil
+	})
 	if err != nil {
 		return Job{}, err
 	}
-	current, err := decodeJob(data)
-	if err != nil {
-		return Job{}, err
-	}
-	current.ProjectID = projectID
-	current.Location = location
-	current.Name = name
-	next, err := mutate(current)
-	if err != nil {
-		return Job{}, err
-	}
-	encoded, err := encodeJob(next)
-	if err != nil {
-		return Job{}, err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE jc_scheduler_jobs SET data=$4
-		WHERE project_id=$1 AND location=$2 AND job_name=$3
-	`, projectID, location, name, encoded); err != nil {
-		return Job{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Job{}, err
-	}
-	next.ProjectID = projectID
-	next.Location = location
-	next.Name = name
-	return next, nil
+	return result, nil
 }
 
 func (s *PostgresStore) DeleteJob(ctx context.Context, projectID, location, name string) error {
-	tag, err := s.pool.Exec(ctx, `
-		DELETE FROM jc_scheduler_jobs
-		WHERE project_id=$1 AND location=$2 AND job_name=$3
-	`, projectID, location, name)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNoSuchJob
-	}
-	return nil
+	return s.guardMutation(ctx, "scheduler.PostgresStore.DeleteJob", func() error {
+		tag, err := s.pool.Exec(ctx, `
+			DELETE FROM jc_scheduler_jobs
+			WHERE project_id=$1 AND location=$2 AND job_name=$3
+		`, projectID, location, name)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNoSuchJob
+		}
+		return nil
+	})
 }
 
 func (s *PostgresStore) ListJobs(ctx context.Context, projectID, location string) ([]Job, error) {
@@ -254,5 +289,8 @@ func (s *PostgresStore) ListAllJobs(ctx context.Context) ([]Job, error) {
 }
 
 func (s *PostgresStore) Reset(ctx context.Context) {
-	_, _ = s.pool.Exec(ctx, `DELETE FROM jc_scheduler_jobs`)
+	_ = s.guardMutation(ctx, "scheduler.PostgresStore.Reset", func() error {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM jc_scheduler_jobs`)
+		return nil
+	})
 }
