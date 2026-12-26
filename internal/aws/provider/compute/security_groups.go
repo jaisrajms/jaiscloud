@@ -686,10 +686,11 @@ func (p *ComputeProvider) revokeSGRules(ctx context.Context, nr *model.Normalize
 
 func (p *ComputeProvider) DescribeSecurityGroupRules(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	filterIds := extractIndexedParam(nr.Params, "SecurityGroupRuleId")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "group-id", "security-group-rule-id", "tag-key"); err != nil {
+	filterList := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filterList, "group-id", "security-group-rule-id", "tag-key"); err != nil {
 		return nil, err
 	}
+	filters := compileEC2Filters(filterList)
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSecurityGroup, "")
 	if err != nil {
 		return nil, err
@@ -728,20 +729,28 @@ func (p *ComputeProvider) DescribeSecurityGroupRules(ctx context.Context, nr *mo
 	return provider.OK(data), nil
 }
 
-func matchSGRuleFilters(sg securityGroup, r sgRule, tags map[string]string, filters map[string][]string) bool {
-	for name, vals := range filters {
-		switch name {
+func matchSGRuleFilters(sg securityGroup, r sgRule, tags map[string]string, filters []ec2FilterMatcher) bool {
+	for _, f := range filters {
+		if handled, matched := matchEC2TagFilter(tags, f); handled {
+			if !matched {
+				return false
+			}
+			continue
+		}
+		switch f.name {
 		case "group-id":
-			if !containsStr(vals, sg.GroupId) {
+			if !f.matches(sg.GroupId) {
 				return false
 			}
 		case "security-group-rule-id":
-			if !containsStr(vals, r.SecurityGroupRuleId) {
+			if !f.matches(r.SecurityGroupRuleId) {
 				return false
 			}
+		default:
+			return false
 		}
 	}
-	return matchTagFilters(tags, filters)
+	return true
 }
 
 func (p *ComputeProvider) applySGRuleDescription(sg *securityGroup, ruleID, description string, egress *bool) bool {

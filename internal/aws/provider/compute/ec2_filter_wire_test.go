@@ -67,3 +67,40 @@ func TestDescribeSecurityGroupsWildcardFilters(t *testing.T) {
 		"Filter.1.Value.1": "Na*",
 	}))
 }
+
+func TestDescribeVpcsWildcardFilters(t *testing.T) {
+	p := compute.New(store.NewMemoryResourceStore(), "000000000000", "us-east-1")
+	routes := p.Routes()
+
+	for i, name := range []string{"app-1", "app-22", "web-1"} {
+		callCompute(t, routes, "CreateVpc", map[string]any{
+			"CidrBlock":                       fmt.Sprintf("10.%d.0.0/16", i+1),
+			"TagSpecification.1.ResourceType": "vpc",
+			"TagSpecification.1.Tag.1.Key":    "Name",
+			"TagSpecification.1.Tag.1.Value":  name,
+		})
+	}
+
+	names := func(params map[string]any) []string {
+		t.Helper()
+		out := callCompute(t, routes, "DescribeVpcs", params)
+		vpcs := out["Vpcs"].([]map[string]any)
+		got := make([]string, 0, len(vpcs))
+		for _, vpc := range vpcs {
+			tags := vpc["Tags"].(map[string]string)
+			if name := tags["Name"]; name != "" {
+				got = append(got, name)
+			}
+		}
+		return got
+	}
+
+	assert.ElementsMatch(t, []string{"app-1", "app-22"}, names(map[string]any{
+		"Filter.1.Name":    "tag:Name",
+		"Filter.1.Value.1": "app-*",
+	}))
+	assert.Equal(t, []string{"app-1"}, names(map[string]any{
+		"Filter.1.Name":    "tag:Name",
+		"Filter.1.Value.1": "app-?",
+	}))
+}

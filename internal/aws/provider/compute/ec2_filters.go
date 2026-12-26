@@ -122,3 +122,22 @@ func validateEC2FilterList(filters []ec2Filter, supported ...string) error {
 	}
 	return nil
 }
+
+// matchEC2TagFilter evaluates tag:<key> and tag-key filters. It returns
+// handled=false for non-tag filter names so callers can evaluate those.
+func matchEC2TagFilter(tags map[string]string, f ec2FilterMatcher) (handled, matched bool) {
+	switch {
+	case strings.HasPrefix(f.name, "tag:"):
+		value, ok := tags[f.name[4:]]
+		return true, ok && f.matches(value)
+	case f.name == "tag-key":
+		for key := range tags {
+			if f.matches(key) {
+				return true, true
+			}
+		}
+		return true, false
+	default:
+		return false, false
+	}
+}
