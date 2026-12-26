@@ -23,13 +23,28 @@ const (
 	rtAddon     = "eks_addon"
 )
 
+// ClusterSecurityGroupProvisioner is the compute-owned lifecycle of the
+// security group EKS creates for a cluster. It is deliberately an interface so
+// EKS does not write EC2 resource records or depend on EC2 internals.
+type ClusterSecurityGroupProvisioner interface {
+	EnsureEKSSecurityGroup(ctx context.Context, account, region, clusterName, kubernetesVersion string, subnetIDs []string) (string, error)
+	DeleteEKSSecurityGroup(ctx context.Context, account, region, groupID string) error
+}
+
 // EKSProvider handles EKS cluster CRUD operations.
 type EKSProvider struct {
-	resources store.ResourceStore
+	resources      store.ResourceStore
+	securityGroups ClusterSecurityGroupProvisioner
 }
 
 func New(resources store.ResourceStore) *EKSProvider {
 	return &EKSProvider{resources: resources}
+}
+
+// NewWithClusterSecurityGroups constructs an EKS provider that creates and
+// deletes the cluster security group alongside clusters.
+func NewWithClusterSecurityGroups(resources store.ResourceStore, securityGroups ClusterSecurityGroupProvisioner) *EKSProvider {
+	return &EKSProvider{resources: resources, securityGroups: securityGroups}
 }
 
 func (p *EKSProvider) Routes() map[string]provider.HandlerFunc {
@@ -123,6 +138,10 @@ func (p *EKSProvider) CreateCluster(ctx context.Context, nr *model.NormalizedReq
 		}
 		return nil, err
 	}
+	if err := p.ensureClusterSecurityGroup(ctx, nr, &c); err != nil {
+		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtCluster, name)
+		return nil, err
+	}
 	return provider.OK(map[string]any{"cluster": clusterToWire(c)}), nil
 }
 
@@ -166,6 +185,9 @@ func (p *EKSProvider) DescribeCluster(ctx context.Context, nr *model.NormalizedR
 		}
 		c = updated
 	}
+	if err := p.ensureClusterSecurityGroup(ctx, nr, &c); err != nil {
+		return nil, err
+	}
 	return provider.OK(map[string]any{"cluster": clusterToWire(c)}), nil
 }
 
@@ -177,7 +199,19 @@ func (p *EKSProvider) DeleteCluster(ctx context.Context, nr *model.NormalizedReq
 	}
 	var c eksCluster
 	_ = json.Unmarshal(e.Data, &c)
-	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtCluster, name)
+	sgID := c.ResourcesVpcConfig.ClusterSecurityGroupId
+	if sgID == "" && p.securityGroups != nil && len(c.ResourcesVpcConfig.SubnetIds) > 0 {
+		// An interrupted earlier create may have left a group that was never
+		// recorded on the cluster. Ensure resolves it idempotently before delete.
+		sgID, _ = p.securityGroups.EnsureEKSSecurityGroup(ctx, nr.AccountID, nr.Region,
+			c.Name, c.Version, c.ResourcesVpcConfig.SubnetIds)
+	}
+	if err := p.resources.Delete(ctx, nr.AccountID, nr.Region, rtCluster, name); err != nil && err != store.ErrNotFound {
+		return nil, err
+	}
+	if p.securityGroups != nil {
+		_ = p.securityGroups.DeleteEKSSecurityGroup(ctx, nr.AccountID, nr.Region, sgID)
+	}
 	return provider.OK(map[string]any{"cluster": clusterToWire(c)}), nil
 }
 
@@ -384,6 +418,26 @@ func normalizeCluster(c *eksCluster, region string) {
 	if c.ResourcesVpcConfig.SecurityGroupIds == nil {
 		c.ResourcesVpcConfig.SecurityGroupIds = []string{}
 	}
+}
+
+func (p *EKSProvider) ensureClusterSecurityGroup(ctx context.Context, nr *model.NormalizedRequest, c *eksCluster) error {
+	if p.securityGroups == nil || c.ResourcesVpcConfig.ClusterSecurityGroupId != "" || len(c.ResourcesVpcConfig.SubnetIds) == 0 {
+		return nil
+	}
+	id, err := p.securityGroups.EnsureEKSSecurityGroup(ctx, nr.AccountID, nr.Region, c.Name, c.Version, c.ResourcesVpcConfig.SubnetIds)
+	if err != nil || id == "" {
+		return err
+	}
+	c.ResourcesVpcConfig.ClusterSecurityGroupId = id
+	data, err := json.Marshal(*c)
+	if err != nil {
+		return err
+	}
+	if err := p.resources.Update(ctx, nr.AccountID, nr.Region, store.ResourceEntry{Type: rtCluster, ID: c.Name, Data: data}); err != nil {
+		_ = p.securityGroups.DeleteEKSSecurityGroup(ctx, nr.AccountID, nr.Region, id)
+		return err
+	}
+	return nil
 }
 
 func epochSeconds(t time.Time) float64 {

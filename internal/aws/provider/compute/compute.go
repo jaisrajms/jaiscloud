@@ -1216,6 +1216,12 @@ func (p *ComputeProvider) DeleteSecurityGroup(ctx context.Context, nr *model.Nor
 			}
 		}
 	}
+	if used, err := p.securityGroupUsedByEKSCluster(ctx, nr.AccountID, nr.Region, id); err != nil {
+		return nil, err
+	} else if used {
+		return nil, &model.ProviderError{Code: "DependencyViolation",
+			Message: fmt.Sprintf("resource %s has a dependent object", id), HTTPStatus: http.StatusBadRequest}
+	}
 	for _, r := range sg.Rules {
 		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, r.SecurityGroupRuleId)
 	}
