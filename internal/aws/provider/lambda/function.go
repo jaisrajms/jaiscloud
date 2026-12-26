@@ -774,13 +774,20 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	}
 	p.applyVpcConfig(ctx, nr.AccountID, nr.Region, nr.Params, &cfg)
 
-	var zipBytes []byte
-	if zf, ok := nr.Params["Code"].(map[string]any); ok {
-		if b64, ok := zf["ZipFile"].(string); ok {
-			zipBytes, _ = base64.StdEncoding.DecodeString(b64)
+	code := mapParam(nr.Params["Code"])
+	if packageType == "Image" {
+		if strParam(code, "ImageUri") == "" {
+			return nil, model.NewProviderError("InvalidParameterValueException", "Code.ImageUri is required when PackageType is Image", 400)
 		}
-	}
-	if len(zipBytes) > 0 {
+	} else {
+		b64 := strParam(code, "ZipFile")
+		if b64 == "" {
+			return nil, model.NewProviderError("InvalidParameterValueException", "Code.ZipFile is required", 400)
+		}
+		zipBytes, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(zipBytes) == 0 {
+			return nil, model.NewProviderError("InvalidParameterValueException", "Code.ZipFile must contain a non-empty base64-encoded zip package", 400)
+		}
 		codeSha, codeSize, blobKey, err := p.storeCode(ctx, nr.AccountID, name, "$LATEST", zipBytes)
 		if err != nil {
 			return nil, fmt.Errorf("lambda: store code: %w", err)
@@ -1045,6 +1052,9 @@ func (p *FunctionProvider) InvokeInternal(ctx context.Context, functionName stri
 // invokeResolved executes an invocation against an already-resolved function
 // configuration and qualifier version.
 func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfig, resolvedVersion, accountID, region string, payload []byte, logType string) (lambdaexec.InvokeResult, error) {
+	if cfg.PackageType != "Image" && cfg.BlobKey == "" {
+		return lambdaexec.InvokeResult{}, model.NewProviderError("InvalidParameterValueException", "Function has no code package: "+cfg.FunctionName, 400)
+	}
 	req := lambdaexec.InvokeRequest{
 		FunctionName: cfg.FunctionName,
 		CodeVersion:  resolvedVersion,

@@ -232,6 +232,7 @@ func TestAsyncInvokeConcurrentWithOtherFunctionWrites(t *testing.T) {
 				"Role":         "arn:aws:iam::000000000000:role/test",
 				"Handler":      "main",
 				"Timeout":      float64(3),
+				"Code":         testCodeParam(),
 			}))
 			if err != nil {
 				errCh <- err

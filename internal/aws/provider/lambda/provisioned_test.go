@@ -25,6 +25,7 @@ func TestCreateFunctionPublishReturnsAndListsVersion(t *testing.T) {
 		"Runtime":      "provided",
 		"Role":         "arn:aws:iam::000000000000:role/test",
 		"Handler":      "main",
+		"Code":         testCodeParam(),
 		"Publish":      true,
 	}))
 	require.NoError(t, err)

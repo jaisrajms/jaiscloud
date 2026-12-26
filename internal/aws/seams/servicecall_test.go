@@ -2,6 +2,7 @@ package seams_test
 
 import (
 	"context"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,7 @@ func TestSeamsLambdaServiceCallAuthorizedByFunctionPolicy(t *testing.T) {
 	if _, err := funcP.Routes()["Function.CreateFunction"](ctx, &model.NormalizedRequest{
 		Service: "lambda", AccountID: "000000000000", Region: "us-east-1", Params: map[string]any{
 			"FunctionName": "worker", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+			"Code": map[string]any{"ZipFile": base64.StdEncoding.EncodeToString([]byte("zip"))},
 		}, ResourceID: rid,
 	}); err != nil {
 		t.Fatal(err)

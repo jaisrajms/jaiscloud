@@ -32,7 +32,7 @@ func TestLambdaPlatformLogsOverrideInheritedServiceSource(t *testing.T) {
 	rid := func(_, name string) string { return "arn:aws:lambda:us-east-1:000000000000:function:" + name }
 	if _, err := p.CreateFunction(ctx, &model.NormalizedRequest{
 		Service: "lambda", AccountID: "000000000000", Region: "us-east-1",
-		Params:     map[string]any{"FunctionName": "worker", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x"},
+		Params:     map[string]any{"FunctionName": "worker", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x", "Code": testLambdaCodeParam()},
 		ResourceID: rid,
 	}); err != nil {
 		t.Fatal(err)

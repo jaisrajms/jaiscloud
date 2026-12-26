@@ -3,6 +3,7 @@ package lambda
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,6 +12,10 @@ import (
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 )
+
+func testLambdaCodeParam() map[string]any {
+	return map[string]any{"ZipFile": base64.StdEncoding.EncodeToString([]byte("test-zip"))}
+}
 
 func TestStoreAndLoadCode(t *testing.T) {
 	blobs := blobfs.NewMemoryBlobStore()
@@ -153,5 +158,43 @@ func TestDeleteFunctionRemovesVersionCodeAndRecords(t *testing.T) {
 	}))
 	if err != nil || recreated.Data["Version"] != "1" {
 		t.Fatalf("recreate = %v, %v", recreated, err)
+	}
+}
+
+func TestCreateFunctionRequiresCodePackage(t *testing.T) {
+	p := New(store.NewMemoryResourceStore())
+	ctx := context.Background()
+	for _, code := range []any{nil, map[string]any{}, map[string]any{"ZipFile": ""}} {
+		params := map[string]any{
+			"FunctionName": "no-code", "Runtime": "provided", "Role": "r", "Handler": "h",
+		}
+		if code != nil {
+			params["Code"] = code
+		}
+		_, err := p.CreateFunction(ctx, lambdaTestNR(params))
+		var pe *model.ProviderError
+		if !errors.As(err, &pe) || pe.Code != "InvalidParameterValueException" || pe.HTTPStatus != 400 {
+			t.Fatalf("CreateFunction without code error = %v", err)
+		}
+	}
+}
+
+func TestInvokeLegacyFunctionWithoutCodeDoesNotReachExecutor(t *testing.T) {
+	p := New(store.NewMemoryResourceStore())
+	ctx := context.Background()
+	cfg := functionConfig{
+		FunctionName: "legacy-no-code",
+		FunctionArn:  "arn:aws:lambda:us-east-1:000000000000:function:legacy-no-code",
+		Runtime:      "provided",
+		PackageType:  "Zip",
+		State:        "Active",
+	}
+	if err := p.createConfig(ctx, "000000000000", "us-east-1", cfg); err != nil {
+		t.Fatal(err)
+	}
+	_, err := p.InvokeInternal(ctx, "legacy-no-code", []byte(`{}`))
+	var pe *model.ProviderError
+	if !errors.As(err, &pe) || pe.Code != "InvalidParameterValueException" || pe.HTTPStatus != 400 {
+		t.Fatalf("invoke without code error = %v", err)
 	}
 }

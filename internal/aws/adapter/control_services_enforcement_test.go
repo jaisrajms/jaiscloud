@@ -258,6 +258,7 @@ func TestEnforcementLambdaPassRoleAndReturnedOnlyIfTags(t *testing.T) {
 	funcP := functionprovider.New(h.rs)
 	createNR := &model.NormalizedRequest{Service: "lambda", AccountID: "000000000000", Region: "us-east-1",
 		Params: map[string]any{"FunctionName": "fn", "Runtime": "provided", "Role": oldRole, "Handler": "x",
+			"Code": map[string]any{"ZipFile": base64.StdEncoding.EncodeToString([]byte("zip"))},
 			"Tags": map[string]any{"env": "prod"}},
 		ResourceID: h.adapter.ResourceIDFor("us-east-1", "000000000000")}
 	if _, err := funcP.CreateFunction(context.Background(), createNR); err != nil {

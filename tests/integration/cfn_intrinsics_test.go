@@ -446,7 +446,7 @@ func TestCFN_DynamoDB_Lambda_Stack(t *testing.T) {
 	resetState(t)
 	client := newCFClient(t)
 
-	tpl := `{
+	tpl := fmt.Sprintf(`{
   "AWSTemplateFormatVersion": "2010-09-09",
   "Resources": {
     "MyTable": {
@@ -477,12 +477,12 @@ func TestCFN_DynamoDB_Lambda_Stack(t *testing.T) {
         "Handler": "index.handler",
         "Role": {"Fn::GetAtt": ["MyRole", "Arn"]},
         "Code": {
-          "ZipFile": "def handler(event, context):\n    return event\n"
+          "ZipFile": %q
         }
       }
     }
   }
-}`
+}`, base64.StdEncoding.EncodeToString([]byte("def handler(event, context):\n    return event\n")))
 	cfnCreateStack(t, client, "ddb-lambda-stack", tpl)
 	rtypes := cfnResourceTypes(t, client, "ddb-lambda-stack")
 	assert.True(t, rtypes["AWS::DynamoDB::Table"])
