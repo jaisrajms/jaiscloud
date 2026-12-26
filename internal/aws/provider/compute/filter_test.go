@@ -57,10 +57,10 @@ func TestMatchSecurityGroupFilters(t *testing.T) {
 		Tags:        map[string]string{"env": "prod"},
 	}
 
-	assert.True(t, matchSecurityGroup(group, map[string][]string{"group-name": {"web"}}))
-	assert.False(t, matchSecurityGroup(group, map[string][]string{"group-name": {"db"}}))
-	assert.True(t, matchSecurityGroup(group, map[string][]string{"group-id": {"sg-1"}}))
-	assert.True(t, matchSecurityGroup(group, map[string][]string{"tag:env": {"prod"}}))
+	assert.True(t, matchSecurityGroup(group, compileEC2Filters([]ec2Filter{{Name: "group-name", Values: []string{"web"}}})))
+	assert.False(t, matchSecurityGroup(group, compileEC2Filters([]ec2Filter{{Name: "group-name", Values: []string{"db"}}})))
+	assert.True(t, matchSecurityGroup(group, compileEC2Filters([]ec2Filter{{Name: "group-id", Values: []string{"sg-1"}}})))
+	assert.True(t, matchSecurityGroup(group, compileEC2Filters([]ec2Filter{{Name: "tag:env", Values: []string{"prod"}}})))
 }
 
 func TestValidateFilterNamesRejectsUnknown(t *testing.T) {

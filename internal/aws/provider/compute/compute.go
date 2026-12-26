@@ -751,31 +751,50 @@ func matchSubnet(subnet ec2Subnet, filters map[string][]string) bool {
 	return matchTagFilters(subnet.Tags, filters)
 }
 
-func matchSecurityGroup(group securityGroup, filters map[string][]string) bool {
-	if err := validateFilterNames(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
-		return false
-	}
-	for name, vals := range filters {
-		switch name {
-		case "group-id":
-			if !containsStr(vals, group.GroupId) {
+// matchSecurityGroup evaluates one DescribeSecurityGroups filter list. Every
+// supplied filter must match (AND); values within a filter are alternatives
+// (OR). Tag filter names are exact, while tag values and tag-key patterns
+// support the EC2 wildcard syntax.
+func matchSecurityGroup(group securityGroup, filters []ec2FilterMatcher) bool {
+	for _, f := range filters {
+		switch {
+		case strings.HasPrefix(f.name, "tag:"):
+			tagVal, ok := group.Tags[f.name[4:]]
+			if !ok || !f.matches(tagVal) {
 				return false
 			}
-		case "group-name":
-			if !containsStr(vals, group.GroupName) {
+		case f.name == "tag-key":
+			found := false
+			for key := range group.Tags {
+				if f.matches(key) {
+					found = true
+					break
+				}
+			}
+			if !found {
 				return false
 			}
-		case "vpc-id":
-			if !containsStr(vals, group.VpcId) {
+		case f.name == "group-id":
+			if !f.matches(group.GroupId) {
 				return false
 			}
-		case "description":
-			if !containsStr(vals, group.Description) {
+		case f.name == "group-name":
+			if !f.matches(group.GroupName) {
 				return false
 			}
+		case f.name == "vpc-id":
+			if !f.matches(group.VpcId) {
+				return false
+			}
+		case f.name == "description":
+			if !f.matches(group.Description) {
+				return false
+			}
+		default:
+			return false
 		}
 	}
-	return matchTagFilters(group.Tags, filters)
+	return true
 }
 
 func (p *ComputeProvider) DescribeInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -1172,10 +1191,11 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "GroupId")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
+	filters := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
 		return nil, err
 	}
+	compiledFilters := compileEC2Filters(filters)
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSecurityGroup, "")
 	if err != nil {
 		return nil, err
@@ -1189,7 +1209,7 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 		if len(filterIds) > 0 && !containsStr(filterIds, sg.GroupId) {
 			continue
 		}
-		if !matchSecurityGroup(sg, filters) {
+		if !matchSecurityGroup(sg, compiledFilters) {
 			continue
 		}
 		groups = append(groups, map[string]any{
