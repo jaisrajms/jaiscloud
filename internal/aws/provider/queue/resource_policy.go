@@ -133,7 +133,7 @@ func (p *QueueProvider) RedriveSourceQueueARNs(ctx context.Context, dlqARN strin
 		}
 		arn, _ := state["QueueArn"].(string)
 		if arn == "" && entry.Account != "" && entry.Region != "" {
-			arn = fmt.Sprintf("arn:aws:sqs:%s:%s:%s", entry.Region, entry.Account, queueNameFromID(entry.ID))
+			arn = awsarn.ResourceID(entry.Region, entry.Account)("sqs-queue", queueNameFromID(entry.ID))
 		}
 		if arn != "" && !seen[arn] {
 			seen[arn] = true

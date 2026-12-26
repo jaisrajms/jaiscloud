@@ -198,9 +198,10 @@ func TestK8sErrorConditions(t *testing.T) {
 	if err := dp3.createHelperPod(ctx, "pending-helper", []string{"true"}); err != nil {
 		t.Fatal(err)
 	}
-	dpShort := *dp3
-	dpShort.cfg.ReadyTimeout = 30 * time.Millisecond
-	if err := dpShort.waitK8sPodByNameReady(ctx, "pending-helper"); err == nil || !strings.Contains(err.Error(), "not ready") {
+	oldReadyTimeout := dp3.cfg.ReadyTimeout
+	dp3.cfg.ReadyTimeout = 30 * time.Millisecond
+	defer func() { dp3.cfg.ReadyTimeout = oldReadyTimeout }()
+	if err := dp3.waitK8sPodByNameReady(ctx, "pending-helper"); err == nil || !strings.Contains(err.Error(), "not ready") {
 		t.Fatalf("pending helper = %v", err)
 	}
 	_ = a

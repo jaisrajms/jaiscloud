@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/aws/authz/policy"
 )
 
@@ -338,7 +339,7 @@ func (p *KeyProvider) ResolveCiphertextKeyARN(ctx context.Context, accountID, re
 	if blobRegion == "" {
 		blobRegion = region
 	}
-	return fmt.Sprintf("arn:aws:kms:%s:%s:key/%s", blobRegion, account, keyID), nil
+	return arn.ResourceID(blobRegion, account)("kms-key", keyID), nil
 }
 
 // ResolveGrantKeyARN resolves a grant ID or token to its key ARN. It implements
@@ -367,7 +368,7 @@ func (p *KeyProvider) ResolveGrantKeyARN(ctx context.Context, accountID, region,
 	if g.KeyArn != "" {
 		return g.KeyArn, nil
 	}
-	return fmt.Sprintf("arn:aws:kms:%s:%s:key/%s", keyRegion, keyAccount, g.KeyID), nil
+	return arn.ResourceID(keyRegion, keyAccount)("kms-key", g.KeyID), nil
 }
 
 func decodeCiphertextBlob(b64 string) ([]byte, error) {
