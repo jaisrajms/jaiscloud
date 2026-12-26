@@ -1303,7 +1303,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		Register(logsProvider).
 		Register(sesP).
 		Register(firehoseP)
-	dnsP, rdsP, cacheP, eksP, elbv2P, backupP, acmpcaP, taggingP, statelessAuthz := registerStatelessProviders(registry, s.resources, cfg)
+	dnsP, rdsP, cacheP, eksP, elbv2P, backupP, acmpcaP, taggingP, statelessAuthz := registerStatelessProviders(registry, s.resources, computeP, cfg)
 	// Route53 validates a VPC association against EC2, as AWS does.
 	dnsP.SetVPCValidator(seamSet.VPCExists)
 
@@ -1443,7 +1443,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 // Invariant: every provider listed here must have a New(store.ResourceStore)
 // constructor and must NOT require any post-construction Set* calls. If a provider
 // grows cross-service dependencies, move it into buildRegistry with explicit wiring.
-func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore, cfgs ...*config.Config) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, backupP *backupprovider.Provider, acmpcaP *acmpcaprovider.Provider, taggingP *taggingprovider.Provider, authzLookups map[string]any) {
+func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore, computeP *compute.ComputeProvider, cfgs ...*config.Config) (dnsP *dns.DNSProvider, rdsP *rdsprovider.RelationalProvider, cacheP *cacheprovider.CacheProvider, eksP *eksprovider.EKSProvider, elbv2P *elbv2provider.ELBv2Provider, backupP *backupprovider.Provider, acmpcaP *acmpcaprovider.Provider, taggingP *taggingprovider.Provider, authzLookups map[string]any) {
 	dnsP = dns.New(res)
 	var rdsOpts []rdsprovider.Option
 	var cfg *config.Config
@@ -1460,7 +1460,7 @@ func registerStatelessProviders(reg *provider.Registry, res store.ResourceStore,
 	}
 	rdsP = rdsprovider.New(res, rdsOpts...)
 	cacheP = cacheprovider.New(res)
-	eksP = eksprovider.New(res)
+	eksP = eksprovider.NewWithClusterSecurityGroups(res, computeP)
 	guarddutyP := guarddutyprovider.New(res)
 	elbv2P = elbv2provider.New(res)
 	cognitoP := cognitoprovider.New(res)

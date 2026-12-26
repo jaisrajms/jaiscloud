@@ -583,207 +583,169 @@ func extractTagSpecTags(params map[string]any, resourceType string) map[string]s
 	return tags
 }
 
-// parseEC2Filters returns a map of filter-name → accepted values from Filter.N.Name/Value.M params.
-func parseEC2Filters(params map[string]any) map[string][]string {
-	filters := map[string][]string{}
-	for i := 1; ; i++ {
-		name := strParam(params, fmt.Sprintf("Filter.%d.Name", i))
-		if name == "" {
-			break
-		}
-		var vals []string
-		for j := 1; ; j++ {
-			v := strParam(params, fmt.Sprintf("Filter.%d.Value.%d", i, j))
-			if v == "" {
-				break
+// matchInstance returns true if inst matches all provided filters (AND across
+// filters, OR across values within one filter).
+func matchInstance(inst ec2Instance, filters []ec2FilterMatcher) bool {
+	for _, f := range filters {
+		if handled, matched := matchEC2TagFilter(inst.Tags, f); handled {
+			if !matched {
+				return false
 			}
-			vals = append(vals, v)
+			continue
 		}
-		filters[name] = vals
-	}
-	return filters
-}
-
-// matchInstance returns true if inst matches all provided filters (AND across names, OR across values).
-func matchInstance(inst ec2Instance, filters map[string][]string) bool {
-	for name, vals := range filters {
-		switch name {
+		switch f.name {
 		case "instance-state-name":
-			if !containsStr(vals, inst.State) {
+			if !f.matches(inst.State) {
 				return false
 			}
 		case "instance-type":
-			if !containsStr(vals, inst.InstanceType) {
+			if !f.matches(inst.InstanceType) {
 				return false
 			}
 		case "vpc-id":
-			if !containsStr(vals, inst.VpcId) {
+			if !f.matches(inst.VpcId) {
 				return false
 			}
 		case "subnet-id":
-			if !containsStr(vals, inst.SubnetId) {
+			if !f.matches(inst.SubnetId) {
 				return false
-			}
-		case "tag-key":
-			found := false
-			for k := range inst.Tags {
-				if containsStr(vals, k) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		default:
-			if strings.HasPrefix(name, "tag:") {
-				tagKey := name[4:]
-				tagVal, ok := inst.Tags[tagKey]
-				if !ok || !containsStr(vals, tagVal) {
-					return false
-				}
 			}
 		}
 	}
 	return true
 }
 
-// validateFilterNames rejects filter names the resource does not support, as
-// AWS does, instead of silently ignoring them.
-func validateFilterNames(filters map[string][]string, supported ...string) error {
-	allowed := make(map[string]bool, len(supported))
-	for _, name := range supported {
-		allowed[name] = true
-	}
-	for name := range filters {
-		if strings.HasPrefix(name, "tag:") || allowed[name] {
+func matchVpc(vpc ec2Vpc, filters []ec2FilterMatcher) bool {
+	for _, f := range filters {
+		if handled, matched := matchEC2TagFilter(vpc.Tags, f); handled {
+			if !matched {
+				return false
+			}
 			continue
 		}
-		return model.NewProviderError("InvalidParameterValue",
-			fmt.Sprintf("The filter '%s' is invalid", name), http.StatusBadRequest)
-	}
-	return nil
-}
-
-func matchTagFilters(tags map[string]string, filters map[string][]string) bool {
-	for name, vals := range filters {
-		switch {
-		case strings.HasPrefix(name, "tag:"):
-			tagVal, ok := tags[name[4:]]
-			if !ok || !containsStr(vals, tagVal) {
-				return false
-			}
-		case name == "tag-key":
-			found := false
-			for k := range tags {
-				if containsStr(vals, k) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func matchVpc(vpc ec2Vpc, filters map[string][]string) bool {
-	if err := validateFilterNames(filters, "vpc-id", "cidr", "is-default", "state", "tag-key"); err != nil {
-		return false
-	}
-	for name, vals := range filters {
-		switch name {
+		switch f.name {
 		case "vpc-id":
-			if !containsStr(vals, vpc.VpcId) {
+			if !f.matches(vpc.VpcId) {
 				return false
 			}
 		case "cidr":
-			if !containsStr(vals, vpc.CidrBlock) {
+			if !f.matches(vpc.CidrBlock) {
 				return false
 			}
 		case "is-default":
-			if !containsStr(vals, strconv.FormatBool(vpc.IsDefault)) {
+			if !f.matches(strconv.FormatBool(vpc.IsDefault)) {
 				return false
 			}
 		case "state":
-			if !containsStr(vals, vpc.State) {
+			if !f.matches(vpc.State) {
 				return false
 			}
+		default:
+			return false
 		}
 	}
-	return matchTagFilters(vpc.Tags, filters)
+	return true
 }
 
-func matchSubnet(subnet ec2Subnet, filters map[string][]string) bool {
-	if err := validateFilterNames(filters, "subnet-id", "vpc-id", "availability-zone", "cidr-block", "state", "default-for-az", "tag-key"); err != nil {
-		return false
-	}
-	for name, vals := range filters {
-		switch name {
+func matchSubnet(subnet ec2Subnet, filters []ec2FilterMatcher) bool {
+	for _, f := range filters {
+		if handled, matched := matchEC2TagFilter(subnet.Tags, f); handled {
+			if !matched {
+				return false
+			}
+			continue
+		}
+		switch f.name {
 		case "subnet-id":
-			if !containsStr(vals, subnet.SubnetId) {
+			if !f.matches(subnet.SubnetId) {
 				return false
 			}
 		case "vpc-id":
-			if !containsStr(vals, subnet.VpcId) {
+			if !f.matches(subnet.VpcId) {
 				return false
 			}
 		case "availability-zone":
-			if !containsStr(vals, subnet.AvailabilityZone) {
+			if !f.matches(subnet.AvailabilityZone) {
 				return false
 			}
 		case "cidr-block":
-			if !containsStr(vals, subnet.CidrBlock) {
+			if !f.matches(subnet.CidrBlock) {
 				return false
 			}
 		case "state":
-			if !containsStr(vals, subnet.State) {
+			if !f.matches(subnet.State) {
 				return false
 			}
 		case "default-for-az":
-			if !containsStr(vals, strconv.FormatBool(subnet.IsDefault)) {
+			if !f.matches(strconv.FormatBool(subnet.IsDefault)) {
 				return false
 			}
+		default:
+			return false
 		}
 	}
-	return matchTagFilters(subnet.Tags, filters)
+	return true
 }
 
-func matchSecurityGroup(group securityGroup, filters map[string][]string) bool {
-	if err := validateFilterNames(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
-		return false
-	}
-	for name, vals := range filters {
-		switch name {
-		case "group-id":
-			if !containsStr(vals, group.GroupId) {
+// matchSecurityGroup evaluates one DescribeSecurityGroups filter list. Every
+// supplied filter must match (AND); values within a filter are alternatives
+// (OR). Tag filter names are exact, while tag values and tag-key patterns
+// support the EC2 wildcard syntax.
+func matchSecurityGroup(group securityGroup, filters []ec2FilterMatcher) bool {
+	for _, f := range filters {
+		switch {
+		case strings.HasPrefix(f.name, "tag:"):
+			tagVal, ok := group.Tags[f.name[4:]]
+			if !ok || !f.matches(tagVal) {
 				return false
 			}
-		case "group-name":
-			if !containsStr(vals, group.GroupName) {
+		case f.name == "tag-key":
+			found := false
+			for key := range group.Tags {
+				if f.matches(key) {
+					found = true
+					break
+				}
+			}
+			if !found {
 				return false
 			}
-		case "vpc-id":
-			if !containsStr(vals, group.VpcId) {
+		case f.name == "group-id":
+			if !f.matches(group.GroupId) {
 				return false
 			}
-		case "description":
-			if !containsStr(vals, group.Description) {
+		case f.name == "group-name":
+			if !f.matches(group.GroupName) {
 				return false
 			}
+		case f.name == "vpc-id":
+			if !f.matches(group.VpcId) {
+				return false
+			}
+		case f.name == "description":
+			if !f.matches(group.Description) {
+				return false
+			}
+		default:
+			return false
 		}
 	}
-	return matchTagFilters(group.Tags, filters)
+	return true
 }
 
 func (p *ComputeProvider) DescribeInstances(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	filterIds := extractIndexedParam(nr.Params, "InstanceId")
-	filters := parseEC2Filters(nr.Params)
+	filterList := parseEC2FilterList(nr.Params)
+	filters := compileEC2Filters(filterList)
 	// Only suppress terminated/shutting-down instances when the caller has not
 	// explicitly asked for those states via an instance-state-name filter.
-	_, hasStateFilter := filters["instance-state-name"]
+	hasStateFilter := false
+	for _, f := range filterList {
+		if f.Name == "instance-state-name" {
+			hasStateFilter = true
+			break
+		}
+	}
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtInstance, "")
 	if err != nil {
 		return nil, err
@@ -1172,10 +1134,11 @@ func (p *ComputeProvider) CreateSecurityGroup(ctx context.Context, nr *model.Nor
 func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "GroupId")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
+	filters := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filters, "group-id", "group-name", "vpc-id", "description", "tag-key"); err != nil {
 		return nil, err
 	}
+	compiledFilters := compileEC2Filters(filters)
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSecurityGroup, "")
 	if err != nil {
 		return nil, err
@@ -1189,7 +1152,7 @@ func (p *ComputeProvider) DescribeSecurityGroups(ctx context.Context, nr *model.
 		if len(filterIds) > 0 && !containsStr(filterIds, sg.GroupId) {
 			continue
 		}
-		if !matchSecurityGroup(sg, filters) {
+		if !matchSecurityGroup(sg, compiledFilters) {
 			continue
 		}
 		groups = append(groups, map[string]any{
@@ -1252,6 +1215,12 @@ func (p *ComputeProvider) DeleteSecurityGroup(ctx context.Context, nr *model.Nor
 					Message: fmt.Sprintf("resource %s has a dependent object", id), HTTPStatus: http.StatusBadRequest}
 			}
 		}
+	}
+	if used, err := p.securityGroupUsedByEKSCluster(ctx, nr.AccountID, nr.Region, id); err != nil {
+		return nil, err
+	} else if used {
+		return nil, &model.ProviderError{Code: "DependencyViolation",
+			Message: fmt.Sprintf("resource %s has a dependent object", id), HTTPStatus: http.StatusBadRequest}
 	}
 	for _, r := range sg.Rules {
 		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, r.SecurityGroupRuleId)
@@ -1415,10 +1384,11 @@ var optInRegions = map[string]bool{
 }
 
 func (p *ComputeProvider) DescribeRegions(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "opt-in-status", "region-name"); err != nil {
+	filterList := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filterList, "opt-in-status", "region-name"); err != nil {
 		return nil, err
 	}
+	filters := compileEC2Filters(filterList)
 	requested := extractIndexedParam(nr.Params, "RegionName")
 	requestedSet := make(map[string]bool, len(requested))
 	for _, name := range requested {
@@ -1441,10 +1411,18 @@ func (p *ComputeProvider) DescribeRegions(ctx context.Context, nr *model.Normali
 		} else if !allRegions && status == "not-opted-in" {
 			continue
 		}
-		if vals, ok := filters["region-name"]; ok && !containsStr(vals, name) {
-			continue
+		matches := true
+		for _, f := range filters {
+			candidate := name
+			if f.name == "opt-in-status" {
+				candidate = status
+			}
+			if !f.matches(candidate) {
+				matches = false
+				break
+			}
 		}
-		if vals, ok := filters["opt-in-status"]; ok && !containsStr(vals, status) {
+		if !matches {
 			continue
 		}
 		regions = append(regions, map[string]any{
@@ -1519,10 +1497,11 @@ func (p *ComputeProvider) CreateVpc(ctx context.Context, nr *model.NormalizedReq
 func (p *ComputeProvider) DescribeVpcs(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "VpcId")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "vpc-id", "cidr", "is-default", "state", "tag-key"); err != nil {
+	filterList := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filterList, "vpc-id", "cidr", "is-default", "state", "tag-key"); err != nil {
 		return nil, err
 	}
+	filters := compileEC2Filters(filterList)
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtVpc, "")
 	if err != nil {
 		return nil, err
@@ -1779,10 +1758,11 @@ func cidrsOverlap(a, b *net.IPNet) bool {
 func (p *ComputeProvider) DescribeSubnets(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.seedDefaultVPC(ctx, nr.AccountID, nr.Region)
 	filterIds := extractIndexedParam(nr.Params, "SubnetId")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "subnet-id", "vpc-id", "availability-zone", "cidr-block", "state", "default-for-az", "tag-key"); err != nil {
+	filterList := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filterList, "subnet-id", "vpc-id", "availability-zone", "cidr-block", "state", "default-for-az", "tag-key"); err != nil {
 		return nil, err
 	}
+	filters := compileEC2Filters(filterList)
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtSubnet, "")
 	if err != nil {
 		return nil, err

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	awsarn "jaiscloud/internal/aws/arn"
 	"jaiscloud/internal/store"
 )
 
@@ -161,7 +162,7 @@ func (p *IAMProvider) RoleTags(ctx context.Context, account, roleARN string) (ma
 		if account == "" {
 			return nil, nil
 		}
-		roleARN = "arn:aws:iam::" + account + ":role/" + strings.TrimPrefix(roleARN, "/")
+		roleARN = awsarn.ResourceID("", account)("iam-role", strings.TrimPrefix(roleARN, "/"))
 	}
 	if account == "" {
 		if parts := splitARN(roleARN); len(parts) == 6 {

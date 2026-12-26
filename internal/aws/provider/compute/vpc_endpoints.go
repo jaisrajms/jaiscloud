@@ -175,10 +175,11 @@ func lookupVpcService(region, name string) (map[string]any, bool) {
 
 func (p *ComputeProvider) DescribeVpcEndpointServices(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	names := extractIndexedParam(nr.Params, "ServiceName")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "service-name", "service-type", "owner", "tag-key"); err != nil {
+	filterList := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filterList, "service-name", "service-type", "owner", "tag-key"); err != nil {
 		return nil, err
 	}
+	filters := compileEC2Filters(filterList)
 	wanted := map[string]bool{}
 	for _, name := range names {
 		if _, ok := lookupVpcService(nr.Region, name); !ok {
@@ -219,21 +220,28 @@ func (p *ComputeProvider) DescribeVpcEndpointServices(ctx context.Context, nr *m
 	return provider.OK(data), nil
 }
 
-func matchVpcServiceFilters(detail map[string]any, filters map[string][]string) bool {
-	for name, vals := range filters {
-		switch name {
+func matchVpcServiceFilters(detail map[string]any, filters []ec2FilterMatcher) bool {
+	tags, _ := detail["Tags"].(map[string]string)
+	for _, f := range filters {
+		if handled, matched := matchEC2TagFilter(tags, f); handled {
+			if !matched {
+				return false
+			}
+			continue
+		}
+		switch f.name {
 		case "service-name":
-			if !containsStr(vals, strParam(detail, "ServiceName")) {
+			if !f.matches(strParam(detail, "ServiceName")) {
 				return false
 			}
 		case "owner":
-			if !containsStr(vals, strParam(detail, "Owner")) {
+			if !f.matches(strParam(detail, "Owner")) {
 				return false
 			}
 		case "service-type":
 			found := false
 			for _, st := range detail["ServiceType"].([]map[string]any) {
-				if containsStr(vals, strParam(st, "ServiceType")) {
+				if f.matches(strParam(st, "ServiceType")) {
 					found = true
 					break
 				}
@@ -241,6 +249,8 @@ func matchVpcServiceFilters(detail map[string]any, filters map[string][]string) 
 			if !found {
 				return false
 			}
+		default:
+			return false
 		}
 	}
 	return true
@@ -389,10 +399,11 @@ func (p *ComputeProvider) CreateVpcEndpoint(ctx context.Context, nr *model.Norma
 
 func (p *ComputeProvider) DescribeVpcEndpoints(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	ids := extractIndexedParam(nr.Params, "VpcEndpointId")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "vpc-endpoint-id", "vpc-id", "service-name", "vpc-endpoint-type", "vpc-endpoint-state", "tag-key"); err != nil {
+	filterList := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filterList, "vpc-endpoint-id", "vpc-id", "service-name", "vpc-endpoint-type", "vpc-endpoint-state", "tag-key"); err != nil {
 		return nil, err
 	}
+	filters := compileEC2Filters(filterList)
 	entries, err := p.resources.List(ctx, nr.AccountID, nr.Region, rtVpcEndpoint, "")
 	if err != nil {
 		return nil, err
@@ -431,32 +442,40 @@ func (p *ComputeProvider) DescribeVpcEndpoints(ctx context.Context, nr *model.No
 	return provider.OK(data), nil
 }
 
-func matchVpcEndpointFilters(ep vpcEndpoint, tags map[string]string, filters map[string][]string) bool {
-	for name, vals := range filters {
-		switch name {
+func matchVpcEndpointFilters(ep vpcEndpoint, tags map[string]string, filters []ec2FilterMatcher) bool {
+	for _, f := range filters {
+		if handled, matched := matchEC2TagFilter(tags, f); handled {
+			if !matched {
+				return false
+			}
+			continue
+		}
+		switch f.name {
 		case "vpc-endpoint-id":
-			if !containsStr(vals, ep.VpcEndpointId) {
+			if !f.matches(ep.VpcEndpointId) {
 				return false
 			}
 		case "vpc-id":
-			if !containsStr(vals, ep.VpcId) {
+			if !f.matches(ep.VpcId) {
 				return false
 			}
 		case "service-name":
-			if !containsStr(vals, ep.ServiceName) {
+			if !f.matches(ep.ServiceName) {
 				return false
 			}
 		case "vpc-endpoint-type":
-			if !containsStr(vals, ep.VpcEndpointType) {
+			if !f.matches(ep.VpcEndpointType) {
 				return false
 			}
 		case "vpc-endpoint-state":
-			if !containsStr(vals, ep.State) {
+			if !f.matches(ep.State) {
 				return false
 			}
+		default:
+			return false
 		}
 	}
-	return matchTagFilters(tags, filters)
+	return true
 }
 
 func (p *ComputeProvider) ModifyVpcEndpoint(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -551,10 +570,11 @@ func prefixListID(name string) string {
 // asks for the prefix list by name before it can populate prefix_list_id.
 func (p *ComputeProvider) DescribePrefixLists(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	ids := extractIndexedParam(nr.Params, "PrefixListId")
-	filters := parseEC2Filters(nr.Params)
-	if err := validateFilterNames(filters, "prefix-list-name", "prefix-list-id"); err != nil {
+	filterList := parseEC2FilterList(nr.Params)
+	if err := validateEC2FilterList(filterList, "prefix-list-name", "prefix-list-id"); err != nil {
 		return nil, err
 	}
+	filters := compileEC2Filters(filterList)
 	lists := []map[string]any{}
 	for _, suffix := range []string{"s3", "dynamodb"} {
 		name := "com.amazonaws." + nr.Region + "." + suffix
@@ -563,16 +583,14 @@ func (p *ComputeProvider) DescribePrefixLists(ctx context.Context, nr *model.Nor
 			continue
 		}
 		matches := true
-		for filterName, vals := range filters {
-			switch filterName {
-			case "prefix-list-name":
-				if !containsStr(vals, name) {
-					matches = false
-				}
-			case "prefix-list-id":
-				if !containsStr(vals, id) {
-					matches = false
-				}
+		for _, f := range filters {
+			candidate := id
+			if f.name == "prefix-list-name" {
+				candidate = name
+			}
+			if !f.matches(candidate) {
+				matches = false
+				break
 			}
 		}
 		if !matches {

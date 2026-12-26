@@ -82,7 +82,7 @@ func (p *ParameterProvider) authorizeSecretReference(ctx context.Context, nr *mo
 		if nr.ResourceID != nil {
 			resourceARN = nr.ResourceID(model.RTSecretsManagerSecret, base+"-??????")
 		} else {
-			resourceARN = fmt.Sprintf("arn:aws:secretsmanager:%s:%s:secret:%s-??????", nr.Region, nr.AccountID, base)
+			resourceARN = awsarn.ResourceID(nr.Region, nr.AccountID)("secretsmanager-secret", base+"-??????")
 		}
 	}
 	if allowed, _ := nr.AuthorizeResource(ctx, "secretsmanager:GetSecretValue", resourceARN); !allowed {
@@ -107,7 +107,7 @@ func (p *ParameterProvider) secretReferenceContext(ctx context.Context, nr *mode
 		paramARN = nr.ResourceID(model.RTSSMParameter, strings.TrimPrefix(paramName, "/"))
 	}
 	if paramARN == "" && nr != nil {
-		paramARN = fmt.Sprintf("arn:aws:ssm:%s:%s:parameter/aws/reference/secretsmanager/%s", nr.Region, nr.AccountID, base)
+		paramARN = awsarn.ResourceID(nr.Region, nr.AccountID)("ssm-parameter", strings.TrimPrefix(paramName, "/"))
 	}
 	account := ""
 	if nr != nil {
