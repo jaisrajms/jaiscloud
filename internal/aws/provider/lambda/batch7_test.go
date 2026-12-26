@@ -76,6 +76,7 @@ func TestVpcConfigRoundTrip(t *testing.T) {
 		"Runtime":      "provided",
 		"Role":         "r",
 		"Handler":      "h",
+		"Code":         testCodeParam(),
 		"VpcConfig": map[string]any{
 			"SubnetIds":               []any{"subnet-111"},
 			"SecurityGroupIds":        []any{"sg-111"},

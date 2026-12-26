@@ -18,7 +18,7 @@ func TestLambdaResourcePolicyProvider(t *testing.T) {
 		return "arn:aws:lambda:us-east-1:000000000000:function:" + name
 	}
 	nr := &model.NormalizedRequest{Service: "lambda", AccountID: "000000000000", Region: "us-east-1", Cloud: model.CloudAWS,
-		Params: map[string]any{"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x"}, ResourceID: rid}
+		Params: map[string]any{"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x", "Code": testLambdaCodeParam()}, ResourceID: rid}
 	if _, err := p.CreateFunction(context.Background(), nr); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestLambdaResourcePolicyProvider(t *testing.T) {
 func TestLambdaResourceTagsLookup(t *testing.T) {
 	p := New(store.NewMemoryResourceStore())
 	nr := &model.NormalizedRequest{Service: "lambda", AccountID: "000000000000", Region: "us-east-1", Cloud: model.CloudAWS,
-		Params: map[string]any{"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+		Params: map[string]any{"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x", "Code": testLambdaCodeParam(),
 			"Tags": map[string]any{"env": "prod"}},
 		ResourceID: func(_, name string) string { return "arn:aws:lambda:us-east-1:000000000000:function:" + name }}
 	if _, err := p.CreateFunction(context.Background(), nr); err != nil {

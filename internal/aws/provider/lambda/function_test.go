@@ -3,6 +3,7 @@ package lambda_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -32,6 +33,10 @@ func newRequest(params map[string]any) *model.NormalizedRequest {
 	}
 }
 
+func testCodeParam() map[string]any {
+	return map[string]any{"ZipFile": base64.StdEncoding.EncodeToString([]byte("test-zip"))}
+}
+
 // createFn registers a function in the store and returns the provider.
 func createFn(t *testing.T, p *lambda.FunctionProvider, name string, timeout int) {
 	t.Helper()
@@ -41,6 +46,7 @@ func createFn(t *testing.T, p *lambda.FunctionProvider, name string, timeout int
 		"Role":         "arn:aws:iam::000000000000:role/test",
 		"Handler":      "main",
 		"Timeout":      float64(timeout),
+		"Code":         map[string]any{"ZipFile": base64.StdEncoding.EncodeToString([]byte("test-zip"))},
 	})
 	_, err := p.CreateFunction(context.Background(), nr)
 	require.NoError(t, err)
@@ -80,6 +86,7 @@ func TestCreateFunction_TimeoutBoundaries(t *testing.T) {
 				"Role":         "r",
 				"Handler":      "h",
 				"Timeout":      float64(tc.timeout),
+				"Code":         map[string]any{"ZipFile": base64.StdEncoding.EncodeToString([]byte("test-zip"))},
 			})
 			_, err := p.CreateFunction(context.Background(), nr)
 			if tc.wantErr {

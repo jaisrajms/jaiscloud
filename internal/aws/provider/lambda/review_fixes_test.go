@@ -33,7 +33,7 @@ func TestLambdaResourcePolicyCrossAccountAndStoreError(t *testing.T) {
 	ctx := context.Background()
 	p := New(store.NewMemoryResourceStore())
 	if _, err := p.CreateFunction(ctx, lambdaTestNR(map[string]any{
-		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x", "Code": testLambdaCodeParam(),
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestLambdaGetFunctionConfigurationTagsGate(t *testing.T) {
 	ctx := context.Background()
 	p := New(store.NewMemoryResourceStore())
 	if _, err := p.CreateFunction(ctx, lambdaTestNR(map[string]any{
-		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x", "Code": testLambdaCodeParam(),
 		"Tags": map[string]any{"env": "prod"},
 	})); err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestLambdaReturnedOnlyFieldsFromMetadataAndErrorsPreserved(t *testing.T) {
 	ctx := context.Background()
 	p := New(store.NewMemoryResourceStore())
 	if _, err := p.CreateFunction(ctx, lambdaTestNR(map[string]any{
-		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x", "Code": testLambdaCodeParam(),
 		"Tags": map[string]any{"env": "prod"},
 	})); err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestLambdaReturnedOnlyGateErrorIsGenericAndLogged(t *testing.T) {
 	ctx := context.Background()
 	p := New(store.NewMemoryResourceStore())
 	if _, err := p.CreateFunction(ctx, lambdaTestNR(map[string]any{
-		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x",
+		"FunctionName": "fn", "Runtime": "provided", "Role": "arn:aws:iam::000000000000:role/r", "Handler": "x", "Code": testLambdaCodeParam(),
 		"Tags": map[string]any{"env": "prod"},
 	})); err != nil {
 		t.Fatal(err)

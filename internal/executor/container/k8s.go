@@ -194,6 +194,15 @@ func (e *K8sExecutor) DeleteFunction(ctx context.Context, name string) {
 	for _, k := range keys {
 		e.removePod(ctx, k)
 	}
+	// The in-memory map can be missing pods from an earlier create attempt or a
+	// lost map entry. Sweep by label too so deleting a function never leaves
+	// workloads behind.
+	if e.client != nil && e.cfg.InstanceID != "" {
+		selector := fmt.Sprintf("%s,function=%s", e.orphanSelector(), sanitizePodName(name))
+		if _, err := k8shelpers.SweepWorkloads(ctx, e.client, e.cfg.Namespace, selector); err != nil {
+			slog.Warn("executor k8s: delete function workload sweep failed", "function", name, "err", err)
+		}
+	}
 }
 
 // Reset destroys all warm pods (called on /_jaiscloud/reset).
@@ -475,6 +484,41 @@ func (e *K8sExecutor) gcOnce() {
 	for _, name := range toRemove {
 		slog.Info("executor k8s: GC idle pod", "function", name)
 		e.removePod(ctx, name)
+	}
+	if e.client != nil && e.cfg.InstanceID != "" {
+		e.reapTerminalPods(ctx)
+	}
+}
+
+// reapTerminalPods removes pods that have reached a terminal phase. A Lambda
+// pod uses RestartPolicy Never, so a failed container never restarts on its
+// own; without this sweep a pod that fails after readiness would stay Failed
+// until its in-memory map entry is removed.
+func (e *K8sExecutor) reapTerminalPods(ctx context.Context) {
+	list, err := e.client.CoreV1().Pods(e.cfg.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: e.orphanSelector(),
+	})
+	if err != nil {
+		slog.Warn("executor k8s: list terminal pods failed", "err", err)
+		return
+	}
+	for i := range list.Items {
+		pod := &list.Items[i]
+		if pod.Status.Phase != corev1.PodFailed && pod.Status.Phase != corev1.PodSucceeded {
+			continue
+		}
+		e.mu.Lock()
+		for key, p := range e.pods {
+			if p.name == pod.Name {
+				delete(e.pods, key)
+			}
+		}
+		e.mu.Unlock()
+		if err := k8shelpers.DeleteWorkload(ctx, e.client, e.cfg.Namespace, pod.Name); err != nil {
+			slog.Warn("executor k8s: reap terminal pod failed", "pod", pod.Name, "err", err)
+			continue
+		}
+		slog.Info("executor k8s: reaped terminal pod", "pod", pod.Name, "phase", pod.Status.Phase)
 	}
 }
 
