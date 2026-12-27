@@ -248,8 +248,9 @@ func (e *DockerExecutor) startContainer(ctx context.Context, req Request, image 
 
 	mountDir := e.profile.CodeMountDir()
 
-	// Extract and mount function code when a code loader is available.
-	if e.codeLoader != nil && req.AccountID != "" && codeKey(req) != "" {
+	// Extract and mount function code when a code loader is available. Image
+	// functions carry their code in the image, so there is no archive to mount.
+	if req.Image == "" && e.codeLoader != nil && req.AccountID != "" && codeKey(req) != "" {
 		if zipBytes, loadErr := e.codeLoader.LoadCode(context.Background(), req.AccountID, codeKey(req), codeVersion(req)); loadErr == nil && len(zipBytes) > 0 {
 			if dir, mkErr := e.addr.TempDir("executor-code-*"); mkErr == nil {
 				if extErr := ExtractZip(zipBytes, dir); extErr == nil {
