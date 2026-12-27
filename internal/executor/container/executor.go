@@ -63,6 +63,12 @@ type Request struct {
 	// Event carries producer event metadata for an event-driven invocation. It is
 	// nil for a plain payload invocation (AWS always, GCP HTTP).
 	Event *CloudEvent
+
+	// RuntimeAPI asks the Lambda profile to run the workload against JaisCloud's
+	// hosted Runtime API instead of its emulator endpoint.
+	RuntimeAPI bool
+	// FunctionARN is exposed to the runtime through Lambda-Runtime-Invoked-Function-Arn.
+	FunctionARN string
 }
 
 // CloudEvent is the per-invocation event metadata a profile may map onto an
@@ -113,8 +119,9 @@ func matchesWarmKey(key, functionName string) bool {
 
 // Result holds the function response payload and optional log tail.
 type Result struct {
-	Payload []byte
-	LogTail []byte // populated when Request.LogType == "Tail"
+	Payload       []byte
+	LogTail       []byte // populated when Request.LogType == "Tail"
+	FunctionError string // "Unhandled" for a handler error reported by the runtime
 }
 
 // CodeLoader fetches function archive bytes for mounting into a container/pod.

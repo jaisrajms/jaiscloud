@@ -18,6 +18,7 @@ import (
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/docker"
+	"jaiscloud/internal/executor/lambdaruntime"
 	"jaiscloud/internal/platform"
 )
 
@@ -25,12 +26,15 @@ const dockerInvokeTimeout = 16 * time.Minute
 
 // warmContainer holds the state of a running Docker container for one function.
 type warmContainer struct {
-	id       string
-	name     string // container name; the address in container deployment mode
-	hostPort int
-	lastUsed time.Time
-	codeDir  string // temp dir holding extracted function code; empty = not mounted
-	optDir   string // temp dir holding extracted layers; empty = no layers mounted
+	id           string
+	name         string // container name; the address in container deployment mode
+	sidecarID    string
+	runtimeToken string
+	runtimeAPI   bool
+	hostPort     int
+	lastUsed     time.Time
+	codeDir      string // temp dir holding extracted function code; empty = not mounted
+	optDir       string // temp dir holding extracted layers; empty = no layers mounted
 }
 
 // DockerExecutor manages warm Docker containers per function. Each distinct
@@ -52,6 +56,7 @@ type DockerExecutor struct {
 	codeLoader   CodeLoader      // optional; nil in tests
 	layerLoader  LayerBlobLoader // optional; nil = no layer mounting
 	logsAPI      LogsIngestor    // optional; nil in tests
+	runtime      *lambdaruntime.Service
 }
 
 // SetCodeLoader injects the code loader used to mount the function archive.
@@ -85,6 +90,7 @@ func NewDockerExecutor(cfg Config, profile Profile, plat *platform.PlatformConfi
 		containers: make(map[string]*warmContainer),
 		nextPort:   9100,
 		done:       make(chan struct{}),
+		runtime:    newRuntimeService(cfg),
 		// The invoke request reaches the container over TCP — on the published
 		// host loopback port, or by container name on the shared network when
 		// the emulator itself is containerized — NOT through the Docker API
@@ -108,6 +114,24 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 	c, err := e.getOrStart(ctx, req)
 	if err != nil {
 		return Result{}, fmt.Errorf("executor docker: start container: %w", err)
+	}
+	if c.runtimeAPI {
+		res, invokeErr := e.runtime.Invoke(ctx, c.runtimeToken, req.Payload)
+		if invokeErr != nil {
+			if errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) || errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout) {
+				go e.removeContainer(key)
+			}
+			return Result{}, invokeErr
+		}
+		if res.EnvironmentDead {
+			go e.removeContainer(key)
+		}
+		e.mu.Lock()
+		if cur, ok := e.containers[key]; ok {
+			cur.lastUsed = clock.RealNow()
+		}
+		e.mu.Unlock()
+		return Result{Payload: res.Payload, FunctionError: res.FunctionError}, nil
 	}
 
 	inv := e.profile.Invocation(req)
@@ -211,6 +235,21 @@ func (e *DockerExecutor) getOrStart(ctx context.Context, req Request) (*warmCont
 	e.mu.Unlock()
 
 	image := e.profile.ImageForRuntime(e.cfg, req)
+	if runtimeAPIEnabled(e.profile, e.cfg, req) {
+		c, err := e.startRuntimeContainer(ctx, req, image)
+		if err != nil {
+			e.mu.Lock()
+			if e.containers[key] == sentinel {
+				delete(e.containers, key)
+			}
+			e.mu.Unlock()
+			return nil, err
+		}
+		e.mu.Lock()
+		e.containers[key] = c
+		e.mu.Unlock()
+		return c, nil
+	}
 	name, id, codeDir, optDir, err := e.startContainer(ctx, req, image, port)
 	if err != nil {
 		// Remove the sentinel so the next caller can retry.
@@ -227,6 +266,98 @@ func (e *DockerExecutor) getOrStart(ctx context.Context, req Request) (*warmCont
 	e.containers[key] = c
 	e.mu.Unlock()
 	return c, nil
+}
+
+func (e *DockerExecutor) startRuntimeContainer(ctx context.Context, req Request, image string) (*warmContainer, error) {
+	pfx := e.profile.WorkloadNamePrefix(e.cfg.InstanceID)
+	base := pfx + sanitizeName(req.FunctionName) + "-" + shortID()
+	funcName := base
+	sidecarName := base + "-rt"
+	token := e.runtime.Register(runtimeMeta(e.cfg, req))
+	dropToken := func() { e.runtime.Unregister(token) }
+
+	network := e.addressNetwork()
+	sidecarBody := map[string]any{
+		"Image":      e.cfg.RuntimeSidecarImage,
+		"Env":        DockerEnv(runtimeSidecarEnv(e.cfg, token)),
+		"Cmd":        []string{runtimeSidecarArg},
+		"HostConfig": map[string]any{"NetworkMode": network, "Memory": int64(64) * 1024 * 1024},
+		"Labels": map[string]string{
+			docker.LabelService:  "functions",
+			docker.LabelInstance: e.cfg.InstanceID,
+		},
+	}
+	raw, _ := json.Marshal(sidecarBody)
+	sidecarID, err := e.docker.Create(ctx, sidecarName, raw)
+	if err != nil {
+		dropToken()
+		return nil, err
+	}
+	if _, status, err := e.docker.Call(ctx, http.MethodPost, "/containers/"+sidecarID+"/start", nil); err != nil || status >= 300 {
+		_ = e.docker.Remove(context.Background(), sidecarID)
+		dropToken()
+		if err != nil {
+			return nil, fmt.Errorf("docker start runtime sidecar: %w", err)
+		}
+		return nil, fmt.Errorf("docker start runtime sidecar: HTTP %d", status)
+	}
+
+	req.RuntimeAPI = true
+	env := DockerEnv(e.profile.RuntimeEnv(e.cfg, req))
+	var binds []string
+	if e.platform != nil {
+		platBinds, platEnv, applyErr := docker.BindsAndEnv(e.platform)
+		if applyErr != nil {
+			slog.Warn("executor docker: platform apply failed", "err", applyErr)
+		}
+		binds = append(binds, platBinds...)
+		env = append(env, platEnv...)
+	}
+	hostConfig := map[string]any{
+		"NetworkMode": "container:" + sidecarID,
+		"Memory":      int64(req.MemoryMB) * 1024 * 1024,
+	}
+	if len(binds) > 0 {
+		hostConfig["Binds"] = binds
+	}
+	createBody := map[string]any{
+		"Image":      image,
+		"Env":        env,
+		"HostConfig": hostConfig,
+		"Labels": map[string]string{
+			docker.LabelService:  "functions",
+			docker.LabelInstance: e.cfg.InstanceID,
+		},
+	}
+	raw, _ = json.Marshal(createBody)
+	containerID, err := e.docker.Create(ctx, funcName, raw)
+	if err != nil {
+		_ = e.docker.Remove(context.Background(), sidecarID)
+		dropToken()
+		return nil, err
+	}
+	if _, status, err := e.docker.Call(ctx, http.MethodPost, "/containers/"+containerID+"/start", nil); err != nil || status >= 300 {
+		_ = e.docker.Remove(context.Background(), containerID)
+		_ = e.docker.Remove(context.Background(), sidecarID)
+		dropToken()
+		if err != nil {
+			return nil, fmt.Errorf("docker start: %w", err)
+		}
+		return nil, fmt.Errorf("docker start: HTTP %d", status)
+	}
+	// The Go sidecar binds its loopback listener almost immediately. Give it a
+	// moment before the runtime starts so an RIC that does not retry does not
+	// race the bind.
+	time.Sleep(200 * time.Millisecond)
+	slog.Info("executor docker: started runtime container", "function", req.FunctionName)
+	return &warmContainer{
+		id:           containerID,
+		name:         funcName,
+		sidecarID:    sidecarID,
+		runtimeToken: token,
+		runtimeAPI:   true,
+		lastUsed:     clock.RealNow(),
+	}, nil
 }
 
 func (e *DockerExecutor) startContainer(ctx context.Context, req Request, image string, hostPort int) (name string, id string, codeDir string, optDir string, err error) {
@@ -373,7 +504,13 @@ func (e *DockerExecutor) removeContainer(functionName string) {
 		return
 	}
 
+	if c.runtimeToken != "" {
+		e.runtime.Unregister(c.runtimeToken)
+	}
 	_ = e.docker.Remove(context.Background(), c.id)
+	if c.sidecarID != "" {
+		_ = e.docker.Remove(context.Background(), c.sidecarID)
+	}
 	if c.codeDir != "" {
 		os.RemoveAll(c.codeDir)
 	}

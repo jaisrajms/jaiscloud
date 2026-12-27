@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"jaiscloud/internal/aws/provider/lambda"
+	lambdaexec "jaiscloud/internal/executor/awslambda"
 	"jaiscloud/internal/store"
 
 	"github.com/stretchr/testify/assert"
@@ -114,4 +115,23 @@ func TestUpdateFunctionCodeImageUri(t *testing.T) {
 	require.NoError(t, err)
 	code, _ := got.Data["Code"].(map[string]any)
 	assert.Equal(t, newImage, code["ImageUri"])
+}
+
+type handlerErrorExecutor struct{ lambdaexec.MockExecutor }
+
+func (*handlerErrorExecutor) Invoke(context.Context, lambdaexec.InvokeRequest) (lambdaexec.InvokeResult, error) {
+	return lambdaexec.InvokeResult{
+		Payload:       []byte(`{"errorMessage":"boom","errorType":"RuntimeError"}`),
+		FunctionError: "Unhandled",
+	}, nil
+}
+
+func TestImageFunctionHandlerErrorSurfacesFunctionError(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.NewWithExecutor(store.NewMemoryResourceStore(), &handlerErrorExecutor{})
+	createImageFn(t, p, "img")
+	resp, err := p.InvokeFunction(ctx, newRequest(map[string]any{"_function_name": "img", "Payload": []byte(`{}`)}))
+	require.NoError(t, err)
+	assert.Equal(t, "Unhandled", resp.Data["_function_error"])
+	assert.JSONEq(t, `{"errorMessage":"boom","errorType":"RuntimeError"}`, string(resp.Data["_payload"].([]byte)))
 }

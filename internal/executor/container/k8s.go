@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"jaiscloud/internal/clock"
+	"jaiscloud/internal/executor/lambdaruntime"
 	"jaiscloud/internal/k8shelpers"
 	"jaiscloud/internal/k8stypes"
 	"jaiscloud/internal/platform"
@@ -27,9 +28,11 @@ import (
 const k8sReadyTimeout = 90 * time.Second
 
 type warmPod struct {
-	name     string // shared Pod + ClusterIP Service name
-	endpoint string // http://<name>.<ns>.svc.cluster.local:<port>; empty = sentinel (being created)
-	lastUsed time.Time
+	name         string // shared Pod + ClusterIP Service name
+	endpoint     string // http://<name>.<ns>.svc.cluster.local:<port>; empty = sentinel or Runtime API pod
+	runtimeToken string // non-empty when the pod uses the hosted Runtime API
+	runtimeAPI   bool
+	lastUsed     time.Time
 }
 
 // K8sExecutor manages warm Pods per function using the profile's HTTP invocation
@@ -50,6 +53,7 @@ type K8sExecutor struct {
 	closeOnce  sync.Once
 	codeLoader CodeLoader   // optional; nil in tests
 	logsAPI    LogsIngestor // optional; nil in tests
+	runtime    *lambdaruntime.Service
 }
 
 // K8sExecutorOption customizes a K8sExecutor at construction.
@@ -95,6 +99,7 @@ func NewK8sExecutor(cfg Config, profile Profile, plat *platform.PlatformConfig, 
 		invoke:   &http.Client{Timeout: dockerInvokeTimeout},
 		pods:     make(map[string]*warmPod),
 		done:     make(chan struct{}),
+		runtime:  newRuntimeService(cfg),
 	}
 	for _, opt := range opts {
 		opt(e)
@@ -120,6 +125,24 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 	pod, err := e.getOrCreate(ctx, req)
 	if err != nil {
 		return Result{}, fmt.Errorf("executor k8s: get/create pod: %w", err)
+	}
+	if pod.runtimeAPI {
+		res, invokeErr := e.runtime.Invoke(ctx, pod.runtimeToken, req.Payload)
+		if invokeErr != nil {
+			if errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) || errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout) {
+				go e.removePod(context.Background(), key)
+			}
+			return Result{}, invokeErr
+		}
+		if res.EnvironmentDead {
+			go e.removePod(context.Background(), key)
+		}
+		e.mu.Lock()
+		if p, ok := e.pods[key]; ok {
+			p.lastUsed = clock.RealNow()
+		}
+		e.mu.Unlock()
+		return Result{Payload: res.Payload, FunctionError: res.FunctionError}, nil
 	}
 
 	inv := e.profile.Invocation(req)
@@ -248,7 +271,7 @@ func (e *K8sExecutor) getOrCreate(ctx context.Context, req Request) (*warmPod, e
 	for {
 		e.mu.Lock()
 		if p, ok := e.pods[key]; ok {
-			if p.endpoint != "" {
+			if p.endpoint != "" || p.runtimeToken != "" {
 				e.mu.Unlock()
 				return p, nil
 			}
@@ -268,7 +291,7 @@ func (e *K8sExecutor) getOrCreate(ctx context.Context, req Request) (*warmPod, e
 		pod, err := e.createPod(ctx, req)
 		if err != nil {
 			e.mu.Lock()
-			if e.pods[key] != nil && e.pods[key].endpoint == "" {
+			if e.pods[key] != nil && e.pods[key].endpoint == "" && e.pods[key].runtimeToken == "" {
 				delete(e.pods, key)
 			}
 			e.mu.Unlock()
@@ -346,6 +369,10 @@ func (e *K8sExecutor) createPod(ctx context.Context, req Request) (*warmPod, err
 	}
 	name := pfx + base + "-" + idSuffix
 
+	if runtimeAPIEnabled(e.profile, e.cfg, req) {
+		return e.createRuntimePod(ctx, req, name, image, ns, label, sanitized)
+	}
+
 	env := K8sEnv(e.profile.RuntimeEnv(e.cfg, req))
 	args := e.profile.ContainerArgs(req)
 
@@ -357,6 +384,7 @@ func (e *K8sExecutor) createPod(ctx context.Context, req Request) (*warmPod, err
 	podSpec := k8stypes.PodSpec{
 		RestartPolicy:      "Never",
 		ServiceAccountName: e.cfg.ServiceAccount,
+		ImagePullSecrets:   pullSecrets(e.cfg),
 		Containers: []k8stypes.Container{{
 			Name:            "function",
 			Image:           image,
@@ -425,6 +453,81 @@ func (e *K8sExecutor) createPod(ctx context.Context, req Request) (*warmPod, err
 	}, nil
 }
 
+func (e *K8sExecutor) createRuntimePod(ctx context.Context, req Request, name, image, ns, label, sanitized string) (*warmPod, error) {
+	token := e.runtime.Register(runtimeMeta(e.cfg, req))
+	req.RuntimeAPI = true
+	env := K8sEnv(e.profile.RuntimeEnv(e.cfg, req))
+	sidecarEnv := K8sEnv(runtimeSidecarEnv(e.cfg, token))
+
+	memMB := req.MemoryMB
+	if memMB < 128 {
+		memMB = 128
+	}
+	sidecar := k8stypes.Container{
+		Name:            "jaiscloud-runtime",
+		Image:           e.cfg.RuntimeSidecarImage,
+		ImagePullPolicy: "IfNotPresent",
+		Args:            []string{runtimeSidecarArg},
+		Env:             sidecarEnv,
+		RestartPolicy:   "Always",
+		StartupProbe: &k8stypes.Probe{
+			TCPSocket:           &k8stypes.TCPSocketAction{Port: 9002},
+			InitialDelaySeconds: 0,
+			PeriodSeconds:       1,
+			FailureThreshold:    30,
+		},
+		Resources: &k8stypes.Resources{
+			Requests: map[string]string{"cpu": "10m", "memory": "16Mi"},
+			Limits:   map[string]string{"cpu": "100m", "memory": "64Mi"},
+		},
+	}
+	podSpec := k8stypes.PodSpec{
+		RestartPolicy:      "Never",
+		ServiceAccountName: e.cfg.ServiceAccount,
+		ImagePullSecrets:   pullSecrets(e.cfg),
+		InitContainers:     []k8stypes.Container{sidecar},
+		Containers: []k8stypes.Container{{
+			Name:            "function",
+			Image:           image,
+			ImagePullPolicy: "IfNotPresent",
+			Env:             env,
+			Resources: &k8stypes.Resources{
+				Requests: map[string]string{"cpu": "100m", "memory": "64Mi"},
+				Limits:   map[string]string{"cpu": "1", "memory": fmt.Sprintf("%dMi", memMB)},
+			},
+		}},
+	}
+	if e.platform != nil {
+		if err := platform.ApplyK8s(&podSpec, &podSpec.Containers[0], e.platform); err != nil {
+			e.runtime.Unregister(token)
+			return nil, fmt.Errorf("platform apply: %w", err)
+		}
+	}
+	coreSpec, err := coreV1PodSpec(podSpec)
+	if err != nil {
+		e.runtime.Unregister(token)
+		return nil, fmt.Errorf("convert pod spec: %w", err)
+	}
+	podLabels := map[string]string{
+		"app":                      label,
+		"function":                 sanitized,
+		"jaiscloud.io/instance-id": e.cfg.InstanceID,
+	}
+	if err := k8shelpers.EnsureNamespace(ctx, e.client, ns, nil); err != nil {
+		e.runtime.Unregister(token)
+		return nil, fmt.Errorf("ensure namespace: %w", err)
+	}
+	if _, err := e.client.CoreV1().Pods(ns).Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: podLabels},
+		Spec:       coreSpec,
+	}, metav1.CreateOptions{}); err != nil {
+		e.runtime.Unregister(token)
+		return nil, fmt.Errorf("create runtime pod: %w", err)
+	}
+	slog.Info("executor k8s: runtime pod created", "pod", name, "function", req.FunctionName)
+	return &warmPod{name: name, runtimeToken: token, runtimeAPI: true, lastUsed: clock.RealNow()}, nil
+}
+
 // coreV1PodSpec converts a k8stypes.PodSpec (built by the platform layer and
 // the code-mount helper) into a client-go corev1.PodSpec. k8stypes mirrors the
 // core/v1 wire format exactly (see the package doc), so a JSON round-trip is an
@@ -448,6 +551,9 @@ func (e *K8sExecutor) removePod(ctx context.Context, functionName string) {
 		delete(e.pods, functionName)
 	}
 	e.mu.Unlock()
+	if ok && pod.runtimeToken != "" {
+		e.runtime.Unregister(pod.runtimeToken)
+	}
 	if !ok || pod.name == "" || e.client == nil {
 		return
 	}
@@ -481,7 +587,7 @@ func (e *K8sExecutor) gcOnce() {
 	e.mu.Lock()
 	var toRemove []string
 	for name, p := range e.pods {
-		if p.endpoint != "" && now.Sub(p.lastUsed) > keepalive {
+		if (p.endpoint != "" || p.runtimeToken != "") && now.Sub(p.lastUsed) > keepalive {
 			toRemove = append(toRemove, name)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 
 	"jaiscloud/internal/docker"
 )
@@ -58,17 +59,31 @@ type Config struct {
 	AsyncPayloadMax int64
 	// ResponsePayloadMax is the max response payload in bytes (0 = unlimited).
 	ResponsePayloadMax int64
+
+	// RuntimeSidecarImage is the image used for the Lambda Runtime API sidecar.
+	// Empty disables the Runtime API path for container-image functions.
+	RuntimeSidecarImage string
+	// RuntimeUpstream overrides the internal Runtime API base URL. When empty it
+	// is derived from JaisCloudEndpoint (the function callback endpoint).
+	RuntimeUpstream string
+	// RuntimeStartupTimeoutSecs bounds how long an environment may take to reach
+	// its first Runtime API /next poll.
+	RuntimeStartupTimeoutSecs int64
+	// ImagePullSecrets are Kubernetes imagePullSecrets applied to function pods
+	// created by executors from user-supplied images.
+	ImagePullSecrets []string
 }
 
 // DefaultConfig returns a Config with the shared defaults, reading the
 // deployment-wide JAISCLOUD_K8S_* variables.
 func DefaultConfig() Config {
 	cfg := Config{
-		Mode:          "mock",
-		Network:       "jaiscloud-net",
-		KeepaliveSecs: 300,
-		Namespace:     "jaiscloud",
-		InitImage:     "alpine:latest",
+		Mode:                      "mock",
+		Network:                   "jaiscloud-net",
+		KeepaliveSecs:             300,
+		Namespace:                 "jaiscloud",
+		InitImage:                 "alpine:latest",
+		RuntimeStartupTimeoutSecs: 30,
 	}
 	if v := os.Getenv("JAISCLOUD_K8S_NAMESPACE"); v != "" {
 		cfg.Namespace = v
@@ -80,6 +95,22 @@ func DefaultConfig() Config {
 	// deployment's docker-compose sets it. It was previously read by no one.
 	if v := os.Getenv(docker.EnvNetwork); v != "" {
 		cfg.Network = v
+	}
+	if v := os.Getenv("JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE"); v != "" {
+		cfg.RuntimeSidecarImage = v
+	}
+	if v := os.Getenv("JAISCLOUD_LAMBDA_RUNTIME_UPSTREAM"); v != "" {
+		cfg.RuntimeUpstream = v
+	}
+	if v := Int64Env("JAISCLOUD_LAMBDA_RUNTIME_STARTUP_TIMEOUT_SECS", cfg.RuntimeStartupTimeoutSecs); v > 0 {
+		cfg.RuntimeStartupTimeoutSecs = v
+	}
+	if v := os.Getenv("JAISCLOUD_LAMBDA_IMAGE_PULL_SECRETS"); v != "" {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				cfg.ImagePullSecrets = append(cfg.ImagePullSecrets, name)
+			}
+		}
 	}
 	return cfg
 }

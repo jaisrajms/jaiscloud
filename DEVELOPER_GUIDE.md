@@ -2647,6 +2647,12 @@ export JAISCLOUD_DSN=postgres://jaiscloud:jaiscloud@localhost:5433/jaiscloud
 export JAISCLOUD_LAMBDA_IMAGE=public.ecr.aws/lambda/python:3.12  # default per-runtime; override globally here
 export JAISCLOUD_LAMBDA_NETWORK=jaiscloud-net                     # Docker network containers join
 export JAISCLOUD_LAMBDA_KEEPALIVE_SECS=300                        # idle container TTL
+# Runtime API for PackageType=Image functions (no RIE required in the image).
+# Use the JaisCloud image itself as the sidecar image; leave unset to keep RIE.
+# export JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE=ghcr.io/jaiscloud/jaiscloud-aws:dev
+# Image pull secrets applied to function pods (comma-separated, same namespace).
+# export JAISCLOUD_LAMBDA_IMAGE_PULL_SECRETS=registry-creds
+# export JAISCLOUD_LAMBDA_RUNTIME_UPSTREAM=http://host.docker.internal:4566/_jaiscloud/lambda/runtime
 
 # ── Spark (EMR / EMR on EKS) ──────────────────────────────────────────────────
 export JAISCLOUD_K8S_SPARK_IMAGE=apache/spark:3.5.0   # Spark image for all executor modes
@@ -2707,6 +2713,9 @@ export JAISCLOUD_K8S_SA=jaiscloud-sa
 
 # ── Lambda ────────────────────────────────────────────────────────────────────
 export JAISCLOUD_LAMBDA_KEEPALIVE_SECS=300    # idle pod TTL before garbage collection
+# Runtime API for PackageType=Image functions (native sidecar, no RIE required).
+# Use the same JaisCloud image/digest as the installation; unset keeps RIE.
+# export JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE=ghcr.io/jaiscloud/jaiscloud-aws:dev
 
 # ── Spark (EMR / EMR on EKS) ──────────────────────────────────────────────────
 export JAISCLOUD_K8S_SPARK_IMAGE=apache/spark:3.5.0   # Spark image for K8s executor

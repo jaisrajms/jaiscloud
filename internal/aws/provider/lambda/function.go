@@ -1066,6 +1066,19 @@ func (p *FunctionProvider) InvokeInternal(ctx context.Context, functionName stri
 	return result.Payload, nil
 }
 
+type runtimeAPIExecutor interface {
+	UsesRuntimeAPI(lambdaexec.InvokeRequest) bool
+}
+
+// invocationContext applies the function timeout unless the executor hosts the
+// Lambda Runtime API and enforces the timeout from invocation delivery.
+func (p *FunctionProvider) invocationContext(ctx context.Context, req lambdaexec.InvokeRequest, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if r, ok := p.executor.(runtimeAPIExecutor); ok && r.UsesRuntimeAPI(req) {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
 // invokeResolved executes an invocation against an already-resolved function
 // configuration and qualifier version.
 func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfig, resolvedVersion, accountID, region string, payload []byte, logType string) (lambdaexec.InvokeResult, error) {
@@ -1085,6 +1098,7 @@ func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfi
 		AccountID:    accountID,
 		Layers:       p.resolveLayerInfos(cfg.Layers),
 		LogType:      logType,
+		FunctionARN:  cfg.FunctionArn,
 	}
 	if cfg.PackageType == "Image" {
 		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs
@@ -1093,7 +1107,7 @@ func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfi
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	invCtx, cancel := context.WithTimeout(ctx, timeout)
+	invCtx, cancel := p.invocationContext(ctx, req, timeout)
 	defer cancel()
 	fnARN := cfg.FunctionArn
 	fnAccount, fnRegion := accountID, region
@@ -1196,14 +1210,11 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	invCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	fnARN := cfg.FunctionArn
 	fnAccount, fnRegion := nr.AccountID, nr.Region
 	if parts := strings.SplitN(fnARN, ":", 6); len(parts) == 6 {
 		fnRegion, fnAccount = parts[3], parts[4]
 	}
-	invCtx = servicecall.WithSourceScope(invCtx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
 
 	logType := strParam(nr.Params, "_log_type")
 
@@ -1220,10 +1231,14 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 		AccountID:    nr.AccountID,
 		Layers:       p.resolveLayerInfos(cfg.Layers),
 		LogType:      logType,
+		FunctionARN:  fnARN,
 	}
 	if cfg.PackageType == "Image" {
 		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs
 	}
+	invCtx, cancel := p.invocationContext(ctx, req, timeout)
+	defer cancel()
+	invCtx = servicecall.WithSourceScope(invCtx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
 	result, err := p.executor.Invoke(invCtx, req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(invCtx.Err(), context.DeadlineExceeded) {
@@ -1281,6 +1296,9 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	}
 
 	respData := map[string]any{"_payload": result.Payload, "_executed_version": resolvedVersion}
+	if result.FunctionError != "" {
+		respData["_function_error"] = result.FunctionError
+	}
 	if strings.EqualFold(logType, "Tail") {
 		tail := result.LogTail
 		if len(tail) == 0 {
