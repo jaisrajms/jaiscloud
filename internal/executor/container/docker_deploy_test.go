@@ -3,10 +3,47 @@ package container
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 
 	"jaiscloud/internal/docker"
 )
+
+// TestDockerExecutor_Close_IdempotentAndConcurrent guards the shared Executor
+// Close contract: repeated or concurrent calls must not close the GC stop
+// channel twice.
+func TestDockerExecutor_Close_IdempotentAndConcurrent(t *testing.T) {
+	fake := &fakeDockerTransport{}
+	client := docker.New(docker.Config{Client: &http.Client{Transport: fake}})
+	e := NewDockerExecutor(
+		Config{Mode: "docker", InstanceID: "close-once", Network: "jaiscloud-net"},
+		testProfile{}, nil, WithDockerClient(client),
+	)
+
+	const callers = 8
+	start := make(chan struct{})
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- e.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	if err := e.Close(); err != nil {
+		t.Fatalf("repeated Close: %v", err)
+	}
+}
 
 // TestDockerExecutor_ContainerDeploymentPublishesNoHostPort is the CDE1
 // regression: when the emulator itself runs in a container, a workload's

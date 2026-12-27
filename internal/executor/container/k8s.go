@@ -47,6 +47,7 @@ type K8sExecutor struct {
 	pods       map[string]*warmPod // functionName -> warm pod
 	done       chan struct{}
 	wg         sync.WaitGroup
+	closeOnce  sync.Once
 	codeLoader CodeLoader   // optional; nil in tests
 	logsAPI    LogsIngestor // optional; nil in tests
 }
@@ -228,11 +229,15 @@ func (e *K8sExecutor) Reset(_ context.Context) {
 	e.sweepOrphans(ctx)
 }
 
-// Close stops the GC goroutine and destroys all warm pods.
+// Close stops the GC goroutine and destroys all warm pods. It is idempotent
+// and safe to call concurrently: the shutdown sequence runs once, and
+// concurrent callers wait for it to finish.
 func (e *K8sExecutor) Close() error {
-	close(e.done)
-	e.wg.Wait()
-	e.Reset(context.Background())
+	e.closeOnce.Do(func() {
+		close(e.done)
+		e.wg.Wait()
+		e.Reset(context.Background())
+	})
 	return nil
 }
 

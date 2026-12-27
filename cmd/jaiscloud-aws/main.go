@@ -1196,6 +1196,8 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	}
 	slog.Info("lambda executor", "mode", effLambdaMode, "requested", lambdaMode, "source", lambdaModeSrc)
 	prevCleanup := cleanup
+	// main.go constructs the executor and is its sole owner: providers and
+	// reset hooks receive it as a dependency but must not close it.
 	cleanup = func() { lambdaExec.Close(); prevCleanup() }
 
 	funcP := functionprovider.NewWithBlobs(s.resources, lambdaExec, lambdaCfg, s.blobs)
@@ -1223,7 +1225,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	esmProvider.SetSQSSender(esmSQSSenderAdapter{q: sqsSeam})
 	esmProvider.SetSNSPublisher(snsSeam)
 	prevCleanup2 := cleanup
-	cleanup = func() { esmProvider.Shutdown(ctx); funcP.Shutdown(ctx); prevCleanup2() }
+	cleanup = func() { esmProvider.Shutdown(ctx); prevCleanup2() }
 
 	// ── Construct providers that need cross-service wiring before registration ──
 	sfnP := sfnprovider.New(s.sfn).WithResourceStore(s.resources)
