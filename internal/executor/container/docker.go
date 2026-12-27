@@ -48,6 +48,7 @@ type DockerExecutor struct {
 	nextPort     int
 	done         chan struct{}
 	wg           sync.WaitGroup
+	closeOnce    sync.Once
 	codeLoader   CodeLoader      // optional; nil in tests
 	layerLoader  LayerBlobLoader // optional; nil = no layer mounting
 	logsAPI      LogsIngestor    // optional; nil in tests
@@ -170,21 +171,25 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 	return result, nil
 }
 
-// Close stops all warm containers and the GC goroutine.
+// Close stops all warm containers and the GC goroutine. It is idempotent and
+// safe to call concurrently: the shutdown sequence runs once, and concurrent
+// callers wait for it to finish.
 func (e *DockerExecutor) Close() error {
-	close(e.done)
-	e.wg.Wait()
+	e.closeOnce.Do(func() {
+		close(e.done)
+		e.wg.Wait()
 
-	e.mu.Lock()
-	names := make([]string, 0, len(e.containers))
-	for name := range e.containers {
-		names = append(names, name)
-	}
-	e.mu.Unlock()
+		e.mu.Lock()
+		names := make([]string, 0, len(e.containers))
+		for name := range e.containers {
+			names = append(names, name)
+		}
+		e.mu.Unlock()
 
-	for _, name := range names {
-		e.removeContainer(name)
-	}
+		for _, name := range names {
+			e.removeContainer(name)
+		}
+	})
 	return nil
 }
 

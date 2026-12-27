@@ -137,5 +137,8 @@ type Executor interface {
 	// Reset tears down all warm containers or pods (called on /_jaiscloud/reset).
 	Reset(ctx context.Context)
 	// Close releases all resources held by the executor (containers, goroutines).
+	// It is idempotent and safe to call repeatedly or concurrently; the owner
+	// that constructed the executor is responsible for calling it once at
+	// shutdown. Concurrent callers block until the first Close has finished.
 	Close() error
 }

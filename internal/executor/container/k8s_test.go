@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,6 +119,87 @@ func TestK8sLambda_Close_DeletesAllWarmPods(t *testing.T) {
 		_, svcErr := client.CoreV1().Services("jaiscloud").Get(ctx, name, metav1.GetOptions{})
 		assert.Error(t, svcErr, "service %s must be deleted", name)
 	}
+}
+
+// TestK8sExecutor_Close_IdempotentAndConcurrent guards the shutdown panic from
+// calling Close more than once (main used to close it after the provider did):
+// the GC goroutine stop and warm-workload cleanup must run exactly once, and
+// concurrent callers must all wait for that same shutdown to finish.
+func TestK8sExecutor_Close_IdempotentAndConcurrent(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	e := NewK8sExecutor(
+		Config{Namespace: "jaiscloud", InstanceID: "testinst", KeepaliveSecs: 300},
+		testProfile{}, nil,
+		WithK8sClient(client),
+		WithWorkloadProbe(func(string) bool { return true }),
+	)
+
+	// A tracked warm pod exercises removePod, and an untracked owned pod
+	// exercises Reset's label sweep.
+	pod, err := e.createPod(context.Background(), Request{FunctionName: "fn", Runtime: "python3.12"})
+	require.NoError(t, err)
+	orphan := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:      "jc-lambda-orphan-0001",
+		Namespace: "jaiscloud",
+		Labels:    ownedLabels(),
+	}}
+	_, err = client.CoreV1().Pods("jaiscloud").Create(context.Background(), orphan, metav1.CreateOptions{})
+	require.NoError(t, err)
+	client.ClearActions()
+
+	const callers = 8
+	start := make(chan struct{})
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- e.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	ctx := context.Background()
+	_, podErr := client.CoreV1().Pods("jaiscloud").Get(ctx, pod.name, metav1.GetOptions{})
+	assert.Error(t, podErr, "warm pod must be deleted")
+	_, svcErr := client.CoreV1().Services("jaiscloud").Get(ctx, pod.name, metav1.GetOptions{})
+	assert.Error(t, svcErr, "warm service must be deleted")
+	_, orphanErr := client.CoreV1().Pods("jaiscloud").Get(ctx, orphan.Name, metav1.GetOptions{})
+	assert.Error(t, orphanErr, "owned orphan pod must be swept")
+
+	// One shutdown sweep: both resource kinds were listed once and the two
+	// pods (warm + orphan) and one service were each deleted once.
+	var podLists, svcLists, podDeletes, svcDeletes int
+	for _, a := range client.Actions() {
+		resource := a.GetResource().Resource
+		switch {
+		case a.GetVerb() == "list" && resource == "pods":
+			podLists++
+		case a.GetVerb() == "list" && resource == "services":
+			svcLists++
+		case a.GetVerb() == "delete" && resource == "pods":
+			podDeletes++
+		case a.GetVerb() == "delete" && resource == "services":
+			svcDeletes++
+		}
+	}
+	assert.Equal(t, 1, podLists, "Reset must sweep pods once")
+	assert.Equal(t, 1, svcLists, "Reset must sweep services once")
+	assert.Equal(t, 2, podDeletes, "each pod must be deleted once")
+	assert.Equal(t, 1, svcDeletes, "each service must be deleted once")
+
+	// Subsequent sequential Close calls are no-ops and must not touch the API.
+	actionsAfterClose := len(client.Actions())
+	require.NoError(t, e.Close())
+	require.NoError(t, e.Close())
+	assert.Len(t, client.Actions(), actionsAfterClose, "repeated Close must not repeat cleanup")
 }
 
 func TestK8sLambda_CleanupOrphans_DeletesOrphanedPodsAndServices(t *testing.T) {

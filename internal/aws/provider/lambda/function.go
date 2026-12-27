@@ -1123,12 +1123,6 @@ func parseLayerARN(arn string) (name string, version int64) {
 	return "", 0
 }
 
-func (p *FunctionProvider) Shutdown(_ context.Context) {
-	if p.executor != nil {
-		_ = p.executor.Close()
-	}
-}
-
 func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	if nr.Origin == model.OriginInternal {
 		return p.invokeFunctionInternal(ctx, nr)
