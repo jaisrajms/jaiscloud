@@ -534,6 +534,12 @@ func cfgToWire(cfg functionConfig) map[string]any {
 	delete(m, "_lastUpdateStartedAt")
 	// ImageUri is reported inside GetFunction's Code object, not top-level.
 	delete(m, "ImageUri")
+	// Image functions have no runtime or handler. Old rows may carry the default
+	// "provided" runtime, so omit both rather than preserving emulator history.
+	if cfg.PackageType == "Image" {
+		delete(m, "Runtime")
+		delete(m, "Handler")
+	}
 	if cfg.CodeSha256 != "" {
 		m["CodeSha256"] = normalizeCodeSha256(cfg.CodeSha256)
 	}
@@ -704,9 +710,7 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	name = extractFunctionName(name)
 
 	runtime := strParam(nr.Params, "Runtime")
-	if runtime == "" {
-		runtime = "provided"
-	}
+	handler := strParam(nr.Params, "Handler")
 	timeout := 3
 	if t, ok := nr.Params["Timeout"]; ok {
 		switch v := t.(type) {
@@ -741,6 +745,13 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	if packageType == "" {
 		packageType = "Zip"
 	}
+	if packageType == "Image" {
+		if runtime != "" || handler != "" {
+			return nil, model.NewProviderError("InvalidParameterValueException", "Runtime and Handler are not supported for image functions", 400)
+		}
+	} else if runtime == "" {
+		runtime = "provided"
+	}
 	architectures := stringSliceParam(nr.Params["Architectures"])
 	if len(architectures) == 0 {
 		architectures = []string{"x86_64"}
@@ -759,7 +770,7 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		FunctionArn:      p.functionARN(nr, name),
 		Runtime:          runtime,
 		Role:             strParam(nr.Params, "Role"),
-		Handler:          strParam(nr.Params, "Handler"),
+		Handler:          handler,
 		Description:      strParam(nr.Params, "Description"),
 		Timeout:          timeout,
 		MemorySize:       memSize,
@@ -784,6 +795,11 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 			return nil, model.NewProviderError("InvalidParameterValueException", "Code.ImageUri is required when PackageType is Image", 400)
 		}
 		cfg.ImageUri = imageUri
+		if r, ok := p.executor.(runtimeAPIExecutor); ok && !r.UsesRuntimeAPI(lambdaexec.InvokeRequest{Image: imageUri}) {
+			slog.Warn("lambda: container-image Runtime API is not configured; this image function will use RIE",
+				"function", name,
+				"hint", "set JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE and make the JaisCloud callback endpoint reachable")
+		}
 	} else {
 		b64 := strParam(code, "ZipFile")
 		if b64 == "" {
@@ -956,6 +972,11 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 	if err := p.beginUpdate(&cfg); err != nil {
 		return nil, err
 	}
+	if cfg.PackageType == "Image" {
+		if strParam(nr.Params, "Runtime") != "" || strParam(nr.Params, "Handler") != "" {
+			return nil, model.NewProviderError("InvalidParameterValueException", "Runtime and Handler are not supported for image functions", 400)
+		}
+	}
 	if r := strParam(nr.Params, "Role"); r != "" {
 		cfg.Role = r
 	}
@@ -1099,6 +1120,7 @@ func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfi
 		Layers:       p.resolveLayerInfos(cfg.Layers),
 		LogType:      logType,
 		FunctionARN:  cfg.FunctionArn,
+		TraceID:      reqctx.GetTraceID(ctx),
 	}
 	if cfg.PackageType == "Image" {
 		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs
@@ -1219,19 +1241,21 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	logType := strParam(nr.Params, "_log_type")
 
 	req := lambdaexec.InvokeRequest{
-		Image:        cfg.ImageUri, // Image functions run their own image; empty for Zip
-		FunctionName: cfg.FunctionName,
-		CodeVersion:  resolvedVersion,
-		Runtime:      cfg.Runtime,
-		Handler:      cfg.Handler,
-		MemoryMB:     cfg.MemorySize,
-		TimeoutSecs:  cfg.Timeout,
-		EnvVars:      cfg.Environment,
-		Payload:      payload,
-		AccountID:    nr.AccountID,
-		Layers:       p.resolveLayerInfos(cfg.Layers),
-		LogType:      logType,
-		FunctionARN:  fnARN,
+		Image:         cfg.ImageUri, // Image functions run their own image; empty for Zip
+		FunctionName:  cfg.FunctionName,
+		CodeVersion:   resolvedVersion,
+		Runtime:       cfg.Runtime,
+		Handler:       cfg.Handler,
+		MemoryMB:      cfg.MemorySize,
+		TimeoutSecs:   cfg.Timeout,
+		EnvVars:       cfg.Environment,
+		Payload:       payload,
+		AccountID:     nr.AccountID,
+		Layers:        p.resolveLayerInfos(cfg.Layers),
+		LogType:       logType,
+		FunctionARN:   fnARN,
+		TraceID:       reqctx.GetTraceID(ctx),
+		ClientContext: strParam(nr.Params, "ClientContext"),
 	}
 	if cfg.PackageType == "Image" {
 		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs

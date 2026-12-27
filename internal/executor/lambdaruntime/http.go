@@ -92,7 +92,10 @@ func (e *environment) serveNext(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Lambda-Runtime-Aws-Request-Id", inv.id)
 	w.Header().Set("Lambda-Runtime-Deadline-Ms", strconv.FormatInt(deadline, 10))
 	w.Header().Set("Lambda-Runtime-Invoked-Function-Arn", arn)
-	w.Header().Set("Lambda-Runtime-Trace-Id", "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=0")
+	w.Header().Set("Lambda-Runtime-Trace-Id", inv.traceID)
+	if inv.clientContext != "" {
+		w.Header().Set("Lambda-Runtime-Client-Context", inv.clientContext)
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(inv.payload)
 }

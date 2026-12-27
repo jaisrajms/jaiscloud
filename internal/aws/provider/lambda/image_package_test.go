@@ -6,6 +6,7 @@ import (
 
 	"jaiscloud/internal/aws/provider/lambda"
 	lambdaexec "jaiscloud/internal/executor/awslambda"
+	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 
 	"github.com/stretchr/testify/assert"
@@ -20,7 +21,6 @@ func createImageFn(t *testing.T, p *lambda.FunctionProvider, name string) {
 		"FunctionName": name,
 		"PackageType":  "Image",
 		"Role":         "arn:aws:iam::000000000000:role/test",
-		"Handler":      "ignored.handler",
 		"Code":         map[string]any{"ImageUri": testImageURI},
 	}))
 	require.NoError(t, err)
@@ -134,4 +134,47 @@ func TestImageFunctionHandlerErrorSurfacesFunctionError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Unhandled", resp.Data["_function_error"])
 	assert.JSONEq(t, `{"errorMessage":"boom","errorType":"RuntimeError"}`, string(resp.Data["_payload"].([]byte)))
+}
+
+func TestImageFunctionOmitsRuntimeAndHandler(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.New(store.NewMemoryResourceStore())
+	createImageFn(t, p, "img")
+
+	got, err := p.GetFunctionConfiguration(ctx, newRequest(map[string]any{"_function_name": "img"}))
+	require.NoError(t, err)
+	assert.NotContains(t, got.Data, "Runtime")
+	assert.NotContains(t, got.Data, "Handler")
+
+	fn, err := p.GetFunction(ctx, newRequest(map[string]any{"_function_name": "img"}))
+	require.NoError(t, err)
+	config, _ := fn.Data["Configuration"].(map[string]any)
+	assert.NotContains(t, config, "Runtime")
+	assert.NotContains(t, config, "Handler")
+}
+
+func TestImageFunctionRejectsRuntimeAndHandler(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.New(store.NewMemoryResourceStore())
+	for name, extra := range map[string]map[string]any{
+		"runtime": {"Runtime": "python3.12"},
+		"handler": {"Handler": "app.handler"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params := map[string]any{
+				"FunctionName": "img-" + name,
+				"PackageType":  "Image",
+				"Role":         "arn:aws:iam::000000000000:role/test",
+				"Code":         map[string]any{"ImageUri": testImageURI},
+			}
+			for k, v := range extra {
+				params[k] = v
+			}
+			_, err := p.CreateFunction(ctx, newRequest(params))
+			require.Error(t, err)
+			var pe *model.ProviderError
+			require.ErrorAs(t, err, &pe)
+			assert.Equal(t, "InvalidParameterValueException", pe.Code)
+		})
+	}
 }

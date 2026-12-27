@@ -27,9 +27,15 @@ func TestLambda_ColdStartAfterReset(t *testing.T) {
 		PackageType:  types.PackageTypeImage,
 		Code:         &types.FunctionCode{ImageUri: aws.String(dockerImage())},
 		Role:         aws.String("arn:aws:iam::000000000000:role/lambda-role"),
-		Handler:      aws.String("handler.handler"),
 	})
 	require.NoError(t, err)
+
+	cfgOut, err := c.GetFunctionConfiguration(ctx, &awslambda.GetFunctionConfigurationInput{
+		FunctionName: aws.String("lifecycle-reset-fn"),
+	})
+	require.NoError(t, err)
+	assert.Nil(t, cfgOut.Runtime, "image functions have no Runtime")
+	assert.Nil(t, cfgOut.Handler, "image functions have no Handler")
 
 	_, err = c.Invoke(ctx, &awslambda.InvokeInput{
 		FunctionName: aws.String("lifecycle-reset-fn"),
@@ -51,7 +57,6 @@ func TestLambda_ColdStartAfterReset(t *testing.T) {
 		PackageType:  types.PackageTypeImage,
 		Code:         &types.FunctionCode{ImageUri: aws.String(dockerImage())},
 		Role:         aws.String("arn:aws:iam::000000000000:role/lambda-role"),
-		Handler:      aws.String("handler.handler"),
 	})
 	require.NoError(t, err)
 }
@@ -74,7 +79,6 @@ func TestLambda_DeleteAndReCreate(t *testing.T) {
 			PackageType:  types.PackageTypeImage,
 			Code:         &types.FunctionCode{ImageUri: aws.String(dockerImage())},
 			Role:         aws.String("arn:aws:iam::000000000000:role/lambda-role"),
-			Handler:      aws.String("handler.handler"),
 		})
 		require.NoError(t, err)
 	}

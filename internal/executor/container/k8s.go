@@ -127,7 +127,7 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("executor k8s: get/create pod: %w", err)
 	}
 	if pod.runtimeAPI {
-		res, invokeErr := e.runtime.Invoke(ctx, pod.runtimeToken, req.Payload)
+		res, invokeErr := e.runtime.InvokeWithContext(ctx, pod.runtimeToken, req.Payload, lambdaruntime.Context{TraceID: req.TraceID, ClientContext: req.ClientContext})
 		if invokeErr != nil {
 			if errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) || errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout) {
 				go e.removePod(context.Background(), key)
@@ -142,7 +142,11 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 			p.lastUsed = clock.RealNow()
 		}
 		e.mu.Unlock()
-		return Result{Payload: res.Payload, FunctionError: res.FunctionError}, nil
+		result := Result{Payload: res.Payload, FunctionError: res.FunctionError}
+		if strings.EqualFold(req.LogType, "Tail") {
+			result.LogTail = e.podLogTail(pod.name)
+		}
+		return result, nil
 	}
 
 	inv := e.profile.Invocation(req)
@@ -197,7 +201,11 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 			p.lastUsed = clock.RealNow()
 		}
 		e.mu.Unlock()
-		return Result{Payload: payload}, nil
+		result := Result{Payload: payload}
+		if strings.EqualFold(req.LogType, "Tail") {
+			result.LogTail = e.podLogTail(pod.name)
+		}
+		return result, nil
 	}
 
 	e.removePod(ctx, key)
@@ -451,6 +459,22 @@ func (e *K8sExecutor) createPod(ctx context.Context, req Request) (*warmPod, err
 		endpoint: "http://" + endpoint,
 		lastUsed: clock.RealNow(),
 	}, nil
+}
+
+func (e *K8sExecutor) podLogTail(podName string) []byte {
+	if e.client == nil || podName == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	lines := int64(50)
+	raw, err := e.client.CoreV1().Pods(e.cfg.Namespace).GetLogs(podName, &corev1.PodLogOptions{
+		Container: "function", TailLines: &lines,
+	}).DoRaw(ctx)
+	if err != nil {
+		return nil
+	}
+	return lastBytes(raw, 4<<10)
 }
 
 func (e *K8sExecutor) createRuntimePod(ctx context.Context, req Request, name, image, ns, label, sanitized string) (*warmPod, error) {

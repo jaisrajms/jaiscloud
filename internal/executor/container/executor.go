@@ -69,6 +69,10 @@ type Request struct {
 	RuntimeAPI bool
 	// FunctionARN is exposed to the runtime through Lambda-Runtime-Invoked-Function-Arn.
 	FunctionARN string
+	// TraceID is exposed through Lambda-Runtime-Trace-Id. Empty generates one.
+	TraceID string
+	// ClientContext is forwarded as Lambda-Runtime-Client-Context.
+	ClientContext string
 }
 
 // CloudEvent is the per-invocation event metadata a profile may map onto an

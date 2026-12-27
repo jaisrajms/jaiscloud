@@ -100,3 +100,10 @@ func (e *K8sExecutor) UsesRuntimeAPI(req Request) bool {
 func (e *DockerExecutor) UsesRuntimeAPI(req Request) bool {
 	return runtimeAPIEnabled(e.profile, e.cfg, req)
 }
+
+func lastBytes(b []byte, n int) []byte {
+	if len(b) <= n {
+		return b
+	}
+	return b[len(b)-n:]
+}

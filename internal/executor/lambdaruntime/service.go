@@ -83,6 +83,8 @@ type environment struct {
 type invocation struct {
 	id            string
 	payload       []byte
+	traceID       string
+	clientContext string
 	done          chan outcome
 	timer         *time.Timer
 	dispatchTimer *time.Timer
@@ -154,17 +156,35 @@ func (s *Service) lookup(token string) (*environment, error) {
 	return env, nil
 }
 
+// Context carries optional per-invocation metadata exposed through the runtime
+// API headers.
+type Context struct {
+	TraceID       string
+	ClientContext string
+}
+
 // Invoke queues payload for the environment identified by token. Caller
 // cancellation stops waiting but does not abort a dispatched execution.
 func (s *Service) Invoke(ctx context.Context, token string, payload []byte) (Result, error) {
+	return s.InvokeWithContext(ctx, token, payload, Context{})
+}
+
+// InvokeWithContext is Invoke with runtime-visible request metadata.
+func (s *Service) InvokeWithContext(ctx context.Context, token string, payload []byte, meta Context) (Result, error) {
 	env, err := s.lookup(token)
 	if err != nil {
 		return Result{}, err
 	}
+	trace := meta.TraceID
+	if trace == "" {
+		trace = newTraceID()
+	}
 	inv := &invocation{
-		id:      newRequestID(),
-		payload: append([]byte(nil), payload...),
-		done:    make(chan outcome, 1),
+		id:            newRequestID(),
+		payload:       append([]byte(nil), payload...),
+		traceID:       trace,
+		clientContext: meta.ClientContext,
+		done:          make(chan outcome, 1),
 	}
 
 	env.mu.Lock()
@@ -385,4 +405,11 @@ func newRequestID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func newTraceID() string {
+	epoch := randomHex(4)
+	root := randomHex(12)
+	parent := randomHex(8)
+	return "Root=1-" + epoch + "-" + root + ";Parent=" + parent + ";Sampled=0"
 }

@@ -116,7 +116,7 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 		return Result{}, fmt.Errorf("executor docker: start container: %w", err)
 	}
 	if c.runtimeAPI {
-		res, invokeErr := e.runtime.Invoke(ctx, c.runtimeToken, req.Payload)
+		res, invokeErr := e.runtime.InvokeWithContext(ctx, c.runtimeToken, req.Payload, lambdaruntime.Context{TraceID: req.TraceID, ClientContext: req.ClientContext})
 		if invokeErr != nil {
 			if errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) || errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout) {
 				go e.removeContainer(key)
@@ -131,7 +131,11 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 			cur.lastUsed = clock.RealNow()
 		}
 		e.mu.Unlock()
-		return Result{Payload: res.Payload, FunctionError: res.FunctionError}, nil
+		result := Result{Payload: res.Payload, FunctionError: res.FunctionError}
+		if strings.EqualFold(req.LogType, "Tail") {
+			result.LogTail = e.logTail(c.id)
+		}
+		return result, nil
 	}
 
 	inv := e.profile.Invocation(req)
@@ -173,26 +177,29 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 
 	result := Result{Payload: payload}
 
-	// When LogType=Tail, fetch the last 50 log lines of container stdout+stderr.
 	if strings.EqualFold(req.LogType, "Tail") {
-		e.mu.Lock()
-		ctr, ok := e.containers[key]
-		e.mu.Unlock()
-		if ok && ctr.id != "" {
-			logCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			logBody, logStatus, logErr := e.docker.Call(logCtx, http.MethodGet,
-				fmt.Sprintf("/containers/%s/logs?stdout=true&stderr=true&tail=50", ctr.id), nil)
-			if logErr == nil && logStatus < 300 {
-				var buf bytes.Buffer
-				if demuxErr := docker.DemuxLogs(bytes.NewReader(logBody), &buf); demuxErr == nil {
-					result.LogTail = buf.Bytes()
-				}
-			}
-		}
+		result.LogTail = e.logTail(c.id)
 	}
 
 	return result, nil
+}
+
+func (e *DockerExecutor) logTail(containerID string) []byte {
+	if containerID == "" {
+		return nil
+	}
+	logCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	logBody, logStatus, logErr := e.docker.Call(logCtx, http.MethodGet,
+		fmt.Sprintf("/containers/%s/logs?stdout=true&stderr=true&tail=50", containerID), nil)
+	if logErr != nil || logStatus >= 300 {
+		return nil
+	}
+	var buf bytes.Buffer
+	if demuxErr := docker.DemuxLogs(bytes.NewReader(logBody), &buf); demuxErr != nil {
+		return nil
+	}
+	return lastBytes(buf.Bytes(), 4<<10)
 }
 
 // Close stops all warm containers and the GC goroutine. It is idempotent and

@@ -178,3 +178,52 @@ func TestRuntimeAPIStartupTimeoutFailsWhenNoPoll(t *testing.T) {
 	_, err := svc.Invoke(context.Background(), token, []byte(`{}`))
 	require.True(t, errors.Is(err, ErrStartupTimeout), "got %v", err)
 }
+
+func TestRuntimeAPIForwardsInvocationContextHeaders(t *testing.T) {
+	svc := New(time.Second)
+	token := svc.Register(Meta{FunctionName: "f", Timeout: time.Second})
+	srv := httptest.NewServer(svc.Handler())
+	defer srv.Close()
+
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		resp := runtimeRequest(t, srv.URL, token, http.MethodGet, "invocation/next", nil)
+		assert.Equal(t, "Root=1-trace;Parent=parent;Sampled=0", resp.Header.Get("Lambda-Runtime-Trace-Id"))
+		assert.Equal(t, "Y2xpZW50", resp.Header.Get("Lambda-Runtime-Client-Context"))
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		assert.Equal(t, `{}`, string(body))
+		id := resp.Header.Get("Lambda-Runtime-Aws-Request-Id")
+		r2 := runtimeRequest(t, srv.URL, token, http.MethodPost, "invocation/"+id+"/response", []byte(`{}`))
+		r2.Body.Close()
+	}()
+	_, err := svc.InvokeWithContext(context.Background(), token, []byte(`{}`), Context{
+		TraceID:       "Root=1-trace;Parent=parent;Sampled=0",
+		ClientContext: "Y2xpZW50",
+	})
+	require.NoError(t, err)
+}
+
+func TestRuntimeAPIGeneratesPerInvocationTraceID(t *testing.T) {
+	svc := New(time.Second)
+	token := svc.Register(Meta{FunctionName: "f", Timeout: time.Second})
+	srv := httptest.NewServer(svc.Handler())
+	defer srv.Close()
+	seen := make(chan string, 1)
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		resp := runtimeRequest(t, srv.URL, token, http.MethodGet, "invocation/next", nil)
+		seen <- resp.Header.Get("Lambda-Runtime-Trace-Id")
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		_ = body
+		id := resp.Header.Get("Lambda-Runtime-Aws-Request-Id")
+		r2 := runtimeRequest(t, srv.URL, token, http.MethodPost, "invocation/"+id+"/response", []byte(`{}`))
+		r2.Body.Close()
+	}()
+	_, err := svc.Invoke(context.Background(), token, []byte(`{}`))
+	require.NoError(t, err)
+	trace := <-seen
+	assert.NotEmpty(t, trace)
+	assert.NotEqual(t, "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=0", trace)
+}
