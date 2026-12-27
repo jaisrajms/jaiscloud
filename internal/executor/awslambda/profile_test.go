@@ -23,6 +23,8 @@ func TestLambdaProfile_ReproducesContract(t *testing.T) {
 	assert.Equal(t, "jc-lambda-", p.WorkloadNamePrefix(""))
 	assert.Equal(t, []string{"app.handler"}, p.ContainerArgs(req))
 	assert.Nil(t, p.ContainerArgs(InvokeRequest{FunctionName: "fn"}))
+	assert.Nil(t, p.ContainerArgs(InvokeRequest{FunctionName: "fn", Handler: "app.handler", Image: "example.com/fn:1"}),
+		"an image function's own entrypoint decides what runs")
 
 	inv := p.Invocation(req)
 	assert.Equal(t, "POST", inv.Method)

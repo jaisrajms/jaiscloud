@@ -782,7 +782,7 @@ lambda,Function,AddPermission,full,yes,yes,no,handler=internal/aws/provider/lamb
 lambda,Function,CreateAlias,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:1267; route=internal/aws/provider/lambda/function.go:113
 lambda,Function,CreateCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:36; route=internal/aws/provider/lambda/function.go:147
 lambda,Function,CreateEventSourceMapping,full,yes,yes,no,handler=internal/aws/provider/lambda/esm/esm.go:152; route=internal/aws/provider/lambda/esm/esm.go:86
-lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:642; route=internal/aws/provider/lambda/function.go:101
+lambda,Function,CreateFunction,full,yes,yes,no,handler=internal/aws/provider/lambda/function.go:642; route=internal/aws/provider/lambda/function.go:101; package-types=Zip|Image
 lambda,Function,CreateFunctionUrlConfig,full,no,no,no,handler=internal/aws/provider/lambda/function.go:1767; route=internal/aws/provider/lambda/function.go:133
 lambda,Function,DeleteAlias,full,no,yes,no,handler=internal/aws/provider/lambda/function.go:1329; route=internal/aws/provider/lambda/function.go:116
 lambda,Function,DeleteCodeSigningConfig,full,no,no,no,handler=internal/aws/provider/lambda/codesigning.go:88; route=internal/aws/provider/lambda/function.go:150

@@ -1,0 +1,117 @@
+package lambda_test
+
+import (
+	"context"
+	"testing"
+
+	"jaiscloud/internal/aws/provider/lambda"
+	"jaiscloud/internal/store"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testImageURI = "public.ecr.aws/lambda/python:3.12"
+
+func createImageFn(t *testing.T, p *lambda.FunctionProvider, name string) {
+	t.Helper()
+	_, err := p.CreateFunction(context.Background(), newRequest(map[string]any{
+		"FunctionName": name,
+		"PackageType":  "Image",
+		"Role":         "arn:aws:iam::000000000000:role/test",
+		"Handler":      "ignored.handler",
+		"Code":         map[string]any{"ImageUri": testImageURI},
+	}))
+	require.NoError(t, err)
+}
+
+func TestImageFunctionImageUriRoundTrips(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.New(store.NewMemoryResourceStore())
+	createImageFn(t, p, "img")
+
+	got, err := p.GetFunction(ctx, newRequest(map[string]any{"_function_name": "img"}))
+	require.NoError(t, err)
+	code, _ := got.Data["Code"].(map[string]any)
+	require.NotNil(t, code)
+	assert.Equal(t, testImageURI, code["ImageUri"])
+	assert.Equal(t, testImageURI, code["ResolvedImageUri"])
+	assert.Equal(t, "ECR", code["RepositoryType"])
+	config, _ := got.Data["Configuration"].(map[string]any)
+	require.NotNil(t, config)
+	assert.NotContains(t, config, "ImageUri", "ImageUri belongs in Code, not the configuration")
+}
+
+func TestZipFunctionCodeHasNoImageUri(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.New(store.NewMemoryResourceStore())
+	createFn(t, p, "zip", 3)
+
+	got, err := p.GetFunction(ctx, newRequest(map[string]any{"_function_name": "zip"}))
+	require.NoError(t, err)
+	code, _ := got.Data["Code"].(map[string]any)
+	assert.NotContains(t, code, "ImageUri")
+}
+
+func TestImageFunctionInvokeRunsItsImageWithoutHandler(t *testing.T) {
+	ctx := context.Background()
+	exec := newRecordingExecutor()
+	p := lambda.NewWithExecutor(store.NewMemoryResourceStore(), exec)
+	createImageFn(t, p, "img")
+
+	_, err := p.InvokeFunction(ctx, newRequest(map[string]any{"_function_name": "img", "Payload": []byte(`{"a":1}`)}))
+	require.NoError(t, err)
+
+	exec.mu.Lock()
+	defer exec.mu.Unlock()
+	require.Len(t, exec.calls, 1)
+	assert.Equal(t, testImageURI, exec.calls[0].Image)
+	assert.Empty(t, exec.calls[0].Handler, "an image function runs its own entrypoint")
+}
+
+func TestImageFunctionInvokeResolvedRunsItsImageWithoutHandler(t *testing.T) {
+	ctx := context.Background()
+	exec := newRecordingExecutor()
+	p := lambda.NewWithExecutor(store.NewMemoryResourceStore(), exec)
+	createImageFn(t, p, "img")
+
+	_, err := p.InvokeInternal(ctx, "img", []byte(`{"a":1}`))
+	require.NoError(t, err)
+
+	exec.mu.Lock()
+	defer exec.mu.Unlock()
+	require.Len(t, exec.calls, 1)
+	assert.Equal(t, testImageURI, exec.calls[0].Image)
+	assert.Empty(t, exec.calls[0].Handler, "an image function runs its own entrypoint")
+}
+
+func TestZipFunctionInvokeLeavesImageEmptyAndHandlerIntact(t *testing.T) {
+	ctx := context.Background()
+	exec := newRecordingExecutor()
+	p := lambda.NewWithExecutor(store.NewMemoryResourceStore(), exec)
+	createFn(t, p, "zip", 3)
+
+	_, err := p.InvokeFunction(ctx, newRequest(map[string]any{"_function_name": "zip", "Payload": []byte(`{}`)}))
+	require.NoError(t, err)
+
+	exec.mu.Lock()
+	defer exec.mu.Unlock()
+	require.Len(t, exec.calls, 1)
+	assert.Empty(t, exec.calls[0].Image)
+	assert.Equal(t, "main", exec.calls[0].Handler)
+}
+
+func TestUpdateFunctionCodeImageUri(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.New(store.NewMemoryResourceStore())
+	createImageFn(t, p, "img")
+
+	const newImage = "example.com/other:2"
+	_, err := p.UpdateFunctionCode(ctx, newRequest(map[string]any{"_function_name": "img", "ImageUri": newImage}))
+	require.NoError(t, err)
+
+	got, err := p.GetFunction(ctx, newRequest(map[string]any{"_function_name": "img"}))
+	require.NoError(t, err)
+	code, _ := got.Data["Code"].(map[string]any)
+	assert.Equal(t, newImage, code["ImageUri"])
+}

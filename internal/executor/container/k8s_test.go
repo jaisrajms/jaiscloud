@@ -505,6 +505,34 @@ func writeExec(t *testing.T, path, script string) {
 	}
 }
 
+// A container-image function carries its code in the image: no code-fetch init
+// container may be added, or the pod waits on an archive that does not exist.
+func TestApplyCodeMount_SkippedForImageFunction(t *testing.T) {
+	spec := k8stypes.PodSpec{Containers: []k8stypes.Container{{Name: "function"}}}
+	cfg := Config{CodeURL: "http://jaiscloud:8080/_jaiscloud", InitImage: "alpine:latest"}
+	req := Request{FunctionName: "fn", AccountID: "proj", Image: "example.com/fn:1"}
+
+	applyCodeMount(&spec, cfg, req, fakeCodeLoader{}, "/var/task")
+
+	assert.Empty(t, spec.InitContainers)
+	assert.Empty(t, spec.Volumes)
+	assert.Empty(t, spec.Containers[0].VolumeMounts)
+}
+
+func TestK8sLambda_CreatePod_UsesRequestImage(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	e := newTestK8sExecutor(t, client)
+
+	_, err := e.createPod(context.Background(), Request{FunctionName: "imgfn", Image: "example.com/fn:1", AccountID: "acct"})
+	require.NoError(t, err)
+
+	list, err := client.CoreV1().Pods("jaiscloud").List(context.Background(), metav1.ListOptions{LabelSelector: "function=imgfn"})
+	require.NoError(t, err)
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, "example.com/fn:1", list.Items[0].Spec.Containers[0].Image)
+	assert.Empty(t, list.Items[0].Spec.InitContainers)
+}
+
 // TestApplyCodeMount_CommandKeepsLatestQualifier runs the generated init
 // command under a real shell with stub wget/unzip on PATH, proving the literal
 // "$LATEST" qualifier reaches wget intact.

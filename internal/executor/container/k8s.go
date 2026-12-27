@@ -302,6 +302,9 @@ func applyCodeMount(spec *k8stypes.PodSpec, cfg Config, req Request, loader Code
 	if loader == nil || cfg.CodeURL == "" || len(spec.Containers) == 0 || mountDir == "" {
 		return
 	}
+	if req.Image != "" {
+		return // container-image function: the image carries the code, there is no archive to fetch
+	}
 	codeURL := fmt.Sprintf("%s/lambda/code/%s/%s/%s", cfg.CodeURL, req.AccountID, codeKey(req), codeVersion(req))
 	spec.Volumes = append(spec.Volumes, k8stypes.Volume{
 		Name:     "code",

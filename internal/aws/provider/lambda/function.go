@@ -236,6 +236,7 @@ type functionConfig struct {
 	VersionCounter             int64             `json:"VersionCounter,omitempty"`
 	Layers                     []string          `json:"Layers,omitempty"` // layer version ARNs
 	PackageType                string            `json:"PackageType,omitempty"`
+	ImageUri                   string            `json:"ImageUri,omitempty"` // PackageType=Image: container image to run
 	Architectures              []string          `json:"Architectures,omitempty"`
 	EphemeralStorage           map[string]any    `json:"EphemeralStorage,omitempty"`
 	TracingConfig              map[string]any    `json:"TracingConfig,omitempty"`
@@ -531,6 +532,8 @@ func cfgToWire(cfg functionConfig) map[string]any {
 	json.Unmarshal(b, &m)
 	// LastUpdateStartedAt is emulator bookkeeping, never an AWS field.
 	delete(m, "_lastUpdateStartedAt")
+	// ImageUri is reported inside GetFunction's Code object, not top-level.
+	delete(m, "ImageUri")
 	if cfg.CodeSha256 != "" {
 		m["CodeSha256"] = normalizeCodeSha256(cfg.CodeSha256)
 	}
@@ -776,9 +779,11 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 
 	code := mapParam(nr.Params["Code"])
 	if packageType == "Image" {
-		if strParam(code, "ImageUri") == "" {
+		imageUri := strParam(code, "ImageUri")
+		if imageUri == "" {
 			return nil, model.NewProviderError("InvalidParameterValueException", "Code.ImageUri is required when PackageType is Image", 400)
 		}
+		cfg.ImageUri = imageUri
 	} else {
 		b64 := strParam(code, "ZipFile")
 		if b64 == "" {
@@ -848,13 +853,22 @@ func (p *FunctionProvider) GetFunction(ctx context.Context, nr *model.Normalized
 	}
 	resp := map[string]any{
 		"Configuration": wire,
-		"Code":          map[string]any{"Location": ""},
+		"Code":          codeWire(cfg),
 		"Tags":          tags,
 	}
 	if err := p.filterReturnedOnlyFields(ctx, nr, "GetFunction", resp, cfg.FunctionArn); err != nil {
 		return nil, err
 	}
 	return provider.OK(resp), nil
+}
+
+// codeWire is the GetFunction "Code" object. Image functions report their
+// image (RepositoryType ECR, as AWS does); Zip functions have no download URL.
+func codeWire(cfg functionConfig) map[string]any {
+	if cfg.PackageType == "Image" && cfg.ImageUri != "" {
+		return map[string]any{"RepositoryType": "ECR", "ImageUri": cfg.ImageUri, "ResolvedImageUri": cfg.ImageUri}
+	}
+	return map[string]any{"Location": ""}
 }
 
 func (p *FunctionProvider) GetFunctionConfiguration(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
@@ -995,6 +1009,9 @@ func (p *FunctionProvider) UpdateFunctionCode(ctx context.Context, nr *model.Nor
 	if zf, ok := nr.Params["ZipFile"].(string); ok {
 		zipBytes, _ = base64.StdEncoding.DecodeString(zf)
 	}
+	if uri := strParam(nr.Params, "ImageUri"); uri != "" && cfg.PackageType == "Image" {
+		cfg.ImageUri = uri
+	}
 	if len(zipBytes) > 0 {
 		codeSha, codeSize, blobKey, err := p.storeCode(ctx, nr.AccountID, cfg.FunctionName, "$LATEST", zipBytes)
 		if err != nil {
@@ -1056,6 +1073,7 @@ func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfi
 		return lambdaexec.InvokeResult{}, model.NewProviderError("InvalidParameterValueException", "Function has no code package: "+cfg.FunctionName, 400)
 	}
 	req := lambdaexec.InvokeRequest{
+		Image:        cfg.ImageUri, // Image functions run their own image; empty for Zip
 		FunctionName: cfg.FunctionName,
 		CodeVersion:  resolvedVersion,
 		Runtime:      cfg.Runtime,
@@ -1067,6 +1085,9 @@ func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfi
 		AccountID:    accountID,
 		Layers:       p.resolveLayerInfos(cfg.Layers),
 		LogType:      logType,
+	}
+	if cfg.PackageType == "Image" {
+		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs
 	}
 	timeout := time.Duration(cfg.Timeout) * time.Second
 	if timeout <= 0 {
@@ -1187,6 +1208,7 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	logType := strParam(nr.Params, "_log_type")
 
 	req := lambdaexec.InvokeRequest{
+		Image:        cfg.ImageUri, // Image functions run their own image; empty for Zip
 		FunctionName: cfg.FunctionName,
 		CodeVersion:  resolvedVersion,
 		Runtime:      cfg.Runtime,
@@ -1198,6 +1220,9 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 		AccountID:    nr.AccountID,
 		Layers:       p.resolveLayerInfos(cfg.Layers),
 		LogType:      logType,
+	}
+	if cfg.PackageType == "Image" {
+		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs
 	}
 	result, err := p.executor.Invoke(invCtx, req)
 	if err != nil {

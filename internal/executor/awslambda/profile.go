@@ -65,7 +65,7 @@ func (LambdaProfile) WorkloadNamePrefix(instanceID string) string { return insta
 // ContainerArgs passes the handler as the Lambda base image's entrypoint
 // argument (it starts the RIE and hands the handler to the runtime bootstrap).
 func (LambdaProfile) ContainerArgs(req container.Request) []string {
-	if req.Handler == "" {
+	if req.Image != "" || req.Handler == "" {
 		return nil
 	}
 	return []string{req.Handler}
