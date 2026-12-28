@@ -78,9 +78,7 @@ func TestLambdaImage_PackageTypeImageInvokesItsImage(t *testing.T) {
 // JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE.
 func TestLambdaImage_RuntimeClientOnlyImage(t *testing.T) {
 	image := os.Getenv("LAMBDA_E2E_RIC_IMAGE")
-	if image == "" {
-		t.Skip("LAMBDA_E2E_RIC_IMAGE not set — skipping Runtime-client-only Lambda image e2e test")
-	}
+	require.NotEmpty(t, image, "LAMBDA_E2E_RIC_IMAGE is required for the Runtime-client-only Lambda image e2e test")
 	resetState(t)
 	ctx := context.Background()
 	c := newLambdaClient(t)

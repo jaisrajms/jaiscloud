@@ -1,6 +1,7 @@
 package container
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -24,6 +25,13 @@ func newRuntimeService(cfg Config) *lambdaruntime.Service {
 	timeout := time.Duration(cfg.RuntimeStartupTimeoutSecs) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Second
+	}
+	upstream := runtimeUpstream(cfg)
+	if cfg.RuntimeSidecarImage != "" && upstream != "" {
+		slog.Info("lambda runtime API configured", "sidecar_image", cfg.RuntimeSidecarImage, "upstream", upstream)
+	} else if cfg.RuntimeSidecarImage != "" || upstream != "" {
+		slog.Warn("lambda runtime API is partially configured; image functions will fall back to RIE",
+			"sidecar_image_set", cfg.RuntimeSidecarImage != "", "upstream_set", upstream != "")
 	}
 	return lambdaruntime.New(timeout)
 }
