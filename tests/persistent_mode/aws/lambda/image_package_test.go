@@ -70,3 +70,58 @@ func TestLambdaImage_PackageTypeImageInvokesItsImage(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Payload, &resp), "parse response payload: %s", string(out.Payload))
 	assert.Equal(t, "image", resp["hello"], "image function must echo its invocation payload")
 }
+
+// TestLambdaImage_RuntimeClientOnlyImage exercises the hosted Runtime API with
+// an image that has no RIE. The image contract is: echo arbitrary JSON;
+// {"mode":"error"} raises a handler error; {"mode":"sleep","seconds":N} sleeps.
+// Set LAMBDA_E2E_RIC_IMAGE to such an image and configure the server with
+// JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE.
+func TestLambdaImage_RuntimeClientOnlyImage(t *testing.T) {
+	image := os.Getenv("LAMBDA_E2E_RIC_IMAGE")
+	require.NotEmpty(t, image, "LAMBDA_E2E_RIC_IMAGE is required for the Runtime-client-only Lambda image e2e test")
+	resetState(t)
+	ctx := context.Background()
+	c := newLambdaClient(t)
+	const name = "runtime-client-only-image"
+	_, err := c.CreateFunction(ctx, &awslambda.CreateFunctionInput{
+		FunctionName: aws.String(name),
+		PackageType:  types.PackageTypeImage,
+		Code:         &types.FunctionCode{ImageUri: aws.String(image)},
+		Role:         aws.String("arn:aws:iam::000000000000:role/lambda-role"),
+		Timeout:      aws.Int32(3),
+	})
+	require.NoError(t, err)
+
+	out, err := c.Invoke(ctx, &awslambda.InvokeInput{
+		FunctionName: aws.String(name),
+		Payload:      []byte(`{"hello":"runtime"}`),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, aws.ToString(out.FunctionError))
+	assert.JSONEq(t, `{"hello":"runtime"}`, string(out.Payload))
+
+	// The environment is warm and reusable for a second invocation.
+	out, err = c.Invoke(ctx, &awslambda.InvokeInput{
+		FunctionName: aws.String(name), Payload: []byte(`{"n":2}`),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"n":2}`, string(out.Payload))
+
+	out, err = c.Invoke(ctx, &awslambda.InvokeInput{
+		FunctionName: aws.String(name), Payload: []byte(`{"mode":"error"}`),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Unhandled", aws.ToString(out.FunctionError))
+	assert.Contains(t, string(out.Payload), "errorMessage")
+
+	_, err = c.UpdateFunctionConfiguration(ctx, &awslambda.UpdateFunctionConfigurationInput{
+		FunctionName: aws.String(name), Timeout: aws.Int32(1),
+	})
+	require.NoError(t, err)
+	out, err = c.Invoke(ctx, &awslambda.InvokeInput{
+		FunctionName: aws.String(name), Payload: []byte(`{"mode":"sleep","seconds":2}`),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Unhandled", aws.ToString(out.FunctionError))
+	assert.Contains(t, string(out.Payload), "Task timed out")
+}

@@ -2,9 +2,13 @@ package lambda_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"jaiscloud/internal/aws/provider/lambda"
+	lambdaexec "jaiscloud/internal/executor/awslambda"
+	"jaiscloud/internal/executor/lambdaruntime"
+	"jaiscloud/internal/model"
 	"jaiscloud/internal/store"
 
 	"github.com/stretchr/testify/assert"
@@ -19,7 +23,6 @@ func createImageFn(t *testing.T, p *lambda.FunctionProvider, name string) {
 		"FunctionName": name,
 		"PackageType":  "Image",
 		"Role":         "arn:aws:iam::000000000000:role/test",
-		"Handler":      "ignored.handler",
 		"Code":         map[string]any{"ImageUri": testImageURI},
 	}))
 	require.NoError(t, err)
@@ -114,4 +117,122 @@ func TestUpdateFunctionCodeImageUri(t *testing.T) {
 	require.NoError(t, err)
 	code, _ := got.Data["Code"].(map[string]any)
 	assert.Equal(t, newImage, code["ImageUri"])
+}
+
+type handlerErrorExecutor struct{ lambdaexec.MockExecutor }
+
+func (*handlerErrorExecutor) Invoke(context.Context, lambdaexec.InvokeRequest) (lambdaexec.InvokeResult, error) {
+	return lambdaexec.InvokeResult{
+		Payload:       []byte(`{"errorMessage":"boom","errorType":"RuntimeError"}`),
+		FunctionError: "Unhandled",
+	}, nil
+}
+
+func TestImageFunctionHandlerErrorSurfacesFunctionError(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.NewWithExecutor(store.NewMemoryResourceStore(), &handlerErrorExecutor{})
+	createImageFn(t, p, "img")
+	resp, err := p.InvokeFunction(ctx, newRequest(map[string]any{"_function_name": "img", "Payload": []byte(`{}`)}))
+	require.NoError(t, err)
+	assert.Equal(t, "Unhandled", resp.Data["_function_error"])
+	assert.JSONEq(t, `{"errorMessage":"boom","errorType":"RuntimeError"}`, string(resp.Data["_payload"].([]byte)))
+}
+
+func TestImageFunctionOmitsRuntimeAndHandler(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.New(store.NewMemoryResourceStore())
+	createImageFn(t, p, "img")
+
+	got, err := p.GetFunctionConfiguration(ctx, newRequest(map[string]any{"_function_name": "img"}))
+	require.NoError(t, err)
+	assert.NotContains(t, got.Data, "Runtime")
+	assert.NotContains(t, got.Data, "Handler")
+
+	fn, err := p.GetFunction(ctx, newRequest(map[string]any{"_function_name": "img"}))
+	require.NoError(t, err)
+	config, _ := fn.Data["Configuration"].(map[string]any)
+	assert.NotContains(t, config, "Runtime")
+	assert.NotContains(t, config, "Handler")
+}
+
+func TestImageFunctionRejectsRuntimeAndHandler(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.New(store.NewMemoryResourceStore())
+	for name, extra := range map[string]map[string]any{
+		"runtime": {"Runtime": "python3.12"},
+		"handler": {"Handler": "app.handler"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params := map[string]any{
+				"FunctionName": "img-" + name,
+				"PackageType":  "Image",
+				"Role":         "arn:aws:iam::000000000000:role/test",
+				"Code":         map[string]any{"ImageUri": testImageURI},
+			}
+			for k, v := range extra {
+				params[k] = v
+			}
+			_, err := p.CreateFunction(ctx, newRequest(params))
+			require.Error(t, err)
+			var pe *model.ProviderError
+			require.ErrorAs(t, err, &pe)
+			assert.Equal(t, "InvalidParameterValueException", pe.Code)
+		})
+	}
+}
+
+type runtimeStartupErrorExecutor struct{ lambdaexec.MockExecutor }
+
+func (*runtimeStartupErrorExecutor) Invoke(context.Context, lambdaexec.InvokeRequest) (lambdaexec.InvokeResult, error) {
+	return lambdaexec.InvokeResult{}, &lambdaruntime.RuntimeError{
+		ErrorType: "Runtime.ExitError",
+		Message:   "function exited with code 1 before polling /next",
+		Logs:      []byte("bad entrypoint"),
+	}
+}
+
+func TestImageFunctionStartupErrorReturnsRuntimeErrorPayload(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.NewWithExecutor(store.NewMemoryResourceStore(), &runtimeStartupErrorExecutor{})
+	createImageFn(t, p, "img")
+	resp, err := p.InvokeFunction(ctx, newRequest(map[string]any{"_function_name": "img", "Payload": []byte(`{}`)}))
+	require.NoError(t, err)
+	assert.Equal(t, "Unhandled", resp.Data["_function_error"])
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(resp.Data["_payload"].([]byte), &body))
+	assert.Equal(t, "Runtime.ExitError", body["errorType"])
+	assert.Contains(t, body["errorMessage"], "exited with code 1")
+	assert.Contains(t, body["errorMessage"], "bad entrypoint")
+}
+
+func TestImageFunctionPayloadLimitsStillApply(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.NewWithLimits(store.NewMemoryResourceStore(), &lambdaexec.MockExecutor{}, lambdaexec.LambdaConfig{
+		SyncPayloadMax:     4,
+		ResponsePayloadMax: 4,
+	})
+	createImageFn(t, p, "img")
+	_, err := p.InvokeFunction(ctx, newRequest(map[string]any{"_function_name": "img", "_payload": []byte(`{"too":"large"}`)}))
+	require.Error(t, err)
+	var pe *model.ProviderError
+	require.ErrorAs(t, err, &pe)
+	assert.Equal(t, "RequestEntityTooLargeException", pe.Code)
+}
+
+type bigResponseExecutor struct{ lambdaexec.MockExecutor }
+
+func (*bigResponseExecutor) Invoke(context.Context, lambdaexec.InvokeRequest) (lambdaexec.InvokeResult, error) {
+	return lambdaexec.InvokeResult{Payload: []byte("12345")}, nil
+}
+
+func TestImageFunctionResponseLimitStillApplies(t *testing.T) {
+	ctx := context.Background()
+	p := lambda.NewWithLimits(store.NewMemoryResourceStore(), &bigResponseExecutor{}, lambdaexec.LambdaConfig{ResponsePayloadMax: 4})
+	createImageFn(t, p, "img")
+	resp, err := p.InvokeFunction(ctx, newRequest(map[string]any{"_function_name": "img", "Payload": []byte(`{}`)}))
+	require.NoError(t, err)
+	assert.Equal(t, "Unhandled", resp.Data["_function_error"])
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(resp.Data["_payload"].([]byte), &body))
+	assert.Equal(t, "Function.ResponseSizeTooLarge", body["errorType"])
 }

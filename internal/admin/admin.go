@@ -129,6 +129,7 @@ type Handler struct {
 	snapshotters          map[string]Snapshotter
 	postRestoreHooks      []PostRestoreHook
 	lambdaCode            LambdaCodeFetcher
+	lambdaRuntime         http.Handler
 	firehoseFlusher       FirehoseFlusher
 	cwAlarmEvaluator      CWAlarmEvaluator
 	blobStore             SnapshotBlobStore

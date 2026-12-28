@@ -28,6 +28,9 @@ func RequestID(randSrc rand.Source) func(http.Handler) http.Handler {
 				}
 			}
 			ctx := reqctx.WithRequestID(r.Context(), id)
+			if trace := r.Header.Get("X-Amzn-Trace-Id"); trace != "" {
+				ctx = reqctx.WithTraceID(ctx, trace)
+			}
 			w.Header().Set("X-Request-Id", id)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

@@ -149,6 +149,7 @@ func (s *Server) buildRouter() {
 		r.Post("/import", s.adminHandler.Import)
 		r.Get("/lambda/code/{account}/{function}/{qualifier}", s.adminHandler.LambdaCodeHandler)
 		r.Get("/lambda/layer/{account}/{layer}/{version}", s.adminHandler.LambdaLayerHandler)
+		r.Handle("/lambda/runtime/*", http.HandlerFunc(s.adminHandler.LambdaRuntimeHandler))
 		r.Post("/firehose/flush", s.adminHandler.FirehoseFlushHandler)
 		r.Post("/cw-evaluate", s.adminHandler.CWEvaluateHandler)
 		r.Post("/clock", s.adminHandler.SetClock)

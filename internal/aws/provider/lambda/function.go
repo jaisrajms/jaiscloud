@@ -20,6 +20,7 @@ import (
 	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
 	lambdaexec "jaiscloud/internal/executor/awslambda"
+	"jaiscloud/internal/executor/lambdaruntime"
 	"jaiscloud/internal/logstream"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -534,6 +535,12 @@ func cfgToWire(cfg functionConfig) map[string]any {
 	delete(m, "_lastUpdateStartedAt")
 	// ImageUri is reported inside GetFunction's Code object, not top-level.
 	delete(m, "ImageUri")
+	// Image functions have no runtime or handler. Old rows may carry the default
+	// "provided" runtime, so omit both rather than preserving emulator history.
+	if cfg.PackageType == "Image" {
+		delete(m, "Runtime")
+		delete(m, "Handler")
+	}
 	if cfg.CodeSha256 != "" {
 		m["CodeSha256"] = normalizeCodeSha256(cfg.CodeSha256)
 	}
@@ -704,9 +711,7 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	name = extractFunctionName(name)
 
 	runtime := strParam(nr.Params, "Runtime")
-	if runtime == "" {
-		runtime = "provided"
-	}
+	handler := strParam(nr.Params, "Handler")
 	timeout := 3
 	if t, ok := nr.Params["Timeout"]; ok {
 		switch v := t.(type) {
@@ -741,6 +746,13 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 	if packageType == "" {
 		packageType = "Zip"
 	}
+	if packageType == "Image" {
+		if runtime != "" || handler != "" {
+			return nil, model.NewProviderError("InvalidParameterValueException", "Runtime and Handler are not supported for image functions", 400)
+		}
+	} else if runtime == "" {
+		runtime = "provided"
+	}
 	architectures := stringSliceParam(nr.Params["Architectures"])
 	if len(architectures) == 0 {
 		architectures = []string{"x86_64"}
@@ -759,7 +771,7 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		FunctionArn:      p.functionARN(nr, name),
 		Runtime:          runtime,
 		Role:             strParam(nr.Params, "Role"),
-		Handler:          strParam(nr.Params, "Handler"),
+		Handler:          handler,
 		Description:      strParam(nr.Params, "Description"),
 		Timeout:          timeout,
 		MemorySize:       memSize,
@@ -784,6 +796,11 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 			return nil, model.NewProviderError("InvalidParameterValueException", "Code.ImageUri is required when PackageType is Image", 400)
 		}
 		cfg.ImageUri = imageUri
+		if r, ok := p.executor.(runtimeAPIExecutor); ok && !r.UsesRuntimeAPI(lambdaexec.InvokeRequest{Image: imageUri}) {
+			slog.Warn("lambda: container-image Runtime API is not configured; this image function will use RIE",
+				"function", name,
+				"hint", "set JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE and make the JaisCloud callback endpoint reachable")
+		}
 	} else {
 		b64 := strParam(code, "ZipFile")
 		if b64 == "" {
@@ -956,6 +973,11 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 	if err := p.beginUpdate(&cfg); err != nil {
 		return nil, err
 	}
+	if cfg.PackageType == "Image" {
+		if strParam(nr.Params, "Runtime") != "" || strParam(nr.Params, "Handler") != "" {
+			return nil, model.NewProviderError("InvalidParameterValueException", "Runtime and Handler are not supported for image functions", 400)
+		}
+	}
 	if r := strParam(nr.Params, "Role"); r != "" {
 		cfg.Role = r
 	}
@@ -1066,6 +1088,38 @@ func (p *FunctionProvider) InvokeInternal(ctx context.Context, functionName stri
 	return result.Payload, nil
 }
 
+type runtimeAPIExecutor interface {
+	UsesRuntimeAPI(lambdaexec.InvokeRequest) bool
+}
+
+// invocationContext applies the function timeout unless the executor hosts the
+// Lambda Runtime API and enforces the timeout from invocation delivery.
+func (p *FunctionProvider) invocationContext(ctx context.Context, req lambdaexec.InvokeRequest, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if r, ok := p.executor.(runtimeAPIExecutor); ok && r.UsesRuntimeAPI(req) {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func runtimeFailureResponse(err error) (*model.ProviderResponse, bool) {
+	var rtErr *lambdaruntime.RuntimeError
+	if !errors.As(err, &rtErr) {
+		return nil, false
+	}
+	message := rtErr.Message
+	if len(rtErr.Logs) > 0 {
+		message += "\n" + string(rtErr.Logs)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"errorMessage": message,
+		"errorType":    rtErr.ErrorType,
+	})
+	return &model.ProviderResponse{
+		HTTPStatus: 200,
+		Data:       map[string]any{"_function_error": "Unhandled", "_payload": body},
+	}, true
+}
+
 // invokeResolved executes an invocation against an already-resolved function
 // configuration and qualifier version.
 func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfig, resolvedVersion, accountID, region string, payload []byte, logType string) (lambdaexec.InvokeResult, error) {
@@ -1085,6 +1139,8 @@ func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfi
 		AccountID:    accountID,
 		Layers:       p.resolveLayerInfos(cfg.Layers),
 		LogType:      logType,
+		FunctionARN:  cfg.FunctionArn,
+		TraceID:      reqctx.GetTraceID(ctx),
 	}
 	if cfg.PackageType == "Image" {
 		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs
@@ -1093,7 +1149,7 @@ func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfi
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	invCtx, cancel := context.WithTimeout(ctx, timeout)
+	invCtx, cancel := p.invocationContext(ctx, req, timeout)
 	defer cancel()
 	fnARN := cfg.FunctionArn
 	fnAccount, fnRegion := accountID, region
@@ -1196,34 +1252,37 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	invCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	fnARN := cfg.FunctionArn
 	fnAccount, fnRegion := nr.AccountID, nr.Region
 	if parts := strings.SplitN(fnARN, ":", 6); len(parts) == 6 {
 		fnRegion, fnAccount = parts[3], parts[4]
 	}
-	invCtx = servicecall.WithSourceScope(invCtx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
 
 	logType := strParam(nr.Params, "_log_type")
 
 	req := lambdaexec.InvokeRequest{
-		Image:        cfg.ImageUri, // Image functions run their own image; empty for Zip
-		FunctionName: cfg.FunctionName,
-		CodeVersion:  resolvedVersion,
-		Runtime:      cfg.Runtime,
-		Handler:      cfg.Handler,
-		MemoryMB:     cfg.MemorySize,
-		TimeoutSecs:  cfg.Timeout,
-		EnvVars:      cfg.Environment,
-		Payload:      payload,
-		AccountID:    nr.AccountID,
-		Layers:       p.resolveLayerInfos(cfg.Layers),
-		LogType:      logType,
+		Image:         cfg.ImageUri, // Image functions run their own image; empty for Zip
+		FunctionName:  cfg.FunctionName,
+		CodeVersion:   resolvedVersion,
+		Runtime:       cfg.Runtime,
+		Handler:       cfg.Handler,
+		MemoryMB:      cfg.MemorySize,
+		TimeoutSecs:   cfg.Timeout,
+		EnvVars:       cfg.Environment,
+		Payload:       payload,
+		AccountID:     nr.AccountID,
+		Layers:        p.resolveLayerInfos(cfg.Layers),
+		LogType:       logType,
+		FunctionARN:   fnARN,
+		TraceID:       reqctx.GetTraceID(ctx),
+		ClientContext: strParam(nr.Params, "ClientContext"),
 	}
 	if cfg.PackageType == "Image" {
 		req.Handler = "" // the image's own ENTRYPOINT/CMD decides what runs
 	}
+	invCtx, cancel := p.invocationContext(ctx, req, timeout)
+	defer cancel()
+	invCtx = servicecall.WithSourceScope(invCtx, fnARN, fnAccount, fnRegion, "lambda.amazonaws.com")
 	result, err := p.executor.Invoke(invCtx, req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(invCtx.Err(), context.DeadlineExceeded) {
@@ -1243,6 +1302,9 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 				HTTPStatus: 200,
 				Data:       map[string]any{"_function_error": "Unhandled", "_payload": timeoutBody},
 			}, nil
+		}
+		if failure, ok := runtimeFailureResponse(err); ok {
+			return failure, nil
 		}
 		return nil, model.NewProviderError("ServiceException", "invocation failed: "+err.Error(), 500)
 	}
@@ -1281,6 +1343,9 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 	}
 
 	respData := map[string]any{"_payload": result.Payload, "_executed_version": resolvedVersion}
+	if result.FunctionError != "" {
+		respData["_function_error"] = result.FunctionError
+	}
 	if strings.EqualFold(logType, "Tail") {
 		tail := result.LogTail
 		if len(tail) == 0 {

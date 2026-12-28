@@ -2051,6 +2051,8 @@ Lambda e2e tests live under `tests/persistent_mode/aws/lambda/` and are **exclud
 ```bash
 make test-e2e-lambda-docker   # Docker warm-pool executor
 make test-e2e-lambda-k8s      # K8s warm-pod executor
+# Both Lambda e2e targets build tests/persistent_mode/aws/lambda/testdata/ric-image
+# (awslambdaric only, no RIE) into LAMBDA_RIC_IMAGE and run the hosted Runtime API case.
 ```
 
 All tests follow these conventions:
@@ -2647,6 +2649,17 @@ export JAISCLOUD_DSN=postgres://jaiscloud:jaiscloud@localhost:5433/jaiscloud
 export JAISCLOUD_LAMBDA_IMAGE=public.ecr.aws/lambda/python:3.12  # default per-runtime; override globally here
 export JAISCLOUD_LAMBDA_NETWORK=jaiscloud-net                     # Docker network containers join
 export JAISCLOUD_LAMBDA_KEEPALIVE_SECS=300                        # idle container TTL
+# Runtime API for PackageType=Image functions (no RIE required in the image).
+# Use the JaisCloud image itself as the sidecar image; leave unset to keep RIE.
+# export JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE=ghcr.io/jaiscloud/jaiscloud-aws:dev
+# Image pull secrets applied to function pods (comma-separated, same namespace).
+# export JAISCLOUD_LAMBDA_IMAGE_PULL_SECRETS=registry-creds
+# export JAISCLOUD_LAMBDA_RUNTIME_UPSTREAM=http://host.docker.internal:4566/_jaiscloud/lambda/runtime
+# export JAISCLOUD_LAMBDA_RUNTIME_STARTUP_TIMEOUT_SECS=30  # time to the first /next poll
+# First invocation of a large image, or an image whose architecture differs
+# from the node's (emulated), can exceed 30s. Raise this and the client read
+# timeout when needed, e.g. aws lambda invoke --cli-read-timeout 300.
+# Lambda-Runtime-Cognito-Identity is not emitted: Invoke has no Cognito identity input.
 
 # ── Spark (EMR / EMR on EKS) ──────────────────────────────────────────────────
 export JAISCLOUD_K8S_SPARK_IMAGE=apache/spark:3.5.0   # Spark image for all executor modes
@@ -2707,6 +2720,16 @@ export JAISCLOUD_K8S_SA=jaiscloud-sa
 
 # ── Lambda ────────────────────────────────────────────────────────────────────
 export JAISCLOUD_LAMBDA_KEEPALIVE_SECS=300    # idle pod TTL before garbage collection
+# Runtime API for PackageType=Image functions (native sidecar, no RIE required).
+# Use the same JaisCloud image/digest as the installation; unset keeps RIE.
+# Native sidecars require Kubernetes 1.29 or later.
+# export JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE=ghcr.io/jaiscloud/jaiscloud-aws:dev
+# export JAISCLOUD_LAMBDA_RUNTIME_STARTUP_TIMEOUT_SECS=30  # time to the first /next poll
+# On expiry the invocation fails with "runtime did not poll for an invocation before the startup timeout".
+# First invocation of a large image, or an image whose architecture differs
+# from the node's (emulated), can exceed 30s. Raise this and the client read
+# timeout when needed, e.g. aws lambda invoke --cli-read-timeout 300.
+# Lambda-Runtime-Cognito-Identity is not emitted: Invoke has no Cognito identity input.
 
 # ── Spark (EMR / EMR on EKS) ──────────────────────────────────────────────────
 export JAISCLOUD_K8S_SPARK_IMAGE=apache/spark:3.5.0   # Spark image for K8s executor

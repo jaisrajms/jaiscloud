@@ -146,6 +146,7 @@ func main() {
 	root.AddCommand(exportCmd())
 	root.AddCommand(importCmd())
 	root.AddCommand(snapshotCmd())
+	root.AddCommand(lambdaRuntimeSidecarCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -263,6 +264,9 @@ func startCmd() *cobra.Command {
 
 			adminHandler := buildAdminHandler(s, app.StreamStore, app.KeyStore, app.SecretStore, app.ParamStore, app.LambdaResetter, app.ESMProvider, app.EventsProvider, app.QueueP, app.LogsP, app.CWP, app.ComputeP, app.KeyP, app.IAMP)
 			registerServiceResetters(adminHandler, app, s)
+			if app.LambdaRuntimeHandler != nil {
+				adminHandler.SetLambdaRuntimeHandler(app.LambdaRuntimeHandler)
+			}
 			adminHandler.RegisterSnapshotter("cw_logs", app.LogsP)
 			adminHandler.RegisterSnapshotter("cloudwatch_metrics", app.CWP)
 			adminHandler.SetLambdaCodeFetcher(app.LambdaCode)
@@ -834,50 +838,51 @@ func bindFlags(cmd *cobra.Command) {
 // Replacing 16 individual return values with a single struct keeps the wiring
 // function signature manageable as new services are added.
 type AppContext struct {
-	Registry       *provider.Registry
-	StreamStore    *streamstore.MemoryStreamStore
-	Bus            *events.EventBus
-	KeyStore       keyprovider.KeyStore
-	SecretStore    secretprovider.SecretStore
-	ParamStore     paramprovider.ParameterStore
-	LambdaResetter admin.Resetter
-	ESMProvider    admin.Resetter
-	EventsProvider admin.Resetter
-	Cleanup        func()
-	ObjectP        *objectprovider.ObjectProvider
-	CORSLookup     func(ctx context.Context, bucket string) []map[string]any // gateway CORS rules, via the registry
-	LambdaCode     admin.LambdaCodeFetcher                                   // function/layer packages, via the registry
-	QueueP         *queue.QueueProvider
-	LogsP          *cwlogs.Provider
-	SfnP           *sfnprovider.Provider
-	CWP            *cloudwatchprovider.Provider
-	FuncP          *functionprovider.FunctionProvider
-	FirehoseP      *firehoseprovider.Provider
-	KinesisP       *kinesisprovider.Provider
-	SESP           *sesprovider.Provider
-	ELBv2P         *elbv2provider.ELBv2Provider
-	ComputeP       *compute.ComputeProvider
-	ContainerP     *containerprovider.ContainerProvider
-	TableP         *table.TableProvider
-	NotifP         *notification.SNSProvider
-	IAMP           *iamprovider.IAMProvider
-	KeyP           *keyprovider.KeyProvider
-	SecretP        *secretprovider.SecretProvider
-	ParamP         *paramprovider.ParameterProvider
-	APIGWP         *apigwprovider.GatewayProvider
-	GlueP          *catalog.GlueProvider
-	EMRP           *emrprovider.EMRProvider
-	EMRCP          *emrcontainersprovider.EMRContainersProvider
-	EKSP           *eksprovider.EKSProvider
-	BackupP        *backupprovider.Provider
-	ACMPCAP        *acmpcaprovider.Provider
-	RDSP           *rdsprovider.RelationalProvider
-	CacheP         *cacheprovider.CacheProvider
-	DNSP           *dns.DNSProvider
-	StackP         *stackprovider.StackProvider
-	ECRP           *ecrprovider.Provider
-	TaggingP       *taggingprovider.Provider
-	Sched          *ebscheduler.Scheduler
+	Registry             *provider.Registry
+	StreamStore          *streamstore.MemoryStreamStore
+	Bus                  *events.EventBus
+	KeyStore             keyprovider.KeyStore
+	SecretStore          secretprovider.SecretStore
+	ParamStore           paramprovider.ParameterStore
+	LambdaResetter       admin.Resetter
+	LambdaRuntimeHandler http.Handler
+	ESMProvider          admin.Resetter
+	EventsProvider       admin.Resetter
+	Cleanup              func()
+	ObjectP              *objectprovider.ObjectProvider
+	CORSLookup           func(ctx context.Context, bucket string) []map[string]any // gateway CORS rules, via the registry
+	LambdaCode           admin.LambdaCodeFetcher                                   // function/layer packages, via the registry
+	QueueP               *queue.QueueProvider
+	LogsP                *cwlogs.Provider
+	SfnP                 *sfnprovider.Provider
+	CWP                  *cloudwatchprovider.Provider
+	FuncP                *functionprovider.FunctionProvider
+	FirehoseP            *firehoseprovider.Provider
+	KinesisP             *kinesisprovider.Provider
+	SESP                 *sesprovider.Provider
+	ELBv2P               *elbv2provider.ELBv2Provider
+	ComputeP             *compute.ComputeProvider
+	ContainerP           *containerprovider.ContainerProvider
+	TableP               *table.TableProvider
+	NotifP               *notification.SNSProvider
+	IAMP                 *iamprovider.IAMProvider
+	KeyP                 *keyprovider.KeyProvider
+	SecretP              *secretprovider.SecretProvider
+	ParamP               *paramprovider.ParameterProvider
+	APIGWP               *apigwprovider.GatewayProvider
+	GlueP                *catalog.GlueProvider
+	EMRP                 *emrprovider.EMRProvider
+	EMRCP                *emrcontainersprovider.EMRContainersProvider
+	EKSP                 *eksprovider.EKSProvider
+	BackupP              *backupprovider.Provider
+	ACMPCAP              *acmpcaprovider.Provider
+	RDSP                 *rdsprovider.RelationalProvider
+	CacheP               *cacheprovider.CacheProvider
+	DNSP                 *dns.DNSProvider
+	StackP               *stackprovider.StackProvider
+	ECRP                 *ecrprovider.Provider
+	TaggingP             *taggingprovider.Provider
+	Sched                *ebscheduler.Scheduler
 	// AuthzTagProviders holds optional provider lookups registered with the
 	// shared authz resource-policy/tag registry by IAM namespace.
 	AuthzTagProviders map[string]any
@@ -1378,13 +1383,19 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	registerCFNHandlers(stackP, seamSet.Invoke)
 
 	return &AppContext{
-		Registry:          registry,
-		StreamStore:       streams,
-		Bus:               bus,
-		KeyStore:          keyStore,
-		SecretStore:       s.secrets,
-		ParamStore:        s.parameters,
-		LambdaResetter:    lambdaExec,
+		Registry:       registry,
+		StreamStore:    streams,
+		Bus:            bus,
+		KeyStore:       keyStore,
+		SecretStore:    s.secrets,
+		ParamStore:     s.parameters,
+		LambdaResetter: lambdaExec,
+		LambdaRuntimeHandler: func() http.Handler {
+			if provider, ok := lambdaExec.(interface{ LambdaRuntimeHandler() http.Handler }); ok {
+				return provider.LambdaRuntimeHandler()
+			}
+			return nil
+		}(),
 		ESMProvider:       esmProvider,
 		EventsProvider:    eventsP,
 		Cleanup:           cleanup,

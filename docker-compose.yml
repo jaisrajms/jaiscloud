@@ -29,6 +29,7 @@ services:
       JAISCLOUD_EXECUTOR_MODE: ${JAISCLOUD_EXECUTOR_MODE:-docker}
       JAISCLOUD_SPARK_IMAGE: ${JAISCLOUD_SPARK_IMAGE:-apache/spark:3.5.0}
       JAISCLOUD_LAMBDA_IMAGE: ${JAISCLOUD_LAMBDA_IMAGE:-public.ecr.aws/lambda/python:3.12}
+      JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE: ${JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE:-jaisraj/jaiscloud-aws:latest}
       # The emulator runs in a container on the Docker daemon (the socket is
       # mounted below), so it cannot reach a workload on the host loopback or
       # bind-mount an emulator-local path. Declare the container deployment: the

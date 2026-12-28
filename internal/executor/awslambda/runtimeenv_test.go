@@ -34,6 +34,18 @@ func TestCommonRuntimeEnv_DoesNotSetLambdaRuntimeAPI(t *testing.T) {
 		assert.NotEqual(t, "AWS_LAMBDA_RUNTIME_API", kv.Name,
 			"k8s env must not set AWS_LAMBDA_RUNTIME_API")
 	}
+
+	runtimeReq := req
+	runtimeReq.RuntimeAPI = true
+	for _, env := range [][]container.EnvVar{commonRuntimeEnv(cfg, runtimeReq), runtimeEnvPairs(cfg, runtimeReq)} {
+		got := ""
+		for _, kv := range env {
+			if kv.Name == "AWS_LAMBDA_RUNTIME_API" {
+				got = kv.Value
+			}
+		}
+		assert.Equal(t, "127.0.0.1:9001", got)
+	}
 }
 
 // TestRuntimeEnv_BaseContents asserts the base env still carries the fields the

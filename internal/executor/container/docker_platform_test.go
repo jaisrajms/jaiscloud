@@ -15,7 +15,8 @@ import (
 // fakeDockerTransport stands in for the Docker Engine API: it records the
 // container-create body and answers the start/list calls the executor makes.
 type fakeDockerTransport struct {
-	createBody map[string]any
+	createBody   map[string]any
+	createBodies []map[string]any
 }
 
 func (f *fakeDockerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -23,6 +24,11 @@ func (f *fakeDockerTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	case strings.Contains(r.URL.Path, "/containers/create"):
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &f.createBody)
+		appendBody := make(map[string]any, len(f.createBody))
+		for k, v := range f.createBody {
+			appendBody[k] = v
+		}
+		f.createBodies = append(f.createBodies, appendBody)
 		return dockerResponse(http.StatusCreated, `{"Id":"deadbeef"}`), nil
 	case strings.HasSuffix(r.URL.Path, "/start"):
 		return dockerResponse(http.StatusNoContent, ""), nil

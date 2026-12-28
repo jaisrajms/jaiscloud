@@ -87,15 +87,14 @@ func regionOrDefault(r string) string {
 // K8s executors: the function identity, emulator credentials, and the Lambda
 // task layout.
 //
-// It deliberately does NOT set AWS_LAMBDA_RUNTIME_API. The public Lambda base
-// image's /lambda-entrypoint.sh starts its bundled Runtime Interface Emulator
-// (RIE) only when that variable is unset; the RIE then exports
-// AWS_LAMBDA_RUNTIME_API=127.0.0.1:9001 for the runtime bootstrap and serves
-// invocations on :8080. Setting it here makes the entrypoint skip the RIE, so
-// the bootstrap has no runtime API to talk to and exits — the container never
-// serves and the pod never becomes Ready.
+// For the RIE path it deliberately does NOT set AWS_LAMBDA_RUNTIME_API: the
+// public Lambda base image's /lambda-entrypoint.sh starts its bundled Runtime
+// Interface Emulator only when that variable is unset. Container-image
+// functions run with Request.RuntimeAPI set: the sidecar hosts the Runtime API
+// on 127.0.0.1:9001, so the base image entrypoint skips RIE and the runtime
+// talks to JaisCloud directly.
 func commonRuntimeEnv(cfg container.Config, req container.Request) []container.EnvVar {
-	return []container.EnvVar{
+	pairs := []container.EnvVar{
 		{Name: "AWS_LAMBDA_FUNCTION_NAME", Value: req.FunctionName},
 		{Name: "AWS_DEFAULT_REGION", Value: regionOrDefault(cfg.Region)},
 		{Name: "AWS_REGION", Value: regionOrDefault(cfg.Region)},
@@ -106,6 +105,10 @@ func commonRuntimeEnv(cfg container.Config, req container.Request) []container.E
 		{Name: "LAMBDA_TASK_ROOT", Value: "/var/task"},
 		{Name: "LAMBDA_RUNTIME_DIR", Value: "/var/runtime"},
 	}
+	if req.RuntimeAPI {
+		pairs = append(pairs, container.EnvVar{Name: "AWS_LAMBDA_RUNTIME_API", Value: "127.0.0.1:9001"})
+	}
+	return pairs
 }
 
 // runtimeEnvPairs returns the full Lambda runtime environment — the shared base

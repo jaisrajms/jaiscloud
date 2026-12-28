@@ -9,6 +9,7 @@ package k8stypes
 type PodSpec struct {
 	RestartPolicy             string                     `json:"restartPolicy,omitempty"`
 	ServiceAccountName        string                     `json:"serviceAccountName,omitempty"`
+	ImagePullSecrets          []LocalObjectReference     `json:"imagePullSecrets,omitempty"`
 	InitContainers            []Container                `json:"initContainers,omitempty"`
 	Containers                []Container                `json:"containers"`
 	Volumes                   []Volume                   `json:"volumes,omitempty"`
@@ -32,6 +33,12 @@ type Container struct {
 	SecurityContext *SecurityContext `json:"securityContext,omitempty"`
 	ReadinessProbe  *Probe           `json:"readinessProbe,omitempty"`
 	LivenessProbe   *Probe           `json:"livenessProbe,omitempty"`
+	StartupProbe    *Probe           `json:"startupProbe,omitempty"`
+	RestartPolicy   string           `json:"restartPolicy,omitempty"`
+}
+
+type LocalObjectReference struct {
+	Name string `json:"name"`
 }
 
 type EnvVar struct {
