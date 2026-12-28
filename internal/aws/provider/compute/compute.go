@@ -264,9 +264,9 @@ func (p *ComputeProvider) rawRoutes() map[string]provider.HandlerFunc {
 		"Compute.DescribeSubnets":       p.DescribeSubnets,
 		"Compute.DeleteSubnet":          p.DeleteSubnet,
 		"Compute.ModifySubnetAttribute": p.ModifySubnetAttribute,
-		// Network interfaces (empty metadata view; Terraform drains them before
-		// deleting a subnet)
+		// Network interfaces (Lambda VPC ENIs plus Interface VPC endpoint ENIs)
 		"Compute.DescribeNetworkInterfaces": p.DescribeNetworkInterfaces,
+		"Compute.DeleteNetworkInterface":    p.DeleteNetworkInterface,
 		// Internet Gateways
 		"Compute.CreateInternetGateway":    p.CreateInternetGateway,
 		"Compute.DescribeInternetGateways": p.DescribeInternetGateways,
@@ -1222,6 +1222,12 @@ func (p *ComputeProvider) DeleteSecurityGroup(ctx context.Context, nr *model.Nor
 		return nil, &model.ProviderError{Code: "DependencyViolation",
 			Message: fmt.Sprintf("resource %s has a dependent object", id), HTTPStatus: http.StatusBadRequest}
 	}
+	if used, err := p.securityGroupUsedByNetworkInterface(ctx, nr.AccountID, nr.Region, id); err != nil {
+		return nil, err
+	} else if used {
+		return nil, &model.ProviderError{Code: "DependencyViolation",
+			Message: fmt.Sprintf("resource %s has a dependent object", id), HTTPStatus: http.StatusBadRequest}
+	}
 	for _, r := range sg.Rules {
 		_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, rtEC2Tags, r.SecurityGroupRuleId)
 	}
@@ -1831,36 +1837,6 @@ func (p *ComputeProvider) ModifySubnetAttribute(ctx context.Context, nr *model.N
 		return nil, err
 	}
 	return provider.OK(nil), nil
-}
-
-// DescribeNetworkInterfaces reports the emulated ENI view. Interface VPC
-// endpoints create one synthetic ENI per subnet; Terraform resolves those ENIs
-// to build the endpoint's subnet_configuration.
-func (p *ComputeProvider) DescribeNetworkInterfaces(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
-	filterIDs := extractIndexedParam(nr.Params, "NetworkInterfaceId")
-	entries, _ := p.resources.List(ctx, nr.AccountID, nr.Region, rtVpcEndpoint, "")
-	out := []map[string]any{}
-	for _, e := range entries {
-		var ep vpcEndpoint
-		if json.Unmarshal(e.Data, &ep) != nil {
-			continue
-		}
-		for _, subnetID := range ep.SubnetIds {
-			eniID := eniIDFor(ep.VpcEndpointId, subnetID)
-			if len(filterIDs) > 0 && !containsStr(filterIDs, eniID) {
-				continue
-			}
-			out = append(out, map[string]any{
-				"NetworkInterfaceId": eniID,
-				"VpcId":              ep.VpcId,
-				"SubnetId":           subnetID,
-				"Status":             "in-use",
-				"PrivateIpAddress":   "10.0.0.10",
-				"OwnerId":            nr.AccountID,
-			})
-		}
-	}
-	return provider.OK(map[string]any{"NetworkInterfaces": out}), nil
 }
 
 func subnetToWire(sn ec2Subnet) map[string]any {

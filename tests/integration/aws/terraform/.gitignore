@@ -4,4 +4,5 @@
 *.tfstate
 *.tfstate.*
 *.tfplan
+eni-cleanup.zip
 crash.log
