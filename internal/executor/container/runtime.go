@@ -115,3 +115,12 @@ func lastBytes(b []byte, n int) []byte {
 	}
 	return b[len(b)-n:]
 }
+
+func runtimeExitMessage(base string, logs []byte) string {
+	text := strings.ToLower(string(logs))
+	if strings.Contains(text, "address already in use") &&
+		(strings.Contains(text, "9001") || strings.Contains(text, "runtime api server")) {
+		return base + "; the image appears to run its own Runtime API server / RIE on 127.0.0.1:9001, which collides with the hosted Runtime API sidecar — do not run RIE as the image entrypoint when the hosted Runtime API is enabled"
+	}
+	return base
+}

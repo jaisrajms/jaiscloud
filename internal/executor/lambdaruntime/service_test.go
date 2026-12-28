@@ -227,3 +227,23 @@ func TestRuntimeAPIGeneratesPerInvocationTraceID(t *testing.T) {
 	assert.NotEmpty(t, trace)
 	assert.NotEqual(t, "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=0", trace)
 }
+
+func TestFailEnvironmentWakesWaitingInvoke(t *testing.T) {
+	svc := New(time.Minute)
+	token := svc.Register(Meta{FunctionName: "f", Timeout: time.Minute})
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.Invoke(context.Background(), token, []byte(`{}`))
+		done <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	svc.Fail(token, &RuntimeError{ErrorType: "Runtime.ExitError", Message: "exited with code 2"})
+	select {
+	case err := <-done:
+		var rtErr *RuntimeError
+		require.ErrorAs(t, err, &rtErr)
+		assert.Equal(t, "Runtime.ExitError", rtErr.ErrorType)
+	case <-time.After(time.Second):
+		t.Fatal("invoke did not return promptly after Fail")
+	}
+}

@@ -76,6 +76,8 @@ data:
   JAISCLOUD_K8S_SPARK_IMAGE: "apache/spark:3.5.0"
   JAISCLOUD_LAMBDA_IMAGE: "public.ecr.aws/lambda/python:3.12"
   JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE: "jaisraj/jaiscloud-aws:latest"
+  # Reachable callback endpoint for function runtimes and the Runtime API sidecar.
+  JAISCLOUD_ENDPOINT: "http://jaiscloud.jaiscloud.svc.cluster.local:4566"
   JAISCLOUD_K8S_NAMESPACE: "jaiscloud"
   JAISCLOUD_K8S_APISERVER: "https://kubernetes.default.svc"
   JAISCLOUD_K8S_SA: "jaiscloud"

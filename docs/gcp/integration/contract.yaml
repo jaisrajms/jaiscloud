@@ -96,6 +96,7 @@ topology:
       data:
         JAISCLOUD_ACCOUNT_ID: "000000000000"
         JAISCLOUD_BLOB_DIR: /data/blobs
+        JAISCLOUD_ENDPOINT: http://jaiscloud.jaiscloud.svc.cluster.local:4566
         JAISCLOUD_EXECUTOR_MODE: k8s
         JAISCLOUD_INSTANCE_ID: aws-substrate-1
         JAISCLOUD_K8S_APISERVER: https://kubernetes.default.svc
@@ -105,6 +106,7 @@ topology:
         JAISCLOUD_K8S_SPARK_IMAGE: apache/spark:3.5.0
         JAISCLOUD_K8S_TOKEN_FILE: /var/run/secrets/kubernetes.io/serviceaccount/token
         JAISCLOUD_LAMBDA_IMAGE: public.ecr.aws/lambda/python:3.12
+        JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE: jaisraj/jaiscloud-aws:latest
         JAISCLOUD_LOG_LEVEL: info
         JAISCLOUD_METRICS: "true"
         JAISCLOUD_MODE: full
@@ -409,6 +411,7 @@ env:
       JAISCLOUD_ACCOUNT_ID: "000000000000"
       JAISCLOUD_BLOB_DIR: /data/blobs
       JAISCLOUD_DSN: <secret:jaiscloud-dsn/dsn>
+      JAISCLOUD_ENDPOINT: http://jaiscloud.jaiscloud.svc.cluster.local:4566
       JAISCLOUD_EXECUTOR_MODE: k8s
       JAISCLOUD_INSTANCE_ID: aws-substrate-1
       JAISCLOUD_K8S_APISERVER: https://kubernetes.default.svc
@@ -418,6 +421,7 @@ env:
       JAISCLOUD_K8S_SPARK_IMAGE: apache/spark:3.5.0
       JAISCLOUD_K8S_TOKEN_FILE: /var/run/secrets/kubernetes.io/serviceaccount/token
       JAISCLOUD_LAMBDA_IMAGE: public.ecr.aws/lambda/python:3.12
+      JAISCLOUD_LAMBDA_RUNTIME_SIDECAR_IMAGE: jaisraj/jaiscloud-aws:latest
       JAISCLOUD_LOG_LEVEL: info
       JAISCLOUD_METRICS: "true"
       JAISCLOUD_MODE: full

@@ -134,6 +134,18 @@ func (s *Service) Register(meta Meta) string {
 	return token
 }
 
+// Fail marks an environment dead with a concrete failure (for example a
+// container exit report) so waiting invocations return that error.
+func (s *Service) Fail(token string, err error) {
+	if err == nil {
+		return
+	}
+	env, lookupErr := s.lookup(token)
+	if lookupErr == nil {
+		env.fail(err)
+	}
+}
+
 // Unregister withdraws an environment. Pending invocations fail with
 // ErrEnvironmentGone; late runtime responses are rejected.
 func (s *Service) Unregister(token string) {

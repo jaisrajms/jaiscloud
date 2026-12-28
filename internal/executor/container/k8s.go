@@ -128,13 +128,16 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("executor k8s: get/create pod: %w", err)
 	}
 	if pod.runtimeAPI {
+		stopWatch := e.watchRuntimePod(pod.name, pod.runtimeToken)
 		res, invokeErr := e.runtime.InvokeWithContext(ctx, pod.runtimeToken, req.Payload, lambdaruntime.Context{TraceID: req.TraceID, ClientContext: req.ClientContext})
+		close(stopWatch)
 		if invokeErr != nil {
 			startupTimedOut := errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout)
 			if startupTimedOut {
 				invokeErr = e.runtimeStartupError(pod.name, invokeErr)
 			}
-			if startupTimedOut || errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) {
+			var runtimeErr *lambdaruntime.RuntimeError
+			if startupTimedOut || errors.As(invokeErr, &runtimeErr) || errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) {
 				go e.removePod(context.Background(), key)
 			}
 			return Result{}, invokeErr
@@ -467,14 +470,41 @@ func (e *K8sExecutor) createPod(ctx context.Context, req Request) (*warmPod, err
 }
 
 func (e *K8sExecutor) runtimeStartupError(podName string, cause error) error {
+	if failure := e.runtimePodFailure(podName); failure != nil {
+		return failure
+	}
+	return cause
+}
+
+func (e *K8sExecutor) watchRuntimePod(podName, token string) chan struct{} {
+	stop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if failure := e.runtimePodFailure(podName); failure != nil {
+					e.runtime.Fail(token, failure)
+					return
+				}
+			}
+		}
+	}()
+	return stop
+}
+
+func (e *K8sExecutor) runtimePodFailure(podName string) *lambdaruntime.RuntimeError {
 	if e.client == nil || podName == "" {
-		return cause
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	pod, err := e.client.CoreV1().Pods(e.cfg.Namespace).Get(ctx, podName, metav1.GetOptions{})
 	if err != nil {
-		return cause
+		return nil
 	}
 	logs := e.podLogTail(podName)
 	statuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
@@ -485,12 +515,12 @@ func (e *K8sExecutor) runtimeStartupError(podName string, cause error) error {
 			if st.State.Terminated != nil {
 				return &lambdaruntime.RuntimeError{
 					ErrorType: "Runtime.InvalidEntrypoint",
-					Message: fmt.Sprintf("runtime sidecar exited with code %d before the runtime polled /next; check that %s contains the lambda-runtime-sidecar subcommand",
+					Message: fmt.Sprintf("runtime sidecar exited with code %d; check that %s contains the lambda-runtime-sidecar subcommand",
 						st.State.Terminated.ExitCode, e.cfg.RuntimeSidecarImage),
 					Logs: logs,
 				}
 			}
-			if st.State.Waiting != nil && st.State.Waiting.Reason != "" {
+			if st.State.Waiting != nil && fatalWaitingReason(st.State.Waiting.Reason) {
 				return &lambdaruntime.RuntimeError{
 					ErrorType: "Runtime.InvalidEntrypoint",
 					Message:   fmt.Sprintf("runtime sidecar is waiting: %s: %s", st.State.Waiting.Reason, st.State.Waiting.Message),
@@ -500,13 +530,14 @@ func (e *K8sExecutor) runtimeStartupError(podName string, cause error) error {
 		}
 		if st.Name == "function" {
 			if st.State.Terminated != nil {
+				msg := runtimeExitMessage(fmt.Sprintf("function exited with code %d", st.State.Terminated.ExitCode), logs)
 				return &lambdaruntime.RuntimeError{
 					ErrorType: "Runtime.ExitError",
-					Message:   fmt.Sprintf("function exited with code %d before polling /next", st.State.Terminated.ExitCode),
+					Message:   msg,
 					Logs:      logs,
 				}
 			}
-			if st.State.Waiting != nil && st.State.Waiting.Reason != "" && st.State.Waiting.Reason != "PodInitializing" {
+			if st.State.Waiting != nil && fatalWaitingReason(st.State.Waiting.Reason) {
 				return &lambdaruntime.RuntimeError{
 					ErrorType: "Runtime.InvalidEntrypoint",
 					Message:   fmt.Sprintf("function container is waiting: %s: %s", st.State.Waiting.Reason, st.State.Waiting.Message),
@@ -515,7 +546,22 @@ func (e *K8sExecutor) runtimeStartupError(podName string, cause error) error {
 			}
 		}
 	}
-	return cause
+	if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+		return &lambdaruntime.RuntimeError{
+			ErrorType: "Runtime.ExitError",
+			Message:   "function pod ended in phase " + string(pod.Status.Phase),
+			Logs:      logs,
+		}
+	}
+	return nil
+}
+
+func fatalWaitingReason(reason string) bool {
+	switch reason {
+	case "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "CreateContainerError", "RunContainerError":
+		return true
+	}
+	return false
 }
 
 func (e *K8sExecutor) podLogTail(podName string) []byte {
@@ -730,12 +776,25 @@ func (e *K8sExecutor) reapTerminalPods(ctx context.Context) {
 			continue
 		}
 		e.mu.Lock()
+		var runtimeToken string
 		for key, p := range e.pods {
 			if p.name == pod.Name {
+				runtimeToken = p.runtimeToken
 				delete(e.pods, key)
 			}
 		}
 		e.mu.Unlock()
+		if runtimeToken != "" {
+			failure := e.runtimePodFailure(pod.Name)
+			if failure == nil {
+				failure = &lambdaruntime.RuntimeError{
+					ErrorType: "Runtime.ExitError",
+					Message:   "function pod ended in phase " + string(pod.Status.Phase),
+					Logs:      e.podLogTail(pod.Name),
+				}
+			}
+			e.runtime.Fail(runtimeToken, failure)
+		}
 		if err := k8shelpers.DeleteWorkload(ctx, e.client, e.cfg.Namespace, pod.Name); err != nil {
 			slog.Warn("executor k8s: reap terminal pod failed", "pod", pod.Name, "err", err)
 			continue
