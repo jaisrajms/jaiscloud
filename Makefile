@@ -54,6 +54,8 @@ SPARK_IMAGE             ?= apache/spark:3.5.0
 LAMBDA_IMAGE            ?= public.ecr.aws/lambda/python:3.12
 # Runtime-interface-client-only test image (no RIE) for the hosted Runtime API e2e.
 LAMBDA_RIC_IMAGE        ?= jaiscloud-lambda-ric-e2e:latest
+# Immediately-exiting image for the Runtime API fast-failure e2e.
+LAMBDA_EXIT_IMAGE       ?= jaiscloud-lambda-exit-e2e:latest
 # Functions-Framework image for the Cloud Functions native-executor e2e gates
 # (built from tests/persistent_mode/gcp/functions/ff-image).
 FUNCTIONS_FF_IMAGE       ?= jaiscloud-functions-framework-python:latest
@@ -859,17 +861,19 @@ test-e2e-dpc-k8s: _check-k8s-prereq ## DPC Spark tests via K8s — tests/persist
 
 test-e2e-lambda-docker: _check-docker-prereq ## Lambda Docker tests — tests/persistent_mode/aws/lambda/ (tag: lambda_e2e)
 	docker --context default build -t $(LAMBDA_RIC_IMAGE) tests/persistent_mode/aws/lambda/testdata/ric-image
+	docker --context default build -t $(LAMBDA_EXIT_IMAGE) tests/persistent_mode/aws/lambda/testdata/exit-image
 	$(MAKE) up-docker JAISCLOUD_EXECUTOR_MODE=docker JAISCLOUD_LAMBDA_IMAGE=$(LAMBDA_IMAGE)
 	go clean -testcache
-	LAMBDA_E2E_DOCKER_IMAGE=$(LAMBDA_IMAGE) LAMBDA_E2E_RIC_IMAGE=$(LAMBDA_RIC_IMAGE) JAISCLOUD_HOST=$(JAISCLOUD_HOST) \
+	LAMBDA_E2E_DOCKER_IMAGE=$(LAMBDA_IMAGE) LAMBDA_E2E_RIC_IMAGE=$(LAMBDA_RIC_IMAGE) LAMBDA_E2E_EXIT_IMAGE=$(LAMBDA_EXIT_IMAGE) JAISCLOUD_HOST=$(JAISCLOUD_HOST) \
 	  go test -v -tags lambda_e2e -timeout 10m -run "$(TEST_RUN)" ./tests/persistent_mode/aws/lambda/
 	$(MAKE) down-docker
 
 test-e2e-lambda-k8s: _check-k8s-prereq ## Lambda K8s tests — tests/persistent_mode/aws/lambda/ (tag: lambda_e2e)
 	docker --context default build -t $(LAMBDA_RIC_IMAGE) tests/persistent_mode/aws/lambda/testdata/ric-image
+	docker --context default build -t $(LAMBDA_EXIT_IMAGE) tests/persistent_mode/aws/lambda/testdata/exit-image
 	$(MAKE) _start-k8s
 	go clean -testcache
-	LAMBDA_E2E_K8S_IMAGE=$(LAMBDA_IMAGE) LAMBDA_E2E_RIC_IMAGE=$(LAMBDA_RIC_IMAGE) SPARK_E2E_K8S_NAMESPACE=$(K8S_NAMESPACE) JAISCLOUD_HOST=$(JAISCLOUD_HOST) \
+	LAMBDA_E2E_K8S_IMAGE=$(LAMBDA_IMAGE) LAMBDA_E2E_RIC_IMAGE=$(LAMBDA_RIC_IMAGE) LAMBDA_E2E_EXIT_IMAGE=$(LAMBDA_EXIT_IMAGE) SPARK_E2E_K8S_NAMESPACE=$(K8S_NAMESPACE) JAISCLOUD_HOST=$(JAISCLOUD_HOST) \
 	  go test -v -tags lambda_e2e -timeout 15m -run "$(TEST_RUN)" ./tests/persistent_mode/aws/lambda/
 	$(MAKE) _stop-k8s
 

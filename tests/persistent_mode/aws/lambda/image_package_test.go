@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awslambda "github.com/aws/aws-sdk-go-v2/service/lambda"
@@ -124,4 +125,45 @@ func TestLambdaImage_RuntimeClientOnlyImage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Unhandled", aws.ToString(out.FunctionError))
 	assert.Contains(t, string(out.Payload), "Task timed out")
+}
+
+// TestLambdaImage_ImmediateExitReportsRuntimeError verifies that an image which
+// exits before polling the Runtime API fails promptly, with the exit code and
+// final log line, rather than waiting for the startup timeout.
+func TestLambdaImage_ImmediateExitReportsRuntimeError(t *testing.T) {
+	image := os.Getenv("LAMBDA_E2E_EXIT_IMAGE")
+	require.NotEmpty(t, image, "LAMBDA_E2E_EXIT_IMAGE is required for the immediate-exit Lambda image e2e test")
+	resetState(t)
+	ctx := context.Background()
+	c := newLambdaClient(t)
+	const name = "immediate-exit-image"
+	_, err := c.CreateFunction(ctx, &awslambda.CreateFunctionInput{
+		FunctionName: aws.String(name),
+		PackageType:  types.PackageTypeImage,
+		Code:         &types.FunctionCode{ImageUri: aws.String(image)},
+		Role:         aws.String("arn:aws:iam::000000000000:role/lambda-role"),
+		Timeout:      aws.Int32(30),
+	})
+	require.NoError(t, err)
+
+	// First invocation warms node-level images (notably the platform TLS init
+	// image) so the timing assertion measures fast-exit handling, not image pulls.
+	_, err = c.Invoke(ctx, &awslambda.InvokeInput{
+		FunctionName: aws.String(name), Payload: []byte(`{}`),
+	})
+	require.NoError(t, err)
+
+	start := time.Now()
+	out, err := c.Invoke(ctx, &awslambda.InvokeInput{
+		FunctionName: aws.String(name), Payload: []byte(`{}`),
+	})
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 15*time.Second, "failure must not wait for the 30s startup timeout")
+	assert.Equal(t, "Unhandled", aws.ToString(out.FunctionError))
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(out.Payload, &body), "payload: %s", string(out.Payload))
+	assert.Equal(t, "Runtime.ExitError", body["errorType"])
+	msg, _ := body["errorMessage"].(string)
+	assert.Contains(t, msg, "code 7")
+	assert.Contains(t, msg, "fatal: entrypoint failed to start")
 }
