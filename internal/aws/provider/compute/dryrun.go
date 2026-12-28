@@ -55,6 +55,7 @@ var ec2DryRunOperations = map[string]bool{
 	"DescribeSubnets":                            true,
 	"DeleteSubnet":                               true,
 	"DescribeNetworkInterfaces":                  true,
+	"DeleteNetworkInterface":                     true,
 	"CreateInternetGateway":                      true,
 	"DescribeInternetGateways":                   true,
 	"DeleteInternetGateway":                      true,

@@ -52,6 +52,7 @@ provider "aws" {
     ec2          = var.endpoint
     iam          = var.endpoint
     kinesis      = var.endpoint
+    lambda       = var.endpoint
     kms          = var.endpoint
     logs         = var.endpoint
     rds          = var.endpoint

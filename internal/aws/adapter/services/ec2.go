@@ -294,12 +294,69 @@ func encodeEC2Result(action string, data map[string]any) string {
 				sb.WriteString(xmlTag("vpcId", str(eni["VpcId"])))
 				sb.WriteString(xmlTag("subnetId", str(eni["SubnetId"])))
 				sb.WriteString(xmlTag("status", str(eni["Status"])))
+				if typ := str(eni["InterfaceType"]); typ != "" {
+					sb.WriteString(xmlTag("interfaceType", typ))
+				}
 				if ip := str(eni["PrivateIpAddress"]); ip != "" {
 					sb.WriteString(xmlTag("privateIpAddress", ip))
 				}
 				if owner := str(eni["OwnerId"]); owner != "" {
 					sb.WriteString(xmlTag("ownerId", owner))
 				}
+				if desc := str(eni["Description"]); desc != "" {
+					sb.WriteString(xmlTag("description", desc))
+				}
+				if az := str(eni["AvailabilityZone"]); az != "" {
+					sb.WriteString(xmlTag("availabilityZone", az))
+				}
+				if mac := str(eni["MacAddress"]); mac != "" {
+					sb.WriteString(xmlTag("macAddress", mac))
+				}
+				if requester := str(eni["RequesterId"]); requester != "" {
+					sb.WriteString(xmlTag("requesterId", requester))
+				}
+				if _, ok := eni["RequesterManaged"]; ok {
+					sb.WriteString(xmlTag("requesterManaged", boolStr(eni["RequesterManaged"])))
+				}
+				if _, ok := eni["SourceDestCheck"]; ok {
+					sb.WriteString(xmlTag("sourceDestCheck", boolStr(eni["SourceDestCheck"])))
+				}
+				sb.WriteString("<groupSet>")
+				for _, group := range mapSlice(eni["Groups"]) {
+					sb.WriteString("<item>")
+					sb.WriteString(xmlTag("groupId", str(group["GroupId"])))
+					if name := str(group["GroupName"]); name != "" {
+						sb.WriteString(xmlTag("groupName", name))
+					}
+					sb.WriteString("</item>")
+				}
+				sb.WriteString("</groupSet>")
+				if att, ok := eni["Attachment"].(map[string]any); ok {
+					sb.WriteString("<attachment>")
+					if v := str(att["AttachmentId"]); v != "" {
+						sb.WriteString(xmlTag("attachmentId", v))
+					}
+					if v := str(att["InstanceId"]); v != "" {
+						sb.WriteString(xmlTag("instanceId", v))
+					}
+					if v := str(att["InstanceOwnerId"]); v != "" {
+						sb.WriteString(xmlTag("instanceOwnerId", v))
+					}
+					if v, ok := att["DeviceIndex"]; ok {
+						sb.WriteString(xmlTag("deviceIndex", str(v)))
+					}
+					if v := str(att["Status"]); v != "" {
+						sb.WriteString(xmlTag("status", v))
+					}
+					if v := str(att["AttachTime"]); v != "" {
+						sb.WriteString(xmlTag("attachTime", v))
+					}
+					if _, ok := att["DeleteOnTermination"]; ok {
+						sb.WriteString(xmlTag("deleteOnTermination", boolStr(att["DeleteOnTermination"])))
+					}
+					sb.WriteString("</attachment>")
+				}
+				sb.WriteString(encodeTagSet(eni["Tags"]))
 				sb.WriteString("</item>")
 			}
 		}
@@ -495,6 +552,8 @@ func encodeEC2Result(action string, data map[string]any) string {
 		sb.WriteString(xmlTag("kmsKeyId", str(data["KmsKeyId"])))
 	case "GetEbsEncryptionByDefault", "EnableEbsEncryptionByDefault", "DisableEbsEncryptionByDefault":
 		sb.WriteString(xmlTag("ebsEncryptionByDefault", boolStr(data["EbsEncryptionByDefault"])))
+	case "DeleteNetworkInterface":
+		sb.WriteString("<return>true</return>")
 	default:
 		sb.WriteString("<return>true</return>")
 	}

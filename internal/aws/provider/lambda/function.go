@@ -828,6 +828,9 @@ func (p *FunctionProvider) CreateFunction(ctx context.Context, nr *model.Normali
 		}
 		return nil, err
 	}
+	if err := p.syncLambdaNetworkInterfaces(ctx, nr.AccountID, nr.Region, cfg); err != nil {
+		return nil, err
+	}
 
 	// CreateFunction with Publish=true atomically publishes version 1 and
 	// returns it as Version; callers (the Terraform provider, provisioned
@@ -930,6 +933,7 @@ func (p *FunctionProvider) DeleteFunction(ctx context.Context, nr *model.Normali
 	p.deleteEntriesWithPrefix(ctx, nr.AccountID, nr.Region, resTypeEventInvoke, name+":")
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeURLs, name)
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeFuncCSC, name)
+	_ = p.detachLambdaNetworkInterfaces(ctx, nr.AccountID, nr.Region, name)
 	p.deleteFunctionCode(ctx, nr.AccountID, name)
 	p.executor.DeleteFunction(ctx, name)
 	return &model.ProviderResponse{HTTPStatus: 204, Data: map[string]any{}}, nil
@@ -1010,6 +1014,11 @@ func (p *FunctionProvider) UpdateFunctionConfiguration(ctx context.Context, nr *
 	cfg.LastModified = clock.Now().Format(time.RFC3339)
 	if err := p.saveConfig(ctx, nr.AccountID, nr.Region, cfg); err != nil {
 		return nil, err
+	}
+	if _, present := nr.Params["VpcConfig"]; present {
+		if err := p.syncLambdaNetworkInterfaces(ctx, nr.AccountID, nr.Region, cfg); err != nil {
+			return nil, err
+		}
 	}
 	if p.executor != nil {
 		p.executor.DeleteFunction(ctx, name)

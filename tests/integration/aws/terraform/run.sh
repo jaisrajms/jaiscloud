@@ -41,6 +41,14 @@ export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-test}"
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-us-east-1}"
 export AWS_EC2_METADATA_DISABLED=true
 
+# The Lambda VPC cleanup fixture needs a small deployment package. Generate it
+# outside version control so terraform apply can create the function.
+python3 - "$DIR/eni-cleanup.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("index.js", "exports.handler=async()=>({statusCode:200});")
+PY
+
 # One unique suffix per invocation: S3 bucket names and SQS queue names must
 # not collide with a previous (or crashed) run, and SQS refuses a reused name
 # for 60s after deletion. The value is stable for every command in this run.
@@ -274,8 +282,9 @@ check_state "lifecycle noncurrent rules + size bounds" aws_s3_bucket_lifecycle_c
 check_state "lifecycle transition default minimum object size" aws_s3_bucket_lifecycle_configuration.compat \
   'transition_default_minimum_object_size *= *"all_storage_classes_128K"'
 
-# Batch 4, 5, 6, 8 and 9 slices add their own assertion files.
-for extra in "$DIR"/checks_batch4_*.sh "$DIR"/checks_batch5_*.sh "$DIR"/checks_batch6_*.sh "$DIR"/checks_batch8_*.sh "$DIR"/checks_batch9_*.sh; do
+# Batch 4, 5, 6, 8 and 9 slices, plus the ENI cleanup regression, add their
+# own assertion files.
+for extra in "$DIR"/checks_batch4_*.sh "$DIR"/checks_batch5_*.sh "$DIR"/checks_batch6_*.sh "$DIR"/checks_batch8_*.sh "$DIR"/checks_batch9_*.sh "$DIR"/checks_sg_eni_cleanup.sh; do
   [[ -e "$extra" ]] || continue
   # shellcheck disable=SC1090
   source "$extra"
