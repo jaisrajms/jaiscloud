@@ -2052,7 +2052,8 @@ Lambda e2e tests live under `tests/persistent_mode/aws/lambda/` and are **exclud
 make test-e2e-lambda-docker   # Docker warm-pool executor
 make test-e2e-lambda-k8s      # K8s warm-pod executor
 # Both Lambda e2e targets build tests/persistent_mode/aws/lambda/testdata/ric-image
-# (awslambdaric only, no RIE) into LAMBDA_RIC_IMAGE and run the hosted Runtime API case.
+# (awslambdaric only, no RIE) and testdata/exit-image, and run the hosted Runtime API
+# cases. The RIC-only case has been verified in both Docker and Kubernetes modes.
 ```
 
 All tests follow these conventions:
