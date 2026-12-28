@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -129,7 +130,11 @@ func (e *K8sExecutor) Invoke(ctx context.Context, req Request) (Result, error) {
 	if pod.runtimeAPI {
 		res, invokeErr := e.runtime.InvokeWithContext(ctx, pod.runtimeToken, req.Payload, lambdaruntime.Context{TraceID: req.TraceID, ClientContext: req.ClientContext})
 		if invokeErr != nil {
-			if errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) || errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout) {
+			startupTimedOut := errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout)
+			if startupTimedOut {
+				invokeErr = e.runtimeStartupError(pod.name, invokeErr)
+			}
+			if startupTimedOut || errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) {
 				go e.removePod(context.Background(), key)
 			}
 			return Result{}, invokeErr
@@ -461,6 +466,58 @@ func (e *K8sExecutor) createPod(ctx context.Context, req Request) (*warmPod, err
 	}, nil
 }
 
+func (e *K8sExecutor) runtimeStartupError(podName string, cause error) error {
+	if e.client == nil || podName == "" {
+		return cause
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pod, err := e.client.CoreV1().Pods(e.cfg.Namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return cause
+	}
+	logs := e.podLogTail(podName)
+	statuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
+	statuses = append(statuses, pod.Status.ContainerStatuses...)
+	for i := range statuses {
+		st := &statuses[i]
+		if st.Name == "jaiscloud-runtime" {
+			if st.State.Terminated != nil {
+				return &lambdaruntime.RuntimeError{
+					ErrorType: "Runtime.InvalidEntrypoint",
+					Message: fmt.Sprintf("runtime sidecar exited with code %d before the runtime polled /next; check that %s contains the lambda-runtime-sidecar subcommand",
+						st.State.Terminated.ExitCode, e.cfg.RuntimeSidecarImage),
+					Logs: logs,
+				}
+			}
+			if st.State.Waiting != nil && st.State.Waiting.Reason != "" {
+				return &lambdaruntime.RuntimeError{
+					ErrorType: "Runtime.InvalidEntrypoint",
+					Message:   fmt.Sprintf("runtime sidecar is waiting: %s: %s", st.State.Waiting.Reason, st.State.Waiting.Message),
+					Logs:      logs,
+				}
+			}
+		}
+		if st.Name == "function" {
+			if st.State.Terminated != nil {
+				return &lambdaruntime.RuntimeError{
+					ErrorType: "Runtime.ExitError",
+					Message:   fmt.Sprintf("function exited with code %d before polling /next", st.State.Terminated.ExitCode),
+					Logs:      logs,
+				}
+			}
+			if st.State.Waiting != nil && st.State.Waiting.Reason != "" && st.State.Waiting.Reason != "PodInitializing" {
+				return &lambdaruntime.RuntimeError{
+					ErrorType: "Runtime.InvalidEntrypoint",
+					Message:   fmt.Sprintf("function container is waiting: %s: %s", st.State.Waiting.Reason, st.State.Waiting.Message),
+					Logs:      logs,
+				}
+			}
+		}
+	}
+	return cause
+}
+
 func (e *K8sExecutor) podLogTail(podName string) []byte {
 	if e.client == nil || podName == "" {
 		return nil
@@ -478,6 +535,9 @@ func (e *K8sExecutor) podLogTail(podName string) []byte {
 }
 
 func (e *K8sExecutor) createRuntimePod(ctx context.Context, req Request, name, image, ns, label, sanitized string) (*warmPod, error) {
+	if err := requireNativeSidecarSupport(e.client); err != nil {
+		return nil, err
+	}
 	token := e.runtime.Register(runtimeMeta(e.cfg, req))
 	req.RuntimeAPI = true
 	env := K8sEnv(e.profile.RuntimeEnv(e.cfg, req))
@@ -550,6 +610,30 @@ func (e *K8sExecutor) createRuntimePod(ctx context.Context, req Request, name, i
 	}
 	slog.Info("executor k8s: runtime pod created", "pod", name, "function", req.FunctionName)
 	return &warmPod{name: name, runtimeToken: token, runtimeAPI: true, lastUsed: clock.RealNow()}, nil
+}
+
+func requireNativeSidecarSupport(client kubernetes.Interface) error {
+	if client == nil || client.Discovery() == nil {
+		return nil
+	}
+	info, err := client.Discovery().ServerVersion()
+	if err != nil || info == nil {
+		return nil
+	}
+	version := strings.TrimPrefix(info.GitVersion, "v")
+	parts := strings.Split(version, ".")
+	if len(parts) < 2 {
+		return nil
+	}
+	major, err1 := strconv.Atoi(strings.TrimRight(parts[0], "+"))
+	minor, err2 := strconv.Atoi(strings.TrimRight(parts[1], "+"))
+	if err1 != nil || err2 != nil || major == 0 {
+		return nil
+	}
+	if major < 1 || (major == 1 && minor < 29) {
+		return fmt.Errorf("executor k8s: Lambda Runtime API sidecars require Kubernetes 1.29 or later (server reports %s)", info.GitVersion)
+	}
+	return nil
 }
 
 // coreV1PodSpec converts a k8stypes.PodSpec (built by the platform layer and

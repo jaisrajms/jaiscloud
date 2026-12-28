@@ -20,6 +20,7 @@ import (
 	"jaiscloud/internal/blobfs"
 	"jaiscloud/internal/clock"
 	lambdaexec "jaiscloud/internal/executor/awslambda"
+	"jaiscloud/internal/executor/lambdaruntime"
 	"jaiscloud/internal/logstream"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/pagination"
@@ -1100,6 +1101,25 @@ func (p *FunctionProvider) invocationContext(ctx context.Context, req lambdaexec
 	return context.WithTimeout(ctx, timeout)
 }
 
+func runtimeFailureResponse(err error) (*model.ProviderResponse, bool) {
+	var rtErr *lambdaruntime.RuntimeError
+	if !errors.As(err, &rtErr) {
+		return nil, false
+	}
+	message := rtErr.Message
+	if len(rtErr.Logs) > 0 {
+		message += "\n" + string(rtErr.Logs)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"errorMessage": message,
+		"errorType":    rtErr.ErrorType,
+	})
+	return &model.ProviderResponse{
+		HTTPStatus: 200,
+		Data:       map[string]any{"_function_error": "Unhandled", "_payload": body},
+	}, true
+}
+
 // invokeResolved executes an invocation against an already-resolved function
 // configuration and qualifier version.
 func (p *FunctionProvider) invokeResolved(ctx context.Context, cfg functionConfig, resolvedVersion, accountID, region string, payload []byte, logType string) (lambdaexec.InvokeResult, error) {
@@ -1282,6 +1302,9 @@ func (p *FunctionProvider) InvokeFunction(ctx context.Context, nr *model.Normali
 				HTTPStatus: 200,
 				Data:       map[string]any{"_function_error": "Unhandled", "_payload": timeoutBody},
 			}, nil
+		}
+		if failure, ok := runtimeFailureResponse(err); ok {
+			return failure, nil
 		}
 		return nil, model.NewProviderError("ServiceException", "invocation failed: "+err.Error(), 500)
 	}
