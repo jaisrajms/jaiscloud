@@ -116,13 +116,16 @@ func (e *DockerExecutor) Invoke(ctx context.Context, req Request) (Result, error
 		return Result{}, fmt.Errorf("executor docker: start container: %w", err)
 	}
 	if c.runtimeAPI {
+		stopWatch := e.watchRuntimeContainer(c)
 		res, invokeErr := e.runtime.InvokeWithContext(ctx, c.runtimeToken, req.Payload, lambdaruntime.Context{TraceID: req.TraceID, ClientContext: req.ClientContext})
+		close(stopWatch)
 		if invokeErr != nil {
 			startupTimedOut := errors.Is(invokeErr, lambdaruntime.ErrStartupTimeout)
 			if startupTimedOut {
 				invokeErr = e.runtimeStartupError(c, invokeErr)
 			}
-			if startupTimedOut || errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) {
+			var runtimeErr *lambdaruntime.RuntimeError
+			if startupTimedOut || errors.As(invokeErr, &runtimeErr) || errors.Is(invokeErr, lambdaruntime.ErrFunctionTimeout) || errors.Is(invokeErr, lambdaruntime.ErrEnvironmentGone) {
 				go e.removeContainer(key)
 			}
 			return Result{}, invokeErr
@@ -214,14 +217,41 @@ func (e *DockerExecutor) inspectContainer(containerID string) (dockerContainerSt
 }
 
 func (e *DockerExecutor) runtimeStartupError(c *warmContainer, cause error) error {
+	if failure := e.runtimeContainerFailure(c); failure != nil {
+		return failure
+	}
+	return cause
+}
+
+func (e *DockerExecutor) watchRuntimeContainer(c *warmContainer) chan struct{} {
+	stop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if failure := e.runtimeContainerFailure(c); failure != nil {
+					e.runtime.Fail(c.runtimeToken, failure)
+					return
+				}
+			}
+		}
+	}()
+	return stop
+}
+
+func (e *DockerExecutor) runtimeContainerFailure(c *warmContainer) *lambdaruntime.RuntimeError {
 	if c == nil {
-		return cause
+		return nil
 	}
 	logs := e.logTail(c.id)
 	if side, ok := e.inspectContainer(c.sidecarID); ok && !side.Running && side.Status == "exited" {
 		return &lambdaruntime.RuntimeError{
 			ErrorType: "Runtime.InvalidEntrypoint",
-			Message: fmt.Sprintf("runtime sidecar exited with code %d before the runtime polled /next; check that %s contains the lambda-runtime-sidecar subcommand",
+			Message: fmt.Sprintf("runtime sidecar exited with code %d; check that %s contains the lambda-runtime-sidecar subcommand",
 				side.ExitCode, e.cfg.RuntimeSidecarImage),
 			Logs: append(logs, e.logTail(c.sidecarID)...),
 		}
@@ -229,11 +259,11 @@ func (e *DockerExecutor) runtimeStartupError(c *warmContainer, cause error) erro
 	if fn, ok := e.inspectContainer(c.id); ok && !fn.Running && fn.Status == "exited" {
 		return &lambdaruntime.RuntimeError{
 			ErrorType: "Runtime.ExitError",
-			Message:   fmt.Sprintf("function exited with code %d before polling /next", fn.ExitCode),
+			Message:   runtimeExitMessage(fmt.Sprintf("function exited with code %d", fn.ExitCode), logs),
 			Logs:      logs,
 		}
 	}
-	return cause
+	return nil
 }
 
 func (e *DockerExecutor) logTail(containerID string) []byte {

@@ -2660,6 +2660,8 @@ export JAISCLOUD_LAMBDA_KEEPALIVE_SECS=300                        # idle contain
 # from the node's (emulated), can exceed 30s. Raise this and the client read
 # timeout when needed, e.g. aws lambda invoke --cli-read-timeout 300.
 # Lambda-Runtime-Cognito-Identity is not emitted: Invoke has no Cognito identity input.
+# With the hosted Runtime API enabled, an image must not run RIE as its entrypoint:
+# RIE's internal server binds 127.0.0.1:9001 and collides with the sidecar.
 
 # ── Spark (EMR / EMR on EKS) ──────────────────────────────────────────────────
 export JAISCLOUD_K8S_SPARK_IMAGE=apache/spark:3.5.0   # Spark image for all executor modes

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -116,4 +117,76 @@ func envValues(v any) map[string]string {
 		}
 	}
 	return out
+}
+
+func TestK8sRuntimePodFailureReportsImmediateExit(t *testing.T) {
+	exit := int32(2)
+	client := fake.NewSimpleClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "rt-pod", Namespace: "jaiscloud"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodFailed,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "function",
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exit}},
+			}},
+		},
+	})
+	e := &K8sExecutor{cfg: Config{Namespace: "jaiscloud"}, client: client}
+	failure := e.runtimePodFailure("rt-pod")
+	require.NotNil(t, failure)
+	assert.Equal(t, "Runtime.ExitError", failure.ErrorType)
+	assert.Contains(t, failure.Message, "code 2")
+}
+
+func TestRuntimeExitMessageIdentifiesRIEPortCollision(t *testing.T) {
+	msg := runtimeExitMessage("function exited with code 2",
+		[]byte("Runtime API Server failed to listen on 127.0.0.1:9001: bind: address already in use"))
+	assert.Contains(t, msg, "RIE")
+	assert.Contains(t, msg, "9001")
+}
+
+func TestK8sRuntimeInvokeFailsPromptlyWhenFunctionExits(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	e := &K8sExecutor{
+		cfg: Config{
+			Namespace:                 "jaiscloud",
+			InstanceID:                "testinst",
+			RuntimeSidecarImage:       "jaiscloud:test",
+			JaisCloudEndpoint:         "http://jc:4566",
+			RuntimeStartupTimeoutSecs: 30,
+		},
+		profile: runtimeProfile{},
+		client:  client,
+		runtime: lambdaruntime.New(30 * time.Second),
+		pods:    make(map[string]*warmPod),
+	}
+	go func() {
+		for i := 0; i < 100; i++ {
+			list, _ := client.CoreV1().Pods("jaiscloud").List(context.Background(), metav1.ListOptions{})
+			if len(list.Items) > 0 {
+				pod := list.Items[0].DeepCopy()
+				pod.Status = corev1.PodStatus{
+					Phase: corev1.PodFailed,
+					ContainerStatuses: []corev1.ContainerStatus{{
+						Name:  "function",
+						State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 2}},
+					}},
+				}
+				_, _ = client.CoreV1().Pods("jaiscloud").UpdateStatus(context.Background(), pod, metav1.UpdateOptions{})
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := e.Invoke(ctx, Request{FunctionName: "img", Image: "example/fn:1", TimeoutSecs: 30})
+	require.Error(t, err)
+	var rtErr *lambdaruntime.RuntimeError
+	require.ErrorAs(t, err, &rtErr)
+	assert.Equal(t, "Runtime.ExitError", rtErr.ErrorType)
+	assert.Contains(t, rtErr.Message, "code 2")
+	assert.Less(t, time.Since(start), 2*time.Second, "must not wait for the 30s startup timeout")
 }
