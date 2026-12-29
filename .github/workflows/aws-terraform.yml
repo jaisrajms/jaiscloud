@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - 'tests/integration/aws/terraform/**'
+      - 'tests/integration/aws/seed/**'
       - 'internal/aws/**'
       - 'cmd/jaiscloud-aws/**'
       - '.github/workflows/aws-terraform.yml'
@@ -55,3 +56,36 @@ jobs:
           name: jaiscloud-aws-terraform-log
           path: /tmp/jaiscloud-aws-terraform-*.log
           if-no-files-found: ignore
+
+  seed:
+    name: Seed export/verify vs jaiscloud-aws
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.27'
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.16.3'
+          terraform_wrapper: false
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Run AWS Terraform seed export/verify gate
+        run: make test-aws-seed

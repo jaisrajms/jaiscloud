@@ -80,6 +80,7 @@ import (
 	"jaiscloud/internal/aws/provider/table"
 	taggingprovider "jaiscloud/internal/aws/provider/tagging"
 	secretprovider "jaiscloud/internal/aws/secret"
+	awsseed "jaiscloud/internal/aws/seed"
 	dynamostore "jaiscloud/internal/aws/store/dynamodb"
 	objectstore "jaiscloud/internal/aws/store/object"
 	s3store "jaiscloud/internal/aws/store/s3"
@@ -145,6 +146,7 @@ func main() {
 	root.AddCommand(resetCmd())
 	root.AddCommand(exportCmd())
 	root.AddCommand(importCmd())
+	root.AddCommand(seedCmd())
 	root.AddCommand(snapshotCmd())
 	root.AddCommand(lambdaRuntimeSidecarCmd())
 	if err := root.Execute(); err != nil {
@@ -161,6 +163,10 @@ func startCmd() *cobra.Command {
 		Short: "Start the emulator",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bindFlags(cmd)
+			seedSnapshot, _ := cmd.Flags().GetString("seed-snapshot")
+			if seedSnapshot == "" {
+				seedSnapshot = os.Getenv("JAISCLOUD_SEED_SNAPSHOT")
+			}
 
 			cfg, err := config.Load(model.CloudAWS)
 			if err != nil {
@@ -341,6 +347,13 @@ func startCmd() *cobra.Command {
 				}
 			}
 			adminHandler.SetDataDir(dataDir)
+
+			if seedSnapshot != "" {
+				if err := applySeedSnapshotOnStartup(ctx, adminHandler, seedSnapshot); err != nil {
+					return fmt.Errorf("startup seed snapshot: %w", err)
+				}
+				slog.Info("startup: seed snapshot imported", "path", seedSnapshot)
+			}
 
 			// Wire snapshot loop unless running in ephemeral mode or memory mode.
 			// Attempts to restore state.json from a previous run, then starts periodic saves.
@@ -545,6 +558,8 @@ func startCmd() *cobra.Command {
 	cmd.Flags().Int64("seed", 0, "Random seed (requires --deterministic)")
 	cmd.Flags().String("time", "", "Base time RFC3339 (requires --deterministic)")
 	cmd.Flags().String("time-mode", "offset", "Time mode: frozen or offset")
+	cmd.Flags().String("seed-snapshot", "", `Import a Terraform seed snapshot before serving requests.
+	Validates schema/version and applies the manifest clock. Env var: JAISCLOUD_SEED_SNAPSHOT`)
 	cmd.Flags().String("blob-dir", "", `Directory for S3 blob bytes (persistent mode only).
 	Defaults to ~/.jaiscloud/blobs.
 	Env var: JAISCLOUD_BLOB_DIR`)
@@ -619,6 +634,66 @@ func startCmd() *cobra.Command {
 	cmd.Flags().Bool("ui-open", false, "Auto-open browser when UI starts (no-op when not a TTY)")
 
 	return cmd
+}
+
+// startupResponseWriter captures an admin handler response without opening a
+// network listener, so seed import can complete before the server starts.
+type startupResponseWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *startupResponseWriter) Header() http.Header { return w.header }
+func (w *startupResponseWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+}
+func (w *startupResponseWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.body.Write(p)
+}
+
+// applySeedSnapshotOnStartup validates a seed snapshot and imports it directly
+// through the admin handler before the gateway starts serving requests. It then
+// applies any clock recorded in the manifest.
+func applySeedSnapshotOnStartup(ctx context.Context, adminHandler *admin.Handler, seedPath string) error {
+	manifest, err := awsseed.ValidateSeed(seedPath, "")
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(seedPath)
+	if err != nil {
+		return fmt.Errorf("open seed: %w", err)
+	}
+	defer f.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/_jaiscloud/import?strict=true&reset_first=true", f)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-tar")
+	rec := &startupResponseWriter{header: http.Header{}}
+	adminHandler.Import(rec, req)
+	if rec.status != 0 && rec.status != http.StatusOK {
+		return fmt.Errorf("import failed (HTTP %d): %s", rec.status, strings.TrimSpace(rec.body.String()))
+	}
+	if manifest != nil && (manifest.ClockMode == "fixed" || manifest.ClockMode == "offset") && manifest.ClockTime != "" {
+		payload, _ := json.Marshal(map[string]string{"mode": manifest.ClockMode, "time": manifest.ClockTime})
+		creq, err := http.NewRequestWithContext(ctx, http.MethodPost, "/_jaiscloud/clock", bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		creq.Header.Set("Content-Type", "application/json")
+		crec := &startupResponseWriter{header: http.Header{}}
+		adminHandler.SetClock(crec, creq)
+		if crec.status != 0 && crec.status != http.StatusOK && crec.status != http.StatusNoContent {
+			return fmt.Errorf("apply seed clock failed (HTTP %d): %s", crec.status, strings.TrimSpace(crec.body.String()))
+		}
+	}
+	return nil
 }
 
 // authStatusBanner formats the effective AWS auth configuration for the
@@ -2090,6 +2165,238 @@ func exportCmd() *cobra.Command {
 	return cmd
 }
 
+// ─── seed ─────────────────────────────────────────────────────────────────────
+
+func seedCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "seed",
+		Short: "Build and manage Terraform-state seed snapshots",
+	}
+	cmd.AddCommand(seedExportCmd())
+	cmd.AddCommand(seedVerifyCmd())
+	cmd.AddCommand(seedImportCmd())
+	cmd.AddCommand(seedBundleCmd())
+	return cmd
+}
+
+func seedExportCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "export",
+		Short: "Build an offline seed snapshot from a full export and Terraform state",
+		Long: "Build a seed snapshot from an existing full JaisCloud export and one or more\n" +
+			"Terraform state files. Runtime payloads not owned by Terraform are removed\n" +
+			"while control-plane resources and Terraform-managed payloads are retained.\n" +
+			"The command is offline and does not need a running emulator.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			snapshot, _ := cmd.Flags().GetString("snapshot")
+			tfstateDir, _ := cmd.Flags().GetString("tfstate-dir")
+			out, _ := cmd.Flags().GetString("out")
+			manifestPath, _ := cmd.Flags().GetString("manifest")
+			clockMode, _ := cmd.Flags().GetString("clock-mode")
+			clockTime, _ := cmd.Flags().GetString("clock-time")
+			includeTFStates, _ := cmd.Flags().GetBool("include-tfstates")
+			if clockMode != "" && clockMode != "real" && clockMode != "fixed" && clockMode != "offset" {
+				return fmt.Errorf("--clock-mode must be real, fixed or offset")
+			}
+			if (clockMode == "fixed" || clockMode == "offset") && clockTime == "" {
+				return fmt.Errorf("--clock-time is required for --clock-mode %s", clockMode)
+			}
+			if clockMode == "" && clockTime != "" {
+				return fmt.Errorf("--clock-time requires --clock-mode fixed or offset")
+			}
+			m, err := awsseed.Export(awsseed.ExportOptions{
+				SnapshotPath:    snapshot,
+				TFStateDir:      tfstateDir,
+				OutPath:         out,
+				ManifestPath:    manifestPath,
+				ClockMode:       clockMode,
+				ClockTime:       clockTime,
+				EmulatorVersion: version,
+				IncludeTFStates: includeTFStates,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "Seed complete -> %s\n", out)
+			fmt.Fprintf(os.Stderr, "Manifest -> %s\n", manifestPath)
+			if len(m.Workspaces) > 0 {
+				fmt.Fprintf(os.Stderr, "Workspaces: %d, managed resources: %d\n", len(m.Workspaces), m.ManagedResourceTotal())
+			}
+			return nil
+		},
+	}
+	cmd.Flags().String("snapshot", "", "Full JaisCloud export tarball (required)")
+	cmd.Flags().String("tfstate-dir", "", "Directory containing Terraform state files (required)")
+	cmd.Flags().String("out", "", "Output seed snapshot path (required)")
+	cmd.Flags().String("manifest", "seed-manifest.json", "Output seed manifest path")
+	cmd.Flags().String("clock-mode", "", "Clock mode to record in the manifest (real, fixed, offset)")
+	cmd.Flags().String("clock-time", "", "Clock time to record for fixed/offset mode (RFC3339)")
+	cmd.Flags().Bool("include-tfstates", false, "Copy the Terraform state files into the seed bundle under tfstates/")
+	_ = cmd.MarkFlagRequired("snapshot")
+	_ = cmd.MarkFlagRequired("tfstate-dir")
+	_ = cmd.MarkFlagRequired("out")
+	return cmd
+}
+
+func seedVerifyCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "verify",
+		Short: "Import a seed into a disposable emulator and run Terraform plan checks",
+		Long: "Import a seed snapshot into a disposable ephemeral emulator, apply the clock\n" +
+			"recorded in the seed manifest, and run `terraform plan -detailed-exitcode`\n" +
+			"for every workspace state file. Exit code 0 means every workspace plans clean.\n" +
+			"Original Terraform state and configuration files are never modified; each\n" +
+			"workspace is planned in a copied directory.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			seedPath, _ := cmd.Flags().GetString("seed")
+			tfstateDir, _ := cmd.Flags().GetString("tfstate-dir")
+			manifestPath, _ := cmd.Flags().GetString("manifest")
+			terraformDir, _ := cmd.Flags().GetString("terraform-dir")
+			terraformBin, _ := cmd.Flags().GetString("terraform-bin")
+			vars, _ := cmd.Flags().GetStringArray("var")
+			varFiles, _ := cmd.Flags().GetStringArray("var-file")
+			region, _ := cmd.Flags().GetString("region")
+			port, _ := cmd.Flags().GetInt("port")
+			kmsKey, _ := cmd.Flags().GetString("kms-master-key")
+			tfInit, _ := cmd.Flags().GetBool("terraform-init")
+			timeout, _ := cmd.Flags().GetDuration("plan-timeout")
+			keepTemp, _ := cmd.Flags().GetBool("keep-temp")
+			reportPath, _ := cmd.Flags().GetString("report")
+
+			if kmsKey == "" {
+				kmsKey = os.Getenv("JAISCLOUD_KMS_MASTER_KEY")
+			}
+			report, err := awsseed.Verify(context.Background(), awsseed.VerifyOptions{
+				SeedPath:      seedPath,
+				ManifestPath:  manifestPath,
+				TFStateDir:    tfstateDir,
+				TerraformDir:  terraformDir,
+				TerraformBin:  terraformBin,
+				Variables:     vars,
+				VarFiles:      varFiles,
+				Region:        region,
+				Port:          port,
+				KMSMasterKey:  kmsKey,
+				TerraformInit: tfInit,
+				PlanTimeout:   timeout,
+				KeepTemp:      keepTemp,
+			})
+			if report != nil {
+				if reportPath != "" {
+					if werr := awsseed.WriteVerifyReport(reportPath, report); werr != nil {
+						return fmt.Errorf("write report: %w", werr)
+					}
+				}
+				if report.ManifestPath == "" {
+					fmt.Fprintln(os.Stderr, "Note: no seed manifest found; checksum and clock checks skipped.")
+				}
+				for _, ws := range report.Workspaces {
+					fmt.Fprintf(os.Stderr, "%-10s %s (%s)\n", strings.ToUpper(ws.Status), ws.Workspace, ws.StateFile)
+					if ws.Status != "unchanged" {
+						if ws.Error != "" {
+							fmt.Fprintf(os.Stderr, "  error: %s\n", ws.Error)
+						}
+						if ws.Output != "" {
+							for _, line := range strings.Split(strings.TrimRight(ws.Output, "\n"), "\n") {
+								fmt.Fprintf(os.Stderr, "  %s\n", line)
+							}
+						}
+					}
+				}
+				if report.Passed {
+					fmt.Fprintf(os.Stderr, "Seed verification passed for %d workspace(s).\n", len(report.Workspaces))
+				}
+			}
+			return err
+		},
+	}
+	cmd.Flags().String("seed", "", "Seed snapshot path (required)")
+	cmd.Flags().String("tfstate-dir", "", "Directory containing Terraform state files (required)")
+	cmd.Flags().String("manifest", "", "Seed manifest path (auto-discovered when omitted)")
+	cmd.Flags().String("terraform-dir", "", "Terraform configuration root directory (defaults to state file directory)")
+	cmd.Flags().String("terraform-bin", "", "Terraform binary (defaults to TF_BIN or terraform)")
+	cmd.Flags().StringArray("var", nil, "Terraform variable key=value (repeatable; {endpoint} and {port} expand to the disposable emulator)")
+	cmd.Flags().StringArray("var-file", nil, "Terraform variable file path (repeatable)")
+	cmd.Flags().String("region", "us-east-1", "AWS region used by the Terraform provider")
+	cmd.Flags().Int("port", 0, "Port for the disposable emulator (default: choose a free port)")
+	cmd.Flags().String("kms-master-key", "", "KEK for importing a seed with KMS key material (defaults to JAISCLOUD_KMS_MASTER_KEY)")
+	cmd.Flags().Bool("terraform-init", false, "Run terraform init in each copied workspace (requires provider availability)")
+	cmd.Flags().Duration("plan-timeout", 10*time.Minute, "Timeout per Terraform plan/init command")
+	cmd.Flags().Bool("keep-temp", false, "Keep copied Terraform workspaces for debugging")
+	cmd.Flags().String("report", "", "Write the JSON verification report to this path")
+	_ = cmd.MarkFlagRequired("seed")
+	_ = cmd.MarkFlagRequired("tfstate-dir")
+	return cmd
+}
+
+func seedImportCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import a seed into a running emulator and apply its recorded clock",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			seedPath, _ := cmd.Flags().GetString("seed")
+			host, _ := cmd.Flags().GetString("host")
+			manifestPath, _ := cmd.Flags().GetString("manifest")
+			resetFirst, _ := cmd.Flags().GetBool("reset-first")
+			newInstance, _ := cmd.Flags().GetBool("new-instance")
+			if err := awsseed.ImportSeed(context.Background(), awsseed.ImportOptions{
+				SeedPath:     seedPath,
+				ManifestPath: manifestPath,
+				Host:         host,
+				ResetFirst:   resetFirst,
+				NewInstance:  newInstance,
+			}); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "Seed imported -> %s\n", host)
+			return nil
+		},
+	}
+	cmd.Flags().String("seed", "", "Seed snapshot path (required)")
+	cmd.Flags().String("host", "http://localhost:4566", "Emulator host URL")
+	cmd.Flags().String("manifest", "", "Seed manifest path (auto-discovered when omitted)")
+	cmd.Flags().Bool("reset-first", false, "Clear existing state before importing")
+	cmd.Flags().Bool("new-instance", false, "Assign a fresh instance ID on import (blocks snapshots with KMS key material)")
+	_ = cmd.MarkFlagRequired("seed")
+	return cmd
+}
+
+func seedBundleCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "bundle",
+		Short: "Package a seed snapshot, manifest and Terraform states as an OCI layout",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			seedPath, _ := cmd.Flags().GetString("seed")
+			manifestPath, _ := cmd.Flags().GetString("manifest")
+			tfstateDir, _ := cmd.Flags().GetString("tfstate-dir")
+			outDir, _ := cmd.Flags().GetString("out")
+			tag, _ := cmd.Flags().GetString("tag")
+			info, err := awsseed.BuildBundle(awsseed.BundleOptions{
+				SeedPath:     seedPath,
+				ManifestPath: manifestPath,
+				TFStateDir:   tfstateDir,
+				OutDir:       outDir,
+				Tag:          tag,
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "Seed bundle written -> %s\n", info.LayoutDir)
+			fmt.Fprintf(os.Stderr, "Tag: %s\nManifest digest: %s\n", info.Tag, info.ManifestDigest)
+			return nil
+		},
+	}
+	cmd.Flags().String("seed", "", "Seed snapshot path (required)")
+	cmd.Flags().String("manifest", "", "Seed manifest path (auto-discovered when omitted)")
+	cmd.Flags().String("tfstate-dir", "", "Directory containing Terraform state files (required)")
+	cmd.Flags().String("out", "", "Output OCI layout directory (required, must not exist)")
+	cmd.Flags().String("tag", "latest", "Image tag recorded in the OCI index")
+	_ = cmd.MarkFlagRequired("seed")
+	_ = cmd.MarkFlagRequired("tfstate-dir")
+	_ = cmd.MarkFlagRequired("out")
+	return cmd
+}
+
 // ─── import ───────────────────────────────────────────────────────────────────
 
 func importCmd() *cobra.Command {
@@ -2101,6 +2408,7 @@ func importCmd() *cobra.Command {
 			input, _ := cmd.Flags().GetString("input")
 			newInstance, _ := cmd.Flags().GetBool("new-instance")
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			strict, _ := cmd.Flags().GetBool("strict")
 
 			var data []byte
 			var err error
@@ -2121,6 +2429,10 @@ func importCmd() *cobra.Command {
 			}
 			if dryRun {
 				importURL += sep + "dry_run=true"
+				sep = "&"
+			}
+			if strict {
+				importURL += sep + "strict=true"
 			}
 
 			// Detect content type: gzip magic bytes = tarball.
@@ -2161,6 +2473,7 @@ func importCmd() *cobra.Command {
 	cmd.Flags().StringP("input", "i", "-", "Input file (default: stdin)")
 	cmd.Flags().Bool("new-instance", false, "Assign a fresh instance ID on import (blocks snapshots with KMS key material)")
 	cmd.Flags().Bool("dry-run", false, "Validate the snapshot without modifying state")
+	cmd.Flags().Bool("strict", false, "Reject snapshots containing stores not registered by this binary")
 	return cmd
 }
 

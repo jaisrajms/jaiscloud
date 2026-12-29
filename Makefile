@@ -220,7 +220,7 @@ JAISCLOUD_IMAGE   ?= jaisraj/jaiscloud-aws:latest
         demo-sdk-tour-streaming \
         test-gcp-differential record-gcp-differential record-gcp-differential-grpc \
         test-gcp-differential-bigquery record-gcp-differential-bigquery \
-        test-aws-terraform aws-iamdata aws-iamdata-check aws-iam-coverage aws-iam-coverage-check test-aws-iam-enforcement test-aws-default-off \
+        test-aws-terraform test-aws-seed aws-iamdata aws-iamdata-check aws-iam-coverage aws-iam-coverage-check test-aws-iam-enforcement test-aws-default-off \
         test-gcp-terraform test-gcp-terraform-all test-gcp-terraform-lifecycle test-gcp-terraform-patterns test-gcp-terraform-pattern test-gcp-opentofu test-gcp-terraform-pubsub test-gcp-terraform-pubsub-topic test-gcp-terraform-storage test-gcp-terraform-memorystore test-gcp-terraform-functions test-gcp-terraform-clouddns test-gcp-terraform-cloud-operations test-gcp-terraform-kms test-gcp-terraform-firestore test-gcp-terraform-cloudrun test-gcp-terraform-bigquery test-gcp-terraform-secret-manager test-gcp-terraform-workflows test-gcp-terraform-scheduler test-gcp-terraform-tasks test-gcp-terraform-dataproc test-gcp-terraform-service-accounts test-gcp-terraform-iam test-gcp-terraform-sql-db test-gcp-terraform-gke test-gcp-terraform-datastore test-gcp-terraform-plan-only \
         gen-gcp-fidelity-matrix check-gcp-fidelity-matrix ga-check \
         gen-gcp-field-coverage gen-gcp-reference-coverage check-gcp-field-coverage \
@@ -1407,6 +1407,19 @@ test-aws-terraform: ## Opt-in AWS Terraform compat suite (requires terraform; sk
 	    n=$$((n+1)); if [ $$n -ge 30 ]; then echo "ERROR: jaiscloud-aws not healthy"; cat "$$log"; exit 1; fi; sleep 1; \
 	  done; echo "  ready (REST :$(AWS_TF_PORT))"; \
 	  TF_BIN=terraform tests/integration/aws/terraform/run.sh http://localhost:$(AWS_TF_PORT)
+
+# Opt-in Terraform seed export/verify end-to-end gate. Builds a seed from a
+# Terraform-created fixture plus runtime data, checks runtime payloads are
+# removed, then runs `seed verify` (disposable emulator import + real
+# `terraform plan -detailed-exitcode`). Skipped when terraform is absent.
+test-aws-seed: ## Opt-in AWS Terraform seed export/verify gate (requires terraform; skips if absent)
+	@set -e; \
+	  command -v terraform >/dev/null 2>&1 || { echo "SKIP: terraform not installed"; exit 0; }; \
+	  tmpdir=$$(mktemp -d); \
+	  trap 'rm -rf "$$tmpdir"' EXIT INT TERM; \
+	  echo "Building jaiscloud-aws..."; \
+	  go build -o "$$tmpdir/jaiscloud-aws" ./cmd/jaiscloud-aws/; \
+	  TF_BIN=terraform tests/integration/aws/seed/run.sh "$$tmpdir/jaiscloud-aws"
 
 # Opt-in Terraform / OpenTofu compatibility suites — drive the real
 # hashicorp/google provider against the emulator (tests/integration/gcp/terraform/).
