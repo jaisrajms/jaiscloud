@@ -31,6 +31,9 @@ import (
 	"jaiscloud/internal/clock"
 )
 
+// zstdMagic starts every snapshot archive.
+const zstdMagic = "\x28\xb5\x2f\xfd"
+
 func gcpBin() string {
 	if b := os.Getenv("JAISCLOUD_GCP_BIN"); b != "" {
 		return b
@@ -374,12 +377,12 @@ func TestDataprocExportImportRoundTrip(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("export: got HTTP %d body %s", code, tarball)
 	}
-	if len(tarball) < 2 || tarball[0] != 0x1f || tarball[1] != 0x8b {
-		t.Fatalf("export did not return a gzip tarball (first bytes %x)", tarball[:min(len(tarball), 2)])
+	if !strings.HasPrefix(string(tarball), zstdMagic) {
+		t.Fatalf("export did not return a zstd archive (first bytes %x)", tarball[:min(len(tarball), 4)])
 	}
 
 	// ── Import without reset_first: existing state → 409 non_empty_state ──────
-	code, body = doRequest(t, host, "POST", "/_jaiscloud/import", tarball, "application/gzip")
+	code, body = doRequest(t, host, "POST", "/_jaiscloud/import", tarball, "application/zstd")
 	if code != http.StatusConflict {
 		t.Fatalf("import without reset_first: expected 409, got HTTP %d body %s", code, body)
 	}
@@ -388,7 +391,7 @@ func TestDataprocExportImportRoundTrip(t *testing.T) {
 	}
 
 	// ── Import with reset_first=true: clears state then restores ──────────────
-	code, body = doRequest(t, host, "POST", "/_jaiscloud/import?reset_first=true", tarball, "application/gzip")
+	code, body = doRequest(t, host, "POST", "/_jaiscloud/import?reset_first=true", tarball, "application/zstd")
 	if code != http.StatusOK {
 		t.Fatalf("import with reset_first: got HTTP %d body %s", code, body)
 	}

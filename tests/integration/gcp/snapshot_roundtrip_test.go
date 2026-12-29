@@ -107,8 +107,8 @@ func getStatus(t *testing.T, path string) int {
 	return resp.StatusCode
 }
 
-// TestExportImport_SchemaVersion verifies the exported envelope is a gzip tar
-// containing envelope.json whose schema_version equals the version this binary
+// TestExportImport_SchemaVersion verifies the export is a snapshot archive whose
+// manifest format equals the version this binary
 // writes (version.CodeArchiveVersion — never a hardcoded literal).
 func TestExportImport_SchemaVersion(t *testing.T) {
 	resetState(t)

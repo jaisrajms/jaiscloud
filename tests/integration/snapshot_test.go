@@ -163,9 +163,8 @@ func TestImport_PathTraversal_Rejected(t *testing.T) {
 		"server must reject path-traversal entries (got %d, want non-200)", status)
 }
 
-// TestExport_TarballStructure verifies that the exported tarball is a valid
-// gzip archive with envelope.json as the first entry, containing the correct
-// schema version and cloud field.
+// TestExport_TarballStructure verifies that the export is a valid snapshot
+// archive whose manifest carries the correct format version and cloud.
 func TestExport_TarballStructure(t *testing.T) {
 	skipIfNoServer(t)
 	resetState(t)
