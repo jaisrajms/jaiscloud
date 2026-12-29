@@ -93,7 +93,7 @@ func (p *ComputeProvider) seedDefaultVPC(ctx context.Context, accountID, region 
 	data, _ := json.Marshal(vpc)
 	if entry.ID == "" {
 		_ = p.resources.Create(ctx, accountID, region, store.ResourceEntry{Type: rtVpc, ID: vpcID, Data: data, Seeded: true})
-	} else {
+	} else if !entry.Seeded || string(entry.Data) != string(data) {
 		entry.Data = data
 		entry.Seeded = true
 		_ = p.resources.Upsert(ctx, accountID, region, entry)

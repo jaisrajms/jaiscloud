@@ -803,10 +803,30 @@ func (h *Handler) Import(w http.ResponseWriter, r *http.Request) {
 	}
 
 	metadataOnly := r.URL.Query().Get("metadata_only") == "true"
+	strict := r.URL.Query().Get("strict") == "true"
 	h.mu.Lock()
 	dpByName := make(map[string]snapshottypes.DataPlaneSnapshotter, len(h.dataPlaneSnapshotters))
 	for _, c := range h.dataPlaneSnapshotters {
 		dpByName[c.Name()] = c
+	}
+	if strict {
+		unknown := make([]string, 0)
+		for name := range stores {
+			if _, ok := h.snapshotters[name]; !ok {
+				unknown = append(unknown, name)
+			}
+		}
+		if len(unknown) > 0 {
+			h.mu.Unlock()
+			sort.Strings(unknown)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error":   "unknown_store",
+				"message": "snapshot contains store(s) not registered by this binary: " + strings.Join(unknown, ", "),
+			})
+			return
+		}
 	}
 	h.mu.Unlock()
 	var dpComponents []snapshottypes.DataPlaneSnapshotter
