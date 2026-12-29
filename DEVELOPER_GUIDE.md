@@ -1790,7 +1790,13 @@ curl -X POST "http://localhost:4566/_jaiscloud/reset?account=111111111111&region
 
 Stores that implement `ScopedResetter` (all bundled stores) honour the narrow scope. Non-scoped stores (e.g. stream stores without per-account state) fall back to a global reset.
 
-### Snapshot export and import
+### CloudWatch Logs storage
+
+With PostgreSQL, each log event is a row of `jc_log_events` and only group and stream metadata is held in memory; reads fetch one page. Otherwise events are in memory and saved with `state.json`. Both keep the newest 10,000 events of a stream, and a `GetLogEvents` or `FilterLogEvents` response holds at most 1 MB, as on AWS, so follow the next token. Events written by earlier releases move to the table on the first request.
+
+---
+
+## Snapshot export and import
 
 A snapshot holds each resource collection under its `(account, region)` key. Exporting a two-account emulator and re-importing it restores both accounts' state intact.
 
@@ -1822,7 +1828,7 @@ Add `?dry_run=true` to the import endpoint to validate the archive without apply
 
 **Memory.** Export and import are streamed. Table rows travel in chunks of about 1 MiB and object payloads one at a time, so server memory does not grow with the size of that data. Two settings bound it: `JAISCLOUD_SNAPSHOT_CHUNK_BYTES` (row chunk size) and `JAISCLOUD_IMPORT_MAX_BYTES` (largest decompressed archive accepted; default unlimited).
 
-Some services hold their state in memory even with PostgreSQL (CloudWatch Logs events, for example), and each such store is one document in the archive. The server's memory grows with that state, in normal running and during export and import, so only table and blob data stay small however large they get. With the default memory-backed storage, everything lives in memory.
+Some services keep their definitions in memory even with PostgreSQL, and each such store is one document in the archive, so the server's memory grows with that state. Table and blob data, CloudWatch Logs events included, stay small however large they get. With the default memory-backed storage, everything lives in memory.
 
 **Failed imports.** Import first stages the whole archive and verifies its digest. Before changing anything it saves what it is about to replace: table rows as temporary tables in PostgreSQL, memory-backed stores as files. A failed import puts them back. This needs free disk for the staged archive, and room in PostgreSQL for a copy of the current rows. Not covered:
 

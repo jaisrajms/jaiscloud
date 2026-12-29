@@ -47,14 +47,6 @@ func (p *Provider) CreateLogStream(_ context.Context, nr *model.NormalizedReques
 		Arn:                 arn,
 	}
 
-	// Initialise event ring
-	events := p.store.events[groupName]
-	if events == nil {
-		events = make(map[string]*eventRing)
-		p.store.events[groupName] = events
-	}
-	events[streamName] = newEventRing()
-
 	// Initialise seq token counter
 	seqTokens := p.store.seqToken[groupName]
 	if seqTokens == nil {
@@ -67,7 +59,7 @@ func (p *Provider) CreateLogStream(_ context.Context, nr *model.NormalizedReques
 }
 
 // DeleteLogStream deletes a log stream from a log group.
-func (p *Provider) DeleteLogStream(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) DeleteLogStream(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	groupName := paramStr(nr.Params, "logGroupName")
 	streamName := paramStr(nr.Params, "logStreamName")
 
@@ -83,10 +75,10 @@ func (p *Provider) DeleteLogStream(_ context.Context, nr *model.NormalizedReques
 		return nil, logsErr("ResourceNotFoundException", "The specified log stream does not exist: "+streamName, 400)
 	}
 
-	delete(streams, streamName)
-	if events := p.store.events[groupName]; events != nil {
-		delete(events, streamName)
+	if err := p.events.DeleteStream(ctx, groupName, streamName); err != nil {
+		return nil, unavailable(err)
 	}
+	delete(streams, streamName)
 	if seqTokens := p.store.seqToken[groupName]; seqTokens != nil {
 		delete(seqTokens, streamName)
 	}

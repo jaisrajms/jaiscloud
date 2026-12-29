@@ -270,6 +270,9 @@ func startCmd() *cobra.Command {
 				adminHandler.SetLambdaRuntimeHandler(app.LambdaRuntimeHandler)
 			}
 			adminHandler.RegisterSnapshotter("cw_logs", app.LogsP)
+			if app.LogEvents != nil {
+				adminHandler.RegisterSnapshotter("cw_log_events", app.LogEvents)
+			}
 			adminHandler.RegisterSnapshotter("cloudwatch_metrics", app.CWP)
 			adminHandler.SetLambdaCodeFetcher(app.LambdaCode)
 			adminHandler.SetCWAlarmEvaluator(app.CWP.Evaluator())
@@ -858,6 +861,7 @@ type AppContext struct {
 	LambdaCode           admin.LambdaCodeFetcher                                   // function/layer packages, via the registry
 	QueueP               *queue.QueueProvider
 	LogsP                *cwlogs.Provider
+	LogEvents            *cwlogs.PostgresEventStore // nil unless PostgreSQL holds log events
 	SfnP                 *sfnprovider.Provider
 	CWP                  *cloudwatchprovider.Provider
 	FuncP                *functionprovider.FunctionProvider
@@ -1253,6 +1257,11 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	cwP := cloudwatchprovider.New(s.resources, bus)
 	logsProvider := cwlogs.NewWithStore(s.resources)
 	logsProvider.SetKMSResolver(seamSet.KMS())
+	var logEvents *cwlogs.PostgresEventStore
+	if pg, ok := s.resources.(*store.PostgresResourceStore); ok {
+		logEvents = cwlogs.NewPostgresEventStore(pg.Pool())
+		logsProvider.SetEventStore(logEvents)
+	}
 	sesP := sesprovider.New(s.resources)
 	firehoseP := firehoseprovider.New(s.resources).WithS3Meta(seamSet.S3()).WithS3Writer(s3Seam)
 
@@ -1408,6 +1417,7 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		LambdaCode:        seamSet.LambdaCode(),
 		QueueP:            queueP,
 		LogsP:             logsProvider,
+		LogEvents:         logEvents,
 		SfnP:              sfnP,
 		CWP:               cwP,
 		FuncP:             funcP,

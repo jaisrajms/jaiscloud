@@ -87,7 +87,7 @@ type LogEvent struct {
 
 const maxEventsPerStream = 10_000
 
-// eventRing is a bounded ring buffer of LogEvents.
+// eventRing is a bounded ring buffer of LogEvents. It grows with its content.
 type eventRing struct {
 	buf  []LogEvent
 	head int // index of the oldest event
@@ -97,7 +97,6 @@ type eventRing struct {
 
 func newEventRing() *eventRing {
 	return &eventRing{
-		buf: make([]LogEvent, maxEventsPerStream),
 		cap: maxEventsPerStream,
 	}
 }
@@ -106,9 +105,7 @@ func newEventRing() *eventRing {
 func (r *eventRing) Append(events []LogEvent) {
 	for _, e := range events {
 		if r.size < r.cap {
-			// Not yet full — write at head+size
-			idx := (r.head + r.size) % r.cap
-			r.buf[idx] = e
+			r.buf = append(r.buf, e)
 			r.size++
 		} else {
 			// Full — overwrite oldest (head) and advance head
@@ -125,7 +122,7 @@ func (r *eventRing) Slice() []LogEvent {
 	}
 	out := make([]LogEvent, r.size)
 	for i := 0; i < r.size; i++ {
-		out[i] = r.buf[(r.head+i)%r.cap]
+		out[i] = r.buf[(r.head+i)%len(r.buf)]
 	}
 	return out
 }
@@ -240,12 +237,20 @@ func (s *memStore) IsEmpty(_ context.Context) (bool, error) {
 
 // Snapshot serialises all persistent CWL state to w as JSON.
 func (s *memStore) Snapshot(_ context.Context, w io.Writer) error {
+	return s.snapshot(w, true)
+}
+
+// snapshot writes the state, with or without the events.
+func (s *memStore) snapshot(w io.Writer, withEvents bool) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	// Flatten eventRings into plain slices so they are JSON-serialisable.
 	eventsFlat := make(map[string]map[string][]LogEvent, len(s.events))
 	for grp, streams := range s.events {
+		if !withEvents {
+			break
+		}
 		eventsFlat[grp] = make(map[string][]LogEvent, len(streams))
 		for stream, ring := range streams {
 			eventsFlat[grp][stream] = ring.Slice()

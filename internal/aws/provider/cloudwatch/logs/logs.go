@@ -5,6 +5,7 @@ package logs
 import (
 	"context"
 	"io"
+	"log/slog"
 	"sync"
 
 	"jaiscloud/internal/model"
@@ -25,6 +26,7 @@ type Provider struct {
 	cwMetrics  MetricDataPutter
 	kms        KMSKeyResolver
 	resources  store.ResourceStore
+	events     eventStore
 	loadMu     sync.Mutex
 	loaded     bool
 }
@@ -35,15 +37,23 @@ func (p *Provider) SetKMSResolver(r KMSKeyResolver) { p.kms = r }
 
 // New constructs a Provider with a fresh in-memory store.
 func New() *Provider {
-	return &Provider{store: newMemStore()}
+	return newProvider(nil)
 }
 
 // NewWithStore constructs a Provider that persists its state through the
 // ResourceStore. This is the same store IAM, SNS and DynamoDB use, so log
 // groups survive a restart in both memory+snapshot and Postgres modes.
 func NewWithStore(resources store.ResourceStore) *Provider {
-	return &Provider{store: newMemStore(), resources: resources}
+	return newProvider(resources)
 }
+
+func newProvider(resources store.ResourceStore) *Provider {
+	s := newMemStore()
+	return &Provider{store: s, events: memoryEvents{s}, resources: resources}
+}
+
+// SetEventStore moves log events out of memory into es. Call it before serving.
+func (p *Provider) SetEventStore(es *PostgresEventStore) { p.events = es }
 
 // Routes returns all CloudWatch Logs handler registrations.
 func (p *Provider) Routes() map[string]provider.HandlerFunc {
@@ -143,6 +153,9 @@ func (p *Provider) baseRoutes() map[string]provider.HandlerFunc {
 // Reset wipes all state. Implements admin.Resetter.
 func (p *Provider) Reset(ctx context.Context) {
 	p.store.Reset(ctx)
+	if err := p.events.Clear(ctx); err != nil {
+		slog.Error("logs: reset events", "err", err)
+	}
 	if p.resources != nil {
 		_ = p.resources.DeleteByTypePrefix(ctx, rtLogsState)
 		p.loadMu.Lock()
@@ -161,8 +174,14 @@ func (p *Provider) Restore(ctx context.Context, r io.Reader) error {
 	if err := p.store.Restore(ctx, r); err != nil {
 		return err
 	}
+	// An empty document may only mean the source had not loaded its state yet,
+	// so let the persisted copy load on the next request.
+	empty, err := p.store.IsEmpty(ctx)
+	if err != nil {
+		return err
+	}
 	p.loadMu.Lock()
-	p.loaded = true
+	p.loaded = !empty
 	p.loadMu.Unlock()
 	return nil
 }
@@ -197,6 +216,12 @@ func paramInt(params map[string]any, key string, def int) int {
 // logsErr creates a ProviderError with the given code, message and HTTP status.
 func logsErr(code, msg string, status int) error {
 	return model.NewProviderError(code, msg, status)
+}
+
+// unavailable reports a failure of the event store.
+func unavailable(err error) error {
+	slog.Error("logs: event store", "err", err)
+	return logsErr("ServiceUnavailableException", "The service cannot complete the request.", 500)
 }
 
 // Values of ProviderError.Data["resource"] on ResourceNotFoundException, so a
