@@ -17,6 +17,7 @@ import (
 
 	"jaiscloud/internal/k8shelpers"
 	"jaiscloud/internal/model"
+	"jaiscloud/internal/snapshottypes"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -57,7 +58,7 @@ type snapshotUnit struct {
 func (dp *SharedDataPlane) Name() string { return "alloydb" }
 
 // CreateSnapshot writes dataplanes/alloydb entries (PGDATA volume tar + manifest).
-func (dp *SharedDataPlane) CreateSnapshot(ctx context.Context, tw *tar.Writer, metadataOnly bool) error {
+func (dp *SharedDataPlane) CreateSnapshot(ctx context.Context, tw snapshottypes.TarWriter, metadataOnly bool) error {
 	if dp == nil || !dp.Enabled() || metadataOnly {
 		return nil
 	}
@@ -139,7 +140,7 @@ func (dp *SharedDataPlane) CreateSnapshot(ctx context.Context, tw *tar.Writer, m
 	return writeTarBytes(tw, alloydbManifestName, mb)
 }
 
-func writeTarFile(tw *tar.Writer, name string, r io.Reader, size int64) error {
+func writeTarFile(tw snapshottypes.TarWriter, name string, r io.Reader, size int64) error {
 	hdr := &tar.Header{Name: name, Typeflag: tar.TypeReg, Size: size, Mode: 0o600}
 	if err := tw.WriteHeader(hdr); err != nil {
 		return err
@@ -148,7 +149,7 @@ func writeTarFile(tw *tar.Writer, name string, r io.Reader, size int64) error {
 	return err
 }
 
-func writeTarBytes(tw *tar.Writer, name string, b []byte) error {
+func writeTarBytes(tw snapshottypes.TarWriter, name string, b []byte) error {
 	return writeTarFile(tw, name, strings.NewReader(string(b)), int64(len(b)))
 }
 

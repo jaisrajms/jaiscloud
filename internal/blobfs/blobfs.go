@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"jaiscloud/internal/snapshottypes"
 )
 
 // BlobStore stores and retrieves raw bytes keyed by (bucket, key).
@@ -139,7 +141,7 @@ func (s *MemoryBlobStore) Reset(ctx context.Context) {
 
 // CreateSnapshot writes all in-memory blobs as tar enteries with paths of the form
 // "blobs/{bucket}/{key}". Entries are written in sorted order for deterministic output.
-func (s *MemoryBlobStore) CreateSnapshot(_ context.Context, tw *tar.Writer) error {
+func (s *MemoryBlobStore) CreateSnapshot(_ context.Context, tw snapshottypes.TarWriter, include func(string) bool) error {
 	s.mu.RLock()
 	keys := make([]string, 0, len(s.data))
 	for k := range s.data {
@@ -159,7 +161,14 @@ func (s *MemoryBlobStore) CreateSnapshot(_ context.Context, tw *tar.Writer) erro
 			continue
 		}
 		bucket, objKey := k[:sep], k[sep+1:]
+		if include != nil && !include(bucket) {
+			continue
+		}
 		entryPath := fmt.Sprintf("blobs/%s/%s", bucket, objKey)
+		// tar refuses a file name ending in a slash, so mark such keys.
+		if strings.HasSuffix(objKey, "/") {
+			entryPath += slashMarker
+		}
 
 		hdr := &tar.Header{
 			Name:     entryPath,
@@ -173,54 +182,6 @@ func (s *MemoryBlobStore) CreateSnapshot(_ context.Context, tw *tar.Writer) erro
 		if _, err := tw.Write(data); err != nil {
 			return fmt.Errorf("blobfs memory CreateSnapshot write %s: %w", entryPath, err)
 		}
-	}
-	return nil
-}
-
-// RestoreSnapshot restores blobs from tar entries whose name starts with "blobs/".
-// Path sanitization rejects entries with ".." or absolute paths.
-func (s *MemoryBlobStore) RestoreSnapshot(_ context.Context, tr *tar.Reader) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("blobfs memory RestoreSnapshot next: %w", err)
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if !strings.HasPrefix(hdr.Name, "blobs/") {
-			continue
-		}
-		rel := hdr.Name[len("blobs/"):]
-		if rel == "" {
-			continue
-		}
-		clean := filepath.Clean(rel)
-		if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
-			return fmt.Errorf("blobfs memory RestoreSnapshot: unsafe path %q", hdr.Name)
-		}
-		// Split on first "/" to separate bucket from key.
-		slashIdx := strings.IndexByte(rel, '/')
-		if slashIdx < 0 {
-			continue
-		}
-		bucket, objKey := rel[:slashIdx], rel[slashIdx+1:]
-		if bucket == "" || objKey == "" {
-			continue
-		}
-		data, err := io.ReadAll(tr)
-		if err != nil {
-			return fmt.Errorf("blobfs memory RestoreSnapshot read %s: %w", hdr.Name, err)
-		}
-		cp := make([]byte, len(data))
-		copy(cp, data)
-		s.data[blobKey(bucket, objKey)] = cp
 	}
 	return nil
 }
@@ -281,6 +242,9 @@ const (
 	// putTmpPrefix is the temp-file prefix for atomic writes.
 	putTmpPrefix = ".jaiscloud_tmp_"
 
+	// slashMarker ends the archive name of a memory-held key ending in "/".
+	slashMarker = ".jaiscloud_slash"
+
 	// promoSuffix is the temp-file suffix during directory promotion.
 	promoSuffix = ".jaiscloud_promo"
 )
@@ -297,11 +261,24 @@ func NewLocalFSBlobStore(baseDir string) (*LocalFSBlobStore, error) {
 	return s, nil
 }
 
+// isImportStaging reports whether a directory is the staging area of an import.
+// Those sit directly in baseDir; deeper down the name is an ordinary key.
+func (s *LocalFSBlobStore) isImportStaging(path string, d os.DirEntry) bool {
+	return filepath.Dir(path) == filepath.Clean(s.baseDir) && strings.HasPrefix(d.Name(), importPrefix)
+}
+
 // recoverOrphans cleans up files left behind by interrupted Put or promotion
 // operations. Called once at startup, before the store is in use.
 func (s *LocalFSBlobStore) recoverOrphans() {
 	filepath.WalkDir(s.baseDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if s.isImportStaging(path, d) {
+				recoverImport(path)
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		name := d.Name()
@@ -611,116 +588,88 @@ func (s *LocalFSBlobStore) GetStream(_ context.Context, bucket, key string, offs
 func (s *LocalFSBlobStore) Reset(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = os.RemoveAll(s.baseDir)
+	// Remove the contents, not baseDir, and leave the staging of an import that
+	// is in progress.
+	entries, _ := os.ReadDir(s.baseDir)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), importPrefix) {
+			_ = os.RemoveAll(filepath.Join(s.baseDir, e.Name()))
+		}
+	}
 	_ = os.MkdirAll(s.baseDir, 0o755)
 }
 
-// CreateSnapshot walks s.baseDir recursively and writes each regular file as a
-// tar entry with a path of the form "blobs/<relative-path>". Entries are
-// written in sorted order so the tarball is deterministic.
-func (s *LocalFSBlobStore) CreateSnapshot(ctx context.Context, tw *tar.Writer) error {
+// CreateSnapshot walks s.baseDir and streams each file as a tar entry named
+// "blobs/<relative-path>", holding only one copy buffer. WalkDir visits in
+// lexical order, so the output is deterministic. Dir-object flags are included
+// so keys that are also prefixes survive a restore.
+func (s *LocalFSBlobStore) CreateSnapshot(ctx context.Context, tw snapshottypes.TarWriter, include func(string) bool) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	// Collect all regular file paths relative to baseDir.
-	var relPaths []string
+	buf := make([]byte, copyBufferSize)
 	err := filepath.WalkDir(s.baseDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil // skip unreadable entries
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if d.IsDir() {
+			if s.isImportStaging(path, d) {
+				return filepath.SkipDir
+			}
+			// Top-level directories are buckets.
+			if include != nil && filepath.Dir(path) == filepath.Clean(s.baseDir) && !include(d.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		// Skip internal housekeeping files.
 		name := d.Name()
-		if name == dirObjFlag ||
+		if !d.Type().IsRegular() ||
 			strings.HasPrefix(name, putTmpPrefix) ||
 			strings.HasSuffix(name, promoSuffix) {
 			return nil
 		}
 		rel, err := filepath.Rel(s.baseDir, path)
 		if err != nil {
-			return nil
+			return err
 		}
-		relPaths = append(relPaths, filepath.ToSlash(rel))
-		return nil
+		return writeFileEntry(tw, "blobs/"+filepath.ToSlash(rel), path, buf)
 	})
 	if err != nil {
-		return fmt.Errorf("blobfs CreateSnapshot walk: %w", err)
-	}
-	sort.Strings(relPaths)
-
-	for _, rel := range relPaths {
-		absPath := filepath.Join(s.baseDir, filepath.FromSlash(rel))
-		data, err := os.ReadFile(absPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue // deleted between walk and read
-			}
-			return fmt.Errorf("blobfs CreateSnapshot read %s: %w", rel, err)
-		}
-		hdr := &tar.Header{
-			Name:     "blobs/" + rel,
-			Typeflag: tar.TypeReg,
-			Size:     int64(len(data)),
-			Mode:     0600,
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return fmt.Errorf("blobfs CreateSnapshot header %s: %w", rel, err)
-		}
-		if _, err := tw.Write(data); err != nil {
-			return fmt.Errorf("blobfs CreateSnapshot write %s: %w", rel, err)
-		}
+		return fmt.Errorf("blobfs CreateSnapshot: %w", err)
 	}
 	return nil
 }
 
-// RestoreSnapshot extracts tar entries whose name starts with "blobs/" into s.baseDir.
-// Path sanitisation: rejects entries with ".." components or absolute paths.
-func (s *LocalFSBlobStore) RestoreSnapshot(ctx context.Context, tr *tar.Reader) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("blobfs RestoreSnapshot next: %w", err)
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		if !strings.HasPrefix(hdr.Name, "blobs/") {
-			continue
-		}
-		// Strip the "blobs/" prefix to get the path relative to baseDir.
-		rel := hdr.Name[len("blobs/"):]
-		if rel == "" {
-			continue
-		}
-		// Security: reject absolute paths and ".." components.
-		clean := filepath.Clean(rel)
-		if filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
-			return fmt.Errorf("blobfs RestoreSnapshot: unsafe path %q", hdr.Name)
-		}
-
-		dst := filepath.Join(s.baseDir, clean)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return fmt.Errorf("blobfs RestoreSnapshot mkdir %s: %w", filepath.Dir(dst), err)
-		}
-		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-		if err != nil {
-			return fmt.Errorf("blobfs RestoreSnapshot create %s: %w", dst, err)
-		}
-		if _, err := io.Copy(f, tr); err != nil {
-			f.Close()
-			return fmt.Errorf("blobfs RestoreSnapshot copy %s: %w", dst, err)
-		}
-		if err := f.Close(); err != nil {
-			return fmt.Errorf("blobfs RestoreSnapshot close %s: %w", dst, err)
-		}
+func writeFileEntry(tw snapshottypes.TarWriter, name, path string, buf []byte) error {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil // deleted between walk and open
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	hdr := &tar.Header{Name: name, Typeflag: tar.TypeReg, Size: info.Size(), Mode: 0o600}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return fmt.Errorf("header %s: %w", name, err)
+	}
+	n, err := io.CopyBuffer(writerOnly{tw}, io.LimitReader(readerOnly{f}, info.Size()), buf)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	if n != info.Size() {
+		return fmt.Errorf("%s changed size while being read", name)
 	}
 	return nil
 }

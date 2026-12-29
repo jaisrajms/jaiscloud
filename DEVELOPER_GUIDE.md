@@ -1792,30 +1792,48 @@ Stores that implement `ScopedResetter` (all bundled stores) honour the narrow sc
 
 ### Snapshot export and import
 
-The snapshot envelope stores each resource collection under its `(account, region)` key. Exporting a two-account emulator and re-importing it restores both accounts' state intact.
+A snapshot holds each resource collection under its `(account, region)` key. Exporting a two-account emulator and re-importing it restores both accounts' state intact.
 
-The export format is a **gzip tarball** (`application/gzip`), not JSON. Use the CLI commands or the admin endpoints:
+A snapshot is a **zstd-compressed tar** (`application/zstd`), format 5. Older gzip and JSON snapshots are not read. Use the CLI commands or the admin endpoints:
 
 ```bash
 # Export via CLI (recommended)
-jaiscloud-aws export -o snapshot.tar.gz
+jaiscloud-aws export -o snapshot.tar.zst
 
-# Export via HTTP
-curl http://localhost:4566/_jaiscloud/export -o snapshot.tar.gz
+# Export only resources and their configuration, without their contents
+jaiscloud-aws export --resources-only -o resources.tar.zst
+
+# Export via HTTP (add ?resources_only=true or ?metadata_only=true)
+curl -f http://localhost:4566/_jaiscloud/export -o snapshot.tar.zst
 
 # Wipe everything
 curl -X POST http://localhost:4566/_jaiscloud/reset
 
 # Restore via CLI (recommended)
-jaiscloud-aws import -i snapshot.tar.gz
+jaiscloud-aws import -i snapshot.tar.zst
 
 # Restore via HTTP
 curl -X POST http://localhost:4566/_jaiscloud/import \
-     -H "Content-Type: application/gzip" \
-     --data-binary @snapshot.tar.gz
+     -H "Content-Type: application/zstd" \
+     --data-binary @snapshot.tar.zst
 ```
 
-Add `?dry_run=true` to the import endpoint to validate the tarball without applying it.
+Add `?dry_run=true` to the import endpoint to validate the archive without applying it. Dry-run checks the digest and, with PostgreSQL, columns, values and constraints; the documents of memory-backed stores are only checked to be JSON.
+
+**Memory.** Export and import are streamed. Table rows travel in chunks of about 1 MiB and object payloads one at a time, so server memory does not grow with the size of that data. Two settings bound it: `JAISCLOUD_SNAPSHOT_CHUNK_BYTES` (row chunk size) and `JAISCLOUD_IMPORT_MAX_BYTES` (largest decompressed archive accepted; default unlimited).
+
+Some services hold their state in memory even with PostgreSQL (CloudWatch Logs events, for example), and each such store is one document in the archive. The server's memory grows with that state, in normal running and during export and import, so only table and blob data stay small however large they get. With the default memory-backed storage, everything lives in memory.
+
+**Failed imports.** Import first stages the whole archive and verifies its digest. Before changing anything it saves what it is about to replace: table rows as temporary tables in PostgreSQL, memory-backed stores as files. A failed import puts them back. This needs free disk for the staged archive, and room in PostgreSQL for a copy of the current rows. Not covered:
+
+- AlloyDB and other data-plane volumes. An import with `reset_first=true` that fails can leave them empty.
+- A crash or kill during an import. The instance may be partly reset; start it again (leftover blob staging is cleaned up at startup) and import again with `reset_first=true`.
+
+**Concurrency.** Export reads one point in time for table rows. Blobs are read afterwards, so an object deleted during an export can be missing its content. Deleting a DynamoDB table waits until a running export finishes.
+
+A snapshot taken from memory-backed stores cannot be imported into a PostgreSQL-backed instance, or the reverse.
+
+**Resources-only** keeps definitions, configuration, IAM, keys, secret and parameter values, and function source code. It leaves out queue and topic messages, table items and documents, stored objects, database rows and volumes, log events, metric points, stream records, sessions, job runs and executions. Importing it with `reset_first=true` replaces the target's data with nothing.
 
 ### Spark driver pod credentials
 
@@ -2940,8 +2958,8 @@ the PVC via the Kubernetes helper Pod). This is a filesystem-level PGDATA copy,
 **not** `pg_dump`/`pg_restore`; the server is restarted and made ready after
 capture even when capture fails.
 
-- Export snapshot envelope schema is **v4** (older binaries refuse it with a
-  clear message; state on disk is not silently migrated).
+- Snapshot archives are **format 5** (a binary refuses any other format with a
+  clear message).
 - **Compatibility on import/restore:** mode (`shared`), runtime (`docker` vs
   `k8s`), server major (`JAISCLOUD_SQL_POSTGRES_VERSION`) and PGDATA path must
   match the current emulator; mismatches return a conflict/invalid argument.
@@ -2963,9 +2981,9 @@ capture even when capture fails.
   lock so metadata and PGDATA come from the same quiesce point.
 
 ```bash
-./jaiscloud-gcp export -o full.tar.gz
-./jaiscloud-gcp import -i full.tar.gz
-./jaiscloud-gcp export --metadata-only -o metadata.tar.gz
+./jaiscloud-gcp export -o full.tar.zst
+./jaiscloud-gcp import -i full.tar.zst
+./jaiscloud-gcp export --metadata-only -o metadata.tar.zst
 ./jaiscloud-gcp snapshot create --name base
 ./jaiscloud-gcp snapshot revert base --metadata-only
 ```

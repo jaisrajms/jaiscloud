@@ -781,3 +781,8 @@ func validateRoutingConfig(routing []RoutingConfig, sm *StateMachine) error {
 	}
 	return nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryStepFunctionsStore) SnapshotDataPaths() []string {
+	return []string{"executions"}
+}

@@ -541,10 +541,14 @@ func (s *PostgresDynamoDBItemStore) dropIndexTables(ctx context.Context, account
 
 // CreateTableSchema creates GSI and LSI index tables for a DynamoDB table.
 func (s *PostgresDynamoDBItemStore) CreateTableSchema(ctx context.Context, account, region string, schema TableSchema) error {
-	suffix := pgSuffix(account, region, schema.TableName)
-	main := "jc_dt_" + suffix
+	_, err := s.pool.Exec(ctx, indexTableDDL(pgSuffix(account, region, schema.TableName)))
+	return err
+}
 
-	ddl := fmt.Sprintf(`
+// indexTableDDL creates the GSI and LSI index tables of one DynamoDB table.
+func indexTableDDL(suffix string) string {
+	main := "jc_dt_" + suffix
+	return fmt.Sprintf(`
 CREATE TABLE IF NOT EXISTS %s_gsi (
     index_name TEXT NOT NULL,
     gsi_pk_val TEXT NOT NULL,
@@ -564,9 +568,6 @@ CREATE TABLE IF NOT EXISTS %s_lsi (
 );
 CREATE INDEX IF NOT EXISTS %s_lsi_q ON %s_lsi (index_name, pk_val, lsi_sk_val);
 `, main, main, main, main, main, main)
-
-	_, err := s.pool.Exec(ctx, ddl)
-	return err
 }
 
 // DropTableSchema drops per-table index tables and removes items from jc_dynamodb_items.

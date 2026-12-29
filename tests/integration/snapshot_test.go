@@ -1,9 +1,7 @@
 package integration_test
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,9 +19,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"jaiscloud/internal/clock"
-		"jaiscloud/internal/admin"
+	"jaiscloud/internal/admin"
 	"jaiscloud/internal/persistence/version"
+
+	"jaiscloud/internal/persistence/archive"
+	"jaiscloud/internal/persistence/archive/archivetest"
 )
 
 // skipIfNoServer skips the test if the jaiscloud server is not reachable.
@@ -61,31 +61,12 @@ func importSnapshot(t *testing.T, body []byte) int {
 	return resp.StatusCode
 }
 
-// buildMinimalTarball creates a gzip tarball with only envelope.json from the given Envelope.
+// buildMinimalTarball creates an archive holding only the Envelope's documents.
 func buildMinimalTarball(t *testing.T, env version.Envelope) []byte {
 	t.Helper()
-	envJSON, err := json.Marshal(env)
+	body, err := archivetest.Build(env)
 	require.NoError(t, err)
-
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-
-	hdr := &tar.Header{
-		Name:     "envelope.json",
-		Typeflag: tar.TypeReg,
-		Size:     int64(len(envJSON)),
-		Mode:     0600,
-		ModTime:  clock.RealNow(),
-	}
-	require.NoError(t, tw.WriteHeader(hdr))
-	_, err = tw.Write(envJSON)
-	require.NoError(t, err)
-
-	require.NoError(t, tw.Close())
-	require.NoError(t, gz.Close())
-
-	return buf.Bytes()
+	return body
 }
 
 // TestImport_CloudMismatch_409 verifies that importing a snapshot with a
@@ -96,7 +77,7 @@ func TestImport_CloudMismatch_409(t *testing.T) {
 	t.Cleanup(func() { resetState(t) })
 
 	tarball := buildMinimalTarball(t, version.Envelope{
-		SchemaVersion: version.CodeSnapshotVersion,
+		SchemaVersion: version.CodeArchiveVersion,
 		Cloud:         "gcp",
 		Stores:        map[string]json.RawMessage{},
 	})
@@ -171,47 +152,13 @@ func TestImport_PathTraversal_Rejected(t *testing.T) {
 	resetState(t)
 	t.Cleanup(func() { resetState(t) })
 
-	validEnv := version.Envelope{
-		SchemaVersion: version.CodeSnapshotVersion,
-		Cloud:         "aws",
-		Stores:        map[string]json.RawMessage{},
-	}
-	envJSON, err := json.Marshal(validEnv)
+	body, err := archivetest.Write(
+		archive.Manifest{Format: version.CodeArchiveVersion, Cloud: "aws"},
+		[]archivetest.Entry{{Name: "blobs/../../tmp/pwned", Data: []byte("pwned")}},
+	)
 	require.NoError(t, err)
 
-	traversalContent := []byte("pwned")
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-
-	// Write envelope.json.
-	envHdr := &tar.Header{
-		Name:     "envelope.json",
-		Typeflag: tar.TypeReg,
-		Size:     int64(len(envJSON)),
-		Mode:     0600,
-		ModTime:  clock.RealNow(),
-	}
-	require.NoError(t, tw.WriteHeader(envHdr))
-	_, err = tw.Write(envJSON)
-	require.NoError(t, err)
-
-	// Write a path-traversal blob entry.
-	traversalHdr := &tar.Header{
-		Name:     "blobs/../../tmp/pwned",
-		Typeflag: tar.TypeReg,
-		Size:     int64(len(traversalContent)),
-		Mode:     0600,
-		ModTime:  clock.RealNow(),
-	}
-	require.NoError(t, tw.WriteHeader(traversalHdr))
-	_, err = tw.Write(traversalContent)
-	require.NoError(t, err)
-
-	require.NoError(t, tw.Close())
-	require.NoError(t, gz.Close())
-
-	status := importSnapshot(t, buf.Bytes())
+	status := importSnapshot(t, body)
 	assert.NotEqual(t, http.StatusOK, status,
 		"server must reject path-traversal entries (got %d, want non-200)", status)
 }
@@ -232,25 +179,10 @@ func TestExport_TarballStructure(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 
-	// Verify it is a valid gzip stream.
-	gz, err := gzip.NewReader(bytes.NewReader(body))
-	require.NoError(t, err, "response must be a valid gzip stream")
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-
-	// First entry must be envelope.json.
-	hdr, err := tr.Next()
-	require.NoError(t, err, "tarball must have at least one entry")
-	assert.Equal(t, "envelope.json", hdr.Name, "first tarball entry must be envelope.json")
-
-	envData, err := io.ReadAll(tr)
-	require.NoError(t, err)
-
-	var env version.Envelope
-	require.NoError(t, json.Unmarshal(envData, &env))
-	assert.Equal(t, version.CodeSnapshotVersion, env.SchemaVersion,
-		"envelope schema_version must equal CodeSnapshotVersion (%d)", version.CodeSnapshotVersion)
+	env, err := archivetest.Envelope(body)
+	require.NoError(t, err, "response must be a complete snapshot archive")
+	assert.Equal(t, version.CodeArchiveVersion, env.SchemaVersion,
+		"format must equal CodeArchiveVersion (%d)", version.CodeArchiveVersion)
 	assert.Equal(t, "aws", env.Cloud, "envelope cloud must be 'aws'")
 }
 

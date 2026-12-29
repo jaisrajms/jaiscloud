@@ -122,9 +122,9 @@ Start **one** compose service at a time (`gcp`, `gcp-postgres`, `aws`,
 - Between test cases, wipe state instead of restarting:
   `curl -X POST http://127.0.0.1:8080/_jaiscloud/reset`.
 - **Seed fixtures once, import per job.** `GET /_jaiscloud/export` returns the
-  whole state (metadata and blob bytes) as one gzip tarball; cache it as a test
+  whole state (metadata and blob bytes) as one zstd tar archive; cache it as a test
   fixture, then start each job with
-  `curl -X POST 'http://…/_jaiscloud/import?reset_first=true' --data-binary @baseline.tar.gz`.
+  `curl -X POST 'http://…/_jaiscloud/import?reset_first=true' --data-binary @baseline.tar.zst`.
   That is faster and more deterministic than replaying setup calls in every
   test. Within one process, the CLI's named snapshots
   (`jaiscloud-gcp snapshot create baseline` / `snapshot revert baseline`) give

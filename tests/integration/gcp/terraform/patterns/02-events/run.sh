@@ -88,34 +88,33 @@ expect_body() {
   pass "$name"
 }
 
-# function_delivery_dump — the emulator's state export. Its functions store
-# carries the event-delivery records; a binary built without the console (the
-# UI build serves /api/ui/.../deliveries) has no REST or gRPC surface for them,
-# so the export is how this pattern proves an event actually invoked a function
-# rather than only that the trigger exists.
+# function_delivery_dump — one event-delivery record per line, from the
+# emulator's state export. A binary built without the console (the UI build
+# serves /api/ui/.../deliveries) has no REST or gRPC surface for them, so the
+# export is how this pattern proves an event actually invoked a function rather
+# than only that the trigger exists.
 function_delivery_dump() {
-  local out="$WORK/export.tgz"
+  local out="$WORK/export.tar.zst" doc
   curl -sf -H "Authorization: Bearer $GOOGLE_OAUTH_ACCESS_TOKEN" \
     "$ENDPOINT/_jaiscloud/export" -o "$out" || return 1
-  tar xzOf "$out" envelope.json 2>/dev/null
+  # A memory-backed store is one JSON document; a Postgres-backed one is rows,
+  # already one per line. tar exits non-zero for whichever pattern is absent.
+  doc="$(zstd -dqc "$out" | tar -xOf - --wildcards 'stores/functions.json' \
+    'tables/functions/jc_functions_deliveries/*.ndjson' 2>/dev/null || true)"
+  # Every record in the document starts with its id.
+  printf '%s\n' "${doc//'{"id":"'/$'\n''{"id":"'}"
 }
 
 # wait_for_delivery NAME FUNCTION [TIMEOUT_SECONDS] — poll the export until a
 # delivery record for FUNCTION reaches "delivered".
 wait_for_delivery() {
-  local name="$1" fn="$2" timeout="${3:-20}" i dump records
+  local name="$1" fn="$2" timeout="${3:-20}" i records matched
   for ((i = 0; i < timeout * 10; i++)); do
-    dump="$(function_delivery_dump || true)"
-    if [[ -n "$dump" ]]; then
-      # Delivery records are separated by `},{"`; splitting there isolates one
-      # record per line so a data string (whose quotes are escaped) cannot make
-      # the match span two records.
-      records="${dump//'},{"'/$'\n'}"
-      matched="$(grep -F "\"functionId\":\"$fn\"" <<<"$records" || true)"
-      if [[ "$matched" == *'"status":"delivered"'* ]]; then
-        pass "$name"
-        return 0
-      fi
+    records="$(function_delivery_dump || true)"
+    matched="$(grep -E "\"(functionId|function_id)\":\"$fn\"" <<<"$records" || true)"
+    if [[ "$matched" == *'"status":"delivered"'* ]]; then
+      pass "$name"
+      return 0
     fi
     sleep 0.1
   done

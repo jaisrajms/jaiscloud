@@ -49,10 +49,10 @@ Limits are documented, not hidden: metadata-only services store and return resou
 
 ### Portable State Snapshots
 
-JaisCloud can export its complete state to a single gzip tarball and restore it on any other instance — a colleague's laptop, a CI runner, a staging environment. Every account, every region, every resource type in one file.
+JaisCloud can export its complete state to a single snapshot archive and restore it on any other instance — a colleague's laptop, a CI runner, a staging environment. Every account, every region, every resource type in one file.
 
 **For development teams:**
-- Capture a production-like baseline once and share the tarball across the team — no per-developer setup scripts
+- Capture a production-like baseline once and share the archive across the team — no per-developer setup scripts
 - Reproduce a bug exactly: export the state right before the failure, attach the file to the ticket, and anyone can reproduce it with one command
 - Seed fresh environments from a known-good snapshot instead of running fixture scripts from scratch
 
@@ -63,10 +63,10 @@ JaisCloud can export its complete state to a single gzip tarball and restore it 
 
 ```bash
 # Capture full emulator state
-jaiscloud-aws export -o baseline.tar.gz
+jaiscloud-aws export -o baseline.tar.zst
 
 # Restore on any machine in any environment
-jaiscloud-aws import -i baseline.tar.gz
+jaiscloud-aws import -i baseline.tar.zst
 
 # Named snapshots for fine-grained test control
 jaiscloud-aws snapshot create --name before-migration
@@ -74,7 +74,7 @@ jaiscloud-aws snapshot create --name before-migration
 jaiscloud-aws snapshot revert before-migration
 ```
 
-The snapshot format is an open versioned JSON envelope inside a standard gzip tarball — no proprietary format, no lock-in. Works in every mode: memory, file-backed, and PostgreSQL. **No subscription, no license key, no usage limit.**
+The snapshot format is a versioned tar of JSON documents and object files, compressed with zstd — no proprietary format, no lock-in. Works in every mode: memory, file-backed, and PostgreSQL. **No subscription, no license key, no usage limit.**
 
 ---
 
@@ -559,8 +559,9 @@ jaiscloud-aws doctor                            # verify the emulator is reachab
 jaiscloud-aws reset                             # wipe all state
 jaiscloud-aws reset --service sqs               # wipe one service's state
 jaiscloud-aws reset --services sqs,sns           # wipe several services
-jaiscloud-aws export -o snapshot.tar.gz        # save full state to a snapshot tarball
-jaiscloud-aws import -i snapshot.tar.gz        # restore state from a snapshot tarball
+jaiscloud-aws export -o snapshot.tar.zst       # save full state to a snapshot archive
+jaiscloud-aws export --resources-only -o r.tar.zst  # resources and configuration, no contents
+jaiscloud-aws import -i snapshot.tar.zst       # restore state from a snapshot archive
 jaiscloud-aws snapshot create --name <name>    # create a named on-disk snapshot
 jaiscloud-aws snapshot list                    # list all named snapshots
 jaiscloud-aws snapshot revert <name>           # revert to a named snapshot
@@ -714,8 +715,8 @@ All endpoints are available at the emulator's base URL (default `http://localhos
 | `/_jaiscloud/reset?account=X&region=Y` | POST | Wipe one (account, region) scope |
 | `/_jaiscloud/reset?service=sqs` | POST | Wipe one service's state (control plane and data plane) |
 | `/_jaiscloud/reset?services=sqs,sns` | POST | Wipe several services' state |
-| `/_jaiscloud/export` | GET | Export full state as a gzip tarball (`Content-Type: application/gzip`) |
-| `/_jaiscloud/import` | POST | Restore from a gzip tarball (`Content-Type: application/gzip`); `?dry_run=true` validates only |
+| `/_jaiscloud/export` | GET | Export full state as a snapshot archive (`application/zstd`); `?resources_only=true` leaves contents out |
+| `/_jaiscloud/import` | POST | Restore from a snapshot archive (`application/zstd`); `?dry_run=true` validates only |
 | `/_jaiscloud/snapshot` | POST | Create a named snapshot (`{"name":"<n>","description":"<d>"}`) |
 | `/_jaiscloud/snapshots` | GET | List all named snapshots |
 | `/_jaiscloud/snapshot/{name}` | GET | Inspect snapshot metadata |

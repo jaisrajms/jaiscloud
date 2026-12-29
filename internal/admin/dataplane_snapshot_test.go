@@ -3,7 +3,6 @@ package admin
 import (
 	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,9 @@ import (
 	"strings"
 	"testing"
 
+	"jaiscloud/internal/persistence/archive"
 	"jaiscloud/internal/persistence/version"
+	"jaiscloud/internal/snapshottypes"
 )
 
 type mapSnapshotter struct {
@@ -57,7 +58,7 @@ type fakeDPComponent struct {
 }
 
 func (f *fakeDPComponent) Name() string { return f.name }
-func (f *fakeDPComponent) CreateSnapshot(_ context.Context, tw *tar.Writer, metadataOnly bool) error {
+func (f *fakeDPComponent) CreateSnapshot(_ context.Context, tw snapshottypes.TarWriter, metadataOnly bool) error {
 	f.metadataOnlys = append(f.metadataOnlys, metadataOnly)
 	if metadataOnly {
 		return nil
@@ -96,25 +97,7 @@ func (f *fakeDPComponent) CleanupRestore(context.Context) { f.cleanupCalls++ }
 
 func tarEntries(t *testing.T, body []byte) map[string]string {
 	t.Helper()
-	gz, err := gzip.NewReader(bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	out := map[string]string{}
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(tr)
-		out[h.Name] = string(b)
-	}
-	return out
+	return decodeExport(t, body).Entries
 }
 
 func exportTarball(t *testing.T, h *Handler, query string) []byte {
@@ -215,7 +198,7 @@ func TestDataPlaneSnapshotImportErrors(t *testing.T) {
 	t.Run("restore failure rolls back stores and cleans component", func(t *testing.T) {
 		body := makeBody(t)
 		dst := NewHandler()
-		st := &mapSnapshotter{empty: true}
+		st := &mapSnapshotter{empty: true, data: map[string]any{"before": "1"}}
 		dst.RegisterSnapshotter("s", st)
 		dst.RegisterResetter(st)
 		comp := &fakeDPComponent{name: "alloydb", restoreErr: errors.New("restore boom")}
@@ -225,8 +208,8 @@ func TestDataPlaneSnapshotImportErrors(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "restore boom") {
 			t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 		}
-		if st.resets != 1 || comp.cleanupCalls != 1 {
-			t.Fatalf("resets=%d cleanup=%d, want 1/1", st.resets, comp.cleanupCalls)
+		if st.data["before"] != "1" || len(st.data) != 1 || comp.cleanupCalls != 1 {
+			t.Fatalf("data=%v cleanup=%d, want the previous data and one cleanup", st.data, comp.cleanupCalls)
 		}
 	})
 
@@ -268,15 +251,14 @@ func TestDataPlaneSnapshotImportErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy schema version rejected", func(t *testing.T) {
+	t.Run("other format version rejected", func(t *testing.T) {
 		h := NewHandler()
-		body, _ := json.Marshal(SnapshotEnvelope{SchemaVersion: 3, Cloud: "gcp", Stores: map[string]json.RawMessage{}})
+		body := testArchive(t, archive.Manifest{Format: 4, Cloud: "gcp"}, nil)
 		rec := httptest.NewRecorder()
 		h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "schema_version_mismatch") {
 			t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
 		}
-		_ = version.CodeSnapshotVersion
 	})
 }
 
@@ -317,15 +299,16 @@ func TestSnapshotCreateWithDataPlaneAndMetadataOnly(t *testing.T) {
 
 func TestDataPlaneSnapshotPathTraversalRejected(t *testing.T) {
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	body := []byte("x")
-	_ = tw.WriteHeader(&tar.Header{Name: "envelope.json", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(`{"schema_version":4,"stores":{}}`))})
-	_, _ = tw.Write([]byte(`{"schema_version":4,"stores":{}}`))
-	_ = tw.WriteHeader(&tar.Header{Name: "dataplanes/../evil", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(body))})
-	_, _ = tw.Write(body)
-	_ = tw.Close()
-	_ = gz.Close()
+	aw, err := archive.NewWriter(&buf, archive.Manifest{Format: version.CodeArchiveVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := aw.WriteBytes("dataplanes/../evil", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := aw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	h := NewHandler()
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(buf.Bytes())))

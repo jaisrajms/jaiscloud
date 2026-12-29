@@ -307,10 +307,10 @@ function ExportCard() {
     <Panel title="Export / import">
       <Stack spacing={2}>
         <Typography variant="body2" color="text.secondary">
-          Export state as a gzip tarball, or import a snapshot via the CLI.
+          Export state as a snapshot archive (.tar.zst), or import one via the CLI.
         </Typography>
         <Box>
-          <Button variant="outlined" href="/_jaiscloud/export" download="jaiscloud-state.tar.gz">
+          <Button variant="outlined" href="/_jaiscloud/export" download="jaiscloud-state.tar.zst">
             Download export
           </Button>
         </Box>

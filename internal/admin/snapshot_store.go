@@ -19,6 +19,7 @@ type SnapshotMetadata struct {
 	Cloud            string         `json:"cloud"`
 	SizeBytes        int64          `json:"size_bytes"`
 	StoreCounts      map[string]int `json:"store_counts"`
+	ResourcesOnly    bool           `json:"resources_only,omitempty"`
 }
 
 // snapshotDir returns the path to the snapshot directory for the given name.
@@ -28,7 +29,7 @@ func snapshotDir(dataDir, name string) string {
 
 // snapshotTarball returns the path to the snapshot tarball for the given name.
 func snapshotTarball(dataDir, name string) string {
-	return filepath.Join(snapshotDir(dataDir, name), "snapshot.tar.gz")
+	return filepath.Join(snapshotDir(dataDir, name), "snapshot.tar.zst")
 }
 
 // snapshotMetaFile returns the path to the snapshot metadata file for the given name.

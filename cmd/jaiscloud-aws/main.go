@@ -73,6 +73,7 @@ import (
 	"jaiscloud"
 	"jaiscloud/internal/adapter"
 	"jaiscloud/internal/admin"
+	"jaiscloud/internal/adminclient"
 	awsconfigprovider "jaiscloud/internal/aws/provider/awsconfig"
 	elbv2provider "jaiscloud/internal/aws/provider/elbv2"
 	resourcegroupsprovider "jaiscloud/internal/aws/provider/resourcegroups"
@@ -80,6 +81,7 @@ import (
 	"jaiscloud/internal/aws/provider/table"
 	taggingprovider "jaiscloud/internal/aws/provider/tagging"
 	secretprovider "jaiscloud/internal/aws/secret"
+	"jaiscloud/internal/aws/snapshotpolicy"
 	dynamostore "jaiscloud/internal/aws/store/dynamodb"
 	objectstore "jaiscloud/internal/aws/store/object"
 	s3store "jaiscloud/internal/aws/store/s3"
@@ -341,6 +343,8 @@ func startCmd() *cobra.Command {
 				}
 			}
 			adminHandler.SetDataDir(dataDir)
+			adminHandler.SetSnapshotLimits(cfg.SnapshotChunkBytes, cfg.ImportMaxBytes)
+			adminHandler.SetResourcePolicy(snapshotpolicy.Policy())
 
 			// Wire snapshot loop unless running in ephemeral mode or memory mode.
 			// Attempts to restore state.json from a previous run, then starts periodic saves.
@@ -2054,39 +2058,17 @@ func resetCmd() *cobra.Command {
 func exportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "export",
-		Short: "Export emulator state to a snapshot tarball (or stdout)",
+		Short: "Export emulator state to a snapshot archive (or stdout)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, _ := cmd.Flags().GetString("host")
 			output, _ := cmd.Flags().GetString("output")
-
-			resp, err := http.Get(host + "/_jaiscloud/export")
-			if err != nil {
-				return fmt.Errorf("export: %w", err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				body, _ := io.ReadAll(resp.Body)
-				return fmt.Errorf("export failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
-			}
-			data, err := io.ReadAll(resp.Body)
-			if err != nil {
-				return fmt.Errorf("read export: %w", err)
-			}
-
-			if output == "" || output == "-" {
-				_, err = os.Stdout.Write(data)
-				return err
-			}
-			if err := os.WriteFile(output, data, 0o644); err != nil {
-				return fmt.Errorf("write %s: %w", output, err)
-			}
-			sizeMB := float64(len(data)) / (1024 * 1024)
-			fmt.Fprintf(os.Stderr, "Export complete -> %s (%.2f MB)\n", output, sizeMB)
-			return nil
+			resourcesOnly, _ := cmd.Flags().GetBool("resources-only")
+			return adminclient.Export(host, output, adminclient.ExportOptions{ResourcesOnly: resourcesOnly})
 		},
 	}
 	cmd.Flags().String("host", "http://localhost:4566", "Emulator host URL")
 	cmd.Flags().StringP("output", "o", "-", "Output file (default: stdout)")
+	cmd.Flags().Bool("resources-only", false, "Export resources and their configuration without data (messages, items, objects, rows)")
 	return cmd
 }
 
@@ -2095,66 +2077,17 @@ func exportCmd() *cobra.Command {
 func importCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import",
-		Short: "Import emulator state from a snapshot tarball (or stdin)",
+		Short: "Import emulator state from a snapshot archive (or stdin)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			host, _ := cmd.Flags().GetString("host")
 			input, _ := cmd.Flags().GetString("input")
 			newInstance, _ := cmd.Flags().GetBool("new-instance")
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
-
-			var data []byte
-			var err error
-			if input == "" || input == "-" {
-				data, err = io.ReadAll(os.Stdin)
-			} else {
-				data, err = os.ReadFile(input)
-			}
-			if err != nil {
-				return fmt.Errorf("read input: %w", err)
-			}
-
-			importURL := host + "/_jaiscloud/import"
-			sep := "?"
-			if newInstance {
-				importURL += sep + "new_instance=true"
-				sep = "&"
-			}
-			if dryRun {
-				importURL += sep + "dry_run=true"
-			}
-
-			// Detect content type: gzip magic bytes = tarball.
-			contentType := "application/json"
-			if len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
-				contentType = "application/x-tar"
-			}
-
-			resp, err := http.Post(importURL, contentType, bytes.NewReader(data))
-			if err != nil {
-				return fmt.Errorf("import: %w", err)
-			}
-			defer resp.Body.Close()
-			respBody, _ := io.ReadAll(resp.Body)
-			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("import failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-			}
-
-			// Parse response for progress output.
-			var result map[string]any
-			if json.Unmarshal(respBody, &result) == nil {
-				if dryRun {
-					if valid, _ := result["dry_run"].(bool); valid {
-						storeCount, _ := result["stores_parseable"].(float64)
-						fmt.Fprintf(os.Stderr, "Dry-run complete: %d stores parseable, no state modified.\n", int(storeCount))
-						return nil
-					}
-				}
-				storeCount, _ := result["stores_restored"].(float64)
-				fmt.Fprintf(os.Stderr, "Import complete (%d stores restored).\n", int(storeCount))
-			} else {
-				fmt.Fprintln(os.Stderr, "Import complete.")
-			}
-			return nil
+			return adminclient.Import(host, input, adminclient.ImportOptions{
+				NewInstance:  newInstance,
+				DryRun:       dryRun,
+				MetadataOnly: false,
+			})
 		},
 	}
 	cmd.Flags().String("host", "http://localhost:4566", "Emulator host URL")

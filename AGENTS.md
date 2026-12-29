@@ -464,7 +464,9 @@ JAISCLOUD_INSTANCE_ID=               # override auto-generated instance UUID
 JAISCLOUD_DATA_DIR=                  # path for state.json saves and named snapshots (default: ~/.jaiscloud/jaiscloud-aws)
 JAISCLOUD_FRESH_START=false          # if true, skip loading state.json on startup
 JAISCLOUD_SNAPSHOT_INTERVAL=30s     # how often SnapshotLoop saves state.json (default 30s)
-JAISCLOUD_EXPORT_SOFT_LIMIT=        # max bytes in export tarball before warning (default unlimited)
+JAISCLOUD_EXPORT_SOFT_LIMIT=        # max bytes in export archive before warning (default unlimited)
+JAISCLOUD_SNAPSHOT_CHUNK_BYTES=     # approximate size of one row chunk in an export archive
+JAISCLOUD_IMPORT_MAX_BYTES=         # largest decompressed archive import accepts (default unlimited)
 ```
 
 Note: `JAISCLOUD_CLOUD` is **not** an env var. The binary determines the cloud.
@@ -480,7 +482,7 @@ Note: `JAISCLOUD_CLOUD` is **not** an env var. The binary determines the cloud.
 | `env` | Print effective config as env vars |
 | `doctor` | Check emulator reachability |
 | `reset` | Wipe all state via HTTP |
-| `export [-o file]` | Export state as a gzip tarball (stdout if no `-o`) |
+| `export [-o file]` | Export state as a zstd tar archive (stdout if no `-o`); `--resources-only` leaves contents out |
 | `import [-i file] [--dry-run]` | Restore state from a snapshot tarball |
 | `rotate-master-key --new-key <hex>` | Re-wrap KMS DEK with new KEK |
 | `agent-guide` | Print the integration brief for an LLM agent (`--json`, `--emit DIR`) |
@@ -616,8 +618,8 @@ EMR/EMRContainers providers capture `handlerCtx{cloud, region, accountID}` at ha
 | `/_jaiscloud/health` | GET | Liveness check |
 | `/_jaiscloud/doctor` | GET | Emulator diagnostics (version, mode, instance ID, uptime) |
 | `/_jaiscloud/reset` | POST | Wipe all state |
-| `/_jaiscloud/export` | GET | Export state as gzip tarball (`application/x-tar`) |
-| `/_jaiscloud/import` | POST | Restore from snapshot tarball or legacy JSON; `?dry_run=true` validates only |
+| `/_jaiscloud/export` | GET | Export state as a zstd tar archive (`application/zstd`); `?metadata_only=true`, `?resources_only=true` |
+| `/_jaiscloud/import` | POST | Restore from a snapshot archive (format 5 only); `?dry_run=true` validates only |
 | `/_jaiscloud/snapshot` | POST | Create named snapshot (`{"name":"<n>","description":"<d>"}`) |
 | `/_jaiscloud/snapshots` | GET | List named snapshots |
 | `/_jaiscloud/snapshot/{name}` | GET | Inspect snapshot metadata |

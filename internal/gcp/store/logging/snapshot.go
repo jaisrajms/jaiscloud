@@ -395,3 +395,8 @@ func (s *PostgresStore) Restore(ctx context.Context, r io.Reader) error {
 	}
 	return tx.Commit(ctx)
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryStore) SnapshotDataPaths() []string {
+	return []string{"entries"}
+}

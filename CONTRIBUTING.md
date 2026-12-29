@@ -108,15 +108,15 @@ Current value: `15` (files `001` through `015`).
 
 ### Snapshot/restore conventions
 
-- `Export` returns a **gzip tarball** (`Content-Type: application/x-tar`).
-  - First entry: `envelope.json` (`version.Envelope`).
-  - Subsequent entries: `blobs/<prefix>/<key>` (S3 blob bodies).
-- `Import` auto-detects gzip (magic `0x1f 0x8b`) vs. legacy JSON.
+- The format is in `internal/persistence/archive`: a zstd-compressed tar, `manifest.json` first and `trailer.json` (entry count and digest) last.
+- Export and import are streamed; never hold a whole store or object in memory.
+- A table-backed store lists its tables in `SnapshotSchema()`. Mark a table `Data: true` if it holds contents rather than definitions, so a resources-only export leaves its rows out.
+- A memory-backed store whose document mixes definitions and contents implements `SnapshotDataPaths()`. New resource types that hold contents go in `internal/<cloud>/snapshotpolicy`.
+- Import stages and verifies the whole archive before changing anything.
   - `?dry_run=true` validates without mutating state.
-  - Refused when any store is non-empty.
-  - On failure all stores roll back via `Reset()`.
+  - Refused when any store is non-empty, unless `?reset_first=true`.
 - Named snapshots stored under `<data-dir>/snapshots/<name>/`:
-  - `snapshot.tar.gz` — full tarball.
+  - `snapshot.tar.zst` — the archive.
   - `metadata.json` — `SnapshotMetadata`.
 
 ### Periodic state persistence

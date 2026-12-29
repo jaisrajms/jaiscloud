@@ -198,3 +198,9 @@ func (s *BundledDynamoDBItemStore) Restore(_ context.Context, r io.Reader) error
 	}
 	return nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties. Table
+// and index containers stay, because writes expect them to exist.
+func (s *BundledDynamoDBItemStore) SnapshotDataPaths() []string {
+	return []string{"scopes/*/data/tables/*", "scopes/*/data/gsi_idx/*/*"}
+}

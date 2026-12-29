@@ -222,3 +222,8 @@ func (p *Provider) verifyGroupExists(name string) (*LogGroup, error) {
 	}
 	return g, nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (p *Provider) SnapshotDataPaths() []string {
+	return []string{"events/*/*", "queries", "export_tasks"}
+}

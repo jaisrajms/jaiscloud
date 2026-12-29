@@ -15,11 +15,10 @@
 package exportimport_test
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -38,6 +37,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"jaiscloud/internal/persistence/archive"
 	"jaiscloud/internal/persistence/version"
 )
 
@@ -412,44 +412,44 @@ func (s *server) export() ([]byte, version.Envelope) {
 	s.t.Helper()
 	code, body := s.do("GET", "/_jaiscloud/export", nil, "")
 	require.Equalf(s.t, http.StatusOK, code, "export: %s", truncate(string(body)))
-	require.Truef(s.t, len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b,
-		"export must be a gzip stream, got %x", body[:min(len(body), 2)])
-	env := readEnvelope(s.t, body)
-	return body, env
+	return body, readEnvelope(s.t, body)
 }
 
 func (s *server) importTarball(tarball []byte, query string) int {
 	s.t.Helper()
-	code, resp := s.do("POST", "/_jaiscloud/import"+query, tarball, "application/gzip")
+	code, resp := s.do("POST", "/_jaiscloud/import"+query, tarball, archive.ContentType)
 	if code != http.StatusOK {
 		s.t.Logf("import response (%d): %s", code, truncate(string(resp)))
 	}
 	return code
 }
 
-func readEnvelope(t *testing.T, tarball []byte) version.Envelope {
+// readEnvelope verifies an archive and summarises it: identity from the
+// manifest and one key per store, whether exported as tables or as a document.
+func readEnvelope(t *testing.T, body []byte) version.Envelope {
 	t.Helper()
-	gz, err := gzip.NewReader(bytes.NewReader(tarball))
-	require.NoError(t, err)
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		if hdr.Name != "envelope.json" {
-			continue
-		}
-		raw, err := io.ReadAll(tr)
-		require.NoError(t, err)
-		var env version.Envelope
-		require.NoError(t, json.Unmarshal(raw, &env))
-		return env
+	ar, err := archive.NewReader(bytes.NewReader(body), 0)
+	require.NoError(t, err, "export must be a snapshot archive")
+	defer ar.Close()
+	env := version.Envelope{
+		SchemaVersion:  ar.Manifest.Format,
+		Cloud:          ar.Manifest.Cloud,
+		KEKFingerprint: ar.Manifest.KEKFingerprint,
+		Stores:         map[string]json.RawMessage{},
 	}
-	t.Fatal("tarball has no envelope.json")
-	return version.Envelope{}
+	for {
+		name, _, err := ar.Next()
+		if errors.Is(err, io.EOF) {
+			return env
+		}
+		require.NoError(t, err)
+		if rest, ok := strings.CutPrefix(name, "tables/"); ok {
+			store, _, _ := strings.Cut(rest, "/")
+			env.Stores[store] = nil
+		} else if rest, ok := strings.CutPrefix(name, "stores/"); ok {
+			env.Stores[strings.TrimSuffix(rest, ".json")] = nil
+		}
+	}
 }
 
 func testKEK(b byte) string {
@@ -468,7 +468,7 @@ func truncate(s string) string {
 // envelope and that the export carries the expected cloud tag and schema.
 func requireStoresPresent(t *testing.T, env version.Envelope, cloud string, keys []string) {
 	t.Helper()
-	require.Equal(t, version.CodeSnapshotVersion, env.SchemaVersion)
+	require.Equal(t, version.CodeArchiveVersion, env.SchemaVersion)
 	require.Equal(t, cloud, env.Cloud)
 	for _, k := range keys {
 		require.Containsf(t, env.Stores, k, "export envelope is missing snapshot store %q (present: %s)",

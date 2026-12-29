@@ -153,6 +153,8 @@ packages:
     min_percent: 79.25
   - package: internal/gcp/serviceaccount
     min_percent: 46.64
+  - package: internal/gcp/snapshotpolicy
+    min_percent: 100
   - package: internal/gcp/sparkgcp
     min_percent: 86.67
   - package: internal/gcp/store/bigquery

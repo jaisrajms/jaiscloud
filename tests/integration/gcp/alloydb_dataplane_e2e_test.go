@@ -3,20 +3,19 @@
 package gcp_test
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"jaiscloud/internal/persistence/archive/archivetest"
 )
 
 func alloydbE2EHostPort() (string, string) {
@@ -33,24 +32,11 @@ func alloydbE2EHostPort() (string, string) {
 
 func tarHasPrefix(t *testing.T, body []byte, prefix string) bool {
 	t.Helper()
-	gz, err := gzip.NewReader(bytes.NewReader(body))
+	ok, err := archivetest.HasPrefix(body, prefix)
 	if err != nil {
-		t.Fatalf("gzip: %v", err)
+		t.Fatalf("read snapshot: %v", err)
 	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			return false
-		}
-		if err != nil {
-			t.Fatalf("tar: %v", err)
-		}
-		if strings.HasPrefix(h.Name, prefix) {
-			return true
-		}
-	}
+	return ok
 }
 
 func TestAlloyDBDataPlaneE2E(t *testing.T) {
@@ -185,7 +171,7 @@ func TestAlloyDBDataPlaneE2E(t *testing.T) {
 
 	// Reset then import the full export and verify DB data survives.
 	resetState(t)
-	resp, body = do(t, http.MethodPost, "/_jaiscloud/import?reset_first=true", exportBytes, map[string]string{"Content-Type": "application/x-tar"})
+	resp, body = do(t, http.MethodPost, "/_jaiscloud/import?reset_first=true", exportBytes, map[string]string{"Content-Type": "application/zstd"})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("import HTTP %d: %s", resp.StatusCode, body)
 	}

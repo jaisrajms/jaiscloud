@@ -119,3 +119,8 @@ func (s *MemorySessionStore) Restore(_ context.Context, r io.Reader) error {
 	s.mu.Unlock()
 	return nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemorySessionStore) SnapshotDataPaths() []string {
+	return []string{""}
+}

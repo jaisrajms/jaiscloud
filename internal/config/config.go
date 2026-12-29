@@ -47,6 +47,11 @@ type Config struct {
 	SnapshotInterval time.Duration
 	// ExportSoftLimit is the size threshold (bytes) above which export logs a warning (default: 2 GiB).
 	ExportSoftLimit int64
+	// SnapshotChunkBytes is the target size of one batch of rows in an export
+	// archive (0 = 1 MiB).
+	SnapshotChunkBytes int
+	// ImportMaxBytes caps the decompressed size of an imported archive (0 = unlimited).
+	ImportMaxBytes int64
 
 	// ExecutorMode selects the container orchestrator for all executors (Spark + Lambda).
 	// Values: "" (default, mock/instant) | "mock" | "docker" | "k8s".
@@ -369,6 +374,8 @@ func Load(cloud model.Cloud) (*Config, error) {
 		FreshStart:          viper.GetBool("fresh_start"),
 		SnapshotInterval:    snapshotInterval,
 		ExportSoftLimit:     viper.GetInt64("export_soft_limit"),
+		SnapshotChunkBytes:  viper.GetInt("snapshot_chunk_bytes"),
+		ImportMaxBytes:      viper.GetInt64("import_max_bytes"),
 		ExecutorMode:        viper.GetString("executor_mode"),
 		SQLDataPlane:        strings.ToLower(strings.TrimSpace(viper.GetString("sql_data_plane"))),
 		AlloyDBExecutorMode: firstNonEmptyString(viper.GetString("alloydb_executor_mode"), viper.GetString("executor_mode")),

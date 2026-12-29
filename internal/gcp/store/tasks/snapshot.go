@@ -237,3 +237,8 @@ func (s *PostgresStore) listAllCmekConfigs(ctx context.Context) ([]cmekSnapshotR
 	}
 	return result, rows.Err()
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryStore) SnapshotDataPaths() []string {
+	return []string{"tasks"}
+}
