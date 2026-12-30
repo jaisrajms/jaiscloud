@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"time"
 
 	"jaiscloud/internal/aws/store/bundle"
@@ -143,10 +144,58 @@ func (s *BundledSQSStore) Snapshot(_ context.Context, w io.Writer) error {
 }
 
 func (s *BundledSQSStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isSQSArrayField(top, "messages") || isSQSArrayField(top, "dedup") {
+		var pg pgSQSSnap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		byScope := map[string]*pgSQSSnap{}
+		getScope := func(account, region string) *pgSQSSnap {
+			key := account + "\x00" + region
+			sc := byScope[key]
+			if sc == nil {
+				sc = &pgSQSSnap{}
+				byScope[key] = sc
+			}
+			return sc
+		}
+		for _, m := range pg.Messages {
+			sc := getScope(m.AccountID, m.Region)
+			sc.Messages = append(sc.Messages, m)
+		}
+		for _, d := range pg.Dedup {
+			sc := getScope(d.AccountID, d.Region)
+			sc.Dedup = append(sc.Dedup, d)
+		}
+		s.b.ResetAndDiscard()
+		for key, sc := range byScope {
+			account, region, _ := strings.Cut(key, "\x00")
+			st, err := s.b.Get(account, region)
+			if err != nil {
+				return err
+			}
+			payload, err := json.Marshal(sqsMemSnapFromPG(*sc))
+			if err != nil {
+				return err
+			}
+			if err := st.Restore(context.Background(), bytes.NewReader(payload)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var envelope struct {
 		Scopes []bundledSQSScopeSnap `json:"scopes"`
 	}
-	if err := json.NewDecoder(r).Decode(&envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
 	}
 	s.b.ResetAndDiscard()

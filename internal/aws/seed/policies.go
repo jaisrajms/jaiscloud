@@ -1535,11 +1535,11 @@ func projectSecretsMemory(top map[string]json.RawMessage, selectors []*secretVer
 
 func projectSecretsPostgres(top map[string]json.RawMessage, selectors []*secretVersionSelector, res *PolicyResult) error {
 	type pgSecretRow struct {
-		AccountID  string          `json:"account_id"`
-		Region     string          `json:"region"`
-		SecretID   string          `json:"secret_id"`
-		Name       string          `json:"name"`
-		SecretData json.RawMessage `json:"secret_data"`
+		AccountID  string `json:"account_id"`
+		Region     string `json:"region"`
+		SecretID   string `json:"secret_id"`
+		Name       string `json:"name"`
+		SecretData []byte `json:"secret_data"`
 	}
 	var secretRows []json.RawMessage
 	if raw, ok := top["secrets"]; ok {
@@ -1555,7 +1555,10 @@ func projectSecretsPostgres(top map[string]json.RawMessage, selectors []*secretV
 		}
 		m := secretMeta{SecretID: row.SecretID, AccountID: row.AccountID, Region: row.Region, Name: row.Name}
 		if len(row.SecretData) > 0 {
-			var base secretMeta
+			var base struct {
+				Name         string `json:"name"`
+				RandomSuffix string `json:"random_suffix"`
+			}
 			if err := json.Unmarshal(row.SecretData, &base); err == nil {
 				if m.Name == "" {
 					m.Name = base.Name

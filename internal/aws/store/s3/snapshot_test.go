@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"jaiscloud/internal/clock"
 	objectstore "jaiscloud/internal/aws/store/object"
 	s3store "jaiscloud/internal/aws/store/s3"
+	"jaiscloud/internal/clock"
 )
 
 func roundTripMemoryS3(t *testing.T, s *s3store.MemoryS3ObjectMetaStore) *s3store.MemoryS3ObjectMetaStore {

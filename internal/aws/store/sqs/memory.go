@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -366,8 +368,22 @@ func (s *MemoryMessageStore) Snapshot(_ context.Context, w io.Writer) error {
 }
 
 func (s *MemoryMessageStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
 	var snap sqsMemSnap
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isSQSArrayField(top, "messages") || isSQSArrayField(top, "dedup") {
+		var pg pgSQSSnap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		snap = sqsMemSnapFromPG(pg)
+	} else if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -391,4 +407,106 @@ func (s *MemoryMessageStore) Restore(_ context.Context, r io.Reader) error {
 		s.seqCounter = make(map[string]int64)
 	}
 	return nil
+}
+
+func isSQSArrayField(top map[string]json.RawMessage, field string) bool {
+	raw, ok := top[field]
+	if !ok {
+		return false
+	}
+	for _, b := range raw {
+		switch b {
+		case ' ', '\n', '\r', '\t':
+			continue
+		case '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func sqsMessageFromPG(m pgSQSMsgRow) *SQSMessage {
+	msg := &SQSMessage{
+		MessageID:       m.ID,
+		ReceiptHandle:   m.ReceiptHandle,
+		QueueURL:        m.QueueURL,
+		Body:            m.Body,
+		MD5OfBody:       m.MD5OfBody,
+		GroupID:         m.GroupID,
+		DeduplicationID: m.DedupID,
+		SequenceNumber:  m.SequenceNumber,
+		SentAt:          m.SentAt,
+		ReceiveCount:    m.ReceiveCount,
+	}
+	if m.VisibleAt != nil {
+		msg.VisibleAt = *m.VisibleAt
+	}
+	if m.DelayUntil != nil {
+		msg.DelayUntil = *m.DelayUntil
+	}
+	if m.FirstReceivedAt != nil {
+		t := *m.FirstReceivedAt
+		msg.FirstReceivedAt = &t
+	}
+	if len(m.MsgAttributes) > 0 && string(m.MsgAttributes) != "null" {
+		_ = json.Unmarshal(m.MsgAttributes, &msg.MessageAttributes)
+	}
+	return msg
+}
+
+func sqsDedupKeysFromPG(account, region, key string) []string {
+	prefix := account + ":" + region + ":"
+	rest := strings.TrimPrefix(key, prefix)
+	// PostgreSQL always stores queueURL:<group>:<dedupID>; the memory store
+	// chooses queueURL:<dedupID> for queue-scoped dedup and
+	// queueURL:<group>:<dedupID> for message-group scope. Register both forms
+	// so dedup continues to reject duplicates regardless of the scope value.
+	last := strings.LastIndex(rest, ":")
+	if last < 0 {
+		return []string{rest}
+	}
+	dedupID := rest[last+1:]
+	before := rest[:last]
+	prev := strings.LastIndex(before, ":")
+	if prev < 0 {
+		return []string{rest}
+	}
+	queueURL := before[:prev]
+	group := before[prev+1:]
+	keys := []string{queueURL + ":" + dedupID}
+	if group != "" {
+		keys = append(keys, queueURL+":"+group+":"+dedupID)
+	}
+	return keys
+}
+
+func sqsMemSnapFromPG(pg pgSQSSnap) sqsMemSnap {
+	snap := sqsMemSnap{
+		Queues:     make(map[string]*sqsQueueDataSnap),
+		Dedup:      make(map[string]sqsDedupEntrySnap),
+		SeqCounter: make(map[string]int64),
+	}
+	for _, row := range pg.Messages {
+		msg := sqsMessageFromPG(row)
+		q := snap.Queues[msg.QueueURL]
+		if q == nil {
+			q = &sqsQueueDataSnap{}
+			snap.Queues[msg.QueueURL] = q
+		}
+		q.Messages = append(q.Messages, msg)
+		if msg.SequenceNumber != "" {
+			if n, err := strconv.ParseInt(msg.SequenceNumber, 10, 64); err == nil && n > snap.SeqCounter[msg.QueueURL] {
+				snap.SeqCounter[msg.QueueURL] = n
+			}
+		}
+	}
+	for _, row := range pg.Dedup {
+		entry := sqsDedupEntrySnap{Expiry: row.ExpiresAt, MessageID: row.MessageID}
+		for _, key := range sqsDedupKeysFromPG(row.AccountID, row.Region, row.DedupKey) {
+			snap.Dedup[key] = entry
+		}
+	}
+	return snap
 }

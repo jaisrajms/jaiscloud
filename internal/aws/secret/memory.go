@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"time"
 
 	"jaiscloud/internal/clock"
 )
@@ -264,11 +265,25 @@ func (s *MemorySecretStore) Snapshot(_ context.Context, w io.Writer) error {
 }
 
 func (s *MemorySecretStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
 	var snap struct {
 		Secrets  map[string]SecretEntry    `json:"secrets"`
 		Versions map[string][]VersionEntry `json:"versions"`
 	}
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isSecretArrayField(top, "secrets") || isSecretArrayField(top, "versions") {
+		var pg pgSMSnap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		snap.Secrets, snap.Versions = secretMemMapsFromPG(pg)
+	} else if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -285,6 +300,81 @@ func (s *MemorySecretStore) Restore(_ context.Context, r io.Reader) error {
 		s.versions = snap.Versions
 	}
 	return nil
+}
+
+func isSecretArrayField(top map[string]json.RawMessage, field string) bool {
+	raw, ok := top[field]
+	if !ok {
+		return false
+	}
+	for _, b := range raw {
+		switch b {
+		case ' ', '\n', '\r', '\t':
+			continue
+		case '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func secretMemMapsFromPG(pg pgSMSnap) (map[string]SecretEntry, map[string][]VersionEntry) {
+	secrets := make(map[string]SecretEntry, len(pg.Secrets))
+	for _, row := range pg.Secrets {
+		e := SecretEntry{
+			AccountID: row.AccountID,
+			Region:    row.Region,
+			SecretID:  row.SecretID,
+			Name:      row.Name,
+			DeletedAt: row.DeletedAt,
+			CreatedAt: row.CreatedAt,
+			UpdatedAt: row.UpdatedAt,
+		}
+		if len(row.SecretData) > 0 {
+			var meta struct {
+				Description         string            `json:"description"`
+				KMSKeyID            string            `json:"kms_key_id"`
+				Tags                map[string]string `json:"tags"`
+				RotationEnabled     bool              `json:"rotation_enabled"`
+				RotationLambdaARN   string            `json:"rotation_lambda_arn"`
+				AutoRotateAfterDays int               `json:"auto_rotate_after_days"`
+				LastRotatedDate     *time.Time        `json:"last_rotated_date"`
+				NextRotationDate    *time.Time        `json:"next_rotation_date"`
+				LastAccessedDate    *time.Time        `json:"last_accessed_date"`
+				ResourcePolicy      string            `json:"resource_policy"`
+				RandomSuffix        string            `json:"random_suffix"`
+			}
+			_ = json.Unmarshal(row.SecretData, &meta)
+			e.Description = meta.Description
+			e.KMSKeyID = meta.KMSKeyID
+			e.Tags = meta.Tags
+			e.RotationEnabled = meta.RotationEnabled
+			e.RotationLambdaARN = meta.RotationLambdaARN
+			e.AutoRotateAfterDays = meta.AutoRotateAfterDays
+			e.LastRotatedDate = meta.LastRotatedDate
+			e.NextRotationDate = meta.NextRotationDate
+			e.LastAccessedDate = meta.LastAccessedDate
+			e.ResourcePolicy = meta.ResourcePolicy
+			e.RandomSuffix = meta.RandomSuffix
+		}
+		secrets[e.SecretID] = e
+	}
+	versions := make(map[string][]VersionEntry, len(secrets))
+	for _, row := range pg.Versions {
+		versions[row.SecretID] = append(versions[row.SecretID], VersionEntry{
+			AccountID:    row.AccountID,
+			Region:       row.Region,
+			SecretID:     row.SecretID,
+			VersionID:    row.VersionID,
+			SecretBinary: row.SecretBinary,
+			IsBinary:     row.IsBinary,
+			Stages:       row.Stages,
+			CreatedAt:    row.CreatedAt,
+		})
+	}
+	return secrets, versions
 }
 
 func containsStage(stages []string, stage string) bool {

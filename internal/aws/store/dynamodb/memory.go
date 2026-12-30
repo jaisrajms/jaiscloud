@@ -902,8 +902,22 @@ func (s *MemoryDynamoDBItemStore) Snapshot(_ context.Context, w io.Writer) error
 }
 
 func (s *MemoryDynamoDBItemStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
 	var snap dynamoMemSnap
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isDynamoArrayField(top, "items") || isDynamoArrayField(top, "index_tables") {
+		var pg pgDynamoSnap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		snap = dynamoMemSnapFromPG(pg)
+	} else if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -930,4 +944,80 @@ func (s *MemoryDynamoDBItemStore) Restore(_ context.Context, r io.Reader) error 
 		}
 	}
 	return nil
+}
+
+func isDynamoArrayField(top map[string]json.RawMessage, field string) bool {
+	raw, ok := top[field]
+	if !ok {
+		return false
+	}
+	for _, b := range raw {
+		switch b {
+		case ' ', '\n', '\r', '\t':
+			continue
+		case '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// dynamoMemSnapFromPG converts PostgreSQL row-array snapshots into the
+// memory-store shape. PostgreSQL does not persist TableSchema (the provider
+// stores table definitions in the resource store), so table entries are
+// seeded with their TableName; item operations and scans continue to work via
+// provider-supplied schemas and keys.
+func dynamoMemSnapFromPG(pg pgDynamoSnap) dynamoMemSnap {
+	snap := dynamoMemSnap{
+		Schemas: make(map[string]TableSchema),
+		Tables:  make(map[string]map[string]map[string]any),
+		GsiIdx:  make(map[string]map[string]map[string][]string),
+	}
+	suffixToTable := make(map[string][]string)
+	addTable := func(account, region, table string) {
+		if table == "" {
+			return
+		}
+		if _, ok := snap.Schemas[table]; !ok {
+			snap.Schemas[table] = TableSchema{TableName: table}
+		}
+		if _, ok := snap.Tables[table]; !ok {
+			snap.Tables[table] = make(map[string]map[string]any)
+		}
+		suffix := pgSuffix(account, region, table)
+		for _, existing := range suffixToTable[suffix] {
+			if existing == table {
+				return
+			}
+		}
+		suffixToTable[suffix] = append(suffixToTable[suffix], table)
+	}
+	for _, row := range pg.Items {
+		addTable(row.AccountID, row.Region, row.TableName)
+		var item map[string]any
+		if len(row.Item) > 0 && string(row.Item) != "null" {
+			_ = json.Unmarshal(row.Item, &item)
+		}
+		if item == nil {
+			item = map[string]any{}
+		}
+		snap.Tables[row.TableName][row.PKHash] = item
+	}
+	for _, it := range pg.IndexTables {
+		tables := suffixToTable[it.Suffix]
+		for _, table := range tables {
+			for _, g := range it.GSI {
+				if snap.GsiIdx[table] == nil {
+					snap.GsiIdx[table] = make(map[string]map[string][]string)
+				}
+				if snap.GsiIdx[table][g.IndexName] == nil {
+					snap.GsiIdx[table][g.IndexName] = make(map[string][]string)
+				}
+				snap.GsiIdx[table][g.IndexName][g.GSIPKVal] = append(snap.GsiIdx[table][g.IndexName][g.GSIPKVal], g.PKHash)
+			}
+		}
+	}
+	return snap
 }

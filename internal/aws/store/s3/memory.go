@@ -704,8 +704,22 @@ func (s *MemoryS3ObjectMetaStore) Snapshot(_ context.Context, w io.Writer) error
 }
 
 func (s *MemoryS3ObjectMetaStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
 	var snap s3MemSnap
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isJSONArrayRaw(top["buckets"]) || isJSONArrayRaw(top["objects"]) {
+		var pg pgS3Snap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		snap = s3MemSnapFromPG(pg)
+	} else if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -740,4 +754,144 @@ func (s *MemoryS3ObjectMetaStore) Restore(_ context.Context, r io.Reader) error 
 		s.versioningStatus = make(map[string]string)
 	}
 	return nil
+}
+
+func isJSONArrayRaw(raw json.RawMessage) bool {
+	for _, b := range raw {
+		switch b {
+		case ' ', '\n', '\r', '\t':
+			continue
+		case '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func decodeS3StringMap(raw json.RawMessage) map[string]string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var m map[string]string
+	_ = json.Unmarshal(raw, &m)
+	return m
+}
+
+func objectMetaFromPG(o pgS3ObjectRow) ObjectMeta {
+	return ObjectMeta{
+		Key:               o.Key,
+		ETag:              o.ETag,
+		CRC32:             o.CRC32,
+		ChecksumAlgorithm: o.ChecksumAlgorithm,
+		ChecksumValue:     o.ChecksumValue,
+		Size:              o.Size,
+		ContentType:       o.ContentType,
+		LastModified:      o.LastModified,
+		Metadata:          decodeS3StringMap(o.Metadata),
+		StorageClass:      o.StorageClass,
+		VersionID:         o.VersionID,
+		Tags:              decodeS3StringMap(o.Tags),
+		Encryption:        o.Encryption,
+		KMSKeyID:          o.KMSKeyID,
+		SSECKeyMD5:        o.SSECKeyMD5,
+		LockMode:          o.LockMode,
+		LockRetainUntil:   o.LockRetainUntil,
+		LegalHoldStatus:   o.LegalHoldStatus,
+		ACL:               o.ACL,
+	}
+}
+
+func objectMetaFromPGVersion(v pgS3VersionRow) ObjectMeta {
+	return ObjectMeta{
+		Key:               v.Key,
+		ETag:              v.ETag,
+		CRC32:             v.CRC32,
+		ChecksumAlgorithm: v.ChecksumAlgorithm,
+		ChecksumValue:     v.ChecksumValue,
+		Size:              v.Size,
+		ContentType:       v.ContentType,
+		LastModified:      v.LastModified,
+		Metadata:          decodeS3StringMap(v.Metadata),
+		StorageClass:      v.StorageClass,
+		VersionID:         v.VersionID,
+		Tags:              decodeS3StringMap(v.Tags),
+		Encryption:        v.Encryption,
+		KMSKeyID:          v.KMSKeyID,
+		SSECKeyMD5:        v.SSECKeyMD5,
+		IsDeleteMarker:    v.IsDeleteMarker,
+		IsLatest:          v.IsLatest,
+		LockMode:          v.LockMode,
+		LockRetainUntil:   v.LockRetainUntil,
+		LegalHoldStatus:   v.LegalHoldStatus,
+		ACL:               v.ACL,
+	}
+}
+
+func s3MemSnapFromPG(pg pgS3Snap) s3MemSnap {
+	snap := s3MemSnap{
+		Buckets:          make(map[string]map[string]any),
+		Objects:          make(map[string]map[string]ObjectMeta),
+		Uploads:          make(map[string]s3MultipartSnap),
+		Versions:         make(map[string]map[string][]ObjectMeta),
+		VersioningStatus: make(map[string]string),
+	}
+	for _, b := range pg.Buckets {
+		var meta map[string]any
+		if len(b.Meta) > 0 && string(b.Meta) != "null" {
+			_ = json.Unmarshal(b.Meta, &meta)
+		}
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		if _, ok := meta["AccountID"]; !ok && b.OwnerAccountID != "" {
+			meta["AccountID"] = b.OwnerAccountID
+		}
+		if _, ok := meta["Region"]; !ok && b.Region != "" {
+			meta["Region"] = b.Region
+		}
+		if _, ok := meta["Name"]; !ok {
+			meta["Name"] = b.Name
+		}
+		snap.Buckets[b.Name] = meta
+		snap.Objects[b.Name] = make(map[string]ObjectMeta)
+		snap.Versions[b.Name] = make(map[string][]ObjectMeta)
+		if status, _ := meta["versioning_status"].(string); status != "" {
+			snap.VersioningStatus[b.Name] = status
+		}
+	}
+	for _, o := range pg.Objects {
+		if _, ok := snap.Objects[o.Bucket]; !ok {
+			snap.Objects[o.Bucket] = make(map[string]ObjectMeta)
+		}
+		snap.Objects[o.Bucket][o.Key] = objectMetaFromPG(o)
+	}
+	for _, v := range pg.Versions {
+		if _, ok := snap.Versions[v.Bucket]; !ok {
+			snap.Versions[v.Bucket] = make(map[string][]ObjectMeta)
+		}
+		snap.Versions[v.Bucket][v.Key] = append(snap.Versions[v.Bucket][v.Key], objectMetaFromPGVersion(v))
+	}
+	for _, u := range pg.Uploads {
+		var meta map[string]any
+		if len(u.Meta) > 0 && string(u.Meta) != "null" {
+			_ = json.Unmarshal(u.Meta, &meta)
+		}
+		snap.Uploads[u.UploadID] = s3MultipartSnap{
+			Bucket: u.Bucket,
+			Key:    u.Key,
+			Meta:   meta,
+			Parts:  map[string]PartMeta{},
+		}
+	}
+	for _, p := range pg.Parts {
+		u, ok := snap.Uploads[p.UploadID]
+		if !ok {
+			continue
+		}
+		u.Parts[strconv.Itoa(p.PartNumber)] = PartMeta{PartNumber: p.PartNumber, ETag: p.ETag, Size: p.Size}
+		snap.Uploads[p.UploadID] = u
+	}
+	return snap
 }

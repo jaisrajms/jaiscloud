@@ -236,12 +236,26 @@ func (s *MemoryParameterStore) Snapshot(_ context.Context, w io.Writer) error {
 }
 
 func (s *MemoryParameterStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
 	var snap struct {
 		Params  map[string]ParameterEntry `json:"params"`
 		History map[string][]HistoryEntry `json:"history"`
 		Labels  map[string][]string       `json:"labels"`
 	}
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isParamArrayField(top, "parameters") || isParamArrayField(top, "history") || isParamArrayField(top, "labels") {
+		var pg pgSSMSnap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		snap.Params, snap.History, snap.Labels = paramMemMapsFromPG(pg)
+	} else if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -261,4 +275,92 @@ func (s *MemoryParameterStore) Restore(_ context.Context, r io.Reader) error {
 		s.labels[k] = set
 	}
 	return nil
+}
+
+func isParamArrayField(top map[string]json.RawMessage, field string) bool {
+	raw, ok := top[field]
+	if !ok {
+		return false
+	}
+	for _, b := range raw {
+		switch b {
+		case ' ', '\n', '\r', '\t':
+			continue
+		case '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func paramMemMapsFromPG(pg pgSSMSnap) (map[string]ParameterEntry, map[string][]HistoryEntry, map[string][]string) {
+	params := make(map[string]ParameterEntry, len(pg.Parameters))
+	for _, row := range pg.Parameters {
+		e := ParameterEntry{
+			AccountID: row.AccountID,
+			Region:    row.Region,
+			Name:      row.Name,
+			Value:     row.ParamValue,
+			Version:   row.Version,
+			CreatedAt: row.CreatedAt,
+			UpdatedAt: row.UpdatedAt,
+		}
+		if len(row.ParamData) > 0 {
+			var meta struct {
+				Type             string            `json:"type"`
+				Description      string            `json:"description"`
+				KMSKeyID         string            `json:"kms_key_id"`
+				Tier             string            `json:"tier"`
+				Tags             map[string]string `json:"tags"`
+				ResourcePolicy   string            `json:"resource_policy"`
+				ResourcePolicyID string            `json:"resource_policy_id"`
+			}
+			_ = json.Unmarshal(row.ParamData, &meta)
+			e.Type = meta.Type
+			e.Description = meta.Description
+			e.KMSKeyID = meta.KMSKeyID
+			e.Tier = meta.Tier
+			e.Tags = meta.Tags
+			e.ResourcePolicy = meta.ResourcePolicy
+			e.ResourcePolicyID = meta.ResourcePolicyID
+		}
+		params[paramKey(e.AccountID, e.Name)] = e
+	}
+	history := make(map[string][]HistoryEntry)
+	for _, row := range pg.History {
+		h := HistoryEntry{
+			Name:      row.Name,
+			Version:   row.Version,
+			Value:     row.ParamValue,
+			CreatedAt: row.CreatedAt,
+		}
+		if len(row.ParamData) > 0 {
+			var meta struct {
+				Type     string `json:"type"`
+				KMSKeyID string `json:"kms_key_id"`
+			}
+			_ = json.Unmarshal(row.ParamData, &meta)
+			h.Type = meta.Type
+			h.KMSKeyID = meta.KMSKeyID
+		}
+		key := paramKey(row.AccountID, row.Name)
+		history[key] = append(history[key], h)
+	}
+	labelSets := map[string]map[string]struct{}{}
+	for _, row := range pg.Labels {
+		key := labelKey(row.AccountID, row.ParameterName, row.Version)
+		if labelSets[key] == nil {
+			labelSets[key] = map[string]struct{}{}
+		}
+		labelSets[key][row.Label] = struct{}{}
+	}
+	labels := make(map[string][]string, len(labelSets))
+	for key, set := range labelSets {
+		for lbl := range set {
+			labels[key] = append(labels[key], lbl)
+		}
+	}
+	return params, history, labels
 }

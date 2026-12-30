@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 
 	"jaiscloud/internal/aws/store/bundle"
 )
@@ -180,10 +181,64 @@ func (s *BundledDynamoDBItemStore) Snapshot(_ context.Context, w io.Writer) erro
 }
 
 func (s *BundledDynamoDBItemStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isDynamoArrayField(top, "items") || isDynamoArrayField(top, "index_tables") {
+		var pg pgDynamoSnap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		byScope := map[string]*pgDynamoSnap{}
+		scopeSuffixes := map[string]map[string]bool{}
+		getScope := func(account, region string) (*pgDynamoSnap, string) {
+			key := account + "\x00" + region
+			sc := byScope[key]
+			if sc == nil {
+				sc = &pgDynamoSnap{}
+				byScope[key] = sc
+				scopeSuffixes[key] = map[string]bool{}
+			}
+			return sc, key
+		}
+		for _, row := range pg.Items {
+			sc, key := getScope(row.AccountID, row.Region)
+			sc.Items = append(sc.Items, row)
+			scopeSuffixes[key][pgSuffix(row.AccountID, row.Region, row.TableName)] = true
+		}
+		for _, it := range pg.IndexTables {
+			for key, suffixes := range scopeSuffixes {
+				if suffixes[it.Suffix] {
+					byScope[key].IndexTables = append(byScope[key].IndexTables, it)
+				}
+			}
+		}
+		s.b.ResetAndDiscard()
+		for key, sc := range byScope {
+			account, region, _ := strings.Cut(key, "\x00")
+			st, err := s.b.Get(account, region)
+			if err != nil {
+				return err
+			}
+			payload, err := json.Marshal(dynamoMemSnapFromPG(*sc))
+			if err != nil {
+				return err
+			}
+			if err := st.Restore(context.Background(), bytes.NewReader(payload)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var envelope struct {
 		Scopes []bundledDynamoScopeSnap `json:"scopes"`
 	}
-	if err := json.NewDecoder(r).Decode(&envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
 	}
 	s.b.ResetAndDiscard()

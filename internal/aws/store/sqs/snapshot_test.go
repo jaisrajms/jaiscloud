@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	sqsstore "jaiscloud/internal/aws/store/sqs"
 	"jaiscloud/internal/clock"
-		sqsstore "jaiscloud/internal/aws/store/sqs"
 )
 
 // snapshotRoundTripSQS snapshots src into a buffer and restores into dst.

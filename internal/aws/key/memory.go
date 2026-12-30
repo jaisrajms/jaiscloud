@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 )
 
 // MemoryKeyStore is an in-process KeyStore used in memory mode.
@@ -249,13 +250,27 @@ func (s *MemoryKeyStore) Snapshot(_ context.Context, w io.Writer) error {
 }
 
 func (s *MemoryKeyStore) Restore(_ context.Context, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
 	var snap struct {
 		Keys    map[string]KeyEntry   `json:"keys"`
 		Aliases map[string]AliasEntry `json:"aliases"`
 		Grants  map[string]GrantEntry `json:"grants"`
 		DEK     []byte                `json:"dek"`
 	}
-	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(data, &top); err != nil {
+		return err
+	}
+	if isKeyArrayField(top, "keys") || isKeyArrayField(top, "aliases") || isKeyArrayField(top, "grants") {
+		var pg pgKMSSnap
+		if err := json.Unmarshal(data, &pg); err != nil {
+			return err
+		}
+		snap = keyMemSnapFromPG(pg)
+	} else if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -283,4 +298,117 @@ func (s *MemoryKeyStore) Restore(_ context.Context, r io.Reader) error {
 		s.dek = snap.DEK
 	}
 	return nil
+}
+
+func isKeyArrayField(top map[string]json.RawMessage, field string) bool {
+	raw, ok := top[field]
+	if !ok {
+		return false
+	}
+	for _, b := range raw {
+		switch b {
+		case ' ', '\n', '\r', '\t':
+			continue
+		case '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func keyMemSnapFromPG(pg pgKMSSnap) struct {
+	Keys    map[string]KeyEntry   `json:"keys"`
+	Aliases map[string]AliasEntry `json:"aliases"`
+	Grants  map[string]GrantEntry `json:"grants"`
+	DEK     []byte                `json:"dek"`
+} {
+	snap := struct {
+		Keys    map[string]KeyEntry   `json:"keys"`
+		Aliases map[string]AliasEntry `json:"aliases"`
+		Grants  map[string]GrantEntry `json:"grants"`
+		DEK     []byte                `json:"dek"`
+	}{
+		Keys:    make(map[string]KeyEntry, len(pg.Keys)),
+		Aliases: make(map[string]AliasEntry, len(pg.Aliases)),
+		Grants:  make(map[string]GrantEntry, len(pg.Grants)),
+		DEK:     pg.DEK,
+	}
+	for _, row := range pg.Keys {
+		e := KeyEntry{
+			AccountID:   row.AccountID,
+			Region:      row.Region,
+			KeyID:       row.KeyID,
+			Enabled:     row.Enabled,
+			KeyMaterial: row.KeyMaterial,
+		}
+		if len(row.KeyData) > 0 {
+			var meta struct {
+				Description          string            `json:"description"`
+				KeyUsage             string            `json:"key_usage"`
+				KeySpec              string            `json:"key_spec"`
+				Origin               string            `json:"origin"`
+				KeyManager           string            `json:"key_manager"`
+				Tags                 map[string]string `json:"tags"`
+				PendingDeletion      bool              `json:"pending_deletion"`
+				DeletionDate         time.Time         `json:"deletion_date"`
+				PrivateKey           []byte            `json:"private_key"`
+				PublicKey            []byte            `json:"public_key"`
+				MultiRegion          bool              `json:"multi_region"`
+				RotationEnabled      bool              `json:"rotation_enabled"`
+				RotationPeriodDays   int               `json:"rotation_period_days"`
+				PreviousKeyMaterials [][]byte          `json:"previous_key_materials"`
+				Policy               string            `json:"policy"`
+				CreatedAt            time.Time         `json:"created_at"`
+			}
+			_ = json.Unmarshal(row.KeyData, &meta)
+			e.Description = meta.Description
+			e.KeyUsage = meta.KeyUsage
+			e.KeySpec = meta.KeySpec
+			e.Origin = meta.Origin
+			e.KeyManager = meta.KeyManager
+			e.Tags = meta.Tags
+			e.PendingDeletion = meta.PendingDeletion
+			e.DeletionDate = meta.DeletionDate
+			e.PrivateKey = meta.PrivateKey
+			e.PublicKey = meta.PublicKey
+			e.MultiRegion = meta.MultiRegion
+			e.RotationEnabled = meta.RotationEnabled
+			e.RotationPeriodInDays = meta.RotationPeriodDays
+			e.PreviousKeyMaterials = meta.PreviousKeyMaterials
+			e.Policy = meta.Policy
+			e.CreatedAt = meta.CreatedAt
+		}
+		snap.Keys[e.KeyID] = e
+	}
+	for _, row := range pg.Aliases {
+		a := AliasEntry{
+			AccountID:   row.AccountID,
+			Region:      row.Region,
+			AliasName:   row.AliasName,
+			TargetKeyID: row.TargetKeyID,
+		}
+		snap.Aliases[aliasStoreKey(a.AccountID, a.Region, a.AliasName)] = a
+	}
+	for _, row := range pg.Grants {
+		var g GrantEntry
+		if len(row.GrantData) > 0 {
+			_ = json.Unmarshal(row.GrantData, &g)
+		}
+		if g.AccountID == "" {
+			g.AccountID = row.AccountID
+		}
+		if g.Region == "" {
+			g.Region = row.Region
+		}
+		if g.GrantID == "" {
+			g.GrantID = row.GrantID
+		}
+		if g.KeyID == "" {
+			g.KeyID = row.KeyID
+		}
+		snap.Grants[g.GrantID] = g
+	}
+	return snap
 }
