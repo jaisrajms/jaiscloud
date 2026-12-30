@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"jaiscloud/internal/aws/store/records"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -27,6 +28,8 @@ type Provider struct {
 	resources  store.ResourceStore
 	mu         sync.Mutex
 	sentEmails []sentEmail
+	// rows holds sent emails when PostgreSQL does; sentEmails then stays empty.
+	rows *records.Store
 }
 
 func New(resources store.ResourceStore) *Provider {
@@ -57,6 +60,9 @@ func (p *Provider) Reset(ctx context.Context) {
 
 // SentEmails returns a copy of the ring buffer (for admin inspection).
 func (p *Provider) SentEmails() []sentEmail {
+	if p.rows != nil {
+		return p.sentRows()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]sentEmail, len(p.sentEmails))
@@ -98,7 +104,11 @@ func sesErr(code, msg string, status int) error {
 	return model.NewProviderError(code, msg, status)
 }
 
-func (p *Provider) addSent(email sentEmail) {
+func (p *Provider) addSent(nr *model.NormalizedRequest, email sentEmail) {
+	if p.rows != nil {
+		p.addSentRow(nr.AccountID, nr.Region, email)
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sentEmails = append(p.sentEmails, email)
@@ -176,20 +186,20 @@ func (p *Provider) SendEmail(ctx context.Context, nr *model.NormalizedRequest) (
 			}
 		}
 	}
-	p.addSent(sentEmail{MessageID: messageID, From: source, Destination: destinations, Subject: subject, Body: body, SentAt: clock.Now()})
+	p.addSent(nr, sentEmail{MessageID: messageID, From: source, Destination: destinations, Subject: subject, Body: body, SentAt: clock.Now()})
 	return provider.OK(map[string]any{"MessageId": messageID}), nil
 }
 
 func (p *Provider) SendRawEmail(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	messageID := newMessageID()
 	source := str(nr.Params, "Source")
-	p.addSent(sentEmail{MessageID: messageID, From: source, SentAt: clock.Now()})
+	p.addSent(nr, sentEmail{MessageID: messageID, From: source, SentAt: clock.Now()})
 	return provider.OK(map[string]any{"MessageId": messageID}), nil
 }
 
 func (p *Provider) SendBulkTemplatedEmail(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	messageID := newMessageID()
-	p.addSent(sentEmail{MessageID: messageID, SentAt: clock.Now()})
+	p.addSent(nr, sentEmail{MessageID: messageID, SentAt: clock.Now()})
 	return provider.OK(map[string]any{"Status": []map[string]any{{"MessageId": messageID, "Status": "Success"}}}), nil
 }
 

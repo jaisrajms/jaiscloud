@@ -3,6 +3,7 @@ package table
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -117,13 +118,16 @@ func (w *TTLWorker) expireTable(ctx context.Context, ts tableSchema, nowUnix int
 		pkHash := dynamostore.MemoryItemPKHash(item)
 		_, _ = w.items.DeleteItem(ctx, "", "", ts.TableName, pkHash, dynamostore.ConditionSpec{})
 		if w.streams != nil && w.streams.IsEnabled(ts.TableName) {
-			w.streams.Append(ts.TableName, streamstore.Record{
+			err := w.streams.Append(ts.TableName, streamstore.Record{
 				EventName:                   "REMOVE",
 				Keys:                        item,
 				OldImage:                    item,
 				ApproximateCreationDateTime: clock.Now(),
 				UserIdentity:                &streamstore.UserIdentity{Type: "Service", PrincipalId: "dynamodb.amazonaws.com"},
 			})
+			if err != nil {
+				slog.Error("dynamodb ttl: stream record", "table", ts.TableName, "err", err)
+			}
 		}
 	}
 }

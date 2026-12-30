@@ -59,8 +59,9 @@ func TestReplayDeliversThroughRuleWithRuleSourceArn(t *testing.T) {
 		t.Fatalf("PutTargets: %v", err)
 	}
 
+	key := archiveKey("000000000000", "us-east-1", "orders-archive")
 	p.archiveMu.Lock()
-	p.archiveEvents["orders-archive"] = []map[string]any{{
+	p.archiveEvents[key] = []map[string]any{{
 		"version":     "0",
 		"id":          "evt-1",
 		"source":      "app.orders",
@@ -72,7 +73,7 @@ func TestReplayDeliversThroughRuleWithRuleSourceArn(t *testing.T) {
 	}}
 	p.archiveMu.Unlock()
 
-	p.replayArchive(ctx, "replay-1", "orders-archive", "arn:aws:events:us-east-1:000000000000:event-bus/default")
+	p.replayArchive(ctx, "replay-1", key, "arn:aws:events:us-east-1:000000000000:event-bus/default")
 	srcs := capture.contexts()
 	if len(srcs) != 1 {
 		t.Fatalf("target deliveries = %d, want 1", len(srcs))
@@ -84,7 +85,7 @@ func TestReplayDeliversThroughRuleWithRuleSourceArn(t *testing.T) {
 		t.Fatalf("replayed payload missing replay-name: %s", capture.body)
 	}
 	p.archiveMu.Lock()
-	archiveLen := len(p.archiveEvents["orders-archive"])
+	archiveLen := len(p.archiveEvents[key])
 	p.archiveMu.Unlock()
 	if archiveLen != 1 {
 		t.Fatalf("replayed event was re-archived (%d entries)", archiveLen)

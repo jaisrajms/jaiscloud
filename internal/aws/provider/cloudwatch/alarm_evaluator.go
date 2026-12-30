@@ -83,8 +83,11 @@ func (e *alarmEvaluator) evaluateAlarm(ctx context.Context, alarm map[string]any
 
 	e.p.mu.Lock()
 	dims := extractDimensionsFromAlarm(alarm)
-	key := account + "\x00" + ringKey(ns, metricName, dims)
-	ring, ok := e.p.metrics[key]
+	points, ok, err := e.p.points(ctx, account, ns, metricName, dims)
+	if err != nil {
+		e.p.mu.Unlock()
+		return
+	}
 	if !ok {
 		e.p.mu.Unlock()
 		e.transitionState(ctx, name, alarm, entry, account, region, "INSUFFICIENT_DATA")
@@ -93,7 +96,7 @@ func (e *alarmEvaluator) evaluateAlarm(ctx context.Context, alarm map[string]any
 
 	// Collect datapoints within the window.
 	var vals []float64
-	for _, dp := range ring.points {
+	for _, dp := range points {
 		if dp.Timestamp.IsZero() {
 			continue
 		}

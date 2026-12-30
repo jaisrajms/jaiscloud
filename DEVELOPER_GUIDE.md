@@ -1790,9 +1790,30 @@ curl -X POST "http://localhost:4566/_jaiscloud/reset?account=111111111111&region
 
 Stores that implement `ScopedResetter` (all bundled stores) honour the narrow scope. Non-scoped stores (e.g. stream stores without per-account state) fall back to a global reset.
 
-### CloudWatch Logs storage
+### Where service data is stored
 
-With PostgreSQL, each log event is a row of `jc_log_events` and only group and stream metadata is held in memory; reads fetch one page. Otherwise events are in memory and saved with `state.json`. Both keep the newest 10,000 events of a stream, and a `GetLogEvents` or `FilterLogEvents` response holds at most 1 MB, as on AWS, so follow the next token. Events written by earlier releases move to the table on the first request.
+With PostgreSQL, data that grows with use lives in tables and is read as needed; only definitions stay in memory. Otherwise it is in memory, and saved with `state.json` where the service supports that.
+
+| Data | PostgreSQL table |
+|---|---|
+| CloudWatch Logs events | `jc_log_events` |
+| Kinesis records | `jc_records` |
+| Step Functions executions and history | `jc_records` |
+| ECR image manifests | `jc_records` |
+| DynamoDB Streams records | `jc_records` |
+| EventBridge archived events | `jc_records` |
+| CloudWatch metric datapoints | `jc_records` |
+| SES sent emails | `jc_records` |
+
+Services use `internal/aws/store/records` for this: rows belong to a kind, an owner and a part, ordered by sequence number. A new service that stores data should do the same rather than hold it in memory:
+
+- build the owner with `records.Owner` or `records.ARNOwner`, which scoped resets (`?account=`, `?region=`) go by;
+- clear the new kind in the service's `?service=` reset (`registerServiceResetters`);
+- return read and write errors to the caller, so that a failed read is never taken for "no data".
+
+Firehose still buffers records in memory until it writes them to S3 (at most 5 MB per delivery stream, flushed every minute).
+
+A log stream keeps its newest 10,000 events, and a `GetLogEvents` or `FilterLogEvents` response holds at most 1 MB, as on AWS, so follow the next token. Data that earlier releases saved inside a service's state moves to its table on the first request.
 
 ---
 
@@ -1828,7 +1849,7 @@ Add `?dry_run=true` to the import endpoint to validate the archive without apply
 
 **Memory.** Export and import are streamed. Table rows travel in chunks of about 1 MiB and object payloads one at a time, so server memory does not grow with the size of that data. Two settings bound it: `JAISCLOUD_SNAPSHOT_CHUNK_BYTES` (row chunk size) and `JAISCLOUD_IMPORT_MAX_BYTES` (largest decompressed archive accepted; default unlimited).
 
-Some services keep their definitions in memory even with PostgreSQL, and each such store is one document in the archive, so the server's memory grows with that state. Table and blob data, CloudWatch Logs events included, stay small however large they get. With the default memory-backed storage, everything lives in memory.
+Some services keep their definitions in memory even with PostgreSQL, and each such store is one document in the archive, so the server's memory grows with that state. Table and blob data, including everything listed under "Where service data is stored", stay small however large they get. With the default memory-backed storage, everything lives in memory.
 
 **Failed imports.** Import first stages the whole archive and verifies its digest. Before changing anything it saves what it is about to replace: table rows as temporary tables in PostgreSQL, memory-backed stores as files. A failed import puts them back. This needs free disk for the staged archive, and room in PostgreSQL for a copy of the current rows. Not covered:
 

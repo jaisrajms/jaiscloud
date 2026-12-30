@@ -50,11 +50,13 @@ type EventSourceMapping struct {
 	Region                         string            `json:"Region"`
 	AccountID                      string            `json:"AccountID"`
 	Cloud                          string            `json:"Cloud"`
+	// NextSequenceNumber is the first stream record not yet delivered. It is
+	// saved so that a restart does not deliver retained records again.
+	NextSequenceNumber int `json:"NextSequenceNumber,omitempty"`
 
-	ConsecutiveErrors  int    `json:"-"`
-	QueueName          string `json:"-"`
-	TableName          string `json:"-"`
-	LastSequenceNumber int    `json:"-"`
+	ConsecutiveErrors int    `json:"-"`
+	QueueName         string `json:"-"`
+	TableName         string `json:"-"`
 	// SourceAccountID and SourceRegion are parsed from EventSourceArn (MA-5b §11.1.6).
 	SourceAccountID string `json:"-"`
 	SourceRegion    string `json:"-"`

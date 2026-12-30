@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssfn "github.com/aws/aws-sdk-go-v2/service/sfn"
@@ -207,11 +208,12 @@ func TestSFN_ListExecutions_FilterByStatus_Succeeded(t *testing.T) {
 
 	// Start 3 executions; in memory mode all complete as SUCCEEDED
 	for i := 0; i < 3; i++ {
-		_, err := c.StartExecution(ctx, &awssfn.StartExecutionInput{
+		started, err := c.StartExecution(ctx, &awssfn.StartExecutionInput{
 			StateMachineArn: createOut.StateMachineArn,
 			Input:           aws.String(`{}`),
 		})
 		require.NoError(t, err)
+		waitForExecution(t, c, aws.ToString(started.ExecutionArn), 10*time.Second)
 	}
 
 	listOut, err := c.ListExecutions(ctx, &awssfn.ListExecutionsInput{
@@ -275,6 +277,7 @@ func TestSFN_GetExecutionHistory_ReverseOrder(t *testing.T) {
 		Input:           aws.String(`{}`),
 	})
 	require.NoError(t, err)
+	waitForExecution(t, c, aws.ToString(startOut.ExecutionArn), 10*time.Second)
 
 	hist, err := c.GetExecutionHistory(ctx, &awssfn.GetExecutionHistoryInput{
 		ExecutionArn: startOut.ExecutionArn,
@@ -309,6 +312,7 @@ func TestSFN_DescribeExecution_ReturnsAllFields(t *testing.T) {
 		Input:           aws.String(input),
 	})
 	require.NoError(t, err)
+	waitForExecution(t, c, aws.ToString(startOut.ExecutionArn), 10*time.Second)
 
 	desc, err := c.DescribeExecution(ctx, &awssfn.DescribeExecutionInput{
 		ExecutionArn: startOut.ExecutionArn,

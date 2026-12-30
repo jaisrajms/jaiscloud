@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"jaiscloud/internal/aws/store/records"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/events"
 	"jaiscloud/internal/model"
@@ -31,6 +32,8 @@ type Provider struct {
 
 	mu      sync.Mutex
 	metrics map[string]*metricRing // key: ringKey(ns, name, dims)
+	// rows holds datapoints when PostgreSQL does; metrics then stays empty.
+	rows *records.Store
 
 	snsPublisher  SNSPublisher
 	lambdaInvoker LambdaInvoker
@@ -101,13 +104,14 @@ func (p *Provider) Routes() map[string]provider.HandlerFunc {
 // PutMetricData stores datapoints in the in-memory ring keyed by
 // (namespace, metricName, sorted-dimensions) so different dimension sets for
 // the same metric name get separate rings.
-func (p *Provider) PutMetricData(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) PutMetricData(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	ns, _ := nr.Params["Namespace"].(string)
 	if ns == "" {
 		return nil, &model.ProviderError{Code: "InvalidParameterValue", Message: "Namespace is required", HTTPStatus: 400}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	added := map[string]bool{} // series with new rows
 	for i := 1; ; i++ {
 		prefix := "MetricData.member." + strconv.Itoa(i) + "."
 		name, ok := nr.Params[prefix+"MetricName"].(string)
@@ -119,19 +123,23 @@ func (p *Provider) PutMetricData(_ context.Context, nr *model.NormalizedRequest)
 		ts := parseTimestamp(nr.Params[prefix+"Timestamp"])
 		dims := extractDimensions(nr.Params, prefix)
 
-		key := nr.AccountID + "\x00" + ringKey(ns, name, dims)
-		ring, exists := p.metrics[key]
-		if !exists {
-			ring = &metricRing{account: nr.AccountID, namespace: ns, name: name, points: make([]datapoint, ringSize)}
-			p.metrics[key] = ring
+		dp := datapoint{Timestamp: ts, Value: value, Unit: unit, Dims: dims}
+		if err := p.addPoint(ctx, nr.AccountID, ns, name, dp); err != nil {
+			return nil, err
 		}
-		ring.points[ring.idx] = datapoint{Timestamp: ts, Value: value, Unit: unit, Dims: dims}
-		ring.idx = (ring.idx + 1) % ringSize
+		if p.rows != nil {
+			added[seriesPart(ns, name, dims)] = true
+		}
+	}
+	for part := range added {
+		if err := p.trimSeries(ctx, nr.AccountID, part); err != nil {
+			return nil, err
+		}
 	}
 	return provider.OK(map[string]any{"__action__": "PutMetricData"}), nil
 }
 
-func (p *Provider) GetMetricStatistics(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) GetMetricStatistics(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	ns, _ := nr.Params["Namespace"].(string)
 	metricName, _ := nr.Params["MetricName"].(string)
 	dims := extractDimensions(nr.Params, "")
@@ -145,15 +153,17 @@ func (p *Provider) GetMetricStatistics(_ context.Context, nr *model.NormalizedRe
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	key := nr.AccountID + "\x00" + ringKey(ns, metricName, dims)
-	ring, ok := p.metrics[key]
+	points, ok, err := p.points(ctx, nr.AccountID, ns, metricName, dims)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return provider.OK(map[string]any{"Label": metricName, "Datapoints": []any{}}), nil
 	}
 
 	type bucket struct{ sum, min, max, count float64 }
 	buckets := make(map[int64]*bucket)
-	for _, dp := range ring.points {
+	for _, dp := range points {
 		if dp.Timestamp.IsZero() {
 			continue
 		}
@@ -212,7 +222,7 @@ func (p *Provider) GetMetricStatistics(_ context.Context, nr *model.NormalizedRe
 	return provider.OK(map[string]any{"Label": metricName, "Datapoints": datapoints}), nil
 }
 
-func (p *Provider) GetMetricData(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) GetMetricData(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -230,13 +240,14 @@ func (p *Provider) GetMetricData(_ context.Context, nr *model.NormalizedRequest)
 		var timestamps []string
 		if ns != "" && metricName != "" {
 			dims := extractDimensions(nr.Params, prefix+"MetricStat.Metric.")
-			key := nr.AccountID + "\x00" + ringKey(ns, metricName, dims)
-			if ring, ok := p.metrics[key]; ok {
-				for _, dp := range ring.points {
-					if !dp.Timestamp.IsZero() {
-						values = append(values, dp.Value)
-						timestamps = append(timestamps, dp.Timestamp.UTC().Format(time.RFC3339))
-					}
+			points, _, err := p.points(ctx, nr.AccountID, ns, metricName, dims)
+			if err != nil {
+				return nil, err
+			}
+			for _, dp := range points {
+				if !dp.Timestamp.IsZero() {
+					values = append(values, dp.Value)
+					timestamps = append(timestamps, dp.Timestamp.UTC().Format(time.RFC3339))
 				}
 			}
 		}
@@ -257,16 +268,17 @@ func (p *Provider) GetMetricData(_ context.Context, nr *model.NormalizedRequest)
 	return provider.OK(map[string]any{"MetricDataResults": results, "Messages": []any{}}), nil
 }
 
-func (p *Provider) ListMetrics(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) ListMetrics(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	nsFilter, _ := nr.Params["Namespace"].(string)
 	nameFilter, _ := nr.Params["MetricName"].(string)
-	all := make([]any, 0, len(p.metrics))
-	for _, r := range p.metrics {
-		if r.account != nr.AccountID {
-			continue
-		}
+	series, err := p.series(ctx, nr.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]any, 0, len(series))
+	for _, r := range series {
 		if nsFilter != "" && r.namespace != nsFilter {
 			continue
 		}

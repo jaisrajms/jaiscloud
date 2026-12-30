@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"jaiscloud/internal/aws/store/records"
 )
 
 // MemoryStepFunctionsStore is the default in-memory Step Functions store.
@@ -20,6 +22,9 @@ type MemoryStepFunctionsStore struct {
 	activities map[string]*Activity     // ARN → activity
 	// ARN-keyed tags for any resource type (machines, activities, aliases)
 	tags map[string]map[string]string
+	// rows holds executions and their history when PostgreSQL does; the
+	// executions map then stays empty.
+	rows *records.Store
 
 	// onMutation, when set, is invoked after a mutating method releases the
 	// store lock. Persistence uses it to observe asynchronous engine updates
@@ -336,6 +341,9 @@ func (s *MemoryStepFunctionsStore) ListAliases(smARN string) []*StateMachineAlia
 // ─── Executions ───────────────────────────────────────────────────────────────
 
 func (s *MemoryStepFunctionsStore) StartExecution(exec *Execution) error {
+	if s.rows != nil {
+		return s.startExecutionRow(exec)
+	}
 	s.mu.Lock()
 	defer s.unlockAndNotify()
 	if existing, ok := s.executions[exec.ARN]; ok {
@@ -356,6 +364,9 @@ func (s *MemoryStepFunctionsStore) StartExecution(exec *Execution) error {
 }
 
 func (s *MemoryStepFunctionsStore) GetExecution(arn string) (*Execution, error) {
+	if s.rows != nil {
+		return s.loadExecution(arn)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	e, ok := s.executions[arn]
@@ -368,6 +379,15 @@ func (s *MemoryStepFunctionsStore) GetExecution(arn string) (*Execution, error) 
 }
 
 func (s *MemoryStepFunctionsStore) StopExecution(arn, errMsg, cause string) error {
+	if s.rows != nil {
+		return s.updateExecution(arn, func(e *Execution) error {
+			if e.Status == ExecutionStatusRunning {
+				t := now()
+				e.Status, e.StopDate, e.Error, e.Cause = ExecutionStatusAborted, &t, errMsg, cause
+			}
+			return nil
+		})
+	}
 	s.mu.Lock()
 	defer s.unlockAndNotify()
 	e, ok := s.executions[arn]
@@ -386,7 +406,10 @@ func (s *MemoryStepFunctionsStore) StopExecution(arn, errMsg, cause string) erro
 	return nil
 }
 
-func (s *MemoryStepFunctionsStore) ListExecutions(smARN string, statusFilter ExecutionStatus) []*Execution {
+func (s *MemoryStepFunctionsStore) ListExecutions(smARN string, statusFilter ExecutionStatus) ([]*Execution, error) {
+	if s.rows != nil {
+		return s.listExecutionRows(smARN, statusFilter)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []*Execution
@@ -401,10 +424,13 @@ func (s *MemoryStepFunctionsStore) ListExecutions(smARN string, statusFilter Exe
 		out = append(out, &cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartDate.After(out[j].StartDate) })
-	return out
+	return out, nil
 }
 
 func (s *MemoryStepFunctionsStore) GetExecutionHistory(arn string, reverseOrder bool) ([]HistoryEvent, error) {
+	if s.rows != nil {
+		return s.historyRows(arn, reverseOrder)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	e, ok := s.executions[arn]
@@ -421,6 +447,9 @@ func (s *MemoryStepFunctionsStore) GetExecutionHistory(arn string, reverseOrder 
 }
 
 func (s *MemoryStepFunctionsStore) AppendHistory(execARN string, event HistoryEvent) error {
+	if s.rows != nil {
+		return s.appendHistoryRow(execARN, event)
+	}
 	s.mu.Lock()
 	defer s.unlockAndNotify()
 	e, ok := s.executions[execARN]
@@ -446,6 +475,16 @@ func (s *MemoryStepFunctionsStore) AppendHistory(execARN string, event HistoryEv
 // terminal (including a Stop's ABORTED), it returns ErrExecutionTerminal and
 // leaves the existing status, timestamps and error intact.
 func (s *MemoryStepFunctionsStore) FinalizeExecution(arn string, status ExecutionStatus, output, errCode, cause string) error {
+	if s.rows != nil {
+		return s.updateExecution(arn, func(e *Execution) error {
+			if e.Status != ExecutionStatusRunning {
+				return ErrExecutionTerminal
+			}
+			t := now()
+			e.Status, e.StopDate, e.Output, e.Error, e.Cause = status, &t, output, errCode, cause
+			return nil
+		})
+	}
 	s.mu.Lock()
 	defer s.unlockAndNotify()
 	e, ok := s.executions[arn]
@@ -637,9 +676,12 @@ func (s *MemoryStepFunctionsStore) Snapshot(_ context.Context, w io.Writer) erro
 	return json.NewEncoder(w).Encode(snap)
 }
 
-func (s *MemoryStepFunctionsStore) Restore(_ context.Context, r io.Reader) error {
+func (s *MemoryStepFunctionsStore) Restore(ctx context.Context, r io.Reader) error {
 	var snap sfnSnapshot
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+		return err
+	}
+	if err := s.adopt(ctx, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()

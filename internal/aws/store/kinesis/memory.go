@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"jaiscloud/internal/aws/store/records"
 	"jaiscloud/internal/clock"
 )
 
@@ -38,6 +39,8 @@ type MemoryKinesisStore struct {
 	streams   map[string]*streamState   // key = stream ARN
 	nameScope map[string]string         // key = "account:region:name" → ARN
 	iterators map[string]*IteratorEntry // key = opaque UUID token
+	// rows holds the records when PostgreSQL does; shards then keep none.
+	rows *records.Store
 }
 
 // NewMemoryKinesisStore returns an initialised store.
@@ -58,8 +61,10 @@ func uuid() string {
 }
 
 // seqNum formats uint64 as 56-digit zero-padded decimal.
+const seqWidth = 56
+
 func seqNum(n uint64) string {
-	return fmt.Sprintf("%056d", n)
+	return fmt.Sprintf("%0*d", seqWidth, n)
 }
 
 // maxHashKey = 2^128 - 1
@@ -200,6 +205,9 @@ func (s *MemoryKinesisStore) DeleteStreamByARN(arn string) error {
 		return &KinesisError{Code: "ResourceNotFoundException", Message: "Stream not found for ARN " + arn, Status: 400}
 	}
 	account, region := arnScope(arn)
+	if err := s.dropRecords(arn); err != nil {
+		return err
+	}
 	delete(s.nameScope, scopeKey(account, region, st.Stream.Name))
 	delete(s.streams, arn)
 	return nil
@@ -213,6 +221,9 @@ func (s *MemoryKinesisStore) DeleteStreamInScope(account, region, name string) e
 	arn, ok := s.nameScope[sk]
 	if !ok {
 		return &KinesisError{Code: "ResourceNotFoundException", Message: "Stream " + name + " not found", Status: 400}
+	}
+	if err := s.dropRecords(arn); err != nil {
+		return err
 	}
 	delete(s.nameScope, sk)
 	delete(s.streams, arn)
@@ -278,7 +289,9 @@ func (s *MemoryKinesisStore) PutRecordInScope(account, region, name string, data
 		PartitionKey:           partitionKey,
 		EncryptionType:         st.Stream.EncryptionType,
 	}
-	shard.Records = append(shard.Records, rec)
+	if err := s.addRecord(st, shard, rec); err != nil {
+		return "", "", err
+	}
 	return shard.Shard.ShardID, seq, nil
 }
 
@@ -302,30 +315,16 @@ func (s *MemoryKinesisStore) CreateIteratorInScope(account, region, streamName, 
 		return "", &KinesisError{Code: "ResourceNotFoundException", Message: "Shard " + shardID + " not found", Status: 400}
 	}
 
-	var pos int
-	switch iterType {
-	case IterTrimHorizon:
-		pos = 0
-	case IterLatest:
-		pos = len(ss.Records)
-	case IterAtSequenceNumber:
-		if seqNumParam == "" {
-			return "", &KinesisError{Code: "InvalidArgumentException", Message: "SequenceNumber required", Status: 400}
+	pos, err := s.position(arn, ss, iterType, seqNumParam, timestamp)
+	if err != nil {
+		return "", err
+	}
+
+	// Drop expired iterators, so that unused ones do not pile up.
+	for id, it := range s.iterators {
+		if clock.Now().Sub(it.CreatedAt) > iteratorTTL {
+			delete(s.iterators, id)
 		}
-		pos = findSeqPosition(ss.Records, seqNumParam, false)
-	case IterAfterSequenceNumber:
-		if seqNumParam == "" {
-			return "", &KinesisError{Code: "InvalidArgumentException", Message: "SequenceNumber required", Status: 400}
-		}
-		pos = findSeqPosition(ss.Records, seqNumParam, true)
-	case IterAtTimestamp:
-		if timestamp == nil {
-			pos = 0
-		} else {
-			pos = findTimestampPosition(ss.Records, *timestamp)
-		}
-	default:
-		return "", &KinesisError{Code: "InvalidArgumentException", Message: "Unknown iterator type: " + string(iterType), Status: 400}
 	}
 
 	id := uuid()
@@ -592,12 +591,15 @@ func (s *MemoryKinesisStore) GetTagsInScope(account, region, name string) (map[s
 
 // findSeqPosition finds the index of the record with the given sequence number.
 // If after=true, returns the index after the matching record.
+// findSeqPosition returns the index of the first record at (or, if after, past)
+// the sequence number, which need not be one a record has. Sequence numbers are
+// zero-padded, so their order is that of the strings.
 func findSeqPosition(records []Record, seq string, after bool) int {
+	if len(seq) < seqWidth {
+		seq = strings.Repeat("0", seqWidth-len(seq)) + seq
+	}
 	for i, r := range records {
-		if r.SequenceNumber == seq {
-			if after {
-				return i + 1
-			}
+		if r.SequenceNumber > seq || (!after && r.SequenceNumber == seq) {
 			return i
 		}
 	}
@@ -629,7 +631,7 @@ func (s *MemoryKinesisStore) GetRecords(iteratorID string, limit int) ([]Record,
 	if !ok {
 		return nil, "", 0, &KinesisError{Code: "InvalidArgumentException", Message: "Invalid shard iterator", Status: 400}
 	}
-	if clock.Now().Sub(iter.CreatedAt) > 5*time.Minute {
+	if clock.Now().Sub(iter.CreatedAt) > iteratorTTL {
 		delete(s.iterators, iteratorID)
 		return nil, "", 0, &KinesisError{Code: "ExpiredIteratorException", Message: "Shard iterator has expired", Status: 400}
 	}
@@ -651,50 +653,15 @@ func (s *MemoryKinesisStore) GetRecords(iteratorID string, limit int) ([]Record,
 		return nil, "", 0, &KinesisError{Code: "ResourceNotFoundException", Message: "Shard not found", Status: 400}
 	}
 
-	retention := time.Duration(st.Stream.RetentionPeriodHours) * time.Hour
-	cutoff := clock.Now().Add(-retention)
-
-	pos := iter.Position
-	if pos < 0 {
-		pos = 0
-	}
-
-	var records []Record
-	totalSize := 0
-	newPos := pos
-	for i := pos; i < len(ss.Records) && len(records) < limit; i++ {
-		r := ss.Records[i]
-		if r.ApproximateArrivalTime.Before(cutoff) {
-			newPos = i + 1
-			continue
-		}
-		if totalSize+len(r.Data) > 10*1024*1024 {
-			break
-		}
-		records = append(records, r)
-		totalSize += len(r.Data)
-		newPos = i + 1
-	}
-
-	// compute millisBehindLatest
-	var millisBehind int64
-	if len(ss.Records) > 0 {
-		latest := ss.Records[len(ss.Records)-1].ApproximateArrivalTime
-		if len(records) > 0 {
-			last := records[len(records)-1].ApproximateArrivalTime
-			d := latest.Sub(last)
-			if d > 0 {
-				millisBehind = d.Milliseconds()
-			}
-		} else {
-			millisBehind = clock.Now().Sub(latest).Milliseconds()
-		}
+	records, newPos, millisBehind, more, err := s.read(st, ss, iter.Position, limit)
+	if err != nil {
+		return nil, "", 0, err
 	}
 
 	// build next iterator (or nil if shard closed and consumed)
 	delete(s.iterators, iteratorID)
 	var nextID string
-	if ss.Shard.IsOpen || newPos < len(ss.Records) {
+	if ss.Shard.IsOpen || more {
 		nextID = uuid()
 		s.iterators[nextID] = &IteratorEntry{
 			StreamARN: iter.StreamARN,
@@ -871,9 +838,12 @@ func (s *MemoryKinesisStore) Snapshot(_ context.Context, w io.Writer) error {
 	})
 }
 
-func (s *MemoryKinesisStore) Restore(_ context.Context, r io.Reader) error {
+func (s *MemoryKinesisStore) Restore(ctx context.Context, r io.Reader) error {
 	var snap snapshotData
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+		return err
+	}
+	if err := s.adopt(ctx, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -938,9 +908,12 @@ func (s *MemoryKinesisStore) SnapshotScope(_ context.Context, account, region st
 
 // RestoreMerge adds the streams, name-scope entries and iterators from a
 // scoped snapshot without disturbing other accounts or regions.
-func (s *MemoryKinesisStore) RestoreMerge(_ context.Context, r io.Reader) error {
+func (s *MemoryKinesisStore) RestoreMerge(ctx context.Context, r io.Reader) error {
 	var snap snapshotData
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
+		return err
+	}
+	if err := s.adopt(ctx, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
