@@ -781,6 +781,22 @@ func TestExportRejectsUnknownStoreAndBlobNamespace(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected unknown blob namespace error")
 	}
+	out3 := filepath.Join(dir, "seed3.tar.gz")
+	m, err := Export(ExportOptions{
+		SnapshotPath: path2,
+		TFStateDir:   filepath.Join(dir, "tfstates"),
+		OutPath:      out3,
+		UnknownBlobs: "drop",
+	})
+	if err != nil {
+		t.Fatalf("drop unknown blobs: %v", err)
+	}
+	if len(m.Blobs.UnknownDroppedNs) != 1 || m.Blobs.UnknownDroppedNs[0] != "mystery" {
+		t.Errorf("unknown dropped namespaces = %v", m.Blobs.UnknownDroppedNs)
+	}
+	if _, blobs := readTarball(t, out3); len(blobs) != 0 {
+		t.Errorf("unknown blob was not dropped: %v", keysOf(blobs))
+	}
 }
 
 func TestExportDeterministic(t *testing.T) {

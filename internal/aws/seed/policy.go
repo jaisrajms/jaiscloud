@@ -3,6 +3,7 @@ package seed
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -125,14 +126,23 @@ func (c *PolicyContext) MutateResources(resourceType string, mutate func(id stri
 // register owned namespaces and exact keys they keep; the compiler rejects
 // unknown namespaces rather than silently dropping or retaining them.
 type BlobFilter struct {
-	s3Buckets map[string]struct{}
-	s3Keep    map[string]struct{}
+	s3Buckets      map[string]struct{}
+	s3Keep         map[string]struct{}
+	unknownMode    string // "" | "error" | "drop" | "keep"
+	unknownDropped map[string]struct{}
+	unknownKept    map[string]struct{}
 }
 
-func newBlobFilter() *BlobFilter {
+func newBlobFilter(unknownMode string) *BlobFilter {
+	if unknownMode == "" {
+		unknownMode = "error"
+	}
 	return &BlobFilter{
-		s3Buckets: make(map[string]struct{}),
-		s3Keep:    make(map[string]struct{}),
+		s3Buckets:      make(map[string]struct{}),
+		s3Keep:         make(map[string]struct{}),
+		unknownMode:    unknownMode,
+		unknownDropped: make(map[string]struct{}),
+		unknownKept:    make(map[string]struct{}),
 	}
 }
 
@@ -173,7 +183,28 @@ func (f *BlobFilter) Decide(namespace, key string) (bool, error) {
 	if namespace == "lambda-code" {
 		return true, nil
 	}
-	return false, fmt.Errorf("unknown blob namespace %q (no seed policy owns it)", namespace)
+	switch f.unknownMode {
+	case "keep":
+		f.unknownKept[namespace] = struct{}{}
+		return true, nil
+	case "drop":
+		f.unknownDropped[namespace] = struct{}{}
+		return false, nil
+	default:
+		return false, fmt.Errorf("unknown blob namespace %q (no seed policy owns it; if this is orphaned data from a deleted bucket/service use --unknown-blobs=drop, or --unknown-blobs=keep to retain it)", namespace)
+	}
+}
+
+func (f *BlobFilter) unknownReports() (dropped, kept []string) {
+	for ns := range f.unknownDropped {
+		dropped = append(dropped, ns)
+	}
+	for ns := range f.unknownKept {
+		kept = append(kept, ns)
+	}
+	sort.Strings(dropped)
+	sort.Strings(kept)
+	return dropped, kept
 }
 
 // FixedPolicies returns the initial AWS seed policy registry in the order

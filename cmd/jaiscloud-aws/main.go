@@ -2195,6 +2195,7 @@ func seedExportCmd() *cobra.Command {
 			clockMode, _ := cmd.Flags().GetString("clock-mode")
 			clockTime, _ := cmd.Flags().GetString("clock-time")
 			includeTFStates, _ := cmd.Flags().GetBool("include-tfstates")
+			unknownBlobs, _ := cmd.Flags().GetString("unknown-blobs")
 			if clockMode != "" && clockMode != "real" && clockMode != "fixed" && clockMode != "offset" {
 				return fmt.Errorf("--clock-mode must be real, fixed or offset")
 			}
@@ -2213,6 +2214,7 @@ func seedExportCmd() *cobra.Command {
 				ClockTime:       clockTime,
 				EmulatorVersion: version,
 				IncludeTFStates: includeTFStates,
+				UnknownBlobs:    unknownBlobs,
 			})
 			if err != nil {
 				return err
@@ -2232,6 +2234,7 @@ func seedExportCmd() *cobra.Command {
 	cmd.Flags().String("clock-mode", "", "Clock mode to record in the manifest (real, fixed, offset)")
 	cmd.Flags().String("clock-time", "", "Clock time to record for fixed/offset mode (RFC3339)")
 	cmd.Flags().Bool("include-tfstates", false, "Copy the Terraform state files into the seed bundle under tfstates/")
+	cmd.Flags().String("unknown-blobs", "error", "How to handle blob namespaces not owned by a seed policy: error, drop, or keep")
 	_ = cmd.MarkFlagRequired("snapshot")
 	_ = cmd.MarkFlagRequired("tfstate-dir")
 	_ = cmd.MarkFlagRequired("out")

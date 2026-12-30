@@ -26,6 +26,7 @@ type ExportOptions struct {
 	ClockTime       string
 	EmulatorVersion string
 	IncludeTFStates bool
+	UnknownBlobs    string // error | drop | keep
 }
 
 // knownStores is the complete set of snapshot partitions registered by the
@@ -62,6 +63,11 @@ func Export(opts ExportOptions) (*Manifest, error) {
 	}
 	if opts.OutPath == "-" {
 		return nil, fmt.Errorf("seed output must be a file path (stdout streaming is not supported)")
+	}
+	switch opts.UnknownBlobs {
+	case "", "error", "drop", "keep":
+	default:
+		return nil, fmt.Errorf("unknown blobs mode %q (want error, drop, or keep)", opts.UnknownBlobs)
 	}
 	srcInfo, err := os.Stat(opts.SnapshotPath)
 	if err != nil {
@@ -108,7 +114,7 @@ func Export(opts ExportOptions) (*Manifest, error) {
 	ctx := &PolicyContext{
 		Inventory: inv,
 		Stores:    stores,
-		Blobs:     newBlobFilter(),
+		Blobs:     newBlobFilter(opts.UnknownBlobs),
 	}
 	policies := FixedPolicies()
 	// Enforce unique store ownership.
@@ -177,6 +183,7 @@ func Export(opts ExportOptions) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
+	blobReport.UnknownDroppedNs, blobReport.UnknownKeptNs = ctx.Blobs.unknownReports()
 	seedSum, err := fileSHA256(opts.OutPath)
 	if err != nil {
 		return nil, err

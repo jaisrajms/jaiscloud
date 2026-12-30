@@ -45,10 +45,12 @@ type PolicyReport struct {
 
 // BlobReport records blob-layer filtering totals.
 type BlobReport struct {
-	Kept         int   `json:"kept"`
-	Cleared      int   `json:"cleared"`
-	BytesKept    int64 `json:"bytes_kept"`
-	BytesCleared int64 `json:"bytes_cleared"`
+	Kept             int      `json:"kept"`
+	Cleared          int      `json:"cleared"`
+	BytesKept        int64    `json:"bytes_kept"`
+	BytesCleared     int64    `json:"bytes_cleared"`
+	UnknownDroppedNs []string `json:"unknown_dropped_namespaces,omitempty"`
+	UnknownKeptNs    []string `json:"unknown_kept_namespaces,omitempty"`
 }
 
 // ManagedResourceTotal returns the total number of managed Terraform resources
