@@ -652,24 +652,39 @@ func (s *LocalFSBlobStore) CreateSnapshot(ctx context.Context, tw *tar.Writer) e
 
 	for _, rel := range relPaths {
 		absPath := filepath.Join(s.baseDir, filepath.FromSlash(rel))
-		data, err := os.ReadFile(absPath)
+		f, err := os.Open(absPath)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue // deleted between walk and read
 			}
-			return fmt.Errorf("blobfs CreateSnapshot read %s: %w", rel, err)
+			return fmt.Errorf("blobfs CreateSnapshot open %s: %w", rel, err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			f.Close()
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("blobfs CreateSnapshot stat %s: %w", rel, err)
 		}
 		hdr := &tar.Header{
 			Name:     "blobs/" + rel,
 			Typeflag: tar.TypeReg,
-			Size:     int64(len(data)),
+			Size:     info.Size(),
 			Mode:     0600,
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
+			f.Close()
 			return fmt.Errorf("blobfs CreateSnapshot header %s: %w", rel, err)
 		}
-		if _, err := tw.Write(data); err != nil {
+		// Stream the blob rather than reading it into memory: exports can carry
+		// multi-hundred-MiB S3 objects in memory-constrained emulator pods.
+		if _, err := io.Copy(tw, f); err != nil {
+			f.Close()
 			return fmt.Errorf("blobfs CreateSnapshot write %s: %w", rel, err)
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("blobfs CreateSnapshot close %s: %w", rel, err)
 		}
 	}
 	return nil
