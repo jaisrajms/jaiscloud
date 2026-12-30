@@ -346,11 +346,14 @@ func (p *QueueProvider) GetQueueAttributes(ctx context.Context, nr *model.Normal
 	var state map[string]any
 	json.Unmarshal(entry.Data, &state)
 
-	now := clock.Now()
-	vis, notVis, delayed, _ := p.messages.GetApproximateCounts(ctx, entry.Account, entry.Region, queueURL, now)
+	requested := attributeNamesParam(nr.Params["AttributeNames"])
+	// Counting scans the queue's messages, so only do it when a count is returned.
+	var vis, notVis, delayed int
+	if needsMessageCounts(requested) {
+		vis, notVis, delayed, _ = p.messages.GetApproximateCounts(ctx, entry.Account, entry.Region, queueURL, clock.Now())
+	}
 
 	attrs := buildAttributes(state, vis, notVis, delayed)
-	requested := attributeNamesParam(nr.Params["AttributeNames"])
 	if len(requested) == 0 {
 		// AWS: "if you don't specify values for this parameter, the request
 		// returns empty results."
@@ -1240,6 +1243,19 @@ var validQueueAttributeNames = map[string]bool{
 	"ContentBasedDeduplication": true, "KmsMasterKeyId": true,
 	"KmsDataKeyReusePeriodSeconds": true, "DeduplicationScope": true,
 	"FifoThroughputLimit": true, "RedriveAllowPolicy": true, "SqsManagedSseEnabled": true,
+}
+
+// needsMessageCounts reports whether the requested attribute names include any
+// that are derived from the queue's messages.
+func needsMessageCounts(requested []string) bool {
+	for _, name := range requested {
+		switch name {
+		case "All", "ApproximateNumberOfMessages",
+			"ApproximateNumberOfMessagesNotVisible", "ApproximateNumberOfMessagesDelayed":
+			return true
+		}
+	}
+	return false
 }
 
 func attributeNamesParam(v any) []string {
