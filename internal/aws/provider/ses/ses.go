@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"jaiscloud/internal/aws/store/records"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/model"
 	"jaiscloud/internal/provider"
@@ -27,6 +29,8 @@ type Provider struct {
 	resources  store.ResourceStore
 	mu         sync.Mutex
 	sentEmails []sentEmail
+	// rows holds sent emails when PostgreSQL does; sentEmails then stays empty.
+	rows *records.Store
 }
 
 func New(resources store.ResourceStore) *Provider {
@@ -53,10 +57,18 @@ func (p *Provider) Reset(ctx context.Context) {
 	p.mu.Lock()
 	p.sentEmails = nil
 	p.mu.Unlock()
+	if p.rows != nil {
+		if err := p.rows.Clear(ctx, sentKind); err != nil {
+			slog.Error("ses: reset sent emails", "err", err)
+		}
+	}
 }
 
 // SentEmails returns a copy of the ring buffer (for admin inspection).
 func (p *Provider) SentEmails() []sentEmail {
+	if p.rows != nil {
+		return p.sentRows()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]sentEmail, len(p.sentEmails))
@@ -99,6 +111,10 @@ func sesErr(code, msg string, status int) error {
 }
 
 func (p *Provider) addSent(email sentEmail) {
+	if p.rows != nil {
+		p.addSentRow(email)
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sentEmails = append(p.sentEmails, email)

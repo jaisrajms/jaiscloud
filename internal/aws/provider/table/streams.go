@@ -104,7 +104,7 @@ func (p *TableProvider) GetShardIterator(ctx context.Context, nr *model.Normaliz
 			pos = n
 		}
 	case "LATEST":
-		_, nextSeq := p.streams.GetRecords(tableName, -1)
+		_, nextSeq := p.streams.GetRecords(tableName, -1, 1)
 		pos = nextSeq - 1
 	default: // TRIM_HORIZON
 		pos = -1
@@ -127,10 +127,7 @@ func (p *TableProvider) GetRecords(ctx context.Context, nr *model.NormalizedRequ
 		return nil, &model.ProviderError{Code: "ExpiredIteratorException", Message: "Iterator expired", HTTPStatus: http.StatusBadRequest}
 	}
 
-	records, nextSeq := p.streams.GetRecords(tableName, pos)
-	if len(records) > limit {
-		records = records[:limit]
-	}
+	records, nextSeq := p.streams.GetRecords(tableName, pos, limit)
 
 	wireRecords := make([]map[string]any, 0, len(records))
 	for _, r := range records {

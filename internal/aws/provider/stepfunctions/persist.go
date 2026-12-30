@@ -237,3 +237,17 @@ func (p *Provider) Reset(ctx context.Context) {
 		ps.mu.Unlock()
 	}
 }
+
+// Name identifies the post-restore hook.
+func (p *Provider) Name() string { return "stepfunctions" }
+
+// OnRestore makes the next request read the imported state: the store's own
+// document is empty if the source had not loaded it when it was exported.
+func (p *Provider) OnRestore(context.Context) error {
+	if ps := p.persist; ps != nil {
+		ps.loadMu.Lock()
+		defer ps.loadMu.Unlock()
+		ps.loaded = false
+	}
+	return nil
+}

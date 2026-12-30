@@ -499,12 +499,15 @@ func (p *Provider) GetShardIterator(_ context.Context, nr *model.NormalizedReque
 	shardID := strParam(nr.Params, "ShardId")
 	iterTypeStr := strParam(nr.Params, "ShardIteratorType")
 	seqNum := strParam(nr.Params, "StartingSequenceNumber")
-	tsRaw := strParam(nr.Params, "Timestamp")
 
+	// SDKs send epoch seconds; a date string is accepted too.
 	var ts *time.Time
-	if tsRaw != "" {
-		t, err := time.Parse(time.RFC3339, tsRaw)
-		if err == nil {
+	switch v := nr.Params["Timestamp"].(type) {
+	case float64:
+		t := time.UnixMilli(int64(v * 1000)).UTC()
+		ts = &t
+	case string:
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
 			ts = &t
 		}
 	}

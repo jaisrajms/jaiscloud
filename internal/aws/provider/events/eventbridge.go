@@ -19,6 +19,7 @@ import (
 	"jaiscloud/internal/aws/provider/events/targets"
 	"jaiscloud/internal/aws/provider/events/transform"
 	"jaiscloud/internal/aws/servicecall"
+	"jaiscloud/internal/aws/store/records"
 	sqsstore "jaiscloud/internal/aws/store/sqs"
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/events"
@@ -56,6 +57,9 @@ type EventBridgeProvider struct {
 	// archiveEvents holds in-memory event ring per archive name.
 	archiveMu     sync.Mutex
 	archiveEvents map[string][]map[string]any
+	// rows holds archived events when PostgreSQL does; archiveEvents then stays
+	// empty.
+	rows *records.Store
 }
 
 func New(resources store.ResourceStore, messages sqsstore.SQSMessageStore, bus *events.EventBus) *EventBridgeProvider {
@@ -98,6 +102,7 @@ func (p *EventBridgeProvider) Reset(ctx context.Context) {
 	p.archiveMu.Lock()
 	p.archiveEvents = make(map[string][]map[string]any)
 	p.archiveMu.Unlock()
+	p.clearArchives(ctx)
 
 	if p.scheduler != nil {
 		p.scheduler.Reset()
@@ -740,9 +745,7 @@ func (p *EventBridgeProvider) deliverEvent(ctx context.Context, envelope map[str
 			data, _ := json.Marshal(arch)
 			_ = p.resources.Update(ctx, account, region, store.ResourceEntry{Type: resTypeArchive, ID: arch.Name, Data: data})
 
-			p.archiveMu.Lock()
-			p.archiveEvents[arch.Name] = append(p.archiveEvents[arch.Name], envelope)
-			p.archiveMu.Unlock()
+			p.archiveEvent(ctx, archiveKey(account, region, arch.Name), arch, envelope)
 		}
 	}
 }
@@ -1315,6 +1318,7 @@ func (p *EventBridgeProvider) DeleteArchive(ctx context.Context, nr *model.Norma
 		return nil, &model.ProviderError{Code: "ResourceNotFoundException", Message: "Archive not found: " + name, HTTPStatus: http.StatusBadRequest}
 	}
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, resTypeArchive, name)
+	p.dropArchive(ctx, archiveKey(nr.AccountID, nr.Region, name))
 	return provider.OK(map[string]any{}), nil
 }
 
@@ -1362,32 +1366,20 @@ func (p *EventBridgeProvider) StartReplay(ctx context.Context, nr *model.Normali
 	if idx := strings.LastIndex(archiveName, ":"); idx >= 0 {
 		archiveName = archiveName[idx+1:]
 	}
-	go p.replayArchive(context.Background(), name, archiveName, destARN)
+	go p.replayArchive(context.Background(), name, archiveKey(nr.AccountID, nr.Region, archiveName), destARN)
 
 	return provider.OK(map[string]any{"ReplayArn": replay.ARN, "State": replay.State, "ReplayStartTime": replay.ReplayStartTime.Unix()}), nil
 }
 
 func (p *EventBridgeProvider) replayArchive(ctx context.Context, replayName, archiveName, destARN string) {
-	p.archiveMu.Lock()
-	evts := make([]map[string]any, len(p.archiveEvents[archiveName]))
-	copy(evts, p.archiveEvents[archiveName])
-	p.archiveMu.Unlock()
-
-	for i := 0; i < len(evts); i += 10 {
-		end := i + 10
-		if end > len(evts) {
-			end = len(evts)
-		}
-		batch := evts[i:end]
-		for _, ev := range batch {
-			ev["replay-name"] = replayName
-			// Replayed events return to the event bus and are matched by its
-			// rules; each target delivery carries that rule's ARN as
-			// aws:SourceArn. _ = destARN documents the replay destination bus.
-			_ = destARN
-			p.deliverEvent(ctx, ev)
-		}
-	}
+	p.forArchivedEvents(ctx, archiveName, func(ev map[string]any) {
+		ev["replay-name"] = replayName
+		// Replayed events return to the event bus and are matched by its
+		// rules; each target delivery carries that rule's ARN as
+		// aws:SourceArn. _ = destARN documents the replay destination bus.
+		_ = destARN
+		p.deliverEvent(ctx, ev)
+	})
 
 	now := clock.Now()
 	e, err := p.resources.Get(ctx, "", "", resTypeReplay, replayName)

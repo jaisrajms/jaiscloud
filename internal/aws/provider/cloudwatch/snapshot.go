@@ -54,7 +54,7 @@ func (p *Provider) Snapshot(_ context.Context, w io.Writer) error {
 }
 
 // Restore implements admin.Snapshotter, replacing all metric rings atomically.
-func (p *Provider) Restore(_ context.Context, r io.Reader) error {
+func (p *Provider) Restore(ctx context.Context, r io.Reader) error {
 	var snap cloudwatchSnapshot
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return fmt.Errorf("cloudwatch snapshot decode: %w", err)
@@ -66,11 +66,10 @@ func (p *Provider) Restore(_ context.Context, r io.Reader) error {
 		if len(rs.Points) > ringSize {
 			return fmt.Errorf("cloudwatch snapshot ring %q has %d points (max %d)", key, len(rs.Points), ringSize)
 		}
-		points := make([]datapoint, ringSize)
-		copy(points, rs.Points)
-		idx := rs.Idx % ringSize
-		if idx < 0 {
-			idx += ringSize
+		points := append([]datapoint(nil), rs.Points...)
+		idx := len(points) % ringSize
+		if len(points) == ringSize {
+			idx = (rs.Idx%ringSize + ringSize) % ringSize
 		}
 		next[key] = &metricRing{
 			account:   rs.Account,
@@ -81,8 +80,25 @@ func (p *Provider) Restore(_ context.Context, r io.Reader) error {
 		}
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rows != nil {
+		// Datapoints in a state document move to their rows.
+		for _, ring := range next {
+			for _, dp := range ring.points {
+				if dp.Timestamp.IsZero() {
+					continue
+				}
+				if err := p.addPoint(ctx, ring.account, ring.namespace, ring.name, dp); err != nil {
+					return err
+				}
+				if err := p.trimSeries(ctx, ring.account, seriesPart(ring.namespace, ring.name, dp.Dims)); err != nil {
+					return err
+				}
+			}
+		}
+		next = map[string]*metricRing{}
+	}
 	p.metrics = next
-	p.mu.Unlock()
 	return nil
 }
 

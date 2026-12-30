@@ -81,3 +81,17 @@ func (p *Provider) persist(ctx context.Context, nr *model.NormalizedRequest) {
 		Data: buf.Bytes(),
 	})
 }
+
+// Name identifies the post-restore hook.
+func (p *Provider) Name() string { return "kinesis" }
+
+// OnRestore makes the next request read the imported state: the store's own
+// document is empty if the source had not loaded it when it was exported.
+func (p *Provider) OnRestore(context.Context) error {
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
+	if p.loadedScopes != nil {
+		p.loadedScopes = make(map[string]bool)
+	}
+	return nil
+}

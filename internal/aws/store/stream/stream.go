@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
+	"jaiscloud/internal/aws/store/records"
 	"jaiscloud/internal/clock"
 )
 
@@ -43,6 +45,8 @@ type StreamInfo struct {
 type MemoryStreamStore struct {
 	mu      sync.RWMutex
 	streams map[string]*tableStream // keyed by tableName
+	// rows holds the records when PostgreSQL does; tableStream then keeps none.
+	rows *records.Store
 }
 
 type tableStream struct {
@@ -71,6 +75,7 @@ func (s *MemoryStreamStore) Enable(tableName, streamArn string) {
 		s.streams[tableName].info.Enabled = true
 		s.streams[tableName].info.StreamArn = streamArn
 	}
+	s.saveInfo(context.Background(), s.streams[tableName].info)
 }
 
 func (s *MemoryStreamStore) Disable(tableName string) {
@@ -78,6 +83,7 @@ func (s *MemoryStreamStore) Disable(tableName string) {
 	defer s.mu.Unlock()
 	if ts, ok := s.streams[tableName]; ok {
 		ts.info.Enabled = false
+		s.saveInfo(context.Background(), ts.info)
 	}
 }
 
@@ -116,21 +122,36 @@ func (s *MemoryStreamStore) Append(tableName string, record Record) {
 	}
 	record.SequenceNumber = ts.nextSeq
 	record.ApproximateCreationDateTime = clock.Now()
-	ts.records = append(ts.records, record)
+	cutoff := record.ApproximateCreationDateTime.Add(-retention)
 	ts.nextSeq++
+	if s.rows != nil {
+		s.appendRow(context.Background(), tableName, record, cutoff)
+		return
+	}
+	expired := 0
+	for expired < len(ts.records) && ts.records[expired].ApproximateCreationDateTime.Before(cutoff) {
+		expired++
+	}
+	ts.records = append(slices.Delete(ts.records, 0, expired), record)
 }
 
-// GetRecords returns records after (exclusive) the given sequence number.
-// Returns records and the next sequence number to use as a cursor.
-func (s *MemoryStreamStore) GetRecords(tableName string, afterSeq int) ([]Record, int) {
+// GetRecords returns up to limit records after (exclusive) the given sequence
+// number, and the sequence number the next record will get.
+func (s *MemoryStreamStore) GetRecords(tableName string, afterSeq, limit int) ([]Record, int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	ts, ok := s.streams[tableName]
 	if !ok {
 		return nil, 0
 	}
+	if s.rows != nil {
+		return s.readRows(context.Background(), tableName, afterSeq, limit), ts.nextSeq
+	}
 	var out []Record
 	for _, r := range ts.records {
+		if len(out) == limit {
+			break
+		}
 		if r.SequenceNumber > afterSeq {
 			out = append(out, r)
 		}
@@ -154,6 +175,7 @@ func (s *MemoryStreamStore) Reset(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.streams = make(map[string]*tableStream)
+	s.clearRows(ctx)
 }
 
 // ─── Snapshotter ─────────────────────────────────────────────────────────────
@@ -180,7 +202,7 @@ func (s *MemoryStreamStore) Snapshot(_ context.Context, w io.Writer) error {
 	return json.NewEncoder(w).Encode(snaps)
 }
 
-func (s *MemoryStreamStore) Restore(_ context.Context, r io.Reader) error {
+func (s *MemoryStreamStore) Restore(ctx context.Context, r io.Reader) error {
 	var snaps map[string]streamSnap
 	if err := json.NewDecoder(r).Decode(&snaps); err != nil {
 		return err
@@ -191,6 +213,15 @@ func (s *MemoryStreamStore) Restore(_ context.Context, r io.Reader) error {
 	for k, v := range snaps {
 		ts := v
 		streams[k] = &tableStream{info: ts.Info, records: ts.Records, nextSeq: ts.NextSeq}
+		if s.rows != nil {
+			for _, rec := range ts.Records {
+				if err := s.keepRow(ctx, k, rec); err != nil {
+					return err
+				}
+			}
+			streams[k].records = nil
+			s.saveInfo(ctx, ts.Info)
+		}
 	}
 	s.streams = streams
 	return nil

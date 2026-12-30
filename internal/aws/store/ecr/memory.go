@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
+
+	"jaiscloud/internal/aws/store/records"
 )
 
 // MemoryECRStore is the default in-memory ECR store.
@@ -19,6 +22,8 @@ type MemoryECRStore struct {
 	ptcRules          map[string]*PullThroughCacheRule // prefix → rule
 	registryPolicies  map[string]string                // registryPolicyKey(registryID, region) → policy
 	replicationConfig string
+	// rows holds the manifests when PostgreSQL does; images then keep none.
+	rows *records.Store
 }
 
 func NewMemoryECRStore() *MemoryECRStore {
@@ -73,6 +78,11 @@ func (s *MemoryECRStore) DeleteRepository(registryID, name string, force bool) e
 	}
 	if !force && len(r.Images) > 0 {
 		return &ECRError{Code: "RepositoryNotEmptyException", Message: fmt.Sprintf("The repository with name '%s' is not empty", name), Status: 400}
+	}
+	if s.rows != nil {
+		if err := s.rows.Delete(context.Background(), manifestKind, key); err != nil {
+			return internalError(err)
+		}
 	}
 	delete(s.arnToKey, r.ARN)
 	delete(s.repos, key)
@@ -143,6 +153,9 @@ func (s *MemoryECRStore) PutImage(registryID, repoName string, image *Image) err
 	}
 
 	clone := cloneImage(image)
+	if err := s.storeManifest(context.Background(), repoKey(registryID, repoName), clone); err != nil {
+		return internalError(err)
+	}
 	r.Images[clone.Digest] = clone
 	return nil
 }
@@ -158,7 +171,11 @@ func (s *MemoryECRStore) GetImage(registryID, repoName string, id ImageIdentifie
 	if img == nil {
 		return nil, &ECRError{Code: "ImageNotFoundException", Message: "The image requested does not exist in the specified repository", Status: 400}
 	}
-	return cloneImage(img), nil
+	clone := cloneImage(img)
+	if err := s.loadManifest(repoKey(registryID, repoName), clone); err != nil {
+		return nil, internalError(err)
+	}
+	return clone, nil
 }
 
 func (s *MemoryECRStore) BatchGetImages(registryID, repoName string, ids []ImageIdentifier) (found []*Image, notFound []ImageIdentifier) {
@@ -169,11 +186,18 @@ func (s *MemoryECRStore) BatchGetImages(registryID, repoName string, ids []Image
 		return nil, ids
 	}
 	for _, id := range ids {
-		if img := findImage(r, id); img != nil {
-			found = append(found, cloneImage(img))
-		} else {
+		img := findImage(r, id)
+		if img == nil {
 			notFound = append(notFound, id)
+			continue
 		}
+		clone := cloneImage(img)
+		if err := s.loadManifest(repoKey(registryID, repoName), clone); err != nil {
+			slog.Error("ecr: read manifest", "digest", clone.Digest, "err", err)
+			notFound = append(notFound, id)
+			continue
+		}
+		found = append(found, clone)
 	}
 	return
 }
@@ -200,6 +224,11 @@ func (s *MemoryECRStore) BatchDeleteImages(registryID, repoName string, ids []Im
 			deleted = append(deleted, ImageIdentifier{ImageDigest: id.ImageDigest})
 			for _, tag := range img.Tags {
 				deleted = append(deleted, ImageIdentifier{ImageDigest: id.ImageDigest, ImageTag: tag})
+			}
+			if s.rows != nil {
+				if err := s.rows.DeletePart(context.Background(), manifestKind, repoKey(registryID, repoName), id.ImageDigest); err != nil {
+					slog.Error("ecr: delete manifest", "digest", id.ImageDigest, "err", err)
+				}
 			}
 			delete(r.Images, id.ImageDigest)
 		} else if id.ImageTag != "" {
@@ -532,6 +561,11 @@ func (s *MemoryECRStore) Reset(ctx context.Context) {
 	s.registryPolicies = make(map[string]string)
 	s.replicationConfig = ""
 	s.mu.Unlock()
+	if s.rows != nil {
+		if err := s.rows.Clear(ctx, manifestKind); err != nil {
+			slog.Error("ecr: reset manifests", "err", err)
+		}
+	}
 }
 
 type ecrSnapshot struct {
@@ -609,7 +643,7 @@ func legacyRegistryScopeFromRepos(repos map[string]*Repository) (account, region
 	return account, region
 }
 
-func (s *MemoryECRStore) restore(_ context.Context, r io.Reader, scopeAccount, scopeRegion string) error {
+func (s *MemoryECRStore) restore(ctx context.Context, r io.Reader, scopeAccount, scopeRegion string) error {
 	var snap ecrSnapshot
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err
@@ -626,6 +660,11 @@ func (s *MemoryECRStore) restore(_ context.Context, r io.Reader, scopeAccount, s
 		s.arnToKey[r.ARN] = key
 		if r.Images == nil {
 			r.Images = make(map[string]*Image)
+		}
+		for _, img := range r.Images {
+			if err := s.storeManifest(ctx, key, img); err != nil {
+				return err
+			}
 		}
 	}
 	s.ptcRules = snap.PTCRules

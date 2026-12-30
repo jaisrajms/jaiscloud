@@ -47,6 +47,7 @@ import (
 	awsstore "jaiscloud/internal/aws/store"
 	ecrstore "jaiscloud/internal/aws/store/ecr"
 	kinesisstore "jaiscloud/internal/aws/store/kinesis"
+	"jaiscloud/internal/aws/store/records"
 	sfnstore "jaiscloud/internal/aws/store/stepfunctions"
 	stsprovider "jaiscloud/internal/aws/sts"
 	"jaiscloud/internal/docker"
@@ -269,6 +270,10 @@ func startCmd() *cobra.Command {
 			if app.LambdaRuntimeHandler != nil {
 				adminHandler.SetLambdaRuntimeHandler(app.LambdaRuntimeHandler)
 			}
+			// These load their state on first use, so they must load again after an import.
+			adminHandler.RegisterPostRestoreHook(app.KinesisP)
+			adminHandler.RegisterPostRestoreHook(app.ECRP)
+			adminHandler.RegisterPostRestoreHook(app.SfnP)
 			adminHandler.RegisterSnapshotter("cw_logs", app.LogsP)
 			if app.LogEvents != nil {
 				adminHandler.RegisterSnapshotter("cw_log_events", app.LogEvents)
@@ -918,6 +923,7 @@ type appStores struct {
 	kinesis    *kinesisstore.MemoryKinesisStore
 	ecr        *ecrstore.MemoryECRStore
 	sfn        *sfnstore.MemoryStepFunctionsStore
+	records    *records.Store // nil unless PostgreSQL holds service data
 }
 
 // initStores constructs the store layer based on configuration:
@@ -943,6 +949,12 @@ func initStores(ctx context.Context, cfg *config.Config, instanceID string) (app
 			return appStores{}, fmt.Errorf("blobfs: %w", err)
 		}
 		slog.Info("blob storage", "dir", cfg.BlobDir)
+		// Services whose definitions live in memory keep their data here.
+		rows := records.New(pool)
+		kinesis, ecr, sfn := kinesisstore.NewMemoryKinesisStore(), ecrstore.NewMemoryECRStore(), sfnstore.NewMemoryStepFunctionsStore()
+		kinesis.SetRecords(rows)
+		ecr.SetRecords(rows)
+		sfn.SetRecords(rows)
 		return appStores{
 			resources:  pgStore,
 			messages:   sqsstore.NewPostgresSQSMessageStore(pool),
@@ -953,9 +965,10 @@ func initStores(ctx context.Context, cfg *config.Config, instanceID string) (app
 			secrets:    secretprovider.NewPostgresSecretStore(pool),
 			parameters: paramprovider.NewPostgresParameterStore(pool),
 			stsSession: stsprovider.NewPostgresSessionStore(pool),
-			kinesis:    kinesisstore.NewMemoryKinesisStore(),
-			ecr:        ecrstore.NewMemoryECRStore(),
-			sfn:        sfnstore.NewMemoryStepFunctionsStore(),
+			kinesis:    kinesis,
+			ecr:        ecr,
+			sfn:        sfn,
+			records:    rows,
 		}, nil
 	}
 
@@ -1037,6 +1050,11 @@ func bootstrapDEK(ctx context.Context, cfg *config.Config, s appStores) ([]byte,
 func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string, callerResolver stsprovider.CallerResolver, samlAnchors map[string]stsprovider.SAMLTrustAnchor) *AppContext {
 	bus := events.NewEventBus()
 	streams := streamstore.NewMemoryStreamStore()
+	if s.records != nil {
+		if err := streams.SetRecords(ctx, s.records); err != nil {
+			slog.Error("dynamodb streams: load", "err", err)
+		}
+	}
 
 	// The registry exists before the providers so cross-service seams can hold it:
 	// every call from one service to another goes through Registry.Dispatch (see
@@ -1253,8 +1271,14 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 	emrP.SetObjectProvider(s3Seam)
 	emrcP.SetObjectProvider(s3Seam)
 	eventsP := eventsprovider.New(s.resources, s.messages, bus).WithPort(cfg.Port)
+	if s.records != nil {
+		eventsP.SetRecords(s.records)
+	}
 	apigwP := apigwprovider.New(s.resources)
 	cwP := cloudwatchprovider.New(s.resources, bus)
+	if s.records != nil {
+		cwP.SetRecords(s.records)
+	}
 	logsProvider := cwlogs.NewWithStore(s.resources)
 	logsProvider.SetKMSResolver(seamSet.KMS())
 	var logEvents *cwlogs.PostgresEventStore
@@ -1263,6 +1287,9 @@ func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []b
 		logsProvider.SetEventStore(logEvents)
 	}
 	sesP := sesprovider.New(s.resources)
+	if s.records != nil {
+		sesP.SetRecords(s.records)
+	}
 	firehoseP := firehoseprovider.New(s.resources).WithS3Meta(seamSet.S3()).WithS3Writer(s3Seam)
 
 	// Wire code loader and CW Logs ingestor into real Lambda executors.
@@ -1885,6 +1912,10 @@ func buildAdminHandler(s appStores, streams *streamstore.MemoryStreamStore, keyS
 	h.RegisterSnapshotter("kinesis", s.kinesis)
 	h.RegisterSnapshotter("ecr", s.ecr)
 	h.RegisterSnapshotter("stepfunctions", s.sfn)
+	if s.records != nil {
+		h.RegisterResetter(s.records)
+		h.RegisterSnapshotter("records", s.records)
+	}
 	return h
 }
 
