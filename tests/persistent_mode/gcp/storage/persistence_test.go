@@ -20,9 +20,13 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
+
+// zstdMagic starts every snapshot archive.
+const zstdMagic = "\x28\xb5\x2f\xfd"
 
 // TestGCSPersistenceAcrossRestart creates a bucket and object, restarts the
 // server against the same Postgres DSN and blob directory, and verifies both
@@ -199,8 +203,8 @@ func TestGCSSnapshotRoundTrip(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("export: got HTTP %d: %s", code, tarball)
 	}
-	if len(tarball) < 2 || tarball[0] != 0x1f || tarball[1] != 0x8b {
-		t.Fatalf("export did not return a gzip tarball (first bytes %x)", tarball[:min(len(tarball), 2)])
+	if !strings.HasPrefix(string(tarball), zstdMagic) {
+		t.Fatalf("export did not return a zstd archive (first bytes %x)", tarball[:min(len(tarball), 4)])
 	}
 
 	// ── Reset: the stores must clear (Resetter registration) ────────────────
@@ -210,7 +214,7 @@ func TestGCSSnapshotRoundTrip(t *testing.T) {
 	assertState(http.StatusNotFound, "after reset")
 
 	// ── Import: the stores must restore (Snapshotter + blob snapshot) ───────
-	code, body := doRequest(t, host, "POST", "/_jaiscloud/import?reset_first=true", tarball, "application/gzip")
+	code, body := doRequest(t, host, "POST", "/_jaiscloud/import?reset_first=true", tarball, "application/zstd")
 	if code != http.StatusOK {
 		t.Fatalf("import: got HTTP %d: %s", code, body)
 	}

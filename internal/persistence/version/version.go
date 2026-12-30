@@ -13,6 +13,9 @@ const (
 	// CodeSnapshotVersion is the envelope schema version this binary writes and accepts.
 	// No MinUpgradableFrom — pre-release, no backward compatibility needed.
 	CodeSnapshotVersion = 4
+	// CodeArchiveVersion is the format of export/import and named-snapshot
+	// archives. Only this format can be imported.
+	CodeArchiveVersion = 5
 )
 
 var (

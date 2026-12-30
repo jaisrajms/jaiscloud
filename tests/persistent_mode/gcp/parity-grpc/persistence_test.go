@@ -87,6 +87,9 @@ type driver struct {
 	client   *http.Client
 }
 
+// zstdMagic starts every snapshot archive.
+const zstdMagic = "\x28\xb5\x2f\xfd"
+
 // target returns the client-facing address for a service, preferring its
 // standard emulator env var (mirroring the CI wiring) and falling back to the
 // gRPC listener this harness started.
@@ -415,8 +418,8 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET /_jaiscloud/export: got HTTP %d: %s", code, truncate(tarball))
 	}
-	if len(tarball) < 2 || tarball[0] != 0x1f || tarball[1] != 0x8b {
-		t.Fatalf("export is not a gzip tarball (first bytes %x)", []byte(tarball[:min(len(tarball), 2)]))
+	if !strings.HasPrefix(string(tarball), zstdMagic) {
+		t.Fatalf("export is not a zstd archive (first bytes %x)", []byte(tarball[:min(len(tarball), 4)]))
 	}
 
 	// ── Reset: every seeded store must clear (Resetter registration) ─────────
@@ -435,7 +438,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 
 	// ── Import: every seeded store must restore (Snapshotter registration) ──
-	code, body, err := d.doBytes("POST", "/_jaiscloud/import?reset_first=true", []byte(tarball), "application/gzip")
+	code, body, err := d.doBytes("POST", "/_jaiscloud/import?reset_first=true", []byte(tarball), "application/zstd")
 	if err != nil {
 		t.Fatalf("POST /_jaiscloud/import: %v", err)
 	}

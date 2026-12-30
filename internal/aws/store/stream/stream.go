@@ -195,3 +195,8 @@ func (s *MemoryStreamStore) Restore(_ context.Context, r io.Reader) error {
 	s.streams = streams
 	return nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryStreamStore) SnapshotDataPaths() []string {
+	return []string{"*/records"}
+}

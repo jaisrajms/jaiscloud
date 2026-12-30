@@ -1,17 +1,16 @@
 package admin
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 
+	"jaiscloud/internal/persistence/archive"
 	"jaiscloud/internal/persistence/version"
 )
 
@@ -61,8 +60,8 @@ func (m *mockScopedResetter) ResetScope(account, region string) {
 // --- snapshotHasKMSMaterial ---
 
 func TestSnapshotHasKMSMaterial_Null(t *testing.T) {
-	stores := map[string]json.RawMessage{
-		"keys": json.RawMessage("null"),
+	stores := map[string][]byte{
+		"keys": []byte("null"),
 	}
 	if snapshotHasKMSMaterial(stores) {
 		t.Fatal("expected false for null JSON value")
@@ -70,8 +69,8 @@ func TestSnapshotHasKMSMaterial_Null(t *testing.T) {
 }
 
 func TestSnapshotHasKMSMaterial_Empty(t *testing.T) {
-	stores := map[string]json.RawMessage{
-		"keys": json.RawMessage("{}"),
+	stores := map[string][]byte{
+		"keys": []byte("{}"),
 	}
 	if snapshotHasKMSMaterial(stores) {
 		t.Fatal("expected false for empty JSON object")
@@ -79,8 +78,8 @@ func TestSnapshotHasKMSMaterial_Empty(t *testing.T) {
 }
 
 func TestSnapshotHasKMSMaterial_Unparseable(t *testing.T) {
-	stores := map[string]json.RawMessage{
-		"keys": json.RawMessage("not-json"),
+	stores := map[string][]byte{
+		"keys": []byte("not-json"),
 	}
 	if !snapshotHasKMSMaterial(stores) {
 		t.Fatal("expected true (fail-safe) for unparseable bytes")
@@ -88,8 +87,8 @@ func TestSnapshotHasKMSMaterial_Unparseable(t *testing.T) {
 }
 
 func TestSnapshotHasKMSMaterial_HasKeys(t *testing.T) {
-	stores := map[string]json.RawMessage{
-		"keys": json.RawMessage(`{"key-id-1":{}}`),
+	stores := map[string][]byte{
+		"keys": []byte(`{"key-id-1":{}}`),
 	}
 	if !snapshotHasKMSMaterial(stores) {
 		t.Fatal("expected true when keys map is non-empty")
@@ -98,8 +97,8 @@ func TestSnapshotHasKMSMaterial_HasKeys(t *testing.T) {
 
 func TestSnapshotHasKMSMaterial_WrongKey(t *testing.T) {
 	// Old "kms-keys" key must NOT trigger the gate — only "keys" should.
-	stores := map[string]json.RawMessage{
-		"kms-keys": json.RawMessage(`{"key-id-1":{}}`),
+	stores := map[string][]byte{
+		"kms-keys": []byte(`{"key-id-1":{}}`),
 	}
 	if snapshotHasKMSMaterial(stores) {
 		t.Fatal("expected false: gate must use key 'keys', not 'kms-keys'")
@@ -108,38 +107,56 @@ func TestSnapshotHasKMSMaterial_WrongKey(t *testing.T) {
 
 // --- Export helpers ---
 
-// decodeExportEnvelope extracts the envelope.json entry from a gzip tarball
-// written by Handler.Export and decodes it into a version.Envelope.
-func decodeExportEnvelope(t *testing.T, body []byte) version.Envelope {
+type decodedExport struct {
+	archive.Manifest
+	Entries map[string]string
+}
+
+// decodeExport reads an archive written by Handler.Export, verifying it.
+func decodeExport(t *testing.T, body []byte) decodedExport {
 	t.Helper()
-	gz, err := gzip.NewReader(bytes.NewReader(body))
+	ar, err := archive.NewReader(bytes.NewReader(body), 0)
 	if err != nil {
-		t.Fatalf("gzip open: %v", err)
+		t.Fatalf("open archive: %v", err)
 	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
+	defer ar.Close()
+	out := decodedExport{Manifest: ar.Manifest, Entries: map[string]string{}}
 	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
+		name, _, err := ar.Next()
+		if errors.Is(err, io.EOF) {
+			return out
 		}
 		if err != nil {
-			t.Fatalf("tar.Next: %v", err)
+			t.Fatalf("next entry: %v", err)
 		}
-		if hdr.Name == "envelope.json" {
-			data, err := io.ReadAll(tr)
-			if err != nil {
-				t.Fatalf("read envelope.json: %v", err)
-			}
-			var env version.Envelope
-			if err := json.Unmarshal(data, &env); err != nil {
-				t.Fatalf("parse envelope.json: %v", err)
-			}
-			return env
+		data, err := io.ReadAll(ar)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		out.Entries[name] = string(data)
+	}
+}
+
+// testArchive builds an archive holding memory-backed store sections.
+func testArchive(t *testing.T, m archive.Manifest, stores map[string]json.RawMessage) []byte {
+	t.Helper()
+	if m.Format == 0 {
+		m.Format = version.CodeArchiveVersion
+	}
+	var buf bytes.Buffer
+	aw, err := archive.NewWriter(&buf, m)
+	if err != nil {
+		t.Fatalf("new writer: %v", err)
+	}
+	for name, data := range stores {
+		if err := aw.WriteBytes("stores/"+name+".json", data); err != nil {
+			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	t.Fatal("tarball missing envelope.json")
-	return version.Envelope{}
+	if err := aw.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	return buf.Bytes()
 }
 
 // --- Handler.Export ---
@@ -180,22 +197,22 @@ func TestHandler_Export_IncludesAllRegisteredStores(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.Export(rec, httptest.NewRequest(http.MethodGet, "/_jaiscloud/export", nil))
 
-	env := decodeExportEnvelope(t, rec.Body.Bytes())
+	env := decodeExport(t, rec.Body.Bytes())
 	for _, name := range []string{"resources", "keys", "secrets", "parameters"} {
-		if _, ok := env.Stores[name]; !ok {
+		if _, ok := env.Entries["stores/"+name+".json"]; !ok {
 			t.Errorf("expected store key %q in export", name)
 		}
 	}
 }
 
-func TestHandler_Export_SchemaVersion3(t *testing.T) {
+func TestHandler_Export_FormatVersion(t *testing.T) {
 	h := NewHandler()
 	rec := httptest.NewRecorder()
 	h.Export(rec, httptest.NewRequest(http.MethodGet, "/_jaiscloud/export", nil))
 
-	env := decodeExportEnvelope(t, rec.Body.Bytes())
-	if env.SchemaVersion != version.CodeSnapshotVersion {
-		t.Errorf("expected schema_version %d, got %d", version.CodeSnapshotVersion, env.SchemaVersion)
+	env := decodeExport(t, rec.Body.Bytes())
+	if env.Format != version.CodeArchiveVersion {
+		t.Errorf("expected format %d, got %d", version.CodeArchiveVersion, env.Format)
 	}
 }
 
@@ -205,7 +222,7 @@ func TestHandler_Export_CloudField(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.Export(rec, httptest.NewRequest(http.MethodGet, "/_jaiscloud/export", nil))
 
-	env := decodeExportEnvelope(t, rec.Body.Bytes())
+	env := decodeExport(t, rec.Body.Bytes())
 	if env.Cloud != "aws" {
 		t.Errorf("expected cloud 'aws', got %q", env.Cloud)
 	}
@@ -231,7 +248,7 @@ func TestHandler_Export_KEKFingerprint(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.Export(rec, httptest.NewRequest(http.MethodGet, "/_jaiscloud/export", nil))
 
-	env := decodeExportEnvelope(t, rec.Body.Bytes())
+	env := decodeExport(t, rec.Body.Bytes())
 	if env.KEKFingerprint != "abc1234567890def" {
 		t.Errorf("expected kek_fingerprint 'abc1234567890def', got %q", env.KEKFingerprint)
 	}
@@ -243,8 +260,7 @@ func TestHandler_Import_CloudMismatch(t *testing.T) {
 	h := NewHandler()
 	h.SetMeta(HandlerMeta{Cloud: "aws"})
 
-	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "gcp", Stores: map[string]json.RawMessage{}}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "gcp"}, nil)
 
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
@@ -282,8 +298,7 @@ func TestHandler_Import_NonEmptyState_409Body(t *testing.T) {
 	h.RegisterSnapshotter("store-b", &mockSnapshotter{isEmpty: true})
 
 	stores := map[string]json.RawMessage{"store-a": json.RawMessage("{}"), "store-b": json.RawMessage("{}")}
-	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, stores)
 
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
@@ -325,7 +340,7 @@ foundHint:
 
 func TestHandler_Import_V1BareMapRejected(t *testing.T) {
 	h := NewHandler()
-	// bare map (v1) must be rejected
+	// anything that is not a snapshot archive must be rejected
 	body := []byte(`{"resources":"{}"}`)
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
@@ -342,8 +357,7 @@ func TestHandler_Import_UnknownStoreKey(t *testing.T) {
 	stores := map[string]json.RawMessage{
 		"unknown-store": json.RawMessage("{}"),
 	}
-	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, stores)
 
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
@@ -360,8 +374,7 @@ func TestHandler_Import_RestoreError(t *testing.T) {
 	h.RegisterSnapshotter("resources", snap)
 
 	stores := map[string]json.RawMessage{"resources": json.RawMessage("{}")}
-	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, stores)
 
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
@@ -443,8 +456,7 @@ func TestImport_RestoreFailure_RollsBackToEmpty(t *testing.T) {
 		"store1": json.RawMessage(`{"k":"v"}`),
 		"store2": json.RawMessage(`{"k":"v"}`),
 	}
-	env := SnapshotEnvelope{SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws", Stores: stores}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, stores)
 
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
@@ -478,11 +490,7 @@ func TestImport_PostRestoreHookFailure_RollsBack(t *testing.T) {
 	hook := &failingRestoreHook{err: errTest("kms reload failed")}
 	h.RegisterPostRestoreHook(hook)
 
-	env := SnapshotEnvelope{
-		SchemaVersion: version.CodeSnapshotVersion, Cloud: "aws",
-		Stores: map[string]json.RawMessage{"store1": json.RawMessage(`{"k":"v"}`)},
-	}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, map[string]json.RawMessage{"store1": json.RawMessage(`{"k":"v"}`)})
 	rec := httptest.NewRecorder()
 	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
 
@@ -502,48 +510,14 @@ func TestImport_KEKMismatch_Rejected(t *testing.T) {
 	h.SetMeta(HandlerMeta{Cloud: "aws"})
 	h.SetKEKFingerprint("aaaa000011112222") // instance fingerprint
 
-	// Build a tarball whose envelope has a different KEK fingerprint.
-	env := version.Envelope{
-		SchemaVersion:  version.CodeSnapshotVersion,
-		Cloud:          "aws",
-		KEKFingerprint: "bbbb999988887777", // different
-		Stores:         map[string]json.RawMessage{},
-	}
-	tarball := buildTestTarball(t, env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws", KEKFingerprint: "bbbb999988887777"}, nil)
 
 	rec := httptest.NewRecorder()
-	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(tarball)))
+	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on KEK mismatch, got %d: %s", rec.Code, rec.Body.String())
 	}
-}
-
-// buildTestTarball creates a minimal gzip tarball with envelope.json for testing.
-func buildTestTarball(t *testing.T, env version.Envelope) []byte {
-	t.Helper()
-	envJSON, err := json.Marshal(env)
-	if err != nil {
-		t.Fatalf("marshal envelope: %v", err)
-	}
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	hdr := &tar.Header{
-		Name:     "envelope.json",
-		Typeflag: tar.TypeReg,
-		Size:     int64(len(envJSON)),
-		Mode:     0600,
-	}
-	if err := tw.WriteHeader(hdr); err != nil {
-		t.Fatalf("write header: %v", err)
-	}
-	if _, err := tw.Write(envJSON); err != nil {
-		t.Fatalf("write body: %v", err)
-	}
-	tw.Close()
-	gz.Close()
-	return buf.Bytes()
 }
 
 // errTest is a simple error value for tests.
@@ -563,15 +537,10 @@ func TestHandler_Import_MissingStoreKey(t *testing.T) {
 	snap := &mockSnapshotter{isEmpty: true}
 	h.RegisterSnapshotter("resources", snap)
 
-	env := version.Envelope{
-		SchemaVersion: version.CodeSnapshotVersion,
-		Cloud:         "aws",
-		Stores:        map[string]json.RawMessage{"other-store": json.RawMessage("{}")},
-	}
-	tarball := buildTestTarball(t, env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, map[string]json.RawMessage{"other-store": json.RawMessage("{}")})
 
 	rec := httptest.NewRecorder()
-	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(tarball)))
+	h.Import(rec, httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -588,13 +557,7 @@ func TestHandler_Import_KMSMaterial_NewInstance(t *testing.T) {
 	h := NewHandler()
 	h.SetMeta(HandlerMeta{Cloud: "aws"})
 
-	// Plain JSON path (no gzip magic bytes) — KMS gate runs before barrier acquisition.
-	env := SnapshotEnvelope{
-		SchemaVersion: version.CodeSnapshotVersion,
-		Cloud:         "aws",
-		Stores:        map[string]json.RawMessage{"keys": json.RawMessage(`{"key-id-1":{}}`)},
-	}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, map[string]json.RawMessage{"keys": json.RawMessage(`{"key-id-1":{}}`)})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/_jaiscloud/import?new_instance=true", bytes.NewReader(body))
@@ -614,13 +577,7 @@ func TestHandler_Import_KMSMaterial_NewInstance_Empty(t *testing.T) {
 	snap := &mockSnapshotter{isEmpty: true}
 	h.RegisterSnapshotter("keys", snap)
 
-	// Plain JSON envelope with "keys": {} — empty, so KMS gate must not fire.
-	env := SnapshotEnvelope{
-		SchemaVersion: version.CodeSnapshotVersion,
-		Cloud:         "aws",
-		Stores:        map[string]json.RawMessage{"keys": json.RawMessage(`{}`)},
-	}
-	body, _ := json.Marshal(env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, map[string]json.RawMessage{"keys": json.RawMessage(`{}`)})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/_jaiscloud/import?new_instance=true", bytes.NewReader(body))
@@ -631,67 +588,29 @@ func TestHandler_Import_KMSMaterial_NewInstance_Empty(t *testing.T) {
 	}
 }
 
-// blockingSnapshotter is a Snapshotter whose Restore blocks until ready is closed
-// or ctx is cancelled. Used to test context cancellation mid-restore.
-type blockingSnapshotter struct {
-	ready    chan struct{}
-	failErr  error
-	isEmpty  bool
-	restored atomic.Bool
-}
-
-func (b *blockingSnapshotter) Snapshot(_ context.Context, w io.Writer) error { return nil }
-
-func (b *blockingSnapshotter) Restore(ctx context.Context, _ io.Reader) error {
-	select {
-	case <-b.ready:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	b.restored.Store(true)
-	return b.failErr
-}
-
-func (b *blockingSnapshotter) IsEmpty(_ context.Context) (bool, error) { return b.isEmpty, nil }
-
-func (b *blockingSnapshotter) Reset(ctx context.Context) { b.isEmpty = true }
-
-// TestImport_ContextCancel_MidRestore verifies that when the request context is
-// already cancelled before Import runs, the handler does not return 200 and
-// rollback (Reset) is invoked on the blocking snapshotter.
-func TestImport_ContextCancel_MidRestore(t *testing.T) {
+// TestImport_CancelledRequest_LeavesStateAlone verifies that an import whose
+// request is already cancelled neither restores nor resets anything.
+func TestImport_CancelledRequest_LeavesStateAlone(t *testing.T) {
 	h := NewHandler()
 	h.SetMeta(HandlerMeta{Cloud: "aws"})
 
-	blocker := &blockingSnapshotter{
-		ready:   make(chan struct{}), // never closed — Restore will block until ctx cancel
-		isEmpty: true,
-	}
-	h.RegisterSnapshotter("resources", blocker)
-	h.RegisterResetter(blocker)
+	snap := &mapSnapshotter{data: map[string]any{"existing": "1"}}
+	h.RegisterSnapshotter("resources", snap)
+	h.RegisterResetter(snap)
 
-	env := version.Envelope{
-		SchemaVersion: version.CodeSnapshotVersion,
-		Cloud:         "aws",
-		Stores:        map[string]json.RawMessage{"resources": json.RawMessage("{}")},
-	}
-	tarball := buildTestTarball(t, env)
+	body := testArchive(t, archive.Manifest{Cloud: "aws"}, map[string]json.RawMessage{"resources": json.RawMessage("{}")})
 
-	// Use an already-cancelled context so any blocking select immediately returns.
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // cancel immediately
+	cancel()
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/_jaiscloud/import", bytes.NewReader(tarball)).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/_jaiscloud/import?reset_first=true", bytes.NewReader(body)).WithContext(ctx)
 	h.Import(rec, req)
 
-	// The handler must NOT succeed (200 would mean we restored with a cancelled ctx).
 	if rec.Code == http.StatusOK {
 		t.Fatalf("expected non-200 response when context is cancelled, got 200")
 	}
-
-	// Rollback must have run — blocker.isEmpty is set to true by Reset().
-	if !blocker.isEmpty {
-		t.Error("expected blocker.isEmpty == true after rollback (Reset was called)")
+	if snap.resets != 0 || snap.restored != nil {
+		t.Fatalf("resets=%d restored=%v, want untouched", snap.resets, snap.restored)
 	}
 }

@@ -944,7 +944,7 @@ playbook:
         - POST /_jaiscloud/reset[?account=&region=] -> wipe state
         - POST /_jaiscloud/park -> quiesce engine compute (jobs cancelled, broker/revision runtimes stopped); data survives
         - POST /_jaiscloud/resume -> recreate engine compute (brokers/revisions; Dataproc is a no-op); idempotent
-        - GET /_jaiscloud/export -> gzip tarball of all state
+        - GET /_jaiscloud/export[?resources_only=true] -> zstd tar archive of all state (resources_only leaves contents out)
         - POST /_jaiscloud/import[?reset_first=true&dry_run=true] -> restore
         - POST /_jaiscloud/clock {"mode":"fixed|offset","time":...} -> deterministic time
     make:

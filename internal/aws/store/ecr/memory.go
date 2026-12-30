@@ -739,3 +739,8 @@ func mergeTags(existing, newTags []string) []string {
 	}
 	return out
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryECRStore) SnapshotDataPaths() []string {
+	return []string{"repos/*/Images"}
+}

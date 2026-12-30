@@ -1,11 +1,8 @@
 package multiaccount
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -19,10 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"jaiscloud/internal/persistence/version"
+
+	"jaiscloud/internal/persistence/archive/archivetest"
 )
 
-// TestExport_SchemaVersion verifies the exported envelope is a gzip tarball
-// containing envelope.json with schema_version=3.
+// TestExport_SchemaVersion verifies the export is a snapshot archive
+// in the current archive format.
 func TestExport_SchemaVersion(t *testing.T) {
 	resetState(t)
 
@@ -34,30 +33,9 @@ func TestExport_SchemaVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	// The response is a gzip-compressed tar archive.
-	gz, err := gzip.NewReader(bytes.NewReader(body))
-	require.NoError(t, err, "response must be a valid gzip stream")
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-	var envJSON []byte
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		if hdr.Name == "envelope.json" {
-			envJSON, err = io.ReadAll(tr)
-			require.NoError(t, err)
-			break
-		}
-	}
-	require.NotNil(t, envJSON, "tarball must contain envelope.json")
-
-	var env version.Envelope
-	require.NoError(t, json.Unmarshal(envJSON, &env))
-	assert.Equal(t, 3, env.SchemaVersion, "exported envelope must be schema v3")
+	env, err := archivetest.Envelope(body)
+	require.NoError(t, err, "response must be a complete snapshot archive")
+	assert.Equal(t, version.CodeArchiveVersion, env.SchemaVersion)
 }
 
 // TestExportImport_RoundTrip seeds two accounts with queues, exports, global-resets,

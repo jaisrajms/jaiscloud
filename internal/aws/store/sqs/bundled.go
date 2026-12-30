@@ -161,3 +161,8 @@ func (s *BundledSQSStore) Restore(_ context.Context, r io.Reader) error {
 	}
 	return nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *BundledSQSStore) SnapshotDataPaths() []string {
+	return []string{"scopes/*/data/queues", "scopes/*/data/dedup"}
+}

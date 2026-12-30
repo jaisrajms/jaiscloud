@@ -85,3 +85,9 @@ func (p *Provider) Restore(_ context.Context, r io.Reader) error {
 	p.mu.Unlock()
 	return nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties: every
+// metric ring holds datapoints.
+func (p *Provider) SnapshotDataPaths() []string {
+	return []string{"rings"}
+}

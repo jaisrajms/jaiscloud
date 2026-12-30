@@ -1,12 +1,7 @@
 package gcp_test
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +17,9 @@ import (
 
 	"jaiscloud/internal/clock"
 	"jaiscloud/internal/persistence/version"
+
+	"jaiscloud/internal/persistence/archive"
+	"jaiscloud/internal/persistence/archive/archivetest"
 )
 
 // This file covers the cross-cutting snapshot invariants for the GCP binary in
@@ -40,14 +38,12 @@ import (
 // `make test-integration-gcp` run, so no Makefile/CI wiring is needed.
 
 // exportSnapshot fetches GET /_jaiscloud/export and asserts the response is a
-// gzip tarball, returning its raw bytes.
+// complete snapshot archive, returning its raw bytes.
 func exportSnapshot(t *testing.T) []byte {
 	t.Helper()
 	resp, body := do(t, "GET", "/_jaiscloud/export", nil, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, "export: %s", body)
-	require.GreaterOrEqual(t, len(body), 2, "export body too short to be a gzip stream")
-	require.True(t, body[0] == 0x1f && body[1] == 0x8b,
-		"export must be a gzip stream, got first bytes %x", body[:2])
+	readSnapshotEnvelope(t, body)
 	return body
 }
 
@@ -59,97 +55,26 @@ func importSnapshot(t *testing.T, tarball []byte, resetFirst bool, want int) []b
 	if resetFirst {
 		path += "?reset_first=true"
 	}
-	resp, body := do(t, "POST", path, tarball, map[string]string{"Content-Type": "application/gzip"})
+	resp, body := do(t, "POST", path, tarball, map[string]string{"Content-Type": archive.ContentType})
 	require.Equal(t, want, resp.StatusCode, "import: %s", body)
 	return body
 }
 
-// readSnapshotEnvelope extracts and decodes envelope.json from a snapshot
-// tarball. It also fails if envelope.json is absent.
+// readSnapshotEnvelope verifies an archive and summarises its stores.
 func readSnapshotEnvelope(t *testing.T, tarball []byte) version.Envelope {
 	t.Helper()
-	gz, err := gzip.NewReader(bytes.NewReader(tarball))
-	require.NoError(t, err, "snapshot must be a valid gzip stream")
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-	var env version.Envelope
-	found := false
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		if hdr.Name != "envelope.json" {
-			continue
-		}
-		raw, err := io.ReadAll(tr)
-		require.NoError(t, err)
-		require.NoError(t, json.Unmarshal(raw, &env))
-		found = true
-		break
-	}
-	require.True(t, found, "tarball must contain envelope.json")
+	env, err := archivetest.Envelope(tarball)
+	require.NoError(t, err, "snapshot must be a valid archive")
 	return env
 }
 
-// mutateSnapshot rebuilds a snapshot tarball, applying mutate to the decoded
-// envelope and preserving every other entry (e.g. blobs) verbatim. It lets a
-// test drop a store from the envelope and still import a structurally valid
-// tarball.
+// mutateSnapshot rebuilds a snapshot, applying mutate to its envelope and
+// preserving every other entry (e.g. blobs) verbatim.
 func mutateSnapshot(t *testing.T, tarball []byte, mutate func(*version.Envelope)) []byte {
 	t.Helper()
-	gz, err := gzip.NewReader(bytes.NewReader(tarball))
+	out, err := archivetest.Rewrite(tarball, mutate)
 	require.NoError(t, err)
-	tr := tar.NewReader(gz)
-
-	type entry struct {
-		hdr  tar.Header
-		data []byte
-	}
-	var others []entry
-	var env version.Envelope
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		data, err := io.ReadAll(tr)
-		require.NoError(t, err)
-		if hdr.Name == "envelope.json" {
-			require.NoError(t, json.Unmarshal(data, &env))
-			continue
-		}
-		others = append(others, entry{hdr: *hdr, data: data})
-	}
-	require.NoError(t, gz.Close())
-
-	mutate(&env)
-	envJSON, err := json.Marshal(env)
-	require.NoError(t, err)
-
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(zw)
-	require.NoError(t, tw.WriteHeader(&tar.Header{
-		Name:     "envelope.json",
-		Typeflag: tar.TypeReg,
-		Size:     int64(len(envJSON)),
-		Mode:     0600,
-	}))
-	_, err = tw.Write(envJSON)
-	require.NoError(t, err)
-	for _, e := range others {
-		h := e.hdr
-		require.NoError(t, tw.WriteHeader(&h))
-		_, err := tw.Write(e.data)
-		require.NoError(t, err)
-	}
-	require.NoError(t, tw.Close())
-	require.NoError(t, zw.Close())
-	return buf.Bytes()
+	return out
 }
 
 // uniqueSuffix returns a per-run suffix so seeded resource names never collide
@@ -182,16 +107,16 @@ func getStatus(t *testing.T, path string) int {
 	return resp.StatusCode
 }
 
-// TestExportImport_SchemaVersion verifies the exported envelope is a gzip tar
-// containing envelope.json whose schema_version equals the version this binary
-// writes (version.CodeSnapshotVersion — never a hardcoded literal).
+// TestExportImport_SchemaVersion verifies the export is a snapshot archive whose
+// manifest format equals the version this binary
+// writes (version.CodeArchiveVersion — never a hardcoded literal).
 func TestExportImport_SchemaVersion(t *testing.T) {
 	resetState(t)
 
 	tarball := exportSnapshot(t)
 	env := readSnapshotEnvelope(t, tarball)
 
-	require.Equal(t, version.CodeSnapshotVersion, env.SchemaVersion,
+	require.Equal(t, version.CodeArchiveVersion, env.SchemaVersion,
 		"exported envelope schema_version must match the binary's snapshot schema")
 	require.Equal(t, "gcp", env.Cloud, "envelope must be tagged with the gcp cloud")
 	require.NotEmpty(t, env.Stores, "envelope must carry at least one store")
@@ -477,8 +402,8 @@ func TestExportImport_RejectSchemaVersion(t *testing.T) {
 		name    string
 		version int
 	}{
-		{"too-old", version.CodeSnapshotVersion - 1},
-		{"too-new", version.CodeSnapshotVersion + 1},
+		{"too-old", version.CodeArchiveVersion - 1},
+		{"too-new", version.CodeArchiveVersion + 1},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {

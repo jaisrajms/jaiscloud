@@ -219,3 +219,8 @@ func (s *PostgresStore) listAllOperations(ctx context.Context) ([]Operation, err
 	}
 	return result, rows.Err()
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryStore) SnapshotDataPaths() []string {
+	return []string{"operations"}
+}

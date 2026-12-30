@@ -225,3 +225,8 @@ func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryObjectStore) SnapshotDataPaths() []string {
+	return []string{"objects", "uploads"}
+}

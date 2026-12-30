@@ -78,6 +78,7 @@ require (
 	github.com/hamba/avro/v2 v2.21.1
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jaisrajms/jaiscloud/sdk v0.0.0
+	github.com/klauspost/compress v1.20.3
 	github.com/mattn/go-isatty v0.0.24
 	github.com/parquet-go/parquet-go v0.30.2
 	github.com/prometheus/client_golang v1.23.2
@@ -151,7 +152,6 @@ require (
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/josharian/intern v1.0.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
-	github.com/klauspost/compress v1.20.3 // indirect
 	github.com/mailru/easyjson v0.7.7 // indirect
 	github.com/mitchellh/mapstructure v1.5.0 // indirect
 	github.com/moby/spdystream v0.5.1 // indirect

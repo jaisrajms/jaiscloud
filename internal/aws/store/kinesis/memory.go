@@ -967,3 +967,8 @@ type KinesisError struct {
 }
 
 func (e *KinesisError) Error() string { return e.Code + ": " + e.Message }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryKinesisStore) SnapshotDataPaths() []string {
+	return []string{"streams/*/Shards/*/Records", "iterators"}
+}

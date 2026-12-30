@@ -741,3 +741,8 @@ func (s *MemoryS3ObjectMetaStore) Restore(_ context.Context, r io.Reader) error 
 	}
 	return nil
 }
+
+// SnapshotDataPaths names the contents a resources-only export empties.
+func (s *MemoryS3ObjectMetaStore) SnapshotDataPaths() []string {
+	return []string{"objects/*", "uploads", "versions/*"}
+}

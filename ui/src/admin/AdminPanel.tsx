@@ -295,9 +295,9 @@ function ExportCard() {
     <Container header={<Header variant="h2">Export / import</Header>}>
       <SpaceBetween size="m">
         <Box color="text-body-secondary">
-          Export state as a gzip tarball, or import a snapshot via the CLI.
+          Export state as a snapshot archive (.tar.zst), or import one via the CLI.
         </Box>
-        <Button href="/_jaiscloud/export" download="jaiscloud-state.tar.gz">
+        <Button href="/_jaiscloud/export" download="jaiscloud-state.tar.zst">
           Download export
         </Button>
       </SpaceBetween>

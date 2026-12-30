@@ -7,7 +7,46 @@ import (
 	"archive/tar"
 	"context"
 	"io"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"jaiscloud/internal/persistence/pgtables"
 )
+
+// TarWriter is the part of *tar.Writer that snapshot producers use.
+type TarWriter interface {
+	WriteHeader(hdr *tar.Header) error
+	Write(p []byte) (int, error)
+}
+
+// BlobStore is implemented by any blob store that takes part in export/import.
+type BlobStore interface {
+	// CreateSnapshot writes blobs as "blobs/<path>" entries. include selects
+	// buckets by name; nil selects all.
+	CreateSnapshot(ctx context.Context, tw TarWriter, include func(bucket string) bool) error
+	BeginRestore() (BlobRestore, error)
+}
+
+// BlobRestore is an in-progress, reversible replacement of a store's blobs.
+type BlobRestore interface {
+	// Put stages one blob; rel is the entry name without the "blobs/" prefix.
+	Put(rel string, r io.Reader) error
+	// Publish makes staged blobs live, dropping existing ones when replace is set.
+	Publish(replace bool) error
+	// Rollback undoes Publish and discards staged blobs.
+	Rollback() error
+	// Finish discards what Publish replaced.
+	Finish()
+}
+
+// TableStore is a PostgreSQL-backed store. Export and import stream its tables
+// directly instead of calling Snapshot and Restore, so memory use does not grow
+// with the number of rows, and all tables are restored in one transaction.
+type TableStore interface {
+	Snapshotter
+	SnapshotPool() *pgxpool.Pool
+	SnapshotSchema() pgtables.Schema
+}
 
 // Snapshotter is implemented by stores that support export/import.
 type Snapshotter interface {
@@ -38,7 +77,7 @@ type DataPlaneSnapshotter interface {
 	Name() string
 	// CreateSnapshot writes dataplanes/<name>/... entries into tw. When
 	// metadataOnly is true no data-plane entries are written.
-	CreateSnapshot(ctx context.Context, tw *tar.Writer, metadataOnly bool) error
+	CreateSnapshot(ctx context.Context, tw TarWriter, metadataOnly bool) error
 	// InspectSnapshot validates staged dataplanes/<name>/ entries read-only.
 	InspectSnapshot(ctx context.Context, stagedDir string) (map[string]any, error)
 	// ValidateRestore checks mode/runtime/image/checksum before stores mutate.
@@ -53,4 +92,30 @@ type DataPlaneSnapshotter interface {
 // data-plane mutation lock across metadata capture and DB capture.
 type DataPlaneSnapshotLocker interface {
 	LockSnapshot() func()
+}
+
+// DataPathsProvider is implemented by a memory-backed Snapshotter whose snapshot
+// mixes definitions with data. The paths (see package prune) name the data,
+// which a resources-only export empties. A store without it is all definitions.
+type DataPathsProvider interface {
+	SnapshotDataPaths() []string
+}
+
+// ResourcePolicy tells a resources-only export what is data among the things
+// that are not marked by the stores themselves. Each cloud provides its own.
+type ResourcePolicy struct {
+	// Records maps a shared-resource-store type to its rule; unlisted types are
+	// definitions and are exported whole.
+	Records map[string]ResourceRule
+	// CodeBuckets are the blob buckets that hold part of a definition (function
+	// code). All other blobs are data.
+	CodeBuckets []string
+}
+
+// ResourceRule describes the data held by one resource type.
+type ResourceRule struct {
+	// Drop omits the records entirely.
+	Drop bool
+	// DataPaths empties parts of each record's document (see package prune).
+	DataPaths []string
 }

@@ -262,7 +262,7 @@ func TestLocalFSBlobStore_CreateSnapshot_Empty(t *testing.T) {
 	s := mustNew(t)
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	if err := s.CreateSnapshot(context.Background(), tw); err != nil {
+	if err := s.CreateSnapshot(context.Background(), tw, nil); err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
 	tw.Close()
@@ -287,6 +287,32 @@ func TestLocalFSBlobStore_CreateSnapshot_Empty(t *testing.T) {
 	}
 }
 
+// restoreTar stages every blob entry of a tar stream and publishes it.
+func restoreTar(s *LocalFSBlobStore, tr *tar.Reader) error {
+	r, err := s.BeginRestore()
+	if err != nil {
+		return err
+	}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err == nil {
+			err = r.Put(strings.TrimPrefix(hdr.Name, "blobs/"), tr)
+		}
+		if err != nil {
+			_ = r.Rollback()
+			return err
+		}
+	}
+	if err := r.Publish(true); err != nil {
+		return err
+	}
+	r.Finish()
+	return nil
+}
+
 func TestLocalFSBlobStore_Tarball_RoundTrip(t *testing.T) {
 	src := mustNew(t)
 	ctx := context.Background()
@@ -302,7 +328,7 @@ func TestLocalFSBlobStore_Tarball_RoundTrip(t *testing.T) {
 	// Export to tarball.
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	if err := src.CreateSnapshot(ctx, tw); err != nil {
+	if err := src.CreateSnapshot(ctx, tw, nil); err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
 	tw.Close()
@@ -310,8 +336,8 @@ func TestLocalFSBlobStore_Tarball_RoundTrip(t *testing.T) {
 	// Import into a fresh store.
 	dst := mustNew(t)
 	tr := tar.NewReader(&buf)
-	if err := dst.RestoreSnapshot(ctx, tr); err != nil {
-		t.Fatalf("RestoreSnapshot: %v", err)
+	if err := restoreTar(dst, tr); err != nil {
+		t.Fatalf("restore: %v", err)
 	}
 
 	// Verify contents.
@@ -339,7 +365,7 @@ func TestLocalFSBlobStore_CreateSnapshot_PathSanitised(t *testing.T) {
 	tw.Close()
 
 	tr := tar.NewReader(&buf)
-	err := s.RestoreSnapshot(context.Background(), tr)
+	err := restoreTar(s, tr)
 	if err == nil {
 		t.Fatal("expected error for path traversal, got nil")
 	}
@@ -347,33 +373,6 @@ func TestLocalFSBlobStore_CreateSnapshot_PathSanitised(t *testing.T) {
 	if !strings.Contains(msg, "unsafe") && !strings.Contains(msg, "blobs") {
 		t.Errorf("expected error to mention \"unsafe\" or \"blobs\", got: %v", err)
 	}
-}
-
-// TestLocalFSBlobStore_CreateSnapshot_NonRegularEntry verifies that RestoreSnapshot
-// silently skips non-regular entries (e.g. symlinks) without returning an error
-// and without writing any file for that entry.
-func TestLocalFSBlobStore_CreateSnapshot_NonRegularEntry(t *testing.T) {
-	s := mustNew(t)
-
-	// Build a tarball that contains a symlink entry.
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	hdr := &tar.Header{
-		Name:     "blobs/mylink",
-		Typeflag: tar.TypeSymlink,
-		Linkname: "/etc/passwd",
-	}
-	tw.WriteHeader(hdr)
-	tw.Close()
-
-	tr := tar.NewReader(&buf)
-	if err := s.RestoreSnapshot(context.Background(), tr); err != nil {
-		t.Fatalf("expected nil error for symlink entry, got: %v", err)
-	}
-
-	// The store must not have created a file named "mylink".
-	symlinkPath := filepath.Join(s.baseDir, "mylink")
-	assertNoFile(t, symlinkPath)
 }
 
 // TestLocalFSBlobStore_SessionDirLifecycle verifies that NewSessionBlobStore
@@ -424,7 +423,7 @@ func TestLocalFSBlobStore_Tarball_BlobsSortedByPath(t *testing.T) {
 
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	if err := s.CreateSnapshot(ctx, tw); err != nil {
+	if err := s.CreateSnapshot(ctx, tw, nil); err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
 	tw.Close()

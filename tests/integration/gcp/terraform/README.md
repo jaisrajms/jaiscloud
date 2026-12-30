@@ -92,6 +92,7 @@ resource aborts the whole `apply`, so nothing else runs.
 
 - `terraform` (validated with 1.16.x) or `tofu` (validated with 1.12.x)
 - `curl`
+- `zstd` (the `02-events` pattern reads the state export)
 
 The provider is fetched from the registry on first `init` (`hashicorp/google`
 `~> 7.36`; validated with 7.46.1).
@@ -953,7 +954,8 @@ Recorded boundaries, not worked around:
   exists. A binary built without the console does not serve the Cloud Functions
   delivery log (`/api/ui/.../deliveries`); the pattern therefore proves the
   function invocation through the state export
-  (`GET /_jaiscloud/export` → `envelope.json`), whose functions store records
+  (`GET /_jaiscloud/export`; `stores/functions.json`, or the `jc_functions_deliveries`
+  rows when Postgres-backed; reading it needs `zstd`), whose functions store records
   each delivery's `status`. The delivery log is an emulator observability
   extension with no real-GCP wire equivalent, so there is nothing to fix there
   (TF4-2-2).

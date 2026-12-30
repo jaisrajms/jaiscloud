@@ -25,18 +25,18 @@
 package functions_test
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"jaiscloud/internal/persistence/archive/archivetest"
 )
 
 // ffSource is the Python Functions-Framework source mounted into the container.
@@ -171,34 +171,17 @@ func functionDeliveries(t *testing.T) []deliveryRecord {
 	if code != http.StatusOK {
 		t.Fatalf("export: HTTP %d: %s", code, body)
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(body))
+	env, err := archivetest.Envelope(body)
 	if err != nil {
-		t.Fatalf("export gzip: %v", err)
+		t.Fatalf("export: %v", err)
 	}
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-	var env struct {
-		Stores map[string]json.RawMessage `json:"stores"`
-	}
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
+	// The Postgres store is exported as table rows rather than a document.
+	if env.Stores["functions"] == nil {
+		rows, err := archivetest.Rows(body, "functions", "jc_functions_deliveries")
 		if err != nil {
-			t.Fatalf("export tar: %v", err)
+			t.Fatalf("export rows: %v", err)
 		}
-		if hdr.Name != "envelope.json" {
-			continue
-		}
-		raw, rerr := io.ReadAll(tr)
-		if rerr != nil {
-			t.Fatalf("read envelope: %v", rerr)
-		}
-		if err := json.Unmarshal(raw, &env); err != nil {
-			t.Fatalf("envelope: %v", err)
-		}
+		return deliveriesFromRows(t, rows)
 	}
 	var snap struct {
 		Deliveries json.RawMessage `json:"deliveries"`
@@ -209,18 +192,8 @@ func functionDeliveries(t *testing.T) []deliveryRecord {
 	if len(snap.Deliveries) == 0 {
 		return nil
 	}
-	// The memory store snapshots deliveries as map[scope]map[id]Delivery; the
-	// Postgres store snapshots them as a []{projectId, delivery} array.
+	// The memory store snapshots deliveries as map[scope]map[id]Delivery.
 	var out []deliveryRecord
-	var arr []struct {
-		Delivery deliveryRecord `json:"delivery"`
-	}
-	if err := json.Unmarshal(snap.Deliveries, &arr); err == nil {
-		for _, r := range arr {
-			out = append(out, r.Delivery)
-		}
-		return out
-	}
 	var byScope map[string]map[string]deliveryRecord
 	if err := json.Unmarshal(snap.Deliveries, &byScope); err != nil {
 		t.Fatalf("functions deliveries snapshot: %v", err)
@@ -229,6 +202,32 @@ func functionDeliveries(t *testing.T) []deliveryRecord {
 		for _, d := range byID {
 			out = append(out, d)
 		}
+	}
+	return out
+}
+
+func deliveriesFromRows(t *testing.T, rows []map[string]*string) []deliveryRecord {
+	t.Helper()
+	text := func(row map[string]*string, column string) string {
+		if v := row[column]; v != nil {
+			return *v
+		}
+		return ""
+	}
+	out := make([]deliveryRecord, 0, len(rows))
+	for _, row := range rows {
+		attempts, err := strconv.Atoi(text(row, "attempts"))
+		if err != nil {
+			t.Fatalf("delivery attempts: %v", err)
+		}
+		out = append(out, deliveryRecord{
+			FunctionID: text(row, "function_id"),
+			EventType:  text(row, "event_type"),
+			Data:       text(row, "data"),
+			Status:     text(row, "status"),
+			Result:     text(row, "result"),
+			Attempts:   attempts,
+		})
 	}
 	return out
 }

@@ -27,6 +27,9 @@ import (
 	"jaiscloud/internal/clock"
 )
 
+// zstdMagic starts every snapshot archive.
+const zstdMagic = "\x28\xb5\x2f\xfd"
+
 func gcpBin() string {
 	if b := os.Getenv("JAISCLOUD_GCP_BIN"); b != "" {
 		return b
@@ -301,8 +304,8 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("export: got HTTP %d: %s", code, tarball)
 	}
-	if len(tarball) < 2 || tarball[0] != 0x1f || tarball[1] != 0x8b {
-		t.Fatalf("export did not return a gzip tarball (first bytes %x)", tarball[:min(len(tarball), 2)])
+	if !strings.HasPrefix(string(tarball), zstdMagic) {
+		t.Fatalf("export did not return a zstd archive (first bytes %x)", tarball[:min(len(tarball), 4)])
 	}
 
 	// ── Reset: every seeded store must clear (Resetter registration) ─────────
@@ -312,7 +315,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	assertAll(http.StatusNotFound, "after reset")
 
 	// ── Import: every seeded store must restore (Snapshotter registration) ──
-	code, body := doRequest(t, host, "POST", "/_jaiscloud/import?reset_first=true", tarball, "application/gzip")
+	code, body := doRequest(t, host, "POST", "/_jaiscloud/import?reset_first=true", tarball, "application/zstd")
 	if code != http.StatusOK {
 		t.Fatalf("import: got HTTP %d: %s", code, body)
 	}

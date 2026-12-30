@@ -78,17 +78,10 @@ func (p *Provider) PutLogEvents(ctx context.Context, nr *model.NormalizedRequest
 		return nil, notFound(ResourceLogStream, "The specified log stream does not exist: "+streamName)
 	}
 
-	eventMap := p.store.events[groupName]
-	if eventMap == nil {
-		eventMap = make(map[string]*eventRing)
-		p.store.events[groupName] = eventMap
+	if err := p.events.Append(ctx, groupName, streamName, events); err != nil {
+		p.store.mu.Unlock()
+		return nil, unavailable(err)
 	}
-	ring := eventMap[streamName]
-	if ring == nil {
-		ring = newEventRing()
-		eventMap[streamName] = ring
-	}
-	ring.Append(events)
 
 	stream.LastIngestionTime = now
 	if stream.FirstEventTimestamp == 0 {
@@ -132,7 +125,7 @@ func (p *Provider) PutLogEvents(ctx context.Context, nr *model.NormalizedRequest
 }
 
 // GetLogEvents retrieves events from a single log stream with optional time range and pagination.
-func (p *Provider) GetLogEvents(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) GetLogEvents(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	groupName := paramStr(nr.Params, "logGroupName")
 	streamName := paramStr(nr.Params, "logStreamName")
 	startTime := int64(paramInt(nr.Params, "startTime", 0))
@@ -160,78 +153,39 @@ func (p *Provider) GetLogEvents(_ context.Context, nr *model.NormalizedRequest) 
 		return nil, logsErr("ResourceNotFoundException", "The specified log stream does not exist: "+streamName, 400)
 	}
 
-	eventMap := p.store.events[groupName]
-	var allEvents []LogEvent
-	if eventMap != nil {
-		if ring := eventMap[streamName]; ring != nil {
-			allEvents = ring.Slice()
-		}
-	}
-
-	// Sort by timestamp ascending
-	sort.Slice(allEvents, func(i, j int) bool {
-		return allEvents[i].Timestamp < allEvents[j].Timestamp
-	})
-
-	// Filter by time range (0 means no bound)
-	var filtered []LogEvent
-	for _, e := range allEvents {
-		if startTime != 0 && e.Timestamp < startTime {
-			continue
-		}
-		if endTime != 0 && e.Timestamp >= endTime {
-			continue
-		}
-		filtered = append(filtered, e)
-	}
-
-	// If startFromHead == false, reverse
-	if !startFromHead {
-		for i, j := 0, len(filtered)-1; i < j; i, j = i+1, j-1 {
-			filtered[i], filtered[j] = filtered[j], filtered[i]
-		}
-	}
-
-	// Parse nextToken to get offset
+	// The token is the number of events before the page.
 	offset := 0
-	if nextTokenIn != "" {
-		if strings.HasPrefix(nextTokenIn, "f/") {
-			if n, err := strconv.Atoi(nextTokenIn[2:]); err == nil {
-				offset = n
-			}
-		} else if strings.HasPrefix(nextTokenIn, "b/") {
-			if n, err := strconv.Atoi(nextTokenIn[2:]); err == nil {
-				offset = n
-			}
+	if len(nextTokenIn) > 2 && (nextTokenIn[:2] == "f/" || nextTokenIn[:2] == "b/") {
+		if n, err := strconv.Atoi(nextTokenIn[2:]); err == nil && n > 0 {
+			offset = n
 		}
 	}
 
-	// Skip offset events
-	if offset > len(filtered) {
-		offset = len(filtered)
+	query := eventQuery{
+		group: groupName, streams: []string{streamName},
+		start: startTime, end: endTime,
+		descending: !startFromHead, // newest first
+		skip:       offset, limit: limit,
 	}
-	filtered = filtered[offset:]
-
-	// Take up to limit
-	page := filtered
-	if len(page) > limit {
-		page = page[:limit]
-	}
-
-	// Build output events
-	outEvents := make([]any, 0, len(page))
-	for _, e := range page {
+	outEvents := []any{}
+	var size pageSize
+	if err := p.events.Scan(ctx, query, func(_ string, e LogEvent) bool {
+		if !size.add(e.Message, limit) {
+			return false
+		}
 		outEvents = append(outEvents, map[string]any{
 			"timestamp":     e.Timestamp,
 			"message":       e.Message,
 			"ingestionTime": e.IngestionTime,
 		})
+		return true
+	}); err != nil {
+		return nil, unavailable(err)
 	}
 
-	newOffset := offset + len(page)
 	return provider.OK(map[string]any{
 		"events":            outEvents,
-		"nextForwardToken":  fmt.Sprintf("f/%d", newOffset),
+		"nextForwardToken":  fmt.Sprintf("f/%d", offset+len(outEvents)),
 		"nextBackwardToken": fmt.Sprintf("b/%d", offset),
 	}), nil
 }
@@ -244,7 +198,7 @@ type filterToken struct {
 }
 
 // FilterLogEvents searches across multiple streams in a log group.
-func (p *Provider) FilterLogEvents(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) FilterLogEvents(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	groupName := paramStr(nr.Params, "logGroupName")
 	streamPrefix := paramStr(nr.Params, "logStreamNamePrefix")
 	filterPattern := paramStr(nr.Params, "filterPattern")
@@ -304,90 +258,53 @@ func (p *Provider) FilterLogEvents(_ context.Context, nr *model.NormalizedReques
 		}
 	}
 
-	type annotatedEvent struct {
-		LogStreamName string
-		LogEvent
-	}
-
-	// Collect all matching events from all target streams
-	var allEvents []annotatedEvent
-	eventMap := p.store.events[groupName]
-	for _, sName := range targetStreams {
-		if eventMap == nil {
-			continue
-		}
-		ring := eventMap[sName]
-		if ring == nil {
-			continue
-		}
-		evs := ring.Slice()
-		sort.Slice(evs, func(i, j int) bool {
-			return evs[i].Timestamp < evs[j].Timestamp
-		})
-		for _, e := range evs {
-			// Time filter
-			if startTime != 0 && e.Timestamp < startTime {
-				continue
-			}
-			if endTime != 0 && e.Timestamp >= endTime {
-				continue
-			}
-			allEvents = append(allEvents, annotatedEvent{LogStreamName: sName, LogEvent: e})
-		}
-	}
-
-	// Sort merged events by timestamp ascending
-	sort.Slice(allEvents, func(i, j int) bool {
-		if allEvents[i].Timestamp != allEvents[j].Timestamp {
-			return allEvents[i].Timestamp < allEvents[j].Timestamp
-		}
-		return allEvents[i].LogStreamName < allEvents[j].LogStreamName
-	})
-
-	// Apply filterPattern (supports JSON field filters and substring match; empty = all pass)
+	// Events are matched as they are read; only the page is kept.
+	matches := func(string) bool { return true }
 	if filterPattern != "" {
-		matcher := compileLogFilter(filterPattern)
-		var matched []annotatedEvent
-		for _, e := range allEvents {
-			if matcher(e.Message) {
-				matched = append(matched, e)
-			}
-		}
-		allEvents = matched
+		matches = compileLogFilter(filterPattern)
 	}
-
-	// Apply nextToken offset
 	startOffset := 0
-	if nextTokenIn != "" {
+	if nextTokenIn != "" && tok.Offset > 0 {
 		startOffset = tok.Offset
 	}
-	if startOffset > len(allEvents) {
-		startOffset = len(allEvents)
-	}
-	allEvents = allEvents[startOffset:]
-
-	// Take up to limit
-	page := allEvents
-	if len(page) > limit {
-		page = page[:limit]
+	query := eventQuery{group: groupName, streams: targetStreams, start: startTime, end: endTime}
+	if filterPattern == "" {
+		// Every event matches, so the store can skip and stop by itself. One
+		// extra shows whether another page follows.
+		query.skip, query.limit = startOffset, limit+1
 	}
 
-	// Build output events with eventId
-	outEvents := make([]any, 0, len(page))
-	for _, e := range page {
+	outEvents := []any{}
+	var size pageSize
+	more := false
+	matched := query.skip
+	if err := p.events.Scan(ctx, query, func(streamName string, e LogEvent) bool {
+		if !matches(e.Message) {
+			return true
+		}
+		if matched++; matched <= startOffset {
+			return true
+		}
+		if !size.add(e.Message, limit) {
+			more = true
+			return false
+		}
 		h := sha256.New()
-		h.Write([]byte(e.LogStreamName + strconv.FormatInt(e.Timestamp, 10) + e.Message))
+		h.Write([]byte(streamName + strconv.FormatInt(e.Timestamp, 10) + e.Message))
 		eventID := fmt.Sprintf("%x", h.Sum(nil))
 		if len(eventID) > 40 {
 			eventID = eventID[:40]
 		}
 		outEvents = append(outEvents, map[string]any{
-			"logStreamName": e.LogStreamName,
+			"logStreamName": streamName,
 			"timestamp":     e.Timestamp,
 			"message":       e.Message,
 			"ingestionTime": e.IngestionTime,
 			"eventId":       eventID,
 		})
+		return true
+	}); err != nil {
+		return nil, unavailable(err)
 	}
 
 	// Build searchedLogStreams
@@ -404,11 +321,11 @@ func (p *Provider) FilterLogEvents(_ context.Context, nr *model.NormalizedReques
 		"events":             outEvents,
 		"searchedLogStreams": searchedStreams,
 	}
-	if len(allEvents) > limit {
+	if more {
 		newTok := filterToken{
 			Group:  groupName,
 			Stream: "",
-			Offset: startOffset + limit,
+			Offset: startOffset + len(outEvents),
 		}
 		tokBytes, _ := json.Marshal(newTok)
 		result["nextToken"] = base64.StdEncoding.EncodeToString(tokBytes)

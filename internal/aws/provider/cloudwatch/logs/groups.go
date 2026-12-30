@@ -70,7 +70,7 @@ func (p *Provider) CreateLogGroup(ctx context.Context, nr *model.NormalizedReque
 }
 
 // DeleteLogGroup deletes a log group and all its streams/events.
-func (p *Provider) DeleteLogGroup(_ context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
+func (p *Provider) DeleteLogGroup(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	name := paramStr(nr.Params, "logGroupName")
 
 	p.store.mu.Lock()
@@ -82,8 +82,10 @@ func (p *Provider) DeleteLogGroup(_ context.Context, nr *model.NormalizedRequest
 	}
 
 	// Remove all streams, event rings, seq tokens for this group
+	if err := p.events.DeleteGroup(ctx, name); err != nil {
+		return nil, unavailable(err)
+	}
 	delete(p.store.streams, name)
-	delete(p.store.events, name)
 	delete(p.store.seqToken, name)
 	delete(p.store.tags, normalizeLogGroupARN(g.Arn))
 	delete(p.store.groups, name)

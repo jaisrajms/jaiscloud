@@ -1,10 +1,8 @@
 package gcp_test
 
 import (
-	"archive/tar"
 	"archive/zip"
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,6 +11,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"jaiscloud/internal/persistence/archive/archivetest"
 )
 
 // functionDeliveryRecords parses the emulator export and returns the persisted
@@ -23,26 +23,8 @@ func functionDeliveryRecords(t *testing.T) []map[string]any {
 	t.Helper()
 	resp, body := do(t, "GET", "/_jaiscloud/export", nil, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, "export: %s", body)
-	gz, err := gzip.NewReader(bytes.NewReader(body))
+	env, err := archivetest.Envelope(body)
 	require.NoError(t, err)
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	var env struct {
-		Stores map[string]json.RawMessage `json:"stores"`
-	}
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		if hdr.Name != "envelope.json" {
-			continue
-		}
-		raw, rerr := io.ReadAll(tr)
-		require.NoError(t, rerr)
-		require.NoError(t, json.Unmarshal(raw, &env))
-	}
 	raw := env.Stores["functions"]
 	require.NotEmpty(t, raw, "functions snapshot missing from export")
 	var snap struct {
