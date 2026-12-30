@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -104,7 +105,10 @@ func (p *TableProvider) GetShardIterator(ctx context.Context, nr *model.Normaliz
 			pos = n
 		}
 	case "LATEST":
-		_, nextSeq := p.streams.GetRecords(tableName, -1, 1)
+		_, nextSeq, err := p.streams.GetRecords(tableName, -1, 1)
+		if err != nil {
+			return nil, streamFailed(err)
+		}
 		pos = nextSeq - 1
 	default: // TRIM_HORIZON
 		pos = -1
@@ -127,7 +131,11 @@ func (p *TableProvider) GetRecords(ctx context.Context, nr *model.NormalizedRequ
 		return nil, &model.ProviderError{Code: "ExpiredIteratorException", Message: "Iterator expired", HTTPStatus: http.StatusBadRequest}
 	}
 
-	records, nextSeq := p.streams.GetRecords(tableName, pos, limit)
+	records, nextSeq, err := p.streams.GetRecords(tableName, pos, limit)
+	if err != nil {
+		// The caller keeps its iterator, so nothing is skipped.
+		return nil, streamFailed(err)
+	}
 
 	wireRecords := make([]map[string]any, 0, len(records))
 	for _, r := range records {
@@ -215,9 +223,9 @@ func tableNameFromStreamArn(arn string) string {
 
 // appendStreamRecord writes a record to the stream store if streams are enabled.
 // The record images are filtered according to the table's StreamViewType.
-func (p *TableProvider) appendStreamRecord(account, region, tableName, eventName, eventID string, keys, newImg, oldImg map[string]any) {
+func (p *TableProvider) appendStreamRecord(account, region, tableName, eventName, eventID string, keys, newImg, oldImg map[string]any) error {
 	if p.streams == nil || !p.streams.IsEnabled(tableName) {
-		return
+		return nil
 	}
 	// Look up StreamViewType; default to NEW_AND_OLD_IMAGES.
 	ts, err := p.loadTable(context.Background(), account, region, tableName)
@@ -239,11 +247,19 @@ func (p *TableProvider) appendStreamRecord(account, region, tableName, eventName
 		recOld = oldImg
 	}
 
-	p.streams.Append(tableName, streamstore.Record{
+	if err := p.streams.Append(tableName, streamstore.Record{
 		EventID:   eventID,
 		EventName: eventName,
 		Keys:      keys,
 		NewImage:  recNew,
 		OldImage:  recOld,
-	})
+	}); err != nil {
+		return streamFailed(err)
+	}
+	return nil
+}
+
+func streamFailed(err error) error {
+	slog.Error("dynamodb streams", "err", err)
+	return &model.ProviderError{Code: "InternalServerError", Message: "The stream could not be accessed", HTTPStatus: http.StatusInternalServerError}
 }

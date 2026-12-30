@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -102,7 +103,6 @@ func (p *EventBridgeProvider) Reset(ctx context.Context) {
 	p.archiveMu.Lock()
 	p.archiveEvents = make(map[string][]map[string]any)
 	p.archiveMu.Unlock()
-	p.clearArchives(ctx)
 
 	if p.scheduler != nil {
 		p.scheduler.Reset()
@@ -1372,7 +1372,7 @@ func (p *EventBridgeProvider) StartReplay(ctx context.Context, nr *model.Normali
 }
 
 func (p *EventBridgeProvider) replayArchive(ctx context.Context, replayName, archiveName, destARN string) {
-	p.forArchivedEvents(ctx, archiveName, func(ev map[string]any) {
+	err := p.forArchivedEvents(ctx, archiveName, func(ev map[string]any) {
 		ev["replay-name"] = replayName
 		// Replayed events return to the event bus and are matched by its
 		// rules; each target delivery carries that rule's ARN as
@@ -1380,6 +1380,11 @@ func (p *EventBridgeProvider) replayArchive(ctx context.Context, replayName, arc
 		_ = destARN
 		p.deliverEvent(ctx, ev)
 	})
+	state, reason := "COMPLETED", ""
+	if err != nil {
+		slog.Error("eventbridge: replay", "replay", replayName, "err", err)
+		state, reason = "FAILED", "The archive could not be read"
+	}
 
 	now := clock.Now()
 	e, err := p.resources.Get(ctx, "", "", resTypeReplay, replayName)
@@ -1388,7 +1393,7 @@ func (p *EventBridgeProvider) replayArchive(ctx context.Context, replayName, arc
 	}
 	var r ebReplay
 	json.Unmarshal(e.Data, &r)
-	r.State = "COMPLETED"
+	r.State, r.StateReason = state, reason
 	r.ReplayEndTime = &now
 	data, _ := json.Marshal(r)
 	_ = p.resources.Update(ctx, "", "", store.ResourceEntry{Type: resTypeReplay, ID: replayName, Data: data})

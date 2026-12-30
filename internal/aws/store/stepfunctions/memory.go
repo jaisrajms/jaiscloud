@@ -406,7 +406,7 @@ func (s *MemoryStepFunctionsStore) StopExecution(arn, errMsg, cause string) erro
 	return nil
 }
 
-func (s *MemoryStepFunctionsStore) ListExecutions(smARN string, statusFilter ExecutionStatus) []*Execution {
+func (s *MemoryStepFunctionsStore) ListExecutions(smARN string, statusFilter ExecutionStatus) ([]*Execution, error) {
 	if s.rows != nil {
 		return s.listExecutionRows(smARN, statusFilter)
 	}
@@ -424,7 +424,7 @@ func (s *MemoryStepFunctionsStore) ListExecutions(smARN string, statusFilter Exe
 		out = append(out, &cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartDate.After(out[j].StartDate) })
-	return out
+	return out, nil
 }
 
 func (s *MemoryStepFunctionsStore) GetExecutionHistory(arn string, reverseOrder bool) ([]HistoryEvent, error) {
@@ -649,7 +649,6 @@ func (s *MemoryStepFunctionsStore) Reset(ctx context.Context) {
 	s.activities = make(map[string]*Activity)
 	s.tags = make(map[string]map[string]string)
 	s.mu.Unlock()
-	s.clearRows(ctx)
 }
 
 type sfnSnapshot struct {

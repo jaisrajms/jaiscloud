@@ -16,7 +16,7 @@ const archiveKind = "eb-archive"
 
 // archiveKey identifies an archive's events: names repeat across accounts and
 // regions.
-func archiveKey(account, region, name string) string { return account + "/" + region + "/" + name }
+func archiveKey(account, region, name string) string { return records.Owner(account, region, name) }
 
 // SetRecords keeps archived events in rows instead of memory. Call it before
 // serving.
@@ -44,48 +44,53 @@ func (p *EventBridgeProvider) archiveEvent(ctx context.Context, key string, arch
 
 // forArchivedEvents calls fn for each event the archive holds now, oldest first.
 // Rows are read a few at a time, and none while fn runs.
-func (p *EventBridgeProvider) forArchivedEvents(ctx context.Context, name string, fn func(map[string]any)) {
+func (p *EventBridgeProvider) forArchivedEvents(ctx context.Context, key string, fn func(map[string]any)) error {
 	if p.rows == nil {
 		p.archiveMu.Lock()
-		events := slices.Clone(p.archiveEvents[name])
+		events := slices.Clone(p.archiveEvents[key])
 		p.archiveMu.Unlock()
 		for _, e := range events {
 			fn(e)
 		}
-		return
+		return nil
 	}
-	last, found, err := p.rows.First(ctx, records.Query{Kind: archiveKind, Owner: name, Descending: true})
+	last, found, err := p.rows.First(ctx, archiveQuery(key, true))
 	if err != nil {
-		slog.Error("eventbridge: replay", "archive", name, "err", err)
-		return
+		return err
 	}
 	for from := int64(0); found && from <= last.Seq; {
+		q := archiveQuery(key, false)
+		q.From, q.Limit = from, 10
 		var batch [][]byte
-		err := p.rows.Scan(ctx, records.Query{Kind: archiveKind, Owner: name, From: from, Limit: 10},
-			func(row records.Row) bool {
-				if row.Seq > last.Seq {
-					return false
-				}
-				batch = append(batch, row.Data)
-				from = row.Seq + 1
-				return true
-			})
+		err := p.rows.Scan(ctx, q, func(row records.Row) bool {
+			if row.Seq > last.Seq {
+				return false
+			}
+			batch = append(batch, row.Data)
+			from = row.Seq + 1
+			return true
+		})
 		if err != nil {
-			slog.Error("eventbridge: replay", "archive", name, "err", err)
-			return
+			return err
 		}
 		if len(batch) == 0 {
-			return
+			break
 		}
 		for _, data := range batch {
 			var e map[string]any
 			if err := json.Unmarshal(data, &e); err != nil {
-				slog.Error("eventbridge: unreadable archived event", "archive", name, "err", err)
-				continue
+				return err
 			}
 			fn(e)
 		}
 	}
+	return nil
+}
+
+// archiveQuery selects the events of an archive, in the order of the key.
+func archiveQuery(key string, descending bool) records.Query {
+	part := ""
+	return records.Query{Kind: archiveKind, Owner: key, Part: &part, Descending: descending}
 }
 
 func (p *EventBridgeProvider) dropArchive(ctx context.Context, name string) {
@@ -97,14 +102,5 @@ func (p *EventBridgeProvider) dropArchive(ctx context.Context, name string) {
 	}
 	if err := p.rows.Delete(ctx, archiveKind, name); err != nil {
 		slog.Error("eventbridge: delete archive", "archive", name, "err", err)
-	}
-}
-
-func (p *EventBridgeProvider) clearArchives(ctx context.Context) {
-	if p.rows == nil {
-		return
-	}
-	if err := p.rows.Clear(ctx, archiveKind); err != nil {
-		slog.Error("eventbridge: reset archives", "err", err)
 	}
 }

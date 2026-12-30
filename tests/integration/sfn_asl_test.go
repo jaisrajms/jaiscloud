@@ -880,11 +880,12 @@ func TestSFN_ListExecutions_StatusFilter_Succeeded(t *testing.T) {
 	require.NoError(t, err)
 
 	for i := 0; i < 3; i++ {
-		_, err := client.StartExecution(ctx, &awssfn.StartExecutionInput{
+		started, err := client.StartExecution(ctx, &awssfn.StartExecutionInput{
 			StateMachineArn: createOut.StateMachineArn,
 			Input:           aws.String(`{}`),
 		})
 		require.NoError(t, err)
+		waitForExecution(t, client, aws.ToString(started.ExecutionArn), 10*time.Second)
 	}
 
 	listOut, err := client.ListExecutions(ctx, &awssfn.ListExecutionsInput{

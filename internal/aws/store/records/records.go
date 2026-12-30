@@ -1,7 +1,8 @@
 // Package records keeps in PostgreSQL the data that services otherwise hold in
 // memory: stream records, execution histories, manifests and so on. A row
 // belongs to a kind (the service's data set), an owner and, within it, a part,
-// and rows are ordered by sequence number.
+// and rows are ordered by sequence number. An owner starts with the account and
+// region it belongs to (see Owner), which is what a scoped reset goes by.
 package records
 
 import (
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +24,27 @@ type Store struct{ pool *pgxpool.Pool }
 
 // New returns a store on pool.
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// MetricKind is the kind of CloudWatch datapoints.
+const MetricKind = "cw-metric"
+
+// Owner builds the owner of a row. region is empty for data that has none.
+func Owner(account, region, name string) string { return account + "/" + region + "/" + name }
+
+// ARNOwner is Owner for a resource named by its ARN.
+func ARNOwner(arn string) string {
+	account, region := ARNScope(arn)
+	return Owner(account, region, arn)
+}
+
+// ARNScope returns the account and region of an ARN, empty if it is not one.
+func ARNScope(arn string) (account, region string) {
+	f := strings.SplitN(arn, ":", 6)
+	if len(f) < 6 {
+		return "", ""
+	}
+	return f[4], f[3]
+}
 
 // Row is one record.
 type Row struct {
@@ -172,9 +195,9 @@ func (s *Store) DropBefore(ctx context.Context, kind, owner, part string, t time
 			ORDER BY seq LIMIT 1)`, kind, owner, part, t.UnixNano())
 }
 
-// Clear removes every row of a kind.
-func (s *Store) Clear(ctx context.Context, kind string) error {
-	return s.exec(ctx, `DELETE FROM jc_records WHERE kind = $1`, kind)
+// Clear removes every row of the given kinds.
+func (s *Store) Clear(ctx context.Context, kinds ...string) error {
+	return s.exec(ctx, `DELETE FROM jc_records WHERE kind = ANY($1)`, kinds)
 }
 
 // IsEmpty implements snapshottypes.Snapshotter.
@@ -194,8 +217,24 @@ func (s *Store) Snapshot(_ context.Context, w io.Writer) error {
 func (s *Store) Restore(context.Context, io.Reader) error { return nil }
 
 // Reset implements admin.Resetter.
-func (s *Store) Reset(ctx context.Context) {
-	if err := s.exec(ctx, `DELETE FROM jc_records`); err != nil {
+func (s *Store) Reset(ctx context.Context) { s.reset(ctx, `DELETE FROM jc_records`) }
+
+// ResetAccount implements admin.ScopedResetter.
+func (s *Store) ResetAccount(account string) {
+	s.reset(context.Background(), `DELETE FROM jc_records WHERE starts_with(owner, $1)`, account+"/")
+}
+
+// ResetScope implements admin.ScopedResetter. Data with no region stays, as the
+// definitions that refer to it do (ECR repositories), except metrics, which are
+// not kept apart by region.
+func (s *Store) ResetScope(account, region string) {
+	s.reset(context.Background(),
+		`DELETE FROM jc_records WHERE starts_with(owner, $1) OR (kind = $2 AND starts_with(owner, $3))`,
+		Owner(account, region, ""), MetricKind, Owner(account, "", ""))
+}
+
+func (s *Store) reset(ctx context.Context, sql string, args ...any) {
+	if err := s.exec(ctx, sql, args...); err != nil {
 		slog.Error("records: reset", "err", err)
 	}
 }

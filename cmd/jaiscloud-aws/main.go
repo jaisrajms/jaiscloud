@@ -924,6 +924,7 @@ type appStores struct {
 	ecr        *ecrstore.MemoryECRStore
 	sfn        *sfnstore.MemoryStepFunctionsStore
 	records    *records.Store // nil unless PostgreSQL holds service data
+	streams    *streamstore.MemoryStreamStore
 }
 
 // initStores constructs the store layer based on configuration:
@@ -955,7 +956,13 @@ func initStores(ctx context.Context, cfg *config.Config, instanceID string) (app
 		kinesis.SetRecords(rows)
 		ecr.SetRecords(rows)
 		sfn.SetRecords(rows)
+		streams := streamstore.NewMemoryStreamStore()
+		if err := streams.SetRecords(ctx, rows); err != nil {
+			pgStore.Close()
+			return appStores{}, fmt.Errorf("dynamodb streams: %w", err)
+		}
 		return appStores{
+			streams:    streams,
 			resources:  pgStore,
 			messages:   sqsstore.NewPostgresSQSMessageStore(pool),
 			dynamo:     dynamostore.NewPostgresDynamoDBItemStore(pool),
@@ -1049,11 +1056,9 @@ func bootstrapDEK(ctx context.Context, cfg *config.Config, s appStores) ([]byte,
 // populated registry, all provider references, and a cleanup func.
 func buildRegistry(ctx context.Context, cfg *config.Config, s appStores, dek []byte, platformCfg *platform.PlatformConfig, instanceID string, ecrP *ecrprovider.Provider, prefixOf func(string) string, callerResolver stsprovider.CallerResolver, samlAnchors map[string]stsprovider.SAMLTrustAnchor) *AppContext {
 	bus := events.NewEventBus()
-	streams := streamstore.NewMemoryStreamStore()
-	if s.records != nil {
-		if err := streams.SetRecords(ctx, s.records); err != nil {
-			slog.Error("dynamodb streams: load", "err", err)
-		}
+	streams := s.streams // set when its records are in PostgreSQL
+	if streams == nil {
+		streams = streamstore.NewMemoryStreamStore()
 	}
 
 	// The registry exists before the providers so cross-service seams can hold it:
@@ -1697,6 +1702,12 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 		}
 		return nil
 	}
+	clearRecords := func(ctx context.Context, kinds ...string) error {
+		if s.records == nil {
+			return nil
+		}
+		return s.records.Clear(ctx, kinds...)
+	}
 	purgeBlobNamespace := func(ctx context.Context, namespace string) {
 		keys, err := s.blobs.List(ctx, namespace, "")
 		if err != nil {
@@ -1743,6 +1754,9 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 		if err := purge(ctx, "dynamodb_"); err != nil {
 			return err
 		}
+		if err := clearRecords(ctx, "ddb-record", "ddb-stream"); err != nil {
+			return err
+		}
 		s.dynamo.Reset(ctx)
 		app.StreamStore.Reset(ctx)
 		return nil
@@ -1775,12 +1789,18 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 		return nil
 	})
 	h.RegisterServiceResetter("cloudwatch", func(ctx context.Context) error {
+		if err := clearRecords(ctx, "cw-metric"); err != nil {
+			return err
+		}
 		app.CWP.Reset(ctx)
 		return purge(ctx, "cloudwatch_")
 	})
 	h.RegisterServiceResetter("logs", func(ctx context.Context) error { app.LogsP.Reset(ctx); return nil })
 	h.RegisterServiceResetter("events", func(ctx context.Context) error {
 		if err := purge(ctx, "eb_"); err != nil {
+			return err
+		}
+		if err := clearRecords(ctx, "eb-archive"); err != nil {
 			return err
 		}
 		app.EventsProvider.Reset(ctx)
@@ -1797,6 +1817,9 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 		if err := purge(ctx, "kinesis_"); err != nil {
 			return err
 		}
+		if err := clearRecords(ctx, "kinesis"); err != nil {
+			return err
+		}
 		app.KinesisP.Reset(ctx)
 		s.kinesis.Reset(ctx)
 		return nil
@@ -1805,12 +1828,18 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 		if err := purge(ctx, "sfn_"); err != nil {
 			return err
 		}
+		if err := clearRecords(ctx, "sfn-execution", "sfn-history"); err != nil {
+			return err
+		}
 		app.SfnP.Reset(ctx)
 		s.sfn.Reset(ctx)
 		return nil
 	})
 	h.RegisterServiceResetter("ecr", func(ctx context.Context) error {
 		if err := purge(ctx, "ecr_"); err != nil {
+			return err
+		}
+		if err := clearRecords(ctx, "ecr-manifest"); err != nil {
 			return err
 		}
 		s.ecr.Reset(ctx)
@@ -1854,6 +1883,9 @@ func registerServiceResetters(h *admin.Handler, app *AppContext, s appStores) {
 	h.RegisterServiceResetter("firehose", func(ctx context.Context) error { return purge(ctx, "firehose_") })
 	h.RegisterServiceResetter("ses", func(ctx context.Context) error {
 		if err := purge(ctx, "ses_"); err != nil {
+			return err
+		}
+		if err := clearRecords(ctx, "ses-sent"); err != nil {
 			return err
 		}
 		app.SESP.Reset(ctx)

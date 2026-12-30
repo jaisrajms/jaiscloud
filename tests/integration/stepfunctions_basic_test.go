@@ -6,6 +6,7 @@ package integration
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awssfn "github.com/aws/aws-sdk-go-v2/service/sfn"
@@ -98,6 +99,7 @@ func TestSFN_GetExecutionHistory_AtLeastOneEvent(t *testing.T) {
 		Input:           aws.String(`{}`),
 	})
 	require.NoError(t, err)
+	waitForExecution(t, client, aws.ToString(startOut.ExecutionArn), 10*time.Second)
 
 	histOut, err := client.GetExecutionHistory(ctx, &awssfn.GetExecutionHistoryInput{
 		ExecutionArn: startOut.ExecutionArn,

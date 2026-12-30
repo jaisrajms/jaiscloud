@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"strconv"
@@ -285,7 +286,6 @@ func (p *TableProvider) CreateTable(ctx context.Context, nr *model.NormalizedReq
 			label := fmt.Sprintf("%d", clock.Now().UnixNano())
 			streamArn := streamResourceID(nr, name, label)
 			ts.LatestStreamArn = streamArn
-			p.streams.Enable(name, streamArn)
 		}
 	}
 
@@ -295,6 +295,18 @@ func (p *TableProvider) CreateTable(ctx context.Context, nr *model.NormalizedReq
 			return nil, model.NewProviderError("ResourceInUseException", "Table already exists", 400)
 		}
 		return nil, err
+	}
+
+	if p.streams != nil {
+		// An earlier table of this name may have left stream records behind.
+		if err := p.streams.Discard(name, nr.AccountID, nr.Region); err != nil {
+			return nil, streamFailed(err)
+		}
+		if ts.StreamEnabled && ts.LatestStreamArn != "" {
+			if err := p.streams.Enable(name, ts.LatestStreamArn); err != nil {
+				return nil, streamFailed(err)
+			}
+		}
 	}
 
 	// Initialise per-table item storage (no-op for memory store, DDL for postgres store).
@@ -329,7 +341,10 @@ func (p *TableProvider) DeleteTable(ctx context.Context, nr *model.NormalizedReq
 	_ = p.resources.Delete(ctx, nr.AccountID, nr.Region, "dynamodb_tables", name)
 	_ = p.items.DropTableSchema(ctx, nr.AccountID, nr.Region, name)
 	if p.streams != nil {
-		p.streams.Disable(name)
+		if err := p.streams.Disable(name); err != nil {
+			// The table is gone; creating it again discards the stream.
+			slog.Error("dynamodb streams: disable", "table", name, "err", err)
+		}
 	}
 	return provider.OK(map[string]any{"TableDescription": tableDesc(ts)}), nil
 }
@@ -377,9 +392,13 @@ func (p *TableProvider) UpdateTable(ctx context.Context, nr *model.NormalizedReq
 		if enabled && p.streams != nil {
 			streamArn := streamResourceID(nr, name, fmt.Sprintf("%d", clock.Now().UnixNano()))
 			ts.LatestStreamArn = streamArn
-			p.streams.Enable(name, streamArn)
+			if err := p.streams.Enable(name, streamArn); err != nil {
+				return nil, streamFailed(err)
+			}
 		} else if !enabled && p.streams != nil {
-			p.streams.Disable(name)
+			if err := p.streams.Disable(name); err != nil {
+				return nil, streamFailed(err)
+			}
 		}
 	}
 	// Handle GlobalSecondaryIndexUpdates. Validate the whole request before
@@ -496,7 +515,9 @@ func (p *TableProvider) PutItem(ctx context.Context, nr *model.NormalizedRequest
 	if existingForStream != nil {
 		eventName = "MODIFY"
 	}
-	p.appendStreamRecord(nr.AccountID, nr.Region, name, eventName, newEventID(), extractKeys(item, ts), item, existingForStream)
+	if err := p.appendStreamRecord(nr.AccountID, nr.Region, name, eventName, newEventID(), extractKeys(item, ts), item, existingForStream); err != nil {
+		return nil, err
+	}
 	result := map[string]any{}
 	if cond.ReturnValues == "ALL_OLD" && oldItem != nil {
 		result["Attributes"] = oldItem
@@ -552,7 +573,9 @@ func (p *TableProvider) DeleteItem(ctx context.Context, nr *model.NormalizedRequ
 		}
 		return nil, storeErrToProvider(err)
 	}
-	p.appendStreamRecord(nr.AccountID, nr.Region, name, "REMOVE", newEventID(), key, nil, oldItem)
+	if err := p.appendStreamRecord(nr.AccountID, nr.Region, name, "REMOVE", newEventID(), key, nil, oldItem); err != nil {
+		return nil, err
+	}
 	result := map[string]any{}
 	if cond.ReturnValues == "ALL_OLD" && oldItem != nil {
 		result["Attributes"] = oldItem
@@ -589,7 +612,9 @@ func (p *TableProvider) UpdateItem(ctx context.Context, nr *model.NormalizedRequ
 		}
 		return nil, storeErrToProvider(err)
 	}
-	p.appendStreamRecord(nr.AccountID, nr.Region, name, "MODIFY", newEventID(), key, updated, oldItem)
+	if err := p.appendStreamRecord(nr.AccountID, nr.Region, name, "MODIFY", newEventID(), key, updated, oldItem); err != nil {
+		return nil, err
+	}
 	result := map[string]any{}
 	switch spec.ReturnValues {
 	case "ALL_NEW":

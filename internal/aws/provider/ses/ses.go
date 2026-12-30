@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -57,11 +56,6 @@ func (p *Provider) Reset(ctx context.Context) {
 	p.mu.Lock()
 	p.sentEmails = nil
 	p.mu.Unlock()
-	if p.rows != nil {
-		if err := p.rows.Clear(ctx, sentKind); err != nil {
-			slog.Error("ses: reset sent emails", "err", err)
-		}
-	}
 }
 
 // SentEmails returns a copy of the ring buffer (for admin inspection).
@@ -110,9 +104,9 @@ func sesErr(code, msg string, status int) error {
 	return model.NewProviderError(code, msg, status)
 }
 
-func (p *Provider) addSent(email sentEmail) {
+func (p *Provider) addSent(nr *model.NormalizedRequest, email sentEmail) {
 	if p.rows != nil {
-		p.addSentRow(email)
+		p.addSentRow(nr.AccountID, nr.Region, email)
 		return
 	}
 	p.mu.Lock()
@@ -192,20 +186,20 @@ func (p *Provider) SendEmail(ctx context.Context, nr *model.NormalizedRequest) (
 			}
 		}
 	}
-	p.addSent(sentEmail{MessageID: messageID, From: source, Destination: destinations, Subject: subject, Body: body, SentAt: clock.Now()})
+	p.addSent(nr, sentEmail{MessageID: messageID, From: source, Destination: destinations, Subject: subject, Body: body, SentAt: clock.Now()})
 	return provider.OK(map[string]any{"MessageId": messageID}), nil
 }
 
 func (p *Provider) SendRawEmail(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	messageID := newMessageID()
 	source := str(nr.Params, "Source")
-	p.addSent(sentEmail{MessageID: messageID, From: source, SentAt: clock.Now()})
+	p.addSent(nr, sentEmail{MessageID: messageID, From: source, SentAt: clock.Now()})
 	return provider.OK(map[string]any{"MessageId": messageID}), nil
 }
 
 func (p *Provider) SendBulkTemplatedEmail(ctx context.Context, nr *model.NormalizedRequest) (*model.ProviderResponse, error) {
 	messageID := newMessageID()
-	p.addSent(sentEmail{MessageID: messageID, SentAt: clock.Now()})
+	p.addSent(nr, sentEmail{MessageID: messageID, SentAt: clock.Now()})
 	return provider.OK(map[string]any{"Status": []map[string]any{{"MessageId": messageID, "Status": "Success"}}}), nil
 }
 

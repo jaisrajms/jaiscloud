@@ -251,7 +251,7 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 	logger := p.logger.With("esm_uuid", esm.UUID, "table", esm.TableName, "function", esm.FunctionName)
 	logger.Info("esm: DynamoDB Streams poller started")
 
-	cursor := esm.LastSequenceNumber
+	cursor := esm.NextSequenceNumber - 1
 
 	var down outage
 	for {
@@ -364,7 +364,7 @@ func (p *Provider) runDynamoDBStreamsPoller(poller *esmPoller, esm EventSourceMa
 		// Success: advance cursor to last processed record
 		lastRecord := batch[len(batch)-1]
 		cursor = lastRecord.SequenceNumber
-		current.LastSequenceNumber = cursor
+		current.NextSequenceNumber = cursor + 1
 		current.ConsecutiveErrors = 0
 		current.LastProcessingResult = "OK"
 		_ = p.persistESM(context.Background(), current)

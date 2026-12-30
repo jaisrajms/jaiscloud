@@ -102,7 +102,10 @@ func TestMemoryStreamStore_Snapshot_RecordsSurvive(t *testing.T) {
 	s2 := roundTripMemoryStream(t, s)
 
 	// Records after seq -1 means "all records".
-	records, nextSeq := s2.GetRecords(tableName, -1, 1000)
+	records, nextSeq, err := s2.GetRecords(tableName, -1, 1000)
+	if err != nil {
+		t.Fatalf("GetRecords: %v", err)
+	}
 	if len(records) != 2 {
 		t.Fatalf("expected 2 records after restore, got %d", len(records))
 	}
@@ -129,7 +132,7 @@ func TestMemoryStreamStore_Snapshot_SequenceNumbersSurvive(t *testing.T) {
 	s.Append(tableName, streamstore.Record{EventID: "r3", EventName: "INSERT"})
 
 	// Cursor at seq 1 — get records with seq > 1.
-	beforeRestore, _ := s.GetRecords(tableName, 1, 1000)
+	beforeRestore, _, _ := s.GetRecords(tableName, 1, 1000)
 	if len(beforeRestore) != 1 {
 		t.Fatalf("before restore: expected 1 record after seq 1, got %d", len(beforeRestore))
 	}
@@ -137,7 +140,7 @@ func TestMemoryStreamStore_Snapshot_SequenceNumbersSurvive(t *testing.T) {
 	s2 := roundTripMemoryStream(t, s)
 
 	// Same cursor must produce the same result after restore.
-	afterRestore, _ := s2.GetRecords(tableName, 1, 1000)
+	afterRestore, _, _ := s2.GetRecords(tableName, 1, 1000)
 	if len(afterRestore) != 1 {
 		t.Fatalf("after restore: expected 1 record after seq 1, got %d", len(afterRestore))
 	}
@@ -163,7 +166,7 @@ func TestMemoryStreamStore_Snapshot_MultipleTablesSurvive(t *testing.T) {
 		if !s2.IsEnabled(tbl) {
 			t.Fatalf("table %s stream must be enabled after restore", tbl)
 		}
-		records, _ := s2.GetRecords(tbl, -1, 1000)
+		records, _, _ := s2.GetRecords(tbl, -1, 1000)
 		if len(records) != 1 {
 			t.Fatalf("table %s: expected 1 record after restore, got %d", tbl, len(records))
 		}
@@ -188,7 +191,7 @@ func TestMemoryStreamStore_Snapshot_DisabledStreamSurvives(t *testing.T) {
 		t.Fatal("disabled stream must remain disabled after restore")
 	}
 	// Records must still exist even though stream is disabled.
-	records, _ := s2.GetRecords(tableName, -1, 1000)
+	records, _, _ := s2.GetRecords(tableName, -1, 1000)
 	if len(records) != 1 {
 		t.Fatalf("expected 1 record in disabled stream after restore, got %d", len(records))
 	}
@@ -228,7 +231,7 @@ func TestMemoryStreamStore_Snapshot_AppendAfterRestoreIncrementsSeq(t *testing.T
 
 	// Append a new record — its sequence number must be greater than the last restored one.
 	s2.Append(tableName, streamstore.Record{EventID: "r2", EventName: "INSERT"})
-	all, _ := s2.GetRecords(tableName, -1, 1000)
+	all, _, _ := s2.GetRecords(tableName, -1, 1000)
 	if len(all) != 2 {
 		t.Fatalf("expected 2 records, got %d", len(all))
 	}

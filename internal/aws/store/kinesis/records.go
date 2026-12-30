@@ -37,7 +37,7 @@ func (s *MemoryKinesisStore) addRecord(st *streamState, shard *shardState, rec R
 		return internalError(err)
 	}
 	ctx := context.Background()
-	arn, id := st.Stream.ARN, shard.Shard.ShardID
+	arn, id := records.ARNOwner(st.Stream.ARN), shard.Shard.ShardID
 	if err := s.rows.Put(ctx, recordKind, arn, id, int64(shard.NextSeq), rec.ApproximateArrivalTime, data); err != nil {
 		return internalError(err)
 	}
@@ -52,7 +52,7 @@ func (s *MemoryKinesisStore) dropRecords(arn string) error {
 	if s.rows == nil {
 		return nil
 	}
-	if err := s.rows.Delete(context.Background(), recordKind, arn); err != nil {
+	if err := s.rows.Delete(context.Background(), recordKind, records.ARNOwner(arn)); err != nil {
 		return internalError(err)
 	}
 	return nil
@@ -92,7 +92,7 @@ func (s *MemoryKinesisStore) position(arn string, ss *shardState, iterType Shard
 			return findTimestampPosition(ss.Records, *timestamp), nil
 		}
 		row, found, err := s.rows.First(context.Background(),
-			records.Query{Kind: recordKind, Owner: arn, Part: &ss.Shard.ShardID, Since: *timestamp})
+			records.Query{Kind: recordKind, Owner: records.ARNOwner(arn), Part: &ss.Shard.ShardID, Since: *timestamp})
 		if err != nil {
 			return 0, internalError(err)
 		}
@@ -137,7 +137,7 @@ func (s *MemoryKinesisStore) read(st *streamState, ss *shardState, pos, limit in
 		}
 	} else {
 		ctx := context.Background()
-		q := records.Query{Kind: recordKind, Owner: st.Stream.ARN, Part: &ss.Shard.ShardID,
+		q := records.Query{Kind: recordKind, Owner: records.ARNOwner(st.Stream.ARN), Part: &ss.Shard.ShardID,
 			From: int64(pos), Since: cutoff, Limit: limit}
 		var bad error
 		if err = s.rows.Scan(ctx, q, func(row records.Row) bool {
@@ -153,7 +153,7 @@ func (s *MemoryKinesisStore) read(st *streamState, ss *shardState, pos, limit in
 		if err != nil {
 			return nil, 0, 0, false, internalError(err)
 		}
-		row, found, lerr := s.rows.First(ctx, records.Query{Kind: recordKind, Owner: st.Stream.ARN,
+		row, found, lerr := s.rows.First(ctx, records.Query{Kind: recordKind, Owner: records.ARNOwner(st.Stream.ARN),
 			Part: &ss.Shard.ShardID, Since: cutoff, Descending: true})
 		if lerr != nil {
 			return nil, 0, 0, false, internalError(lerr)
@@ -193,7 +193,7 @@ func (s *MemoryKinesisStore) adopt(ctx context.Context, snap *snapshotData) erro
 				if err != nil {
 					return err
 				}
-				if err := s.rows.Keep(ctx, recordKind, arn, sh.Shard.ShardID, seq, rec.ApproximateArrivalTime, data); err != nil {
+				if err := s.rows.Keep(ctx, recordKind, records.ARNOwner(arn), sh.Shard.ShardID, seq, rec.ApproximateArrivalTime, data); err != nil {
 					return err
 				}
 			}
@@ -209,7 +209,7 @@ func (s *MemoryKinesisStore) adopt(ctx context.Context, snap *snapshotData) erro
 			// The saved counter may be behind the rows if the server stopped
 			// between writing a record and saving the state.
 			last, found, err := s.rows.First(ctx,
-				records.Query{Kind: recordKind, Owner: arn, Part: &sh.Shard.ShardID, Descending: true})
+				records.Query{Kind: recordKind, Owner: records.ARNOwner(arn), Part: &sh.Shard.ShardID, Descending: true})
 			if err != nil {
 				return err
 			}

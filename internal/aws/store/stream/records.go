@@ -3,6 +3,7 @@ package stream
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -14,7 +15,7 @@ const (
 	// DynamoDB Streams keeps records for 24 hours.
 	retention = 24 * time.Hour
 
-	// A record is one row, owned by its table, numbered by its sequence number.
+	// A record is one row, owned by its stream, numbered by its sequence number.
 	recordKind = "ddb-record"
 	// Which tables have a stream, one row each.
 	infoKind = "ddb-stream"
@@ -39,83 +40,86 @@ func (s *MemoryStreamStore) SetRecords(ctx context.Context, rows *records.Store)
 	defer s.mu.Unlock()
 	s.rows = rows
 	for _, info := range infos {
-		ts := &tableStream{info: info}
-		last, found, err := rows.First(ctx, records.Query{Kind: recordKind, Owner: info.TableName, Descending: true})
+		ts := &tableStream{info: info, nextSeq: info.FirstSeq}
+		last, found, err := rows.First(ctx, recordQuery(info.Owner, true))
 		if err != nil {
 			return err
 		}
 		if found {
-			ts.nextSeq = int(last.Seq) + 1
+			ts.nextSeq = max(ts.nextSeq, int(last.Seq)+1)
 		}
 		s.streams[info.TableName] = ts
 	}
 	return nil
 }
 
-func (s *MemoryStreamStore) saveInfo(ctx context.Context, info StreamInfo) {
+func ownerOf(streamArn, table string) string {
+	account, region := records.ARNScope(streamArn)
+	return records.Owner(account, region, table)
+}
+
+// recordQuery selects the records of a stream, in the order of the key.
+func recordQuery(owner string, descending bool) records.Query {
+	part := ""
+	return records.Query{Kind: recordKind, Owner: owner, Part: &part, Descending: descending}
+}
+
+func (s *MemoryStreamStore) saveInfo(ctx context.Context, info StreamInfo) error {
 	if s.rows == nil {
-		return
+		return nil
 	}
 	data, err := json.Marshal(info)
-	if err == nil {
-		err = s.rows.Put(ctx, infoKind, info.TableName, "", 0, clock.Now(), data)
-	}
 	if err != nil {
-		slog.Error("dynamodb streams: save stream", "table", info.TableName, "err", err)
+		return err
 	}
+	return s.rows.Put(ctx, infoKind, info.Owner, "", 0, clock.Now(), data)
 }
 
-func (s *MemoryStreamStore) putRow(ctx context.Context, table string, r Record) error {
+func (s *MemoryStreamStore) putRow(ctx context.Context, owner string, r Record) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	return s.rows.Put(ctx, recordKind, table, "", int64(r.SequenceNumber), r.ApproximateCreationDateTime, data)
+	return s.rows.Put(ctx, recordKind, owner, "", int64(r.SequenceNumber), r.ApproximateCreationDateTime, data)
 }
 
-func (s *MemoryStreamStore) keepRow(ctx context.Context, table string, r Record) error {
+func (s *MemoryStreamStore) keepRow(ctx context.Context, owner string, r Record) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	return s.rows.Keep(ctx, recordKind, table, "", int64(r.SequenceNumber), r.ApproximateCreationDateTime, data)
+	return s.rows.Keep(ctx, recordKind, owner, "", int64(r.SequenceNumber), r.ApproximateCreationDateTime, data)
 }
 
-func (s *MemoryStreamStore) appendRow(ctx context.Context, table string, r Record, cutoff time.Time) {
-	err := s.putRow(ctx, table, r)
-	if err == nil {
-		err = s.rows.DropBefore(ctx, recordKind, table, "", cutoff)
+func (s *MemoryStreamStore) appendRow(ctx context.Context, owner string, r Record, cutoff time.Time) error {
+	if err := s.putRow(ctx, owner, r); err != nil {
+		return err
 	}
-	if err != nil {
-		slog.Error("dynamodb streams: append record", "table", table, "err", err)
+	// The record is stored; failing to trim old ones does not undo that.
+	if err := s.rows.DropBefore(ctx, recordKind, owner, "", cutoff); err != nil {
+		slog.Error("dynamodb streams: trim records", "stream", owner, "err", err)
 	}
+	return nil
 }
 
-func (s *MemoryStreamStore) readRows(ctx context.Context, table string, afterSeq, limit int) []Record {
+func (s *MemoryStreamStore) readRows(ctx context.Context, owner string, afterSeq, limit int) ([]Record, error) {
 	var out []Record
-	q := records.Query{Kind: recordKind, Owner: table, From: int64(max(afterSeq+1, 0)), Limit: limit}
+	q := recordQuery(owner, false)
+	q.From, q.Limit = int64(max(afterSeq+1, 0)), limit
+	var bad error
 	err := s.rows.Scan(ctx, q, func(row records.Row) bool {
 		var r Record
-		if err := json.Unmarshal(row.Data, &r); err != nil {
-			slog.Error("dynamodb streams: unreadable record", "table", table, "seq", row.Seq, "err", err)
-			return true
+		if bad = json.Unmarshal(row.Data, &r); bad != nil {
+			return false
 		}
 		out = append(out, r)
 		return true
 	})
+	if err == nil {
+		err = bad
+	}
 	if err != nil {
-		slog.Error("dynamodb streams: read records", "table", table, "err", err)
+		return nil, fmt.Errorf("dynamodb streams: read records: %w", err)
 	}
-	return out
-}
-
-func (s *MemoryStreamStore) clearRows(ctx context.Context) {
-	if s.rows == nil {
-		return
-	}
-	for _, kind := range []string{recordKind, infoKind} {
-		if err := s.rows.Clear(ctx, kind); err != nil {
-			slog.Error("dynamodb streams: reset records", "err", err)
-		}
-	}
+	return out, nil
 }

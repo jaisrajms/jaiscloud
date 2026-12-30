@@ -829,7 +829,6 @@ func (p *Provider) Reset(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.metrics = make(map[string]*metricRing)
-	p.clearPoints(ctx)
 }
 
 // ─── Anomaly Detectors (13.8) ─────────────────────────────────────────────────

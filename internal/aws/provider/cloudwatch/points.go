@@ -11,7 +11,7 @@ import (
 
 // A datapoint is one row, owned by its account; the part names its series. A
 // series keeps the newest ringSize datapoints, as the in-memory ring does.
-const pointKind = "cw-metric"
+const pointKind = records.MetricKind
 
 type seriesName struct{ namespace, name string }
 
@@ -22,6 +22,8 @@ func seriesPart(ns, name string, dims map[string]string) string {
 	part, _ := json.Marshal([]string{ns, name, ringKey(ns, name, dims)})
 	return string(part)
 }
+
+func pointsOwner(account string) string { return records.Owner(account, "", "") }
 
 func pointsFailed(err error) error {
 	slog.Error("cloudwatch: datapoints", "err", err)
@@ -45,7 +47,7 @@ func (p *Provider) addPoint(ctx context.Context, account, ns, name string, dp da
 	if err != nil {
 		return pointsFailed(err)
 	}
-	if err := p.rows.Add(ctx, pointKind, account, seriesPart(ns, name, dp.Dims), dp.Timestamp, data); err != nil {
+	if err := p.rows.Add(ctx, pointKind, pointsOwner(account), seriesPart(ns, name, dp.Dims), dp.Timestamp, data); err != nil {
 		return pointsFailed(err)
 	}
 	return nil
@@ -53,7 +55,7 @@ func (p *Provider) addPoint(ctx context.Context, account, ns, name string, dp da
 
 // trimSeries drops datapoints beyond the newest ringSize of a series.
 func (p *Provider) trimSeries(ctx context.Context, account, part string) error {
-	if err := p.rows.KeepNewest(ctx, pointKind, account, part, ringSize); err != nil {
+	if err := p.rows.KeepNewest(ctx, pointKind, pointsOwner(account), part, ringSize); err != nil {
 		return pointsFailed(err)
 	}
 	return nil
@@ -70,7 +72,7 @@ func (p *Provider) points(ctx context.Context, account, ns, name string, dims ma
 	}
 	part := seriesPart(ns, name, dims)
 	var out []datapoint
-	err := p.rows.Scan(ctx, records.Query{Kind: pointKind, Owner: account, Part: &part}, func(row records.Row) bool {
+	err := p.rows.Scan(ctx, records.Query{Kind: pointKind, Owner: pointsOwner(account), Part: &part}, func(row records.Row) bool {
 		var dp datapoint
 		if err := json.Unmarshal(row.Data, &dp); err != nil {
 			slog.Error("cloudwatch: unreadable datapoint", "series", part, "err", err)
@@ -96,7 +98,7 @@ func (p *Provider) series(ctx context.Context, account string) ([]seriesName, er
 		}
 		return out, nil
 	}
-	parts, err := p.rows.Parts(ctx, pointKind, account)
+	parts, err := p.rows.Parts(ctx, pointKind, pointsOwner(account))
 	if err != nil {
 		return nil, pointsFailed(err)
 	}
@@ -109,15 +111,6 @@ func (p *Provider) series(ctx context.Context, account string) ([]seriesName, er
 		out = append(out, seriesName{fields[0], fields[1]})
 	}
 	return out, nil
-}
-
-func (p *Provider) clearPoints(ctx context.Context) {
-	if p.rows == nil {
-		return
-	}
-	if err := p.rows.Clear(ctx, pointKind); err != nil {
-		slog.Error("cloudwatch: reset datapoints", "err", err)
-	}
 }
 
 // add appends a datapoint, overwriting the oldest once the ring is full.

@@ -2,6 +2,7 @@ package ecr
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"jaiscloud/internal/aws/store/records"
@@ -12,6 +13,10 @@ const manifestKind = "ecr-manifest"
 
 // SetRecords keeps manifests in rows instead of memory. Call it before serving.
 func (s *MemoryECRStore) SetRecords(rows *records.Store) { s.rows = rows }
+
+func manifestOwner(registryID, repoName string) string {
+	return records.Owner(registryID, "", repoName)
+}
 
 // storeManifest moves the manifest of img into a row.
 func (s *MemoryECRStore) storeManifest(ctx context.Context, repo string, img *Image) error {
@@ -32,10 +37,14 @@ func (s *MemoryECRStore) loadManifest(repo string, img *Image) error {
 	}
 	row, found, err := s.rows.First(context.Background(),
 		records.Query{Kind: manifestKind, Owner: repo, Part: &img.Digest})
-	if found {
-		img.Manifest = string(row.Data)
+	if err != nil {
+		return err
 	}
-	return err
+	if !found {
+		return fmt.Errorf("manifest of %s in %s is missing", img.Digest, repo)
+	}
+	img.Manifest = string(row.Data)
+	return nil
 }
 
 func internalError(err error) error {

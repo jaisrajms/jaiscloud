@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"math/big"
 	"strings"
 	"sync"
@@ -62,8 +61,10 @@ func uuid() string {
 }
 
 // seqNum formats uint64 as 56-digit zero-padded decimal.
+const seqWidth = 56
+
 func seqNum(n uint64) string {
-	return fmt.Sprintf("%056d", n)
+	return fmt.Sprintf("%0*d", seqWidth, n)
 }
 
 // maxHashKey = 2^128 - 1
@@ -590,12 +591,15 @@ func (s *MemoryKinesisStore) GetTagsInScope(account, region, name string) (map[s
 
 // findSeqPosition finds the index of the record with the given sequence number.
 // If after=true, returns the index after the matching record.
+// findSeqPosition returns the index of the first record at (or, if after, past)
+// the sequence number, which need not be one a record has. Sequence numbers are
+// zero-padded, so their order is that of the strings.
 func findSeqPosition(records []Record, seq string, after bool) int {
+	if len(seq) < seqWidth {
+		seq = strings.Repeat("0", seqWidth-len(seq)) + seq
+	}
 	for i, r := range records {
-		if r.SequenceNumber == seq {
-			if after {
-				return i + 1
-			}
+		if r.SequenceNumber > seq || (!after && r.SequenceNumber == seq) {
 			return i
 		}
 	}
@@ -808,11 +812,6 @@ func (s *MemoryKinesisStore) Reset(ctx context.Context) {
 	s.nameScope = make(map[string]string)
 	s.iterators = make(map[string]*IteratorEntry)
 	s.mu.Unlock()
-	if s.rows != nil {
-		if err := s.rows.Clear(ctx, recordKind); err != nil {
-			slog.Error("kinesis: reset records", "err", err)
-		}
-	}
 }
 
 // ─── snapshot / restore ───────────────────────────────────────────────────────

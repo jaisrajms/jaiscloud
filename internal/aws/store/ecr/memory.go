@@ -153,7 +153,7 @@ func (s *MemoryECRStore) PutImage(registryID, repoName string, image *Image) err
 	}
 
 	clone := cloneImage(image)
-	if err := s.storeManifest(context.Background(), repoKey(registryID, repoName), clone); err != nil {
+	if err := s.storeManifest(context.Background(), manifestOwner(registryID, repoName), clone); err != nil {
 		return internalError(err)
 	}
 	r.Images[clone.Digest] = clone
@@ -172,7 +172,7 @@ func (s *MemoryECRStore) GetImage(registryID, repoName string, id ImageIdentifie
 		return nil, &ECRError{Code: "ImageNotFoundException", Message: "The image requested does not exist in the specified repository", Status: 400}
 	}
 	clone := cloneImage(img)
-	if err := s.loadManifest(repoKey(registryID, repoName), clone); err != nil {
+	if err := s.loadManifest(manifestOwner(registryID, repoName), clone); err != nil {
 		return nil, internalError(err)
 	}
 	return clone, nil
@@ -192,7 +192,7 @@ func (s *MemoryECRStore) BatchGetImages(registryID, repoName string, ids []Image
 			continue
 		}
 		clone := cloneImage(img)
-		if err := s.loadManifest(repoKey(registryID, repoName), clone); err != nil {
+		if err := s.loadManifest(manifestOwner(registryID, repoName), clone); err != nil {
 			slog.Error("ecr: read manifest", "digest", clone.Digest, "err", err)
 			notFound = append(notFound, id)
 			continue
@@ -226,7 +226,7 @@ func (s *MemoryECRStore) BatchDeleteImages(registryID, repoName string, ids []Im
 				deleted = append(deleted, ImageIdentifier{ImageDigest: id.ImageDigest, ImageTag: tag})
 			}
 			if s.rows != nil {
-				if err := s.rows.DeletePart(context.Background(), manifestKind, repoKey(registryID, repoName), id.ImageDigest); err != nil {
+				if err := s.rows.DeletePart(context.Background(), manifestKind, manifestOwner(registryID, repoName), id.ImageDigest); err != nil {
 					slog.Error("ecr: delete manifest", "digest", id.ImageDigest, "err", err)
 				}
 			}
@@ -561,11 +561,6 @@ func (s *MemoryECRStore) Reset(ctx context.Context) {
 	s.registryPolicies = make(map[string]string)
 	s.replicationConfig = ""
 	s.mu.Unlock()
-	if s.rows != nil {
-		if err := s.rows.Clear(ctx, manifestKind); err != nil {
-			slog.Error("ecr: reset manifests", "err", err)
-		}
-	}
 }
 
 type ecrSnapshot struct {
@@ -662,7 +657,7 @@ func (s *MemoryECRStore) restore(ctx context.Context, r io.Reader, scopeAccount,
 			r.Images = make(map[string]*Image)
 		}
 		for _, img := range r.Images {
-			if err := s.storeManifest(ctx, key, img); err != nil {
+			if err := s.storeManifest(ctx, manifestOwner(r.RegistryID, r.Name), img); err != nil {
 				return err
 			}
 		}

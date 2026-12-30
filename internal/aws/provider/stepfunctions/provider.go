@@ -473,7 +473,10 @@ func (p *Provider) ListExecutions(ctx context.Context, nr *model.NormalizedReque
 	}
 	nextToken, _ := nr.Params["nextToken"].(string)
 
-	all := p.store.ListExecutions(smARN, statusFilter)
+	all, err := p.store.ListExecutions(smARN, statusFilter)
+	if err != nil {
+		return nil, storeErr(err)
+	}
 
 	start := 0
 	if nextToken != "" {

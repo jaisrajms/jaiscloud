@@ -53,7 +53,7 @@ func (s *MemoryStepFunctionsStore) saveExecution(ctx context.Context, e *Executi
 	if err != nil {
 		return err
 	}
-	return s.rows.Put(ctx, executionKind, cp.StateMachineARN, cp.ARN, 0, cp.StartDate, data)
+	return s.rows.Put(ctx, executionKind, records.ARNOwner(cp.StateMachineARN), cp.ARN, 0, cp.StartDate, data)
 }
 
 func (s *MemoryStepFunctionsStore) startExecutionRow(exec *Execution) error {
@@ -94,13 +94,14 @@ func (s *MemoryStepFunctionsStore) updateExecution(arn string, change func(*Exec
 
 // listExecutionRows returns the executions of a state machine without their
 // input and output, newest first.
-func (s *MemoryStepFunctionsStore) listExecutionRows(smARN string, status ExecutionStatus) []*Execution {
+func (s *MemoryStepFunctionsStore) listExecutionRows(smARN string, status ExecutionStatus) ([]*Execution, error) {
 	var out []*Execution
-	err := s.rows.Scan(context.Background(), records.Query{Kind: executionKind, Owner: smARN}, func(row records.Row) bool {
+	var bad error
+	q := records.Query{Kind: executionKind, Owner: records.ARNOwner(smARN)}
+	err := s.rows.Scan(context.Background(), q, func(row records.Row) bool {
 		var e Execution
-		if err := json.Unmarshal(row.Data, &e); err != nil {
-			slog.Error("stepfunctions: unreadable execution", "arn", row.Part, "err", err)
-			return true
+		if bad = json.Unmarshal(row.Data, &e); bad != nil {
+			return false
 		}
 		if status == "" || e.Status == status {
 			e.Input, e.Output, e.InputDetails, e.OutputDetails = "", "", nil, nil
@@ -108,11 +109,20 @@ func (s *MemoryStepFunctionsStore) listExecutionRows(smARN string, status Execut
 		}
 		return true
 	})
+	if err == nil {
+		err = bad
+	}
 	if err != nil {
-		slog.Error("stepfunctions: list executions", "err", err)
+		return nil, internalError(err)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartDate.After(out[j].StartDate) })
-	return out
+	return out, nil
+}
+
+// historyQuery selects the history of an execution, in the order of the key.
+func historyQuery(arn string, reverse bool) records.Query {
+	part := ""
+	return records.Query{Kind: historyKind, Owner: records.ARNOwner(arn), Part: &part, Descending: reverse}
 }
 
 func (s *MemoryStepFunctionsStore) historyRows(arn string, reverse bool) ([]HistoryEvent, error) {
@@ -121,7 +131,7 @@ func (s *MemoryStepFunctionsStore) historyRows(arn string, reverse bool) ([]Hist
 	}
 	events := []HistoryEvent{}
 	var bad error
-	err := s.rows.Scan(context.Background(), records.Query{Kind: historyKind, Owner: arn, Descending: reverse},
+	err := s.rows.Scan(context.Background(), historyQuery(arn, reverse),
 		func(row records.Row) bool {
 			var e HistoryEvent
 			if bad = json.Unmarshal(row.Data, &e); bad != nil {
@@ -144,7 +154,7 @@ func (s *MemoryStepFunctionsStore) putHistory(ctx context.Context, arn string, e
 	if err != nil {
 		return err
 	}
-	return s.rows.Put(ctx, historyKind, arn, "", e.ID, e.Timestamp, data)
+	return s.rows.Put(ctx, historyKind, records.ARNOwner(arn), "", e.ID, e.Timestamp, data)
 }
 
 func (s *MemoryStepFunctionsStore) appendHistoryRow(arn string, event HistoryEvent) error {
@@ -154,7 +164,7 @@ func (s *MemoryStepFunctionsStore) appendHistoryRow(arn string, event HistoryEve
 		return err
 	}
 	ctx := context.Background()
-	last, found, err := s.rows.First(ctx, records.Query{Kind: historyKind, Owner: arn, Descending: true})
+	last, found, err := s.rows.First(ctx, historyQuery(arn, true))
 	if err != nil {
 		return internalError(err)
 	}
@@ -171,17 +181,6 @@ func (s *MemoryStepFunctionsStore) appendHistoryRow(arn string, event HistoryEve
 	return nil
 }
 
-func (s *MemoryStepFunctionsStore) clearRows(ctx context.Context) {
-	if s.rows == nil {
-		return
-	}
-	for _, kind := range []string{executionKind, historyKind} {
-		if err := s.rows.Clear(ctx, kind); err != nil {
-			slog.Error("stepfunctions: reset records", "err", err)
-		}
-	}
-}
-
 // adopt moves executions carried by a state document into rows.
 func (s *MemoryStepFunctionsStore) adopt(ctx context.Context, snap *sfnSnapshot) error {
 	if s.rows == nil {
@@ -192,7 +191,7 @@ func (s *MemoryStepFunctionsStore) adopt(ctx context.Context, snap *sfnSnapshot)
 		if err != nil {
 			return err
 		}
-		return s.rows.Keep(ctx, kind, owner, part, seq, at, data)
+		return s.rows.Keep(ctx, kind, records.ARNOwner(owner), part, seq, at, data)
 	}
 	for arn, e := range snap.Executions {
 		for _, event := range e.History {

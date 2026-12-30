@@ -243,6 +243,7 @@ func TestSFN_ExecutionLifecycle_LiteMode_InstantSuccess(t *testing.T) {
 		Input:           aws.String(input),
 	})
 	require.NoError(t, err)
+	waitForExecution(t, client, aws.ToString(startOut.ExecutionArn), 10*time.Second)
 	assert.Contains(t, *startOut.ExecutionArn, "execution:")
 
 	descOut, err := client.DescribeExecution(ctx, &awssfn.DescribeExecutionInput{
@@ -274,6 +275,7 @@ func TestSFN_StartExecution_OutputEqualsInput(t *testing.T) {
 		Input:           aws.String(input),
 	})
 	require.NoError(t, err)
+	waitForExecution(t, client, aws.ToString(startOut.ExecutionArn), 10*time.Second)
 
 	descOut, err := client.DescribeExecution(ctx, &awssfn.DescribeExecutionInput{
 		ExecutionArn: startOut.ExecutionArn,
@@ -331,6 +333,7 @@ func TestSFN_StopExecution_AlreadyTerminal_NoOp(t *testing.T) {
 		StateMachineArn: createOut.StateMachineArn,
 	})
 	require.NoError(t, err)
+	waitForExecution(t, client, aws.ToString(startOut.ExecutionArn), 10*time.Second)
 
 	// Stop a SUCCEEDED execution — should be no-op (not error)
 	_, err = client.StopExecution(ctx, &awssfn.StopExecutionInput{

@@ -1805,7 +1805,11 @@ With PostgreSQL, data that grows with use lives in tables and is read as needed;
 | CloudWatch metric datapoints | `jc_records` |
 | SES sent emails | `jc_records` |
 
-Services use `internal/aws/store/records` for this: rows belong to a kind, an owner and a part, ordered by sequence number. A new service that stores data should do the same rather than hold it in memory.
+Services use `internal/aws/store/records` for this: rows belong to a kind, an owner and a part, ordered by sequence number. A new service that stores data should do the same rather than hold it in memory:
+
+- build the owner with `records.Owner` or `records.ARNOwner`, which scoped resets (`?account=`, `?region=`) go by;
+- clear the new kind in the service's `?service=` reset (`registerServiceResetters`);
+- return read and write errors to the caller, so that a failed read is never taken for "no data".
 
 Firehose still buffers records in memory until it writes them to S3 (at most 5 MB per delivery stream, flushed every minute).
 
