@@ -89,3 +89,67 @@ func TestGetQueueAttributes_CountsOnlyWhenRequested(t *testing.T) {
 		})
 	}
 }
+
+// An empty string clears an optional attribute. Terraform waits for the
+// attribute to disappear when it destroys the matching policy resource.
+func TestSetQueueAttributes_EmptyValueRemovesAttribute(t *testing.T) {
+	values := map[string]string{
+		"Policy":             `{"Version":"2012-10-17","Statement":[]}`,
+		"RedrivePolicy":      `{"deadLetterTargetArn":"arn:aws:sqs:us-east-1:000000000000:dlq","maxReceiveCount":3}`,
+		"RedriveAllowPolicy": `{"redrivePermission":"allowAll"}`,
+		"KmsMasterKeyId":     "alias/aws/sqs",
+	}
+	for attr, value := range values {
+		for _, setAt := range []string{"create", "set"} {
+			t.Run(attr+"/"+setAt, func(t *testing.T) {
+				p, _, _ := setup(t)
+				routes := p.Routes()
+				ctx := context.Background()
+				call := func(action string, params map[string]any) map[string]any {
+					t.Helper()
+					resp, err := routes[action](ctx, nr(params))
+					if err != nil {
+						t.Fatalf("%s: %v", action, err)
+					}
+					return resp.Data
+				}
+				get := func(name string) map[string]string {
+					t.Helper()
+					return call("Queue.GetQueueAttributes", map[string]any{
+						"QueueUrl": testQueueURL, "AttributeNames": []any{name},
+					})["Attributes"].(map[string]string)
+				}
+				set := func(v string) {
+					t.Helper()
+					call("Queue.SetQueueAttributes", map[string]any{
+						"QueueUrl": testQueueURL, "Attributes": map[string]any{attr: v},
+					})
+				}
+
+				create := map[string]any{"QueueName": testQueueName}
+				if setAt == "create" {
+					create["Attributes"] = map[string]any{attr: value}
+				}
+				call("Queue.CreateQueue", create)
+				if setAt == "set" {
+					set(value)
+				}
+				if got := get(attr)[attr]; got != value {
+					t.Fatalf("before clearing: %s = %q, want %q", attr, got, value)
+				}
+
+				set("")
+				for _, name := range []string{attr, "All"} {
+					if got, ok := get(name)[attr]; ok {
+						t.Errorf("after clearing, %s request still returns %s = %q", name, attr, got)
+					}
+				}
+				if attr == "KmsMasterKeyId" {
+					if got := get("SqsManagedSseEnabled")["SqsManagedSseEnabled"]; got != "true" {
+						t.Errorf("SqsManagedSseEnabled = %q, want true", got)
+					}
+				}
+			})
+		}
+	}
+}

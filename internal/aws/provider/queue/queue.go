@@ -1322,6 +1322,12 @@ func buildAttributes(state map[string]any, visible, notVisible, delayed int) map
 			a[k] = v
 		}
 	}
+	// Setting one of these to an empty string removes it, so it is not reported.
+	for _, k := range []string{"Policy", "RedrivePolicy", "RedriveAllowPolicy", "KmsMasterKeyId"} {
+		if a[k] == "" {
+			delete(a, k)
+		}
+	}
 	// AWS defaults for newly created queues.
 	if _, ok := a["SqsManagedSseEnabled"]; !ok {
 		if _, hasKMSKey := a["KmsMasterKeyId"]; hasKMSKey && a["KmsMasterKeyId"] != "" {
